@@ -620,40 +620,42 @@ pub fn pending<'a>(state: &'a State, chat_id: &str) -> Vec<&'a runtime::Run> {
     let Some(chat) = state.chats.iter().find(|chat| chat.id == chat_id) else {
         return vec![];
     };
-    // Most chats wait on no question; only then is it worth working out
-    // which chats' questions this one sees (a scan of the runs per turn).
-    let waiting: Vec<&runtime::Run> = state
-        .runtime
-        .runs
-        .iter()
-        .filter(|run| {
-            run.status == RunStatus::Waiting
-                && run.question.as_ref().is_some_and(Question::pending)
-                && run.actor == chat.actor
-        })
-        .collect();
+    // One pass finds the waiting questions and this chat's own runs. Most
+    // chats wait on no question, and only then is it worth working out which
+    // chats' questions this one sees.
+    let (mut waiting, mut own): (Vec<&runtime::Run>, Vec<&runtime::Run>) = (Vec::new(), Vec::new());
+    for run in state.runtime.runs.iter().filter(|run| run.actor == chat.actor) {
+        if run.status == RunStatus::Waiting && run.question.as_ref().is_some_and(Question::pending) {
+            waiting.push(run);
+        }
+        if run.chat_id.as_deref() == Some(chat_id) {
+            own.push(run);
+        }
+    }
     if waiting.is_empty() {
         return waiting;
     }
     let lineage = crate::chat::Lineage::of(&state.chats);
-    let mut visible = std::collections::HashSet::new();
-    for run in state
-        .runtime
-        .runs
-        .iter()
-        .filter(|run| run.chat_id.as_deref() == Some(chat_id) && run.actor == chat.actor)
-    {
-        visible.insert(run.id().as_str());
+    // This chat's own questions and those of chats spawned under it need no
+    // delegation walk; that walk scans the runs once per run of this chat, so
+    // it is made only when some other waiting question is left to decide.
+    let direct = |run: &runtime::Run| {
+        run.chat_id
+            .as_deref()
+            .is_some_and(|chat| chat == chat_id || lineage.within(chat, chat_id))
+    };
+    if waiting.iter().all(|run| direct(run)) {
+        return waiting;
+    }
+    let mut delegated = std::collections::HashSet::new();
+    for run in own {
         if let Ok((_, children)) = crate::delegated_results::scope(state, run) {
-            visible.extend(children);
+            delegated.extend(children);
         }
     }
     waiting
         .into_iter()
-        .filter(|run| {
-            visible.contains(run.id().as_str())
-                || run.chat_id.as_deref().is_some_and(|chat| lineage.within(chat, chat_id))
-        })
+        .filter(|run| direct(run) || delegated.contains(run.id().as_str()))
         .collect()
 }
 
