@@ -303,7 +303,7 @@ pub(crate) fn send_commit(
     header: &str,
     requested_lens: Option<&str>,
     fields: &std::collections::HashMap<String, String>,
-    submit: impl FnOnce(&State, crate::store::Staging) -> std::io::Result<storage::Saving>,
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> std::io::Result<storage::Saving>,
     wake: impl FnOnce(),
 ) -> Result<Commit<Answer, Vec<u8>>, crate::store::Unavailable> {
     store.commit_with(

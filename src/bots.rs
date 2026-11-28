@@ -2844,7 +2844,7 @@ fn http_with_save(
     method: &str,
     path: &str,
     body: &[u8],
-    submit: impl FnMut(&State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> bool {
     if path != "/tools/bots" {
         return false;

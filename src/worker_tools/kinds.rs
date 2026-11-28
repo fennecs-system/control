@@ -69,7 +69,7 @@ impl Handler {
         shared: &Shared,
         caller: &Caller<'_>,
         call: &Call<'_>,
-        submit: impl FnMut(&State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
+        submit: impl FnMut(&mut State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
     ) -> Value {
         match self {
             Handler::Pure(run) => {

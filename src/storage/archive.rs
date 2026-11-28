@@ -118,6 +118,11 @@ pub(crate) struct Pending {
     replaced: Vec<PathBuf>,
 }
 impl Pending {
+    /// Blocks two staged saves replaced, removed once the later is durable.
+    pub(crate) fn and(mut self, earlier: Self) -> Self {
+        self.replaced.extend(earlier.replaced);
+        self
+    }
     /// The save committed: blocks a merge replaced can go.
     pub(crate) fn commit(self) {
         for file in self.replaced {

@@ -67,7 +67,7 @@ pub(crate) fn quick(attempt: &Attempt) -> Verdict {
     }
 }
 /// Stages one line on `writer`, as `storage::submit` does on the node's.
-pub(crate) fn stage(writer: &Writer) -> impl FnMut(&State, Staging) -> std::io::Result<Saving> + '_ {
+pub(crate) fn stage(writer: &Writer) -> impl FnMut(&mut State, Staging) -> std::io::Result<Saving> + '_ {
     move |_, _| {
         writer
             .submit(Some(Record::Line(b"{}".to_vec())))
@@ -76,7 +76,7 @@ pub(crate) fn stage(writer: &Writer) -> impl FnMut(&State, Staging) -> std::io::
     }
 }
 /// Refuses before staging, as `storage::submit` does while storage is unavailable.
-pub(crate) fn refused(_: &State, _: Staging) -> std::io::Result<Saving> {
+pub(crate) fn refused(_: &mut State, _: Staging) -> std::io::Result<Saving> {
     Err(std::io::Error::other("storage unavailable: disk full; not saved"))
 }
 /// Waits (up to ten seconds) until `done`.

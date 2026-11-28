@@ -736,7 +736,7 @@ fn auto_approve(
     shared: &Store,
     id: &str,
     policy: &control::permissions::AutoApproval,
-    submit: impl FnMut(&State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
     verify: impl FnOnce(&Service, &ContainerId) -> io::Result<()>,
     pin: impl FnOnce(&Endpoint, bool) -> io::Result<SocketAddr>,
 ) -> Option<Value> {
@@ -848,7 +848,7 @@ pub(crate) fn http_with_save(
     method: &str,
     path: &str,
     body: &[u8],
-    mut submit: impl FnMut(&State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> bool {
     if path != "/tools/ports" {
         return false;

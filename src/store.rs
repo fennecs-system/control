@@ -185,7 +185,7 @@ impl Store {
     pub(crate) fn commit_with<T, U: FnOnce(&mut State), R>(
         &self,
         operation: impl FnOnce(&mut State, Tx) -> Result<Applied<T, U>, R>,
-        submit: impl FnOnce(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+        submit: impl FnOnce(&mut State, Staging) -> std::io::Result<crate::storage::Saving>,
         wake: impl FnOnce(),
     ) -> Result<Commit<T, R>, Unavailable> {
         // Err: how the commit ended while the lock was still held.
@@ -245,7 +245,7 @@ impl Store {
     pub(crate) fn staged_with<T>(
         &self,
         work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
-        mut submit: impl FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+        mut submit: impl FnMut(&mut State, Staging) -> std::io::Result<crate::storage::Saving>,
     ) -> Result<Staged<T>, Unavailable> {
         self.holding(|state| self.stage_in(state, work, &mut submit))
     }
@@ -256,7 +256,7 @@ impl Store {
         &self,
         mut guard: Guard<'_>,
         work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
-        mut submit: impl FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+        mut submit: impl FnMut(&mut State, Staging) -> std::io::Result<crate::storage::Saving>,
     ) -> Staged<T> {
         self.stage_in(&mut guard, work, &mut submit)
     }
@@ -265,7 +265,7 @@ impl Store {
         &self,
         state: &mut State,
         work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
-        submit: &mut dyn FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+        submit: &mut dyn FnMut(&mut State, Staging) -> std::io::Result<crate::storage::Saving>,
     ) -> Staged<T> {
         let mut stage = Stage {
             saves: Saves {
@@ -337,7 +337,7 @@ pub(crate) struct Stage<'a> {
 }
 struct Saves<'a> {
     store: &'a Store,
-    submit: &'a mut dyn FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+    submit: &'a mut dyn FnMut(&mut State, Staging) -> std::io::Result<crate::storage::Saving>,
     saving: Option<crate::storage::Saving>,
 }
 impl Stage<'_> {
@@ -380,8 +380,10 @@ impl Saves<'_> {
         }
         let saving = (self.submit)(state, Staging(()))?;
         *self.store.0.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(saving.mark());
-        // The older ticket needs no wait of its own: the newer covers it.
-        let _ = self.saving.replace(saving);
+        self.saving = Some(match self.saving.take() {
+            Some(earlier) => saving.after(earlier),
+            None => saving,
+        });
         Ok(())
     }
 }
