@@ -163,3 +163,113 @@ fn the_worker_tool_is_hidden_and_refused_unless_the_operator_enables_it() {
     assert!(refused.to_string().contains("Permissions"), "{refused}");
     assert!(!own.is_empty());
 }
+
+/// What an agent is told of its sends: the message's number and status,
+/// and a command's reply. Pinned before sends stopped building the chat's
+/// whole detail for it.
+#[test]
+fn agents_are_told_the_number_status_and_reply_of_their_sends() {
+    let (shared, _, own, _) = task();
+    let mut scoped = Scoped {
+        shared: &shared,
+        own: own.clone(),
+    };
+    let mut tool = |name: &str, arguments: Value| call(&mut scoped, name, &arguments, Approvals::default());
+    let created = tool("chat_create", json!({"title":"Sender"})).unwrap();
+    let child = created
+        .strip_prefix("Created chat ")
+        .unwrap()
+        .trim_end_matches('.')
+        .to_owned();
+    let told = [
+        tool("chat_send", json!({"id":child,"message":"First"})),
+        tool("chat_send", json!({"id":child,"message":"Second"})),
+        tool("chat_cancel", json!({"id":child})),
+        tool("chat_cancel", json!({"id":child,"all":true})),
+        tool("chat_send", json!({"id":child,"message":"After the cancel"})),
+        tool("chat_send", json!({"id":own,"message":"Own chat"})),
+        tool("chat_send", json!({"id":"c-1-1","message":"Nobody"})),
+    ]
+    .map(|told| told.map_or_else(|error| format!("error: {error}"), |told| told.replace(&child, "CHILD")));
+    assert_eq!(
+        told,
+        [
+            "Sent to CHILD as message #0 [queued]. Follow it with chat_read.",
+            "Sent to CHILD as message #1 [queued]. Follow it with chat_read.",
+            "Pending run cancelled.",
+            "Cancelled 1 run(s) and stopped 0 bot(s) across 1 chat(s). Services keep running; /services lists them and /services stop all stops them.",
+            "Sent to CHILD as message #4 [queued]. Follow it with chat_read.",
+            "error: Agents change the DMs they spawned, not their own chat.",
+            "error: Chat not found.",
+        ]
+    );
+}
+
+/// An agent's sends to a DM below it whose actor may not run a task, and to
+/// a chat that does not exist, are refused as before and change nothing.
+#[test]
+fn agents_sends_without_task_authority_are_refused_as_before() {
+    let (shared, _, own, _) = task();
+    let mut scoped = Scoped {
+        shared: &shared,
+        own: own.clone(),
+    };
+    let created = call(
+        &mut scoped,
+        "chat_create",
+        &json!({"title":"Refused"}),
+        Approvals::default(),
+    )
+    .unwrap();
+    let child = created
+        .strip_prefix("Created chat ")
+        .unwrap()
+        .trim_end_matches('.')
+        .to_owned();
+    let actors = [
+        crate::identity::Actor::Unknown,
+        crate::identity::Actor::Discord {
+            user_id: "5".parse().unwrap(),
+            channel_id: "6".parse().unwrap(),
+        },
+        crate::chat::discord_actor("d-7-8").unwrap(),
+    ];
+    let mut told = Vec::new();
+    for actor in actors {
+        shared
+            .write(|state| state.chats.iter_mut().find(|c| c.id == child).unwrap().actor = actor)
+            .unwrap();
+        let before = shared.read(|state| serde_json::to_vec(state).unwrap()).unwrap();
+        for (name, arguments) in [
+            ("chat_send", json!({"id":child,"message":"Not allowed"})),
+            ("chat_model", json!({"id":child})),
+            ("chat_model", json!({"id":child,"model":"codex"})),
+            ("chat_cancel", json!({"id":child})),
+            ("chat_cancel", json!({"id":child,"all":true})),
+        ] {
+            told.push(
+                call(&mut scoped, name, &arguments, Approvals::default())
+                    .map_or_else(|error| format!("error: {error}"), |told| told.replace(&child, "CHILD")),
+            );
+        }
+        assert!(shared.read(|state| serde_json::to_vec(state).unwrap()).unwrap() == before);
+    }
+    for name in ["chat_model", "chat_cancel"] {
+        told.push(
+            call(&mut scoped, name, &json!({"id":"c-1-1"}), Approvals::default())
+                .unwrap_or_else(|error| format!("error: {error}")),
+        );
+    }
+    // No policy file on a test node: every actor but the local operator is refused.
+    let policy = "error: Discord access policy must be a private regular file (mode 0600, at most 64 KiB)";
+    let actor = ["error: Chat not found.", policy, policy, policy, policy];
+    let missing = "error: Only chats in your own task (your chat and the chats spawned below it).";
+    assert_eq!(
+        told,
+        [actor, actor, actor]
+            .concat()
+            .into_iter()
+            .chain([missing, missing])
+            .collect::<Vec<_>>()
+    );
+}
