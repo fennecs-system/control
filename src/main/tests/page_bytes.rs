@@ -1075,3 +1075,22 @@ fn dm_file_pages_match_their_pinned_bytes() {
     .map(|(name, target)| (name, "GET", target, "", ""));
     assert_pinned(changed(&state, &pages));
 }
+
+/// A page whose change storage failed to save after the lock was released
+/// answers 503 "not saved yet"; its bytes are pinned so the wording cannot
+/// drift.
+#[test]
+fn a_change_not_saved_yet_answers_a_pinned_503() {
+    use crate::store::scripted::{Disk, quick};
+    use control_journal::writer::{Record, Writer};
+    let writer = Writer::new(Disk::failing(3), quick);
+    let unsaved = writer
+        .submit(Some(Record::Line(b"{}".to_vec())))
+        .unwrap()
+        .wait()
+        .unwrap_err();
+    let mut response = b"a reply built for the change".to_vec();
+    not_saved_yet(&mut response, &unsaved);
+    let response = String::from_utf8(response).unwrap();
+    assert_eq!(unpinned("not_saved_yet", &response), None, "{response}");
+}

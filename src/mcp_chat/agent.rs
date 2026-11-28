@@ -100,84 +100,92 @@ impl Remote for Scoped<'_> {
     /// it copies only the chat's tail, not the detail a server answers with.
     fn send(&mut self, id: &str, message: &str) -> io::Result<crate::chat::Tail> {
         let arguments = json!({"id":id,"message":message});
-        self.shared.write(|state| {
-            self.admit(state, "control.chat.send", &arguments)?;
-            crate::session_http::send_with_tail(state, &arguments, crate::storage::save)
-                .map_err(|error| io::Error::other(error.into_owned()))
-        })?
+        self.shared
+            .staged(|state, stage| {
+                self.admit(state, "control.chat.send", &arguments)?;
+                crate::session_http::send_with_tail(state, &arguments, stage)
+                    .map_err(|error| io::Error::other(error.into_owned()))
+            })?
+            .wait()
+            .map_err(io::Error::from)?
     }
     fn tool(&mut self, name: &str, arguments: Value) -> io::Result<Value> {
-        self.shared.write(|state| {
-            let team = self.admit(state, name, &arguments)?;
-            let response = crate::session_http::rpc(
-                state,
-                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
-            );
-            let result = &response["result"];
-            if result["isError"] == true {
-                return Err(io::Error::other(
-                    result["content"][0]["text"].as_str().unwrap_or("Tool request failed."),
-                ));
-            }
-            let mut data = result["structuredContent"]["data"].clone();
-            match name {
-                // A DM an agent creates is its own child, so it stays in its task.
-                "control.chat.create" => {
-                    let id = data["id"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("Invalid chat response."))?
-                        .to_owned();
-                    let session = state
-                        .chats
-                        .iter_mut()
-                        .find(|s| s.id == id)
-                        .ok_or_else(|| io::Error::other("Chat not found."))?;
-                    session.parent_chat = Some(self.own.clone());
-                    session.revision = session.revision.saturating_add(1);
-                    crate::storage::save(state)?;
-                    data["parent_chat"] = json!(self.own);
+        // The reply leaves once its change is durable.
+        self.shared
+            .staged(|state, stage| {
+                let team = self.admit(state, name, &arguments)?;
+                let response = crate::session_http::rpc_with(
+                    state,
+                    &mut *stage,
+                    &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+                );
+                let result = &response["result"];
+                if result["isError"] == true {
+                    return Err(io::Error::other(
+                        result["content"][0]["text"].as_str().unwrap_or("Tool request failed."),
+                    ));
                 }
-                "control.chats.list" => {
-                    if let Some(rows) = data.as_array_mut() {
-                        rows.retain(|row| row["id"].as_str().is_some_and(|id| team.contains(id)));
+                let mut data = result["structuredContent"]["data"].clone();
+                match name {
+                    // A DM an agent creates is its own child, so it stays in its task.
+                    "control.chat.create" => {
+                        let id = data["id"]
+                            .as_str()
+                            .ok_or_else(|| io::Error::other("Invalid chat response."))?
+                            .to_owned();
+                        let session = state
+                            .chats
+                            .iter_mut()
+                            .find(|s| s.id == id)
+                            .ok_or_else(|| io::Error::other("Chat not found."))?;
+                        session.parent_chat = Some(self.own.clone());
+                        session.revision = session.revision.saturating_add(1);
+                        stage.save(state)?;
+                        data["parent_chat"] = json!(self.own);
                     }
-                }
-                // One group for this task, holding only its own chats' requests.
-                "control.requests.list" => {
-                    let services = state
-                        .services
-                        .iter()
-                        .filter(|s| team.contains(s.resource.owner.chat.as_str()))
-                        .map(|s| s.resource.id.as_str().to_owned())
-                        .collect::<HashSet<_>>();
-                    let mine = |item: &Value| {
-                        item["chat_id"].as_str().is_some_and(|c| team.contains(c))
-                            || item["service_id"].as_str().is_some_and(|s| services.contains(s))
-                    };
-                    let mut group = json!({"chat_id":self.own});
-                    for key in [
-                        "pending_questions",
-                        "pending_bots",
-                        "pending_ports",
-                        "pending_notices",
-                        "pending_folders",
-                        "pending_knowledge",
-                    ] {
-                        group[key] = json!(
-                            data.as_array()
-                                .into_iter()
-                                .flatten()
-                                .flat_map(|g| g[key].as_array().into_iter().flatten())
-                                .filter(|item| mine(item))
-                                .collect::<Vec<_>>()
-                        );
+                    "control.chats.list" => {
+                        if let Some(rows) = data.as_array_mut() {
+                            rows.retain(|row| row["id"].as_str().is_some_and(|id| team.contains(id)));
+                        }
                     }
-                    data = json!([group]);
+                    // One group for this task, holding only its own chats' requests.
+                    "control.requests.list" => {
+                        let services = state
+                            .services
+                            .iter()
+                            .filter(|s| team.contains(s.resource.owner.chat.as_str()))
+                            .map(|s| s.resource.id.as_str().to_owned())
+                            .collect::<HashSet<_>>();
+                        let mine = |item: &Value| {
+                            item["chat_id"].as_str().is_some_and(|c| team.contains(c))
+                                || item["service_id"].as_str().is_some_and(|s| services.contains(s))
+                        };
+                        let mut group = json!({"chat_id":self.own});
+                        for key in [
+                            "pending_questions",
+                            "pending_bots",
+                            "pending_ports",
+                            "pending_notices",
+                            "pending_folders",
+                            "pending_knowledge",
+                        ] {
+                            group[key] = json!(
+                                data.as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .flat_map(|g| g[key].as_array().into_iter().flatten())
+                                    .filter(|item| mine(item))
+                                    .collect::<Vec<_>>()
+                            );
+                        }
+                        data = json!([group]);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            Ok(data)
-        })?
+                Ok(data)
+            })?
+            .wait()
+            .map_err(io::Error::from)?
     }
 }
 

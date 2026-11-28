@@ -36,11 +36,13 @@ fn egress(state: &mut State, run: &str, nonce: &str, host: &str, port: u16) -> S
 /// Runs the policy with the service check passing and `host` pinned to `ip`.
 fn decide(shared: &Store, id: &str, policy: &AutoApproval, ip: &str) -> Option<Value> {
     let ip: IpAddr = ip.parse().unwrap();
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
     auto_approve(
         shared,
         id,
         policy,
-        |_| Ok(()),
+        crate::store::scripted::stage(&writer),
         |_, _| Ok(()),
         |endpoint, loopback| validate_destination(endpoint, &[SocketAddr::new(ip, endpoint.port.get())], loopback),
     )
@@ -220,7 +222,7 @@ fn a_failed_check_or_save_leaves_the_request_with_the_operator() {
             &shared,
             &id,
             &auto(),
-            |_| Ok(()),
+            crate::store::scripted::refused,
             |_, _| Err(io::Error::other("old relay image")),
             pin
         )
@@ -231,7 +233,7 @@ fn a_failed_check_or_save_leaves_the_request_with_the_operator() {
             &shared,
             &id,
             &auto(),
-            |_| Err(io::Error::other("disk full")),
+            crate::store::scripted::refused,
             |_, _| Ok(()),
             pin
         )

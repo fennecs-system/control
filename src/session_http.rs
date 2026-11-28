@@ -55,9 +55,6 @@ fn respond_chat(stream: &mut impl Write, status: &str, html: &str, extra: &str) 
     );
 }
 
-fn change(state: &mut State, name: &str, arguments: &Value) -> Result<Value, std::borrow::Cow<'static, str>> {
-    change_with_save(state, name, arguments, storage::save)
-}
 /// Whether the client asked for the composer's JSON reply.
 fn accepts_json(header: &str) -> bool {
     header.lines().any(|line| {
@@ -212,7 +209,7 @@ fn send_message(
     lens: &str,
     header: &str,
     fields: &std::collections::HashMap<String, String>,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) {
     let reply = match send_change(state, id, lens, header, fields, crate::store::legacy_tx()) {
         Sent::Answered(reply) => reply,
@@ -221,9 +218,7 @@ fn send_message(
             effects,
             checkpoint,
         } => {
-            let saved = save(state);
-            crate::store::perform(effects.after_held_save(&saved));
-            if saved.is_ok() {
+            if save.save_then(state, effects).is_ok() {
                 answer.render()
             } else {
                 checkpoint.restore(state);
@@ -308,7 +303,7 @@ pub(crate) fn send_commit(
     header: &str,
     requested_lens: Option<&str>,
     fields: &std::collections::HashMap<String, String>,
-    submit: impl FnOnce(&State, crate::store::Staging) -> std::io::Result<storage::Saving>,
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> std::io::Result<storage::Saving>,
     wake: impl FnOnce(),
 ) -> Result<Commit<Answer, Vec<u8>>, crate::store::Unavailable> {
     store.commit_with(
@@ -360,7 +355,7 @@ pub(crate) fn change_with_save(
     state: &mut State,
     name: &str,
     arguments: &Value,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    save: impl crate::store::Save,
 ) -> Result<Value, std::borrow::Cow<'static, str>> {
     let tx = crate::store::legacy_tx();
     saved_under_lock(
@@ -377,7 +372,7 @@ fn change_lenses(
     state: &mut State,
     id: &str,
     fields: &std::collections::HashMap<String, String>,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    save: impl crate::store::Save,
 ) -> Result<(), std::borrow::Cow<'static, str>> {
     let arguments = json!({"id":id,"lenses":chat::form_lenses(fields,"none")});
     saved_under_lock(
@@ -397,7 +392,7 @@ fn change_lenses(
 pub(crate) fn send_with_tail(
     state: &mut State,
     arguments: &Value,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    save: impl crate::store::Save,
 ) -> Result<chat::Tail, std::borrow::Cow<'static, str>> {
     let tx = crate::store::legacy_tx();
     saved_under_lock(
@@ -418,12 +413,10 @@ fn saved_under_lock<T>(
     name: &str,
     arguments: &Value,
     apply: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) -> Result<T, std::borrow::Cow<'static, str>> {
     let (value, effects, checkpoint) = staged(state, name, arguments, apply)?;
-    let saved = save(state);
-    crate::store::perform(effects.after_held_save(&saved));
-    if saved.is_err() {
+    if save.save_then(state, effects).is_err() {
         checkpoint.restore(state);
         return Err(SAVE_FAILED.into());
     }
@@ -498,7 +491,7 @@ fn staged<T>(
 fn transact<T>(
     state: &mut State,
     operation: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) -> Result<T, std::borrow::Cow<'static, str>> {
     let checkpoint = chat::Checkpoint::capture(state, &std::collections::HashSet::new());
     let (value, effects) = match operation(state) {
@@ -508,9 +501,7 @@ fn transact<T>(
             return Err(error);
         }
     };
-    let saved = save(state);
-    crate::store::perform(effects.after_held_save(&saved));
-    if saved.is_err() {
+    if save.save_then(state, effects).is_err() {
         checkpoint.restore(state);
         return Err(SAVE_FAILED.into());
     }
@@ -524,21 +515,22 @@ const OPERATOR: control_mcp::Server = control_mcp::Server {
     invalid: (control_mcp::INVALID_REQUEST, "Invalid request."),
     unknown: (control_mcp::METHOD_NOT_FOUND, "Method not found."),
 };
-/// The operator's tools, run under the state lock the caller holds.
-struct Operator<'a>(&'a mut State);
-impl control_mcp::Tools for Operator<'_> {
+/// The operator's tools, run under the state lock the caller holds, saving
+/// through its `save`.
+struct Operator<'a, S>(&'a mut State, S);
+impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
     fn list(&mut self) -> Vec<Value> {
         crate::tool_registry::http_definitions()
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
-        let (state, name, arguments) = (&mut *self.0, call.name, call.arguments);
+        let (state, save, name, arguments) = (&mut *self.0, &mut self.1, call.name, call.arguments);
         let result: Result<Value, std::borrow::Cow<'static, str>> = if let Some(read) = ReadTool::of(name, arguments) {
             // The steps `/mcp` takes around the lock, here under it.
             read.view(state).and_then(reads::Viewed::value).map_err(Into::into)
         } else if crate::knowledge_tools::known(name) {
-            crate::knowledge_tools::local(state, name, arguments, storage::save).map_err(Into::into)
+            crate::knowledge_tools::local(state, name, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::tool_registry::checkpoint(name) {
-            change(state, name, arguments)
+            change_with_save(state, name, arguments, |state: &mut State| save.save(state))
         } else {
             match crate::tool_registry::lookup(name).map(|tool| tool.route) {
                 // Served by `mcp_http` before the state lock is taken.
@@ -803,14 +795,36 @@ pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
     },
 };
 
-/// The operator MCP: `/mcp` over HTTP and the chat bridge's in-process calls.
+/// The operator MCP: `/mcp` over HTTP and the chat bridge's in-process
+/// calls, saving through `save`.
+pub fn rpc_with(state: &mut State, save: impl crate::store::Save, request: &Value) -> Value {
+    control_mcp::serve(&OPERATOR, request, &mut Operator(state, save))
+}
+/// `rpc_with`, saving under the lock.
+#[cfg(test)]
 pub fn rpc(state: &mut State, request: &Value) -> Value {
-    control_mcp::serve(&OPERATOR, request, &mut Operator(state))
+    rpc_with(state, storage::save, request)
 }
 
+/// `handle_with`, saving under the lock.
+#[cfg(test)]
 pub fn handle(
     stream: &mut impl Write,
     state: &mut State,
+    method: &str,
+    target: &str,
+    lens: &str,
+    header: &str,
+    body: &[u8],
+) -> bool {
+    handle_with(stream, state, storage::save, method, target, lens, header, body)
+}
+/// The chat routes that change state, saving through `save`.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_with(
+    stream: &mut impl Write,
+    state: &mut State,
+    mut save: impl crate::store::Save,
     method: &str,
     target: &str,
     lens: &str,
@@ -877,7 +891,7 @@ pub fn handle(
                 };
                 Ok((id, effects))
             },
-            storage::save,
+            |state: &mut State| save.save(state),
         );
         match result {
             Ok(id) => {
@@ -933,7 +947,7 @@ pub fn handle(
     }
     if method == "POST" && operation == "lenses" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        match change_lenses(state, id, &fields, storage::save) {
+        match change_lenses(state, id, &fields, |state: &mut State| save.save(state)) {
             Ok(_) => {
                 let _ = control_http::respond(
                     stream,
@@ -953,7 +967,7 @@ pub fn handle(
         }
     } else if method == "POST" && operation == "messages" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        send_message(stream, state, id, lens, header, &fields, storage::save);
+        send_message(stream, state, id, lens, header, &fields, save);
     } else {
         let _ = control_http::respond(
             stream,

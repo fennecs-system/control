@@ -588,10 +588,11 @@ pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path
         return false;
     }
     let result = (|| -> io::Result<String> {
-        shared.write(|state| {
+        // The page leaves once the change it shows is durable.
+        shared.staged(|state, stage| {
             if method == "POST" {
                 let fields = crate::fields(&String::from_utf8_lossy(body));
-                change_access(state, &fields, now(), crate::storage::save)?;
+                change_access(state, &fields, now(), |state| stage.save(state))?;
             } else if method != "GET" {
                 return Err(io::Error::other("Use GET or POST"));
             }
@@ -615,6 +616,7 @@ pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path
                 ),
             ))
         })?
+        .wait()?
     })();
     let (status, page) = match result {
         Ok(page) => ("200 OK", page),

@@ -353,7 +353,7 @@ fn child_question_is_answerable_from_parent_but_not_unrelated_chat() {
             &mut state,
             "control.chat.send",
             &serde_json::json!({"id":parent_chat,"message":format!("/answer {question} 2")}),
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut crate::State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );

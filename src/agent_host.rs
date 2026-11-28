@@ -135,10 +135,12 @@ impl Host for Attempted<'_> {
     fn inbox(&mut self) -> Option<String> {
         // Same transport choice as the CLI mailboxes: managed turns get callbacks.
         let (state, run) = self.bridge.filter(|_| self.attempt.context_trace.is_some())?;
+        // Delivered also when storage failed after the release: the record of
+        // delivery stays in memory, so withholding it would lose it.
         state
-            .write(|state| crate::turn_context::inbox(state, run, crate::storage::save))
+            .staged(|state, stage| crate::turn_context::inbox(state, run, |state| stage.save(state)))
             .ok()
-            .flatten()
+            .and_then(|staged| staged.kept().0)
     }
     fn continues(&self) -> bool {
         self.bridge.is_none_or(|(state, run)| {

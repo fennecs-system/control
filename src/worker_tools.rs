@@ -59,7 +59,10 @@ fn rpc_for(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Pa
     };
     media_visible(result);
     if name != "control_turn_handoff" {
-        let _ = shared.write(|state| {
+        // The inbox records what it delivers; its notes leave once that is
+        // durable, and also when storage failed after the release: the
+        // record stays in memory, so withholding them would lose them.
+        let staged = shared.staged(|state, stage| {
             let mut notes = Vec::new();
             if name != "control_turn_context" {
                 // A CLI agent's next request ends with this result: new
@@ -67,7 +70,7 @@ fn rpc_for(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Pa
                 let inbox = if local {
                     None
                 } else {
-                    crate::turn_context::inbox(state, run_id, crate::storage::save)
+                    crate::turn_context::inbox(state, run_id, |state| stage.save(state))
                 };
                 if crate::turn_context::callback_notice(state, run_id, !local) && inbox.is_none() {
                     notes.push(
@@ -92,8 +95,11 @@ fn rpc_for(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Pa
             {
                 notes.push(hint);
             }
-            attach_notes(result, &notes);
+            notes
         });
+        if let Ok(staged) = staged {
+            attach_notes(result, &staged.kept().0);
+        }
     }
     response
 }
@@ -202,7 +208,7 @@ fn dispatch_raw_at(
             match fence(&state, &caller, &call, entry) {
                 Ok(()) => entry
                     .handler
-                    .answer(state, shared, &caller, &call, crate::storage::save),
+                    .answer(state, shared, &caller, &call, crate::storage::submit),
                 Err(refusal) => control_mcp::failure(refusal),
             }
         }

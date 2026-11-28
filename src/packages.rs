@@ -15,6 +15,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Write},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -390,8 +391,7 @@ pub(crate) fn import_at(
     {
         return Err(io::Error::other(format!("{rev} is commit {commit}, not {expected}")));
     }
-    let version = {
-        let state = shared.guard()?;
+    let version = match shared.read(|state| -> io::Result<ControlFlow<Manifest, _>> {
         let versions = state.packages.iter().filter(|m| m.name == name);
         if let Some(existing) = versions.clone().find(|m| m.commit == commit) {
             if existing.revoked.is_some() {
@@ -400,14 +400,19 @@ pub(crate) fn import_at(
                     existing.version
                 )));
             }
-            return Ok(existing.clone());
+            return Ok(ControlFlow::Break(existing.clone()));
         }
         if state.packages.len() >= MAX_VERSIONS {
             return Err(io::Error::other(
                 "Package version capacity reached; operator maintenance required",
             ));
         }
-        versions.map(|m| m.version).max().unwrap_or(0) + 1
+        Ok(ControlFlow::Continue(
+            versions.map(|m| m.version).max().unwrap_or(0) + 1,
+        ))
+    })?? {
+        ControlFlow::Continue(version) => version,
+        ControlFlow::Break(existing) => return Ok(existing),
     };
     let (files, bytes) = check_listing(&git(
         &[
@@ -806,16 +811,18 @@ pub(crate) fn operator(shared: &Store, name: &str, args: &Value) -> io::Result<V
                 .map_err(|_| io::Error::other("Expected name, path and optional manifest fields"))?;
             import(shared, input).map(|m| json!(m))
         }
-        "control.package.revoke" => shared.write(|state| {
-            revoke(
-                state,
-                args["name"].as_str().unwrap_or(""),
-                args["version"].as_u64().unwrap_or(0),
-                args["reason"].as_str().unwrap_or(""),
-                crate::storage::save,
-            )
-            .map_err(io::Error::other)
-        })?,
+        "control.package.revoke" => shared
+            .staged(|state, stage| {
+                revoke(
+                    state,
+                    args["name"].as_str().unwrap_or(""),
+                    args["version"].as_u64().unwrap_or(0),
+                    args["reason"].as_str().unwrap_or(""),
+                    |state| stage.save(state),
+                )
+                .map_err(io::Error::other)
+            })?
+            .wait()?,
         "control.packages.search" => {
             shared.read(|state| search(state.packages.iter(), args, false).map_err(io::Error::other))?
         }

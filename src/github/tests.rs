@@ -489,3 +489,62 @@ fn github_mcp_envelopes_are_pinned() {
     let (_, chats) = send(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"control.chats.list"}}));
     assert_eq!(chats.unwrap()["result"]["structuredContent"]["data"], json!([]));
 }
+
+/// GitHub is called only with an intent that is durable: `intend` returns
+/// none when storage refuses it under the lock (nothing is left) or fails
+/// after the release (the intent stays, saved on recovery).
+#[test]
+fn a_publication_reaches_github_only_once_its_intent_is_durable() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "/improve Implement a fixture", "test").unwrap();
+    let run = &mut state.runtime.runs[0];
+    run.status = RunStatus::Completed;
+    run.attempts.push(Attempt {
+        status: crate::usage::AttemptStatus::Completed,
+        artifact: Some("a-fixture".into()),
+        github_source: Some(Source {
+            repository: "example/project".into(),
+            source_root: "/fixture".into(),
+            commit: BASE.into(),
+            baseline: "original".into(),
+        }),
+        ..Default::default()
+    });
+    let input = || Input {
+        run_id: state.runtime.runs[0].id().as_str().to_owned(),
+        title: "Fixture".into(),
+        body: String::new(),
+    };
+    let (first, second) = (input(), input());
+    let store = crate::Store::new(state);
+    let config = Configuration {
+        repository: "example/project".into(),
+        source_root: "/fixture".into(),
+        token_file: "/fixture/token".into(),
+        base: "main".into(),
+        allow_merge: false,
+    };
+    let refusal = intend(&store, &chat, first, "a-fixture", &config, BASE, refused);
+    let Err(error) = refusal else {
+        panic!("no publication to continue on GitHub")
+    };
+    assert!(
+        error.to_string().contains("Could not save publication intent"),
+        "{error}"
+    );
+    assert!(store.read(|state| state.github_publications.is_empty()).unwrap());
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = intend(&store, &chat, second, "a-fixture", &config, BASE, stage(&writer));
+    let Err(error) = kept else {
+        panic!("no publication to continue before its intent is durable")
+    };
+    assert!(error.to_string().contains("not saved yet"), "{error}");
+    assert_eq!(
+        store.read(|state| state.github_publications.len()).unwrap(),
+        1,
+        "others may have seen the intent, so it stays"
+    );
+}

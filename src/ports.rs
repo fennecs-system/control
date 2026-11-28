@@ -3,7 +3,7 @@ use control_journal::snapshot::Part;
 mod decisions;
 mod guidance;
 mod ingress_guard;
-use crate::store::Store;
+use crate::store::{Staged, Store};
 use control_inject as inject;
 mod inject_edge;
 mod inject_keys;
@@ -505,7 +505,12 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
     let call = match call {
         PortCall::Request(input) => {
             let value = shared
-                .write(|state| admit(state, run, generation, attempt.nonce, input, node, crate::storage::save))??;
+                .staged(|state, stage| {
+                    admit(state, run, generation, attempt.nonce, input, node, |state| {
+                        stage.save(state)
+                    })
+                })?
+                .wait()??;
             // The policy is read and the endpoint pinned without the state lock.
             let policy = control::permissions::read().auto_approval;
             let Some(id) = value["port_id"].as_str().filter(|_| value["status"] == "pending") else {
@@ -515,7 +520,7 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
                 shared,
                 id,
                 &policy,
-                crate::storage::save,
+                crate::storage::submit,
                 |service, container| {
                     crate::services::port_binding(crate::engine::isolation(), service, container).map(|_| ())
                 },
@@ -525,7 +530,7 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
         }
         other => other,
     };
-    shared.write(|state| -> io::Result<Value> {
+    shared.staged(|state, stage| -> io::Result<Value> {
     let (stop, port_id) = match call {
         PortCall::Request(_) => unreachable!("handled above"),
         PortCall::Status(port_id) => (None, port_id),
@@ -560,7 +565,7 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
             })
             .map(|(index, _)| index)
             .collect();
-        return stop_all(state, &chosen, crate::storage::save);
+        return stop_all(state, &chosen, |state| stage.save(state));
     }
     if stop.is_none() && port_id.is_none() {
         return Ok(
@@ -575,16 +580,17 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
     if stop.is_some() && state.ports[index].status != Status::Stopped {
         let old = state.ports[index].status;
         state.ports[index].status = Status::Stopping;
-        if let Err(e) = crate::storage::save(state) {
+        if let Err(e) = stage.save(state) {
             state.ports[index].status = old;
             return Err(e);
         }
     }
     Ok(state.ports[index].summary())
     })?
+    .wait()?
 }
 
-fn stop_all(state: &mut State, chosen: &[usize], save: impl Fn(&mut State) -> io::Result<()>) -> io::Result<Value> {
+fn stop_all(state: &mut State, chosen: &[usize], save: impl FnOnce(&mut State) -> io::Result<()>) -> io::Result<Value> {
     let old: Vec<Status> = chosen.iter().map(|&i| state.ports[i].status).collect();
     chosen.iter().for_each(|&i| state.ports[i].status = Status::Stopping);
     if let Err(e) = save(state) {
@@ -730,7 +736,7 @@ fn auto_approve(
     shared: &Store,
     id: &str,
     policy: &control::permissions::AutoApproval,
-    save: impl FnOnce(&mut State) -> io::Result<()>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
     verify: impl FnOnce(&Service, &ContainerId) -> io::Result<()>,
     pin: impl FnOnce(&Endpoint, bool) -> io::Result<SocketAddr>,
 ) -> Option<Value> {
@@ -762,30 +768,36 @@ fn auto_approve(
             None => None,
         },
     };
+    // The decision reaches the agent once it is durable.
     shared
-        .write(|state| {
-            let index = state.ports.iter().position(|p| p.id.as_str() == id)?;
-            let (old, decisions, notices) = (
-                state.ports[index].clone(),
-                state.auto_decisions.clone(),
-                state.bots.notices.clone(),
-            );
-            approve(state, id, -1, loopback, pinned, now(), |_| Ok(())).ok()?;
-            // The tool result carries the decision, so no decision turn follows.
-            state.ports[index].decision = Some(decisions::Receipt::settled(true));
-            let chat = requester(&state.runtime.runs, &old).to_owned();
-            crate::auto_approval::record(state, policy, "port", id, &chat, describe(&old), rule);
-            if save(state).is_err() {
-                state.ports[index] = old;
-                state.auto_decisions = decisions;
-                state.bots.notices = notices;
-                return None;
-            }
-            let mut value = state.ports[index].summary();
-            value["decided_by"] = json!("policy");
-            value["rule"] = json!(rule);
-            Some(value)
-        })
+        .staged_with(
+            |state, stage| {
+                let index = state.ports.iter().position(|p| p.id.as_str() == id)?;
+                let (old, decisions, notices) = (
+                    state.ports[index].clone(),
+                    state.auto_decisions.clone(),
+                    state.bots.notices.clone(),
+                );
+                approve(state, id, -1, loopback, pinned, now(), |_| Ok(())).ok()?;
+                // The tool result carries the decision, so no decision turn follows.
+                state.ports[index].decision = Some(decisions::Receipt::settled(true));
+                let chat = requester(&state.runtime.runs, &old).to_owned();
+                crate::auto_approval::record(state, policy, "port", id, &chat, describe(&old), rule);
+                if stage.save(state).is_err() {
+                    state.ports[index] = old;
+                    state.auto_decisions = decisions;
+                    state.bots.notices = notices;
+                    return None;
+                }
+                let mut value = state.ports[index].summary();
+                value["decided_by"] = json!("policy");
+                value["rule"] = json!(rule);
+                Some(value)
+            },
+            submit,
+        )
+        .ok()?
+        .wait()
         .ok()?
 }
 /// Open ports for the Permissions page, copied out of state.
@@ -826,15 +838,17 @@ impl Open {
     }
 }
 pub fn http(stream: &mut impl Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
-    http_with_save(stream, shared, method, path, body, crate::storage::save)
+    http_with_save(stream, shared, method, path, body, crate::storage::submit)
 }
+/// `http`, staging each decision's save by `submit` (tests script the disk);
+/// the reply leaves once the decision is durable.
 pub(crate) fn http_with_save(
     stream: &mut impl Write,
     shared: &Store,
     method: &str,
     path: &str,
     body: &[u8],
-    save: impl Fn(&mut State) -> io::Result<()>,
+    mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> bool {
     if path != "/tools/ports" {
         return false;
@@ -859,30 +873,35 @@ pub(crate) fn http_with_save(
                 })??;
             }
             if fields.contains_key("revoke") {
-                shared.write(|state| -> io::Result<()> {
-                    let p = state
-                        .ports
-                        .iter_mut()
-                        .find(|p| p.id.as_str() == id)
-                        .ok_or_else(|| io::Error::other("Port not found"))?;
-                    let old = p.clone();
-                    if p.status == Status::Pending {
-                        p.decision = Some(decisions::Receipt::pending(false));
-                    }
-                    if p.status != Status::Stopped {
-                        p.status = Status::Stopping;
-                    }
-                    if let Err(e) = save(state) {
-                        state
-                            .ports
-                            .iter_mut()
-                            .find(|p| p.id.as_str() == id)
-                            .unwrap()
-                            .clone_from(&old);
-                        return Err(e);
-                    }
-                    Ok(())
-                })??;
+                shared
+                    .staged_with(
+                        |state, stage| -> io::Result<()> {
+                            let p = state
+                                .ports
+                                .iter_mut()
+                                .find(|p| p.id.as_str() == id)
+                                .ok_or_else(|| io::Error::other("Port not found"))?;
+                            let old = p.clone();
+                            if p.status == Status::Pending {
+                                p.decision = Some(decisions::Receipt::pending(false));
+                            }
+                            if p.status != Status::Stopped {
+                                p.status = Status::Stopping;
+                            }
+                            if let Err(e) = stage.save(state) {
+                                state
+                                    .ports
+                                    .iter_mut()
+                                    .find(|p| p.id.as_str() == id)
+                                    .unwrap()
+                                    .clone_from(&old);
+                                return Err(e);
+                            }
+                            Ok(())
+                        },
+                        &mut submit,
+                    )?
+                    .wait()??;
             } else {
                 let (request, service, peer) = shared.read(|state| review(PortAuthority::of(state), id))??;
                 if request.node.as_str() != crate::config::node_id().map_err(io::Error::other)? {
@@ -900,7 +919,16 @@ pub(crate) fn http_with_save(
                     .get("seconds")
                     .and_then(|s| s.parse().ok())
                     .ok_or_else(|| io::Error::other("Expected lease seconds"))?;
-                shared.write(|state| approve(state, id, seconds, allow_loopback, pinned, now(), &save))??;
+                shared
+                    .staged_with(
+                        |state, stage| {
+                            approve(state, id, seconds, allow_loopback, pinned, now(), |state| {
+                                stage.save(state)
+                            })
+                        },
+                        &mut submit,
+                    )?
+                    .wait()??;
             }
         } else if method != "GET" {
             return Err(io::Error::other("Use GET or POST"));
@@ -1144,7 +1172,7 @@ fn live_service(shared: &Store, port: &Port, cancel: &AtomicBool) -> io::Result<
     shared.read(|state| authorized(PortAuthority::of(state), port, now()))?
 }
 fn receipt(shared: &Store, port: &Port, ready: bool, diagnostic: &str) {
-    let _ = shared.write(|state| {
+    let receipt = shared.staged(|state, stage| {
         if let Some(p) = state
             .ports
             .iter_mut()
@@ -1154,7 +1182,7 @@ fn receipt(shared: &Store, port: &Port, ready: bool, diagnostic: &str) {
             let message = diagnostic.chars().take(256).collect::<String>();
             if p.diagnostic != message {
                 let old = std::mem::replace(&mut p.diagnostic, message);
-                if crate::storage::save(state).is_err()
+                if stage.save(state).is_err()
                     && let Some(p) = state.ports.iter_mut().find(|p| p.id == port.id)
                 {
                     p.diagnostic = old;
@@ -1162,6 +1190,7 @@ fn receipt(shared: &Store, port: &Port, ready: bool, diagnostic: &str) {
             }
         }
     });
+    let _ = receipt.map(Staged::wait);
 }
 fn handshake(
     child: &mut Child,
@@ -1463,17 +1492,20 @@ fn ingress(shared: Store, mut port: Port, cancel: Arc<AtomicBool>) -> io::Result
     listener.set_nonblocking(true)?;
     let assigned = listener.local_addr()?.port();
     if port.approval.as_ref().unwrap().host_port == 0 {
-        shared.write(|state| -> io::Result<()> {
-            authorized(PortAuthority::of(state), &port, now())?;
-            let index = state.ports.iter().position(|p| p.id == port.id).unwrap();
-            state.ports[index].approval.as_mut().unwrap().host_port = assigned;
-            if let Err(error) = crate::storage::save(state) {
-                state.ports[index].approval.as_mut().unwrap().host_port = 0;
-                return Err(error);
-            }
-            port.approval.as_mut().unwrap().host_port = assigned;
-            Ok(())
-        })??;
+        // The port serves once its assigned host port is durable.
+        shared
+            .staged(|state, stage| -> io::Result<()> {
+                authorized(PortAuthority::of(state), &port, now())?;
+                let index = state.ports.iter().position(|p| p.id == port.id).unwrap();
+                state.ports[index].approval.as_mut().unwrap().host_port = assigned;
+                if let Err(error) = stage.save(state) {
+                    state.ports[index].approval.as_mut().unwrap().host_port = 0;
+                    return Err(error);
+                }
+                Ok(())
+            })?
+            .wait()??;
+        port.approval.as_mut().unwrap().host_port = assigned;
     }
     receipt(&shared, &port, true, "");
     let active = Arc::new(AtomicUsize::new(0));
@@ -1537,16 +1569,17 @@ fn intent(authority: PortAuthority<'_>, port: &Port, node: &NodeId, time: u64) -
     }
 }
 fn stop_record(shared: &Store, id: &ResourceId) {
-    let _ = shared.write(|state| {
+    let stopped = shared.staged(|state, stage| {
         if let Some(p) = state.ports.iter_mut().find(|p| &p.id == id) {
             let old = p.status;
             p.status = Status::Stopped;
             p.ready = false;
-            if crate::storage::save(state).is_err() {
+            if stage.save(state).is_err() {
                 state.ports.iter_mut().find(|p| &p.id == id).unwrap().status = old;
             }
         }
     });
+    let _ = stopped.map(Staged::wait);
 }
 pub fn supervise(shared: Store) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -1561,9 +1594,12 @@ pub fn supervise(shared: Store) -> JoinHandle<()> {
             // Saves made during this pass, including its own, cause one more pass.
             let seen = changes.generation();
             let (mut start, mut stop, mut proxied) = (Vec::new(), Vec::new(), Vec::new());
-            if shared
-                .write(|state| {
-                    let _ = decisions::advance(state, crate::storage::save);
+            // Starts and stops follow only durable state: the pass waits for
+            // its own save and for any change others let it see before it
+            // was durable.
+            match shared
+                .staged(|state, stage| {
+                    let _ = decisions::advance(state, |state| stage.save(state));
                     let time = now();
                     for port in state.ports.iter().filter(|p| p.status != Status::Stopped) {
                         match intent(PortAuthority::of(state), port, &node, time) {
@@ -1583,9 +1619,15 @@ pub fn supervise(shared: Store) -> JoinHandle<()> {
                         }
                     }
                 })
-                .is_err()
+                .map(Staged::wait)
             {
-                break;
+                Err(_) => break,
+                // Storage is unavailable: act on nothing until it takes writes.
+                Ok(Err(_)) => {
+                    let _ = changes.wait_newer(seen, Some(Instant::now() + Duration::from_secs(1)), &shutdown);
+                    continue;
+                }
+                Ok(Ok(())) => {}
             }
             for (id, record) in stop {
                 if let Some(a) = active.remove(&id) {

@@ -589,6 +589,22 @@ fn blocks_merge_and_unreferenced_blocks_are_removed_at_load() {
     assert_eq!(runs_json(&restored), runs_json(&state));
 }
 
+/// A save staged under the lock and waited for after it moves finished runs
+/// to blocks as a save under the lock does, and a restart finds them.
+#[test]
+fn staged_saves_archive_runs_as_held_saves_do() {
+    let scratch = Scratch::new("archive-staged");
+    let mut state = with_history(archive::RECENT + 64);
+    let staged = |state: &mut State| submit_in(&scratch.0, state).unwrap().wait().unwrap();
+    staged(&mut state); // fills the saved bytes
+    assert!(blocks(&scratch).is_empty());
+    staged(&mut state);
+    assert!(state.runtime.runs[0].archived());
+    assert_eq!(blocks(&scratch), ["000000000000-06.jsonl"]);
+    let restored = scratch.restart();
+    assert_eq!(runs_json(&restored), runs_json(&state));
+}
+
 /// A failed save leaves no run marked archived and no new block behind.
 #[test]
 fn a_failed_save_undoes_the_archive_step() {

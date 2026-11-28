@@ -354,3 +354,57 @@ const GOLDEN: &[&str] = &[
     "control-preview",
     "cargo run",
 ];
+
+/// A running attempt with a trusted project, as a preview start needs.
+fn previewable() -> (crate::store::Store, String) {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Preview", "test").unwrap();
+    let run = &mut state.runtime.runs[0];
+    run.status = RunStatus::Running;
+    run.attempts.push(Attempt {
+        workspace_id: Some("generation".into()),
+        project: Some("grant".into()),
+        ..Default::default()
+    });
+    let id = run.id().as_str().to_owned();
+    (crate::store::Store::new(state), id)
+}
+fn input() -> Input {
+    Input {
+        command: "true".into(),
+        port: 8080,
+    }
+}
+
+/// The container launches only once the preview's intent is durable: not
+/// when storage refuses it under the lock (no intent is left), and not when
+/// storage fails after the release (the intent stays, saved on recovery).
+#[test]
+fn a_preview_launches_only_once_its_intent_is_durable() {
+    use crate::store::scripted::{Disk, quick, refused};
+    use control_journal::writer::Writer;
+    let (store, run) = previewable();
+    let refusal = start_with(&store, &run, input(), refused, |_, _| {
+        panic!("no launch without a saved intent")
+    });
+    assert!(
+        refusal
+            .unwrap_err()
+            .to_string()
+            .contains("Could not save preview intent")
+    );
+    assert!(store.read(|state| state.previews.is_empty()).unwrap());
+
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = start_with(&store, &run, input(), crate::store::scripted::stage(&writer), |_, _| {
+        panic!("no launch before the intent is durable")
+    });
+    assert!(kept.unwrap_err().to_string().contains("not saved yet"));
+    store
+        .read(|state| {
+            assert_eq!(state.previews.len(), 1, "others may have seen the intent, so it stays");
+            assert_eq!(state.previews[0].status, PreviewStatus::Preparing);
+        })
+        .unwrap();
+}

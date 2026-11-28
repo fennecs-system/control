@@ -1,7 +1,7 @@
 //! Credential-free preview services with loopback-only ingress and no egress.
 //! Each preview has a separate browser hostname; Control cookies are host-only.
 use crate::runtime::RunStatus;
-use crate::store::Store;
+use crate::store::{Staged, Store};
 use crate::{State, usage::Attempt};
 use control_isolation::{
     Access, Exec, ExecSpec, Isolation, Limits, Logs, MountKind, Network, Observed, Pid1, RunSpec, Size, Stream,
@@ -223,87 +223,116 @@ pub fn stop_resource(isolation: &dyn Isolation, preview: &Preview) -> io::Result
     .map_err(fail)
 }
 pub fn start(shared: &Store, run_id: &str, input: Input) -> io::Result<Value> {
+    start_with(shared, run_id, input, crate::storage::submit, |preview, command| {
+        let workspace = crate::runtime::workspace(preview.attempt.workspace_id.as_deref().unwrap())
+            .map_err(fail)?
+            .canonicalize()?;
+        launch(crate::engine::isolation(), preview, command, &workspace)
+    })
+}
+/// `start` with the stage and the container launch passed in (tests script
+/// the disk and see whether the launch happens).
+fn start_with(
+    shared: &Store,
+    run_id: &str,
+    input: Input,
+    mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    launch: impl FnOnce(&Preview, &str) -> io::Result<String>,
+) -> io::Result<Value> {
     if input.command.trim().is_empty() || input.command.len() > 16000 || input.port == 0 {
         return Err(fail("Expected a server command and container port 1–65535"));
     }
     let hash = ring::digest::digest(&ring::digest::SHA256, input.command.as_bytes());
     let hash = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let listener;
-    let mut preview = {
-        let mut state = shared.guard()?;
-        if crate::shutdown::requested() {
-            return Err(fail("Control is stopping; no preview was started"));
-        }
-        let run = state
-            .runtime
-            .runs
-            .get(run_id)
-            .filter(|r| r.status == RunStatus::Running)
-            .ok_or_else(|| fail("Run is inactive"))?
-            .clone();
-        crate::identity::authorize(&run.actor, run.action).map_err(fail)?;
-        let attempt = run
-            .attempts
-            .last()
-            .filter(|a| a.project.is_some())
-            .ok_or_else(|| fail("Open and trust a project before starting local previews"))?
-            .clone();
-        let id = name(&attempt)?;
-        if let Some(existing) = state.previews.iter().find(|p| p.id == id) {
-            if existing.command_hash == hash && existing.port == input.port && existing.status == PreviewStatus::Running
-            {
-                return Ok(json!({"id":id,"url":existing.url}));
+    // The intent is staged under the lock; the preview launches only once
+    // it is durable.
+    let staged = shared.staged_with(
+        |state, stage| -> io::Result<Admitted> {
+            if crate::shutdown::requested() {
+                return Err(fail("Control is stopping; no preview was started"));
             }
-            if existing.status.is_retained() {
-                return Err(fail("Stop this attempt's existing preview before changing its service"));
+            let run = state
+                .runtime
+                .runs
+                .get(run_id)
+                .filter(|r| r.status == RunStatus::Running)
+                .ok_or_else(|| fail("Run is inactive"))?
+                .clone();
+            crate::identity::authorize(&run.actor, run.action).map_err(fail)?;
+            let attempt = run
+                .attempts
+                .last()
+                .filter(|a| a.project.is_some())
+                .ok_or_else(|| fail("Open and trust a project before starting local previews"))?
+                .clone();
+            let id = name(&attempt)?;
+            if let Some(existing) = state.previews.iter().find(|p| p.id == id) {
+                if existing.command_hash == hash
+                    && existing.port == input.port
+                    && existing.status == PreviewStatus::Running
+                {
+                    return Ok(Admitted::Running(json!({"id":id,"url":existing.url})));
+                }
+                if existing.status.is_retained() {
+                    return Err(fail("Stop this attempt's existing preview before changing its service"));
+                }
             }
-        }
-        if state.previews.iter().filter(|p| p.status.is_retained()).count() >= 16 {
-            return Err(fail("Stop an existing preview before starting another (limit 16)"));
-        }
-        listener = TcpListener::bind("127.0.0.1:0")?;
-        let host_port = listener.local_addr()?.port();
-        let preview = Preview {
-            id: id.clone(),
-            chat: run.chat_id.clone().ok_or_else(|| fail("Missing chat"))?,
-            attempt,
-            port: input.port,
-            command_hash: hash,
-            container_id: None,
-            url: Some(format!("http://{id}.localhost:{host_port}/")),
-            status: PreviewStatus::Preparing,
-            stopped: Arc::default(),
-        };
-        let previous = state
-            .previews
-            .iter()
-            .position(|p| p.id == id)
-            .map(|index| state.previews.remove(index));
-        state.previews.push(preview.clone());
-        if crate::storage::save(&mut state).is_err() {
-            state.previews.pop();
-            if let Some(previous) = previous {
-                state.previews.push(previous);
+            if state.previews.iter().filter(|p| p.status.is_retained()).count() >= 16 {
+                return Err(fail("Stop an existing preview before starting another (limit 16)"));
             }
-            return Err(fail("Could not save preview intent"));
-        }
-        preview
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let host_port = listener.local_addr()?.port();
+            let preview = Preview {
+                id: id.clone(),
+                chat: run.chat_id.clone().ok_or_else(|| fail("Missing chat"))?,
+                attempt,
+                port: input.port,
+                command_hash: hash,
+                container_id: None,
+                url: Some(format!("http://{id}.localhost:{host_port}/")),
+                status: PreviewStatus::Preparing,
+                stopped: Arc::default(),
+            };
+            let previous = state
+                .previews
+                .iter()
+                .position(|p| p.id == id)
+                .map(|index| state.previews.remove(index));
+            state.previews.push(preview.clone());
+            if stage.save(state).is_err() {
+                state.previews.pop();
+                if let Some(previous) = previous {
+                    state.previews.push(previous);
+                }
+                return Err(fail("Could not save preview intent"));
+            }
+            Ok(Admitted::Prepared(Box::new(preview), listener))
+        },
+        &mut submit,
+    )?;
+    let (mut preview, listener) = match staged.wait()?? {
+        Admitted::Running(value) => return Ok(value),
+        Admitted::Prepared(preview, listener) => (*preview, listener),
     };
-    let workspace = crate::runtime::workspace(preview.attempt.workspace_id.as_deref().unwrap())
-        .map_err(fail)?
-        .canonicalize()?;
-    let result = launch(crate::engine::isolation(), &preview, &input.command, &workspace);
+    let result = launch(&preview, &input.command);
     preview.container_id = result.as_ref().ok().cloned();
-    let Ok(checkpoint) = shared.write(|state| {
-        checkpoint_launch(
-            state,
-            run_id,
-            &preview,
-            result.is_ok(),
-            crate::shutdown::requested(),
-            crate::storage::save,
+    // It serves only once its Running record is durable.
+    let Ok(checkpoint) = shared
+        .staged_with(
+            |state, stage| {
+                checkpoint_launch(
+                    state,
+                    run_id,
+                    &preview,
+                    result.is_ok(),
+                    crate::shutdown::requested(),
+                    |state| stage.save(state),
+                )
+            },
+            &mut submit,
         )
-    }) else {
+        .map(|staged| staged.wait().map_err(io::Error::from).and_then(|checkpoint| checkpoint))
+    else {
         fence_launch(shared, &preview);
         return Err(fail("State unavailable; inspect retained preview intent"));
     };
@@ -319,6 +348,12 @@ pub fn start(shared: &Store, run_id: &str, input: Input) -> io::Result<Value> {
     Ok(json!({"id":preview.id,"url":preview.url}))
 }
 
+/// What a preview start found under the lock: the same preview already
+/// running, or a new intent and the listener it will serve on.
+enum Admitted {
+    Running(Value),
+    Prepared(Box<Preview>, TcpListener),
+}
 fn checkpoint_launch(
     state: &mut State,
     run_id: &str,
@@ -373,7 +408,7 @@ fn fence_launch(shared: &Store, preview: &Preview) {
     } else {
         PreviewStatus::Failed
     };
-    let _ = shared.write(|state| {
+    let fenced = shared.staged(|state, stage| {
         if let Some(record) = state
             .previews
             .iter_mut()
@@ -381,9 +416,10 @@ fn fence_launch(shared: &Store, preview: &Preview) {
         {
             record.status = status;
             record.stopped.store(true, Ordering::Relaxed);
-            let _ = crate::storage::save(state);
+            let _ = stage.save(state);
         }
     });
+    let _ = fenced.map(Staged::wait);
 }
 fn forward(mut stream: TcpStream, preview: &Preview) -> io::Result<()> {
     // macOS inherits the listener's nonblocking flag on accepted sockets.
@@ -529,15 +565,16 @@ pub fn restore(shared: Store) {
             proxy(shared.clone(), preview.clone(), listener)
         })();
         if result.is_err() {
-            let _ = shared.write(|state| {
+            let unavailable = shared.staged(|state, stage| {
                 if let Some(record) = state.previews.iter_mut().find(|p| {
                     p.id == preview.id && p.status == PreviewStatus::Running && p.container_id == preview.container_id
                 }) {
                     record.status = PreviewStatus::Unavailable;
                     record.stopped.store(true, Ordering::Relaxed);
                 }
-                let _ = crate::storage::save(state);
+                let _ = stage.save(state);
             });
+            let _ = unavailable.map(Staged::wait);
         }
     }
 }
@@ -551,20 +588,22 @@ pub fn stop(shared: &Store, chat: &str, id: &str) -> io::Result<()> {
             .ok_or_else(|| fail("Preview not found in this chat"))
     })??;
     stop_resource(crate::engine::isolation(), &preview)?;
-    shared.write(|state| {
-        let record = state
-            .previews
-            .iter_mut()
-            .find(|p| p.id == id)
-            .filter(|p| p.container_id == preview.container_id && p.url == preview.url)
-            .ok_or_else(|| fail("Preview changed while stopping; review its current state"))?;
-        record.status = PreviewStatus::Stopped;
-        record.stopped.store(true, Ordering::Relaxed);
-        for c in state.chats.iter_mut().filter(|c| c.id == chat) {
-            c.revision = c.revision.saturating_add(1);
-        }
-        crate::storage::save(state)
-    })?
+    shared
+        .staged(|state, stage| {
+            let record = state
+                .previews
+                .iter_mut()
+                .find(|p| p.id == id)
+                .filter(|p| p.container_id == preview.container_id && p.url == preview.url)
+                .ok_or_else(|| fail("Preview changed while stopping; review its current state"))?;
+            record.status = PreviewStatus::Stopped;
+            record.stopped.store(true, Ordering::Relaxed);
+            for c in state.chats.iter_mut().filter(|c| c.id == chat) {
+                c.revision = c.revision.saturating_add(1);
+            }
+            stage.save(state)
+        })?
+        .wait()?
 }
 pub fn links(previews: &[Preview], chat: &str) -> String {
     let mut html = String::new();

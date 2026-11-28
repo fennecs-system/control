@@ -438,38 +438,48 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: ServiceCal
         ServiceCall::Attach(id, detail) => (false, false, id, detail),
         ServiceCall::Stop(id) => (true, false, id, false),
     };
-    let mut s = shared.guard()?;
-    let authority = ServiceAuthority::of(&s);
-    let (active, _) = caller(authority.runs, run, generation)?;
-    let owned = |service: &&Service| accessible(authority.lineage, service, &node, active);
-    let Some(id) = id else {
-        return if list {
-            Ok(listing(&s, owned, run, detail))
-        } else {
-            Err(fail("service_id is required"))
-        };
+    // A stop is staged under the lock and answered once durable; a view's
+    // engine reads run after the lock is released.
+    let viewed = shared
+        .staged(|s, stage| -> io::Result<Viewed> {
+            let authority = ServiceAuthority::of(s);
+            let (active, _) = caller(authority.runs, run, generation)?;
+            let owned = |service: &&Service| accessible(authority.lineage, service, &node, active);
+            let Some(id) = id else {
+                return if list {
+                    Ok(Viewed::Answered(listing(s, owned, run, detail)))
+                } else {
+                    Err(fail("service_id is required"))
+                };
+            };
+            let index = target(authority, &node, active, &id)?;
+            if stop {
+                let own = direct(&s.services[index], &node, active);
+                transition(
+                    s,
+                    index,
+                    Event::Stop(StopReason::Requested),
+                    now(),
+                    |s| stage.save(s),
+                )?;
+                let service = &s.services[index];
+                // A teammate's stop reveals no output or executions of the owner's chat.
+                return Ok(Viewed::Answered(if own {
+                    service.view(s, run, false)
+                } else {
+                    json!({"service_id":service.resource.id,"chat_id":service.resource.owner.chat,"phase":service.phase_name(),"workspace_retained":workspace::Workspace::of(service).is_some()})
+                }));
+            }
+            Ok(Viewed::Live(
+                Box::new(s.services[index].binding_snapshot()),
+                s.services[index].view(s, run, detail),
+            ))
+        })?
+        .wait()??;
+    let (service, mut value) = match viewed {
+        Viewed::Answered(value) => return Ok(value),
+        Viewed::Live(service, value) => (service, value),
     };
-    let index = target(authority, &node, active, &id)?;
-    if stop {
-        let own = direct(&s.services[index], &node, active);
-        transition(
-            &mut s,
-            index,
-            Event::Stop(StopReason::Requested),
-            now(),
-            crate::storage::save,
-        )?;
-        let service = &s.services[index];
-        // A teammate's stop reveals no output or executions of the owner's chat.
-        return Ok(if own {
-            service.view(&s, run, false)
-        } else {
-            json!({"service_id":service.resource.id,"chat_id":service.resource.owner.chat,"phase":service.phase_name(),"workspace_retained":workspace::Workspace::of(service).is_some()})
-        });
-    }
-    let service = s.services[index].binding_snapshot();
-    let mut value = s.services[index].view(&s, run, detail);
-    drop(s);
     if let Some(id) = service.resource.phase.container() {
         // Verify identity before reading another process's output.
         let isolation = crate::engine::isolation();
@@ -481,6 +491,12 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: ServiceCal
         }
     }
     Ok(value)
+}
+/// What a service call found under the lock: its answer, or a service whose
+/// live output is read after the lock is released.
+enum Viewed {
+    Answered(Value),
+    Live(Box<Service>, Value),
 }
 fn start(shared: &Store, run: &str, generation: &str, nonce: &str, node: NodeId, input: Input) -> io::Result<Value> {
     let image: ImageId = shared.read(|s| -> io::Result<ImageId> {
@@ -503,27 +519,29 @@ fn start(shared: &Store, run: &str, generation: &str, nonce: &str, node: NodeId,
     }
     let profile = crate::worker_profile::Profile::inspect(isolation, image.as_str())?;
     quota_supported(&input, || isolation.disk_quota())?;
-    shared.write(|s| -> io::Result<Value> {
-        // Revalidate the captured image after the engine query outside the state lock.
-        if caller(&s.runtime.runs, run, generation)?
-            .0
-            .attempts
-            .last()
-            .and_then(|a| a.image.as_deref())
-            != Some(image.as_str())
-        {
-            return Err(fail("Captured service image changed"));
-        }
-        admit_profile(
-            s,
-            Request { run, generation, nonce },
-            input,
-            node,
-            now(),
-            profile,
-            crate::storage::save,
-        )
-    })?
+    shared
+        .staged(|s, stage| -> io::Result<Value> {
+            // Revalidate the captured image after the engine query outside the state lock.
+            if caller(&s.runtime.runs, run, generation)?
+                .0
+                .attempts
+                .last()
+                .and_then(|a| a.image.as_deref())
+                != Some(image.as_str())
+            {
+                return Err(fail("Captured service image changed"));
+            }
+            admit_profile(
+                s,
+                Request { run, generation, nonce },
+                input,
+                node,
+                now(),
+                profile,
+                |s| stage.save(s),
+            )
+        })?
+        .wait()?
 }
 /// A writable-layer cap the engine cannot enforce is refused before admission,
 /// so it never reserves capacity and is never silently dropped.

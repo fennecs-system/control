@@ -311,24 +311,41 @@ pub fn save(state: &mut State) -> io::Result<()> {
 
 /// A save staged under the caller's lock, waited for after releasing it.
 #[must_use = "the change is durable only once `wait` returns"]
-pub struct Saving(Ticket);
+pub struct Saving {
+    ticket: Ticket,
+    /// Archive blocks this save replaced, removed once it is durable.
+    archived: archive::Pending,
+}
 impl Saving {
     /// A save staged on a writer a test scripts.
     #[cfg(test)]
     pub(crate) fn staged(ticket: Ticket) -> Self {
-        Self(ticket)
+        Self {
+            ticket,
+            archived: archive::Pending::default(),
+        }
     }
     /// What a reply that may show this change waits on.
     pub(crate) fn mark(&self) -> Mark {
-        self.0.mark()
+        self.ticket.mark()
+    }
+    /// This save in place of `earlier`, staged before it under the same
+    /// lock: this one's durability covers both, so the earlier's ticket needs
+    /// no wait of its own, and its replaced blocks go with this one.
+    pub(crate) fn after(self, earlier: Self) -> Self {
+        Self {
+            ticket: self.ticket,
+            archived: self.archived.and(earlier.archived),
+        }
     }
     /// Waits until the change is durable. An error says the change is not
     /// saved yet (storage is unavailable; it stays queued and is saved when
     /// storage recovers) or never will be (the writer stopped and Control is
     /// stopping with it).
     pub fn wait(self) -> Result<Durable, Unsaved> {
-        match self.0.wait() {
+        match self.ticket.wait() {
             Ok(durable) => {
+                self.archived.commit();
                 changes().bump();
                 crate::live_updates::notify();
                 Ok(durable)
@@ -349,12 +366,45 @@ impl Saving {
 /// (storage already unavailable among them) means nothing was staged and the
 /// caller rolls back as after `save`. Only the store's driver stages this
 /// way (`Staging`), so every change others may see before it is durable
-/// sets the reply gate (`Store::commit`). Runs are not archived here: undoing
-/// that on a refusal needs the state.
-pub(crate) fn submit(state: &State, _: crate::store::Staging) -> io::Result<Saving> {
+/// sets the reply gate (`Store::commit`). Finished runs move to archive
+/// blocks first, as in [`checkpoint`]; a refusal here puts them back.
+pub(crate) fn submit(state: &mut State, _: crate::store::Staging) -> io::Result<Saving> {
     let directory = crate::config::state_directory().map_err(io::Error::other)?;
-    let encoded = encode(state, &archived(&directory)).map_err(io::Error::other)?;
-    legacy_result(stage(&directory, encoded, false, Writer::submit)).map(Saving)
+    submit_in(&directory, state)
+}
+fn submit_in(directory: &Path, state: &mut State) -> io::Result<Saving> {
+    let directory = directory.to_owned();
+    let mut archive = archived(&directory);
+    let before = state.runtime.saved().cloned();
+    let archived = if before.as_ref().is_some_and(|runtime| settled_in(&directory, runtime)) {
+        archive::Pending::default()
+    } else {
+        archive::step(&directory, state, &mut archive)?
+    };
+    let staged = encode(state, &archive)
+        .map_err(io::Error::other)
+        .and_then(|encoded| legacy_result(stage(&directory, encoded, false, Writer::submit)));
+    match staged {
+        Ok(ticket) => {
+            // Staged records are never refused, so later saves build on
+            // these blocks whether or not this one is durable yet.
+            archives()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(directory.clone(), archive);
+            if let Some(runtime) = before.filter(|before| state.runtime.saved().is_some_and(|now| now.same(before))) {
+                settled()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(directory, runtime);
+            }
+            Ok(Saving { ticket, archived })
+        }
+        Err(error) => {
+            archived.undo(state);
+            Err(error)
+        }
+    }
 }
 
 fn legacy_result<T>(result: Result<T, CheckpointError>) -> io::Result<T> {
