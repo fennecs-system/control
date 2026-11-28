@@ -1,7 +1,7 @@
 use crate::identity::{self, Action, Actor, Workspace};
 use crate::runtime::RunStatus;
-use crate::store::Store;
-use crate::{State, runtime, storage};
+use crate::store::{Stage, Staged, Store};
+use crate::{State, runtime};
 use control_isolation::Isolation;
 use std::{
     fs,
@@ -172,14 +172,13 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                     if crate::shutdown::requested() {
                         break 'supervisor;
                     }
-                    let planned = {
-                        let Ok(mut s) = state.guard() else {
-                            break 'supervisor;
-                        };
+                    // The pass's saves are staged under the lock and waited
+                    // for after it, before anything is launched.
+                    let pass = state.staged(|s, stage| {
                         crate::providers::accounts::refresh(&mut s.runtime);
                         // Reconcile before projecting: callbacks can admit new
                         // work even when there was no queued run on entry.
-                        if crate::history::emit(&mut s, storage::save).is_err() {
+                        if crate::history::emit(s, |s| stage.save(s)).is_err() {
                             s.runtime.notice = "Could not record deliveries; they will be retried.".into();
                         }
                         if workers.handles.len()
@@ -188,23 +187,24 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                                 .max_parallel_runs
                                 .min(crate::scheduler::MAX_PARALLEL)
                         {
-                            break;
+                            return Pass::Idle;
                         }
-                        for reconcile in [
-                            crate::delegation::reconcile,
-                            crate::rooms::reconcile,
-                            crate::spawning::reconcile,
-                            crate::bots::reconcile,
-                        ] {
-                            if let Err(message) = reconcile(&mut s, storage::save) {
+                        let reconciles: [Reconcile; 4] = [
+                            |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
+                            |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
+                            |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
+                            |s, stage| crate::bots::reconcile(s, |s| stage.save(s)),
+                        ];
+                        for reconcile in reconciles {
+                            if let Err(message) = reconcile(s, stage) {
                                 s.runtime.notice = message.into();
                             }
                         }
-                        let managed_index = crate::scheduler::next_in(&s)
-                            .filter(|&i| crate::turn_context::managed(&s, &s.runtime.runs[i]));
+                        let managed_index = crate::scheduler::next_in(s)
+                            .filter(|&i| crate::turn_context::managed(s, &s.runtime.runs[i]));
                         match managed_index {
-                            Some(index) => match crate::turn_context::PlannedContext::prepare(&s, index) {
-                                Ok(plan) => Some(plan),
+                            Some(index) => match crate::turn_context::PlannedContext::prepare(s, index) {
+                                Ok(plan) => Pass::Planned(Some(Box::new(plan))),
                                 Err(error) => {
                                     let run = &mut s.runtime.runs[index];
                                     let previous = (
@@ -214,15 +214,21 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                                             format!("Could not prepare Control input: {error}").into(),
                                         ),
                                     );
-                                    if storage::save(&mut s).is_err() {
+                                    if stage.save(s).is_err() {
                                         s.runtime.runs[index].status = previous.0;
                                         s.runtime.runs[index].result = previous.1;
                                     }
-                                    break;
+                                    Pass::Idle
                                 }
                             },
-                            None => None,
+                            None => Pass::Planned(None),
                         }
+                    });
+                    let planned = match pass.map(Staged::wait) {
+                        Err(_) => break 'supervisor,
+                        Ok(Ok(Pass::Planned(planned))) => planned,
+                        // Storage is unavailable: the scan retries what stays queued.
+                        Ok(Ok(Pass::Idle) | Err(_)) => break,
                     };
                     // Context is a runtime effect, not an operation under the
                     // application lock. A changed admission stamp retries safely.
@@ -235,21 +241,18 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                             break;
                         }
                     };
-                    let task = {
-                        let Ok(mut s) = state.guard() else {
-                            eprintln!("Worker dispatch stopped: state unavailable; restart Control after checking.");
-                            crate::shutdown::request();
-                            break 'supervisor;
-                        };
-                        if planned.as_ref().is_some_and(|plan| !plan.current(&s)) {
-                            continue;
+                    // The run's Running checkpoint is staged under the lock;
+                    // it launches only once that checkpoint is durable.
+                    let launch = state.staged(|s, stage| {
+                        if planned.as_ref().is_some_and(|plan| !plan.current(s)) {
+                            return Launch::Stale;
                         }
                         let wake = planned.as_ref().and_then(|plan| plan.wake.clone());
-                        let Some(index) = checkpoint_prepared(&mut s, captured, wake, storage::save) else {
-                            break;
+                        let Some(index) = checkpoint_prepared(s, captured, wake, |s| stage.save(s)) else {
+                            return Launch::Idle;
                         };
                         let run = &s.runtime.runs[index];
-                        (
+                        Launch::Ready((
                             run.id().as_str().to_owned(),
                             // Managed adapters read the already durable exact
                             // input. Do not rebuild the old history/handoff as
@@ -261,13 +264,27 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                             {
                                 run.objective.to_string()
                             } else {
-                                crate::chat::prompt(&s, run.id()).unwrap_or_else(|| run.objective.to_string())
+                                crate::chat::prompt(s, run.id()).unwrap_or_else(|| run.objective.to_string())
                             },
                             run.actor.clone(),
                             run.action,
                             run.attempts.last().unwrap().clone(),
                             run.attempts.len(),
-                        )
+                        ))
+                    });
+                    let task = match launch.map(Staged::kept) {
+                        Err(_) => {
+                            eprintln!("Worker dispatch stopped: state unavailable; restart Control after checking.");
+                            crate::shutdown::request();
+                            break 'supervisor;
+                        }
+                        Ok((Launch::Stale, _)) => continue,
+                        Ok((Launch::Idle, _)) => break,
+                        Ok((Launch::Ready(task), Ok(()))) => task,
+                        Ok((Launch::Ready(task), Err(_))) => {
+                            let _ = state.write(|s| unlaunched(s, &task.0));
+                            break;
+                        }
                     };
                     let run = task.0.clone();
                     let shared = state.clone();
@@ -281,7 +298,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                         Ok(worker) => workers.handles.push(worker),
                         Err(_) => {
                             workers.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            let _ = state.write(|s| {
+                            let blocked = state.staged(|s, stage| {
                                 if let Some(run) = s.runtime.runs.get_mut(&run) {
                                     run.status = RunStatus::Blocked;
                                     run.result =
@@ -291,8 +308,9 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                                         attempt.status = crate::usage::AttemptStatus::Blocked;
                                     }
                                 }
-                                let _ = storage::save(s);
+                                let _ = stage.save(s);
                             });
+                            let _ = blocked.map(Staged::wait);
                             crate::shutdown::request();
                             break 'supervisor;
                         }
@@ -374,38 +392,50 @@ fn run_task(isolation: &dyn Isolation, state: Store, task: Task) {
     // result in memory, tell the operator, and retry. Cancellation still applies.
     let mut delay = 2;
     loop {
-        let Ok(mut s) = state.guard() else {
-            eprintln!("Worker result not committed: state unavailable; inspect artifacts before restarting.");
-            return;
-        };
-        match commit(
-            &mut s,
-            &task.0,
-            task.3,
-            attempt.clone(),
-            outcome.clone(),
-            crate::shutdown::requested(),
-            storage::save,
-        ) {
-            Ok(()) => {
-                if s.runtime.notice.starts_with(SAVE_NOTICE) {
-                    s.runtime.notice.clear();
+        // Staged under the lock and waited for after it. A save storage
+        // refused under the lock was undone by `commit` and is retried; one
+        // that failed after the release stays applied and is saved once
+        // storage recovers, so there is nothing to retry.
+        let committed = state.staged(|s, stage| {
+            let committed = commit(
+                s,
+                &task.0,
+                task.3,
+                attempt.clone(),
+                outcome.clone(),
+                crate::shutdown::requested(),
+                |s| stage.save(s),
+            );
+            match committed {
+                Ok(()) => {
+                    if s.runtime.notice.starts_with(SAVE_NOTICE) {
+                        s.runtime.notice.clear();
+                    }
                 }
-                break;
+                Err(()) if !crate::shutdown::requested() => {
+                    s.runtime.notice =
+                        format!("{SAVE_NOTICE} free disk space or fix the state directory; retrying in {delay} s.");
+                }
+                Err(()) => {}
             }
-            Err(()) => {
+            committed
+        });
+        match committed.map(Staged::kept) {
+            Err(_) => {
+                eprintln!("Worker result not committed: state unavailable; inspect artifacts before restarting.");
+                return;
+            }
+            Ok((Ok(()), _)) => break,
+            Ok((Err(()), _)) => {
                 if crate::shutdown::requested() {
                     eprintln!(
                         "Could not persist the stopped attempt; its durable running intent and workspace are retained for restart inspection."
                     );
                     return;
                 }
-                s.runtime.notice =
-                    format!("{SAVE_NOTICE} free disk space or fix the state directory; retrying in {delay} s.");
                 eprintln!("Could not persist worker result; retrying in {delay} s. Artifacts are retained.");
             }
         }
-        drop(s);
         crate::shutdown::pause(Duration::from_secs(delay));
         delay = (delay * 2).min(60);
     }
@@ -710,6 +740,44 @@ pub(crate) fn checkpoint_next(
     };
     checkpoint_prepared(state, captured, wake, save)
 }
+/// One reconcile of the dispatcher pass, saving through the pass's stage.
+type Reconcile = fn(&mut State, &mut Stage<'_>) -> Result<(), &'static str>;
+/// What one dispatcher pass found under the lock.
+enum Pass {
+    /// Every slot is taken, or the next run could not be prepared.
+    Idle,
+    /// The next run's managed context to persist, if it has one.
+    Planned(Option<Box<crate::turn_context::PlannedContext>>),
+}
+/// What a launch attempt found under the lock.
+enum Launch<T> {
+    /// The context was planned against state that has since changed.
+    Stale,
+    /// Nothing to launch now.
+    Idle,
+    /// The admitted run, launched once its Running checkpoint is durable.
+    Ready(T),
+}
+/// A run whose Running checkpoint storage failed after the lock was
+/// released never starts. Others may have seen it running, so this is a
+/// later change rather than an undo: it is queued again without the unstarted
+/// attempt, and the dispatcher retries it once storage takes writes.
+fn unlaunched(state: &mut State, id: &str) {
+    let Some(run) = state
+        .runtime
+        .runs
+        .get_mut(id)
+        .filter(|run| run.status == RunStatus::Running)
+    else {
+        return;
+    };
+    run.status = RunStatus::Queued;
+    run.attempts.pop();
+    let chat = run.chat_id.clone();
+    if let Some(chat) = state.chats.iter_mut().find(|c| Some(&c.id) == chat.as_ref()) {
+        chat.revision = chat.revision.saturating_add(1);
+    }
+}
 /// `wake` is the room delta the captured projection showed this wake; it is
 /// recorded as the attempt's `wake` receipt.
 fn checkpoint_prepared(
@@ -984,34 +1052,57 @@ fn ingest_discord(state: &Store, notified: &mut std::collections::HashSet<String
         if !valid {
             continue;
         }
-        let mut s = state.guard().map_err(|_| ())?;
-        if crate::shutdown::requested() {
-            return Ok(());
-        }
         let message_id = message.message_id.to_string();
-        if s.discord_seen.contains(&message_id) {
-            let _ = fs::remove_file(&path);
-            continue;
-        }
-        let id = crate::design::discord_chat(&s, &message);
-        let ingested = receive_with_save(
-            &mut s,
-            &id,
-            message_id.clone(),
-            |s| crate::chat::receive(s, &message, crate::store::legacy_tx()),
-            storage::save,
-        );
-        // A shutdown refusal is transient: leave the message for the next process.
-        if crate::shutdown::requested() && ingested.is_err() {
-            return Ok(());
-        }
-        match ingested {
+        // Decided and staged under the lock; the inbox file is consumed and
+        // the sender told only once the change is durable.
+        let ingest = state
+            .staged(|s, stage| {
+                if crate::shutdown::requested() {
+                    return Ingest::Stopping;
+                }
+                if s.discord_seen.contains(&message_id) {
+                    return Ingest::Consumed;
+                }
+                let id = crate::design::discord_chat(s, &message);
+                let ingested = receive_with_save(
+                    s,
+                    &id,
+                    message_id.clone(),
+                    |s| crate::chat::receive(s, &message, crate::store::legacy_tx()),
+                    &mut *stage,
+                );
+                // A shutdown refusal is transient: leave the message for the next process.
+                if crate::shutdown::requested() && ingested.is_err() {
+                    return Ingest::Stopping;
+                }
+                match ingested {
+                    Ok(()) => Ingest::Consumed,
+                    Err("Could not persist Discord task.") => Ingest::NotSaved,
+                    Err(reason) if reason.starts_with("Run queue is full") => Ingest::Full(reason),
+                    Err(reason) => {
+                        // Deterministic refusal: retrying cannot succeed. Record it as seen.
+                        s.discord_seen.push(message_id.clone());
+                        if stage.save(s).is_err() {
+                            s.discord_seen.pop();
+                            return Ingest::Kept;
+                        }
+                        Ingest::Refused(reason)
+                    }
+                }
+            })
+            .map_err(|_| ())?
+            .wait();
+        match ingest {
+            // Not durable yet (storage failed after the release): the file
+            // stays and the pass stops, as when Control is stopping.
+            Ok(Ingest::Stopping) | Err(_) => return Ok(()),
             // Consume only after the conversation and deduplication checkpoint are durable.
-            Ok(()) => {
+            Ok(Ingest::Consumed) => {
                 let _ = fs::remove_file(path);
             }
-            Err("Could not persist Discord task.") => eprintln!("Could not persist Discord task."),
-            Err(reason) if reason.starts_with("Run queue is full") => {
+            Ok(Ingest::NotSaved) => eprintln!("Could not persist Discord task."),
+            Ok(Ingest::Kept) => {}
+            Ok(Ingest::Full(reason)) => {
                 // Transient: keep the inbox file and retry, but tell the sender once.
                 if notified.insert(message_id.clone()) {
                     notify_discord(
@@ -1020,19 +1111,28 @@ fn ingest_discord(state: &Store, notified: &mut std::collections::HashSet<String
                     );
                 }
             }
-            Err(reason) => {
-                // Deterministic refusal: retrying cannot succeed. Record it as seen and tell the sender.
-                s.discord_seen.push(message_id);
-                if storage::save(&mut s).is_err() {
-                    s.discord_seen.pop();
-                    continue;
-                }
+            Ok(Ingest::Refused(reason)) => {
                 notify_discord(&message, &format!("Control could not accept that message: {reason}"));
                 let _ = fs::remove_file(path);
             }
         }
     }
     Ok(())
+}
+/// What ingesting one Discord message decided under the lock.
+enum Ingest {
+    /// Control is stopping: the message is left for the next process.
+    Stopping,
+    /// Received now or before: its inbox file goes.
+    Consumed,
+    /// Storage refused the task; its file stays for the next pass.
+    NotSaved,
+    /// Storage refused recording a refusal; its file stays for the next pass.
+    Kept,
+    /// The queue is full: the sender is told once and the file stays.
+    Full(&'static str),
+    /// Refused for good and recorded as seen: the sender is told.
+    Refused(&'static str),
 }
 /// Queue a short DM for the bridge; it re-checks the DM binding before sending.
 fn notify_discord(message: &crate::discord::Incoming, text: &str) {
@@ -1050,15 +1150,14 @@ fn receive_with_save<E: Into<crate::application::effects::Effects>>(
     id: &str,
     message_id: String,
     receive: impl FnOnce(&mut State) -> Result<E, &'static str>,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) -> Result<(), &'static str> {
     let checkpoint = crate::chat::Checkpoint::capture(state, &std::iter::once(id).collect());
     let seen = state.discord_seen.len();
     let result = receive(state).and_then(|effects| {
         state.discord_seen.push(message_id);
-        let saved = save(state);
-        crate::store::perform(effects.into().after_held_save(&saved));
-        saved.map_err(|_| "Could not persist Discord task.")
+        save.save_then(state, effects.into())
+            .map_err(|_| "Could not persist Discord task.")
     });
     if result.is_err() {
         checkpoint.restore(state);

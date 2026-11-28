@@ -1,6 +1,7 @@
 use super::*;
 use crate::runtime::RunKind;
 use crate::runtime::RunStatus;
+use crate::storage;
 use control_agent::{
     SANDBOX_PROBE_WAIT,
     cli::{HANDOFF_GRACE, handoff_grace_over},
@@ -1452,7 +1453,7 @@ fn failed_discord_design_answer_restores_question_and_delivery_checkpoint() {
             &id,
             "fixture-answer".into(),
             |state| crate::chat::send(state, &id, "2", "test").map_err(crate::chat::fixed),
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );
@@ -1463,7 +1464,7 @@ fn failed_discord_design_answer_restores_question_and_delivery_checkpoint() {
             &id,
             "fixture-answer".into(),
             |state| crate::chat::send(state, &id, "2", "test").map_err(crate::chat::fixed),
-            |_| Ok(())
+            |_: &mut State| Ok(())
         )
         .is_ok()
     );
@@ -1484,7 +1485,7 @@ fn failed_discord_bot_commands_leave_no_bot_or_inbox() {
             &id,
             "fixture-bot".into(),
             |state| crate::chat::send(state, &id, "/bot on", "test").map_err(crate::chat::fixed),
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );
@@ -1496,7 +1497,7 @@ fn failed_discord_bot_commands_leave_no_bot_or_inbox() {
             &id,
             "fixture-bot".into(),
             |state| crate::chat::send(state, &id, "/bot on", "test").map_err(crate::chat::fixed),
-            |_| Ok(())
+            |_: &mut State| Ok(())
         )
         .is_ok()
     );
@@ -1530,7 +1531,7 @@ fn shutdown_fences_success_preserves_diagnostics_queue_and_checkpoint() {
             attempt.clone(),
             Ok("done".into()),
             true,
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );
@@ -1572,7 +1573,7 @@ fn failed_result_checkpoint_restores_state_and_can_be_retried_or_cancelled() {
             attempt.clone(),
             Ok("done".into()),
             false,
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );
@@ -1586,7 +1587,7 @@ fn failed_result_checkpoint_restores_state_and_can_be_retried_or_cancelled() {
             attempt,
             Ok("done".into()),
             false,
-            |_| Ok(())
+            |_: &mut State| Ok(())
         )
         .is_ok()
     );
@@ -1631,7 +1632,7 @@ fn failed_discord_cancel_checkpoint_preserves_run_and_retryable_delivery() {
                 &id,
                 "fixture-message".into(),
                 |state| crate::chat::send(state, &id, "/cancel", "test").map_err(crate::chat::fixed),
-                |_| Err(std::io::Error::other("disk full"))
+                |_: &mut State| Err(std::io::Error::other("disk full"))
             )
             .is_err()
         );
@@ -1642,7 +1643,7 @@ fn failed_discord_cancel_checkpoint_preserves_run_and_retryable_delivery() {
                 &id,
                 "fixture-message".into(),
                 |state| crate::chat::send(state, &id, "/cancel", "test").map_err(crate::chat::fixed),
-                |_| Ok(())
+                |_: &mut State| Ok(())
             )
             .is_ok()
         );
@@ -2292,3 +2293,40 @@ fn a_local_turn_stopped_at_its_step_cap_leaves_a_host_checkpoint() {
 }
 #[path = "tests/attempts.rs"]
 pub(crate) mod attempts;
+
+/// The dispatcher stages a run's Running checkpoint under the lock and
+/// launches only once it is durable. One storage refuses under the lock is
+/// undone there (the run stays queued); one that fails after the release
+/// never starts and the run is queued again without its unstarted attempt.
+#[test]
+fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    let mut state = State::default();
+    state.runtime.enqueue("Never starts".into(), RunKind::Task, "test");
+    let store = Store::new(state);
+    let admit =
+        |s: &mut State, stage: &mut crate::store::Stage<'_>| checkpoint_prepared(s, None, None, |s| stage.save(s));
+    let status = |store: &Store| {
+        store
+            .read(|s| (s.runtime.runs[0].status.clone(), s.runtime.runs[0].attempts.len()))
+            .unwrap()
+    };
+    let refusal = store.staged_with(admit, refused).unwrap().wait().unwrap();
+    assert_eq!(refusal, None, "nothing to launch");
+    assert_eq!(status(&store), (RunStatus::Queued, 0));
+
+    let writer = Writer::new(Disk::failing(3), quick);
+    let (admitted, saved) = store.staged_with(admit, stage(&writer)).unwrap().kept();
+    assert_eq!(admitted, Some(0), "admitted under the lock");
+    assert!(saved.is_err(), "its checkpoint is not durable");
+    assert_eq!(status(&store), (RunStatus::Running, 1));
+    let id = store.read(|s| s.runtime.runs[0].id().as_str().to_owned()).unwrap();
+    store.write(|s| unlaunched(s, &id)).unwrap();
+    assert_eq!(status(&store), (RunStatus::Queued, 0), "queued again for the next pass");
+
+    let writer = Writer::new(Disk::default(), quick);
+    let launched = store.staged_with(admit, stage(&writer)).unwrap().wait().unwrap();
+    assert_eq!(launched, Some(0));
+    assert_eq!(status(&store), (RunStatus::Running, 1));
+}
