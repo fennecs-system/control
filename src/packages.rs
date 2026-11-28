@@ -806,16 +806,18 @@ pub(crate) fn operator(shared: &Store, name: &str, args: &Value) -> io::Result<V
                 .map_err(|_| io::Error::other("Expected name, path and optional manifest fields"))?;
             import(shared, input).map(|m| json!(m))
         }
-        "control.package.revoke" => shared.write(|state| {
-            revoke(
-                state,
-                args["name"].as_str().unwrap_or(""),
-                args["version"].as_u64().unwrap_or(0),
-                args["reason"].as_str().unwrap_or(""),
-                crate::storage::save,
-            )
-            .map_err(io::Error::other)
-        })?,
+        "control.package.revoke" => shared
+            .staged(|state, stage| {
+                revoke(
+                    state,
+                    args["name"].as_str().unwrap_or(""),
+                    args["version"].as_u64().unwrap_or(0),
+                    args["reason"].as_str().unwrap_or(""),
+                    |state| stage.save(state),
+                )
+                .map_err(io::Error::other)
+            })?
+            .wait()?,
         "control.packages.search" => {
             shared.read(|state| search(state.packages.iter(), args, false).map_err(io::Error::other))?
         }
