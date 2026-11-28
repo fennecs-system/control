@@ -408,20 +408,18 @@ fn browser_fixture(long_messages_only: bool) {
                     // Leave transcript polling live while operator validation
                     // is slow, including one recoverable persistence error.
                     std::thread::sleep(Duration::from_millis(1800));
-                    crate::ports::http_with_save(
-                        &mut stream,
-                        &served,
-                        &method,
-                        &path,
-                        &body,
-                        |_: &mut crate::State| {
-                            if fail_save {
-                                Err(std::io::Error::other("fixture port save failed"))
-                            } else {
-                                Ok(())
-                            }
-                        },
+                    let writer = control_journal::writer::Writer::new(
+                        crate::store::scripted::Disk::default(),
+                        crate::store::scripted::quick,
                     );
+                    let mut stage = crate::store::scripted::stage(&writer);
+                    crate::ports::http_with_save(&mut stream, &served, &method, &path, &body, |state, staging| {
+                        if fail_save {
+                            Err(std::io::Error::other("fixture port save failed"))
+                        } else {
+                            stage(state, staging)
+                        }
+                    });
                 });
             } else if path.contains("/transcript") && fail.load(Ordering::Relaxed) {
                 let _ = stream

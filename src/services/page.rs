@@ -58,7 +58,11 @@ pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path
         "POST" => fields
             .get("id")
             .ok_or_else(|| fail("Missing service ID"))
-            .and_then(|id| shared.write(|state| stop(state, id, now(), crate::storage::save))?)
+            .and_then(|id| {
+                shared
+                    .staged(|state, stage| stop(state, id, now(), |state| stage.save(state)))?
+                    .wait()?
+            })
             .map(|()| None),
         _ => Err(fail("Use GET or POST")),
     };
@@ -264,9 +268,13 @@ pub(crate) fn forget(
         .collect();
     Ok((keep, chat))
 }
-/// Records change under the lock; engine volume removal runs after it is released.
+/// Records change under the lock; engine volume removal runs after it is
+/// released, once the change is durable.
 fn clean_up(shared: &Store, id: Option<&str>) -> io::Result<()> {
-    let (keep, chat) = shared.write(|state| forget(state, id, crate::storage::save))??;
+    // The volumes go only once their records are durably forgotten.
+    let (keep, chat) = shared
+        .staged(|state, stage| forget(state, id, |state| stage.save(state)))?
+        .wait()??;
     let node = crate::config::node_id().map_err(fail)?;
     let (_, failures) = workspace::remove_unused(crate::engine::isolation(), &node, &keep, chat.as_deref());
     if failures.is_empty() {

@@ -751,8 +751,9 @@ pub fn open(shared: &Store, chat: &str, input: Input) -> io::Result<Value> {
     }
     let artifact = attempt.artifact.as_deref().unwrap();
     let edits = changes(source, artifact)?;
-    let mut publication = {
-        let mut state = shared.guard()?;
+    // The intent is staged under the lock; GitHub is called only once it is
+    // durable.
+    let staged = shared.staged(|state, stage| -> io::Result<Prepared> {
         selected(&state.chats, &state.runtime.runs, chat, &input)?;
         if let Some(existing) = state
             .github_publications
@@ -765,9 +766,9 @@ pub fn open(shared: &Store, chat: &str, input: Input) -> io::Result<Value> {
                 ));
             }
             if let Some(url) = &existing.url {
-                return Ok(json!({"url":url,"status":existing.status}));
+                return Ok(Prepared::Opened(json!({"url":url,"status":existing.status})));
             }
-            existing.clone()
+            Ok(Prepared::Publication(Box::new(existing.clone())))
         } else {
             let publication = Publication {
                 run: input.run_id.clone(),
@@ -784,12 +785,16 @@ pub fn open(shared: &Store, chat: &str, input: Input) -> io::Result<Value> {
                 body: input.body,
             };
             state.github_publications.push(publication.clone());
-            if crate::storage::save(&mut state).is_err() {
+            if stage.save(state).is_err() {
                 state.github_publications.pop();
                 return Err(io::Error::other("Could not save publication intent"));
             }
-            publication
+            Ok(Prepared::Publication(Box::new(publication)))
         }
+    })?;
+    let mut publication = match staged.wait()?? {
+        Prepared::Opened(value) => return Ok(value),
+        Prepared::Publication(publication) => *publication,
     };
     let api = Scoped {
         rest: Rest::new(&config)?,
@@ -801,34 +806,43 @@ pub fn open(shared: &Store, chat: &str, input: Input) -> io::Result<Value> {
             return Err(io::Error::other("Control is stopping; publication intent is retained"));
         }
         crate::identity::authorize(&actor, Action::Improve).map_err(io::Error::other)?;
-        shared.write(|state| {
-            let index = state
-                .github_publications
-                .iter()
-                .position(|p| {
-                    p.run == publication.run
-                        && p.repository == publication.repository
-                        && p.artifact == publication.artifact
-                })
-                .ok_or_else(|| io::Error::other("Publication intent missing"))?;
-            let old = state.github_publications[index].clone();
-            state.github_publications[index] = publication.clone();
-            for c in state.chats.iter_mut().filter(|c| c.id == chat) {
-                c.revision = c.revision.saturating_add(1);
-            }
-            if crate::storage::save(state).is_err() {
-                state.github_publications[index] = old;
-                return Err(io::Error::other(
-                    "Could not checkpoint publication; inspect its retained intent",
-                ));
-            }
-            Ok(())
-        })?
+        // Each step is acknowledged to the next only once durable.
+        shared
+            .staged(|state, stage| {
+                let index = state
+                    .github_publications
+                    .iter()
+                    .position(|p| {
+                        p.run == publication.run
+                            && p.repository == publication.repository
+                            && p.artifact == publication.artifact
+                    })
+                    .ok_or_else(|| io::Error::other("Publication intent missing"))?;
+                let old = state.github_publications[index].clone();
+                state.github_publications[index] = publication.clone();
+                for c in state.chats.iter_mut().filter(|c| c.id == chat) {
+                    c.revision = c.revision.saturating_add(1);
+                }
+                if stage.save(state).is_err() {
+                    state.github_publications[index] = old;
+                    return Err(io::Error::other(
+                        "Could not checkpoint publication; inspect its retained intent",
+                    ));
+                }
+                Ok(())
+            })?
+            .wait()?
     });
     match result {
         Ok(url) => Ok(json!({"url":url,"status":PublicationStatus::Opened})),
         Err(error) => Err(error),
     }
+}
+/// What a publication request found under the lock: a pull request already
+/// opened, or the intent to continue.
+enum Prepared {
+    Opened(Value),
+    Publication(Box<Publication>),
 }
 static CONFIGURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// UI availability only. Publication still revalidates configuration and authority.

@@ -2260,7 +2260,10 @@ fn related(state: &State, chat: &str, requester: &str, actor: &identity::Actor) 
 pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: BotCall) -> io::Result<Value> {
     // Read outside the state lock.
     let policy = control::permissions::read().auto_approval;
-    shared.write(|state| handle_with(state, attempt, call, crate::storage::save, &policy))?
+    shared
+        .staged(|state, stage| handle_with(state, attempt, call, |state| stage.save(state), &policy))?
+        .wait()
+        .map_err(io::Error::from)?
 }
 #[cfg(test)]
 fn handle(
@@ -2275,7 +2278,7 @@ fn handle_with(
     state: &mut State,
     attempt: &AttemptRef<'_>,
     call: BotCall,
-    save: impl Fn(&mut State) -> io::Result<()>,
+    mut save: impl FnMut(&mut State) -> io::Result<()>,
     policy: &AutoApproval,
 ) -> io::Result<Value> {
     let run = state
@@ -2830,15 +2833,18 @@ pub(crate) fn pending_json(state: &State, chat: &str) -> Value {
 
 /// `POST /tools/bots` from the chat panel: allow or deny, then return to the chat.
 pub fn http(stream: &mut impl io::Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
-    http_with_save(stream, shared, method, path, body, crate::storage::save)
+    http_with_save(stream, shared, method, path, body, crate::storage::submit)
 }
+/// `http`, staging the decision's save by `submit` (tests script the disk).
+/// It is waited for after the lock is released; the reply leaves once the
+/// decision is durable.
 fn http_with_save(
     stream: &mut impl io::Write,
     shared: &Store,
     method: &str,
     path: &str,
     body: &[u8],
-    save: impl Fn(&mut State) -> io::Result<()>,
+    submit: impl FnMut(&State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> bool {
     if path != "/tools/bots" {
         return false;
@@ -2849,32 +2855,38 @@ fn http_with_save(
         .get("return_chat")
         .filter(|id| crate::chat::valid_id(id))
         .cloned();
-    let result = (|| -> Result<(), &'static str> {
+    let result = (|| -> Result<(), std::borrow::Cow<'static, str>> {
         if method != "POST" {
-            return Err("Use POST");
+            return Err("Use POST".into());
         }
         let id = fields.get("id").ok_or("Missing request ID")?;
         let chat = chat.as_deref().ok_or("Missing chat")?;
         shared
-            .write(|state| {
-                let checkpoint = {
-                    let targets = state
-                        .bots
-                        .approvals
-                        .iter()
-                        .filter(|a| &a.id == id)
-                        .flat_map(|a| [a.chat.as_str(), a.requester.as_str()])
-                        .collect();
-                    crate::chat::Checkpoint::capture(state, &targets)
-                };
-                let result = decide(state, id, fields.contains_key("allow"), Some(chat), Now(now_ms()));
-                if result.is_err() || save(state).is_err() {
-                    checkpoint.restore(state);
-                    return result.and(Err("Could not save the decision. Try again."));
-                }
-                Ok(())
-            })
+            .staged_with(
+                |state, stage| {
+                    let checkpoint = {
+                        let targets = state
+                            .bots
+                            .approvals
+                            .iter()
+                            .filter(|a| &a.id == id)
+                            .flat_map(|a| [a.chat.as_str(), a.requester.as_str()])
+                            .collect();
+                        crate::chat::Checkpoint::capture(state, &targets)
+                    };
+                    let result = decide(state, id, fields.contains_key("allow"), Some(chat), Now(now_ms()));
+                    if result.is_err() || stage.save(state).is_err() {
+                        checkpoint.restore(state);
+                        return result.and(Err("Could not save the decision. Try again."));
+                    }
+                    Ok(())
+                },
+                submit,
+            )
             .map_err(|_| "State unavailable")?
+            .wait()
+            .map_err(|unsaved| unsaved.to_string())?
+            .map_err(Into::into)
     })();
     let _ = match (result, chat) {
         (result, _) if asynchronous => {
@@ -2911,7 +2923,7 @@ fn http_with_save(
             stream,
             "400 Bad Request",
             "text/html; charset=utf-8",
-            crate::error_page(error, &back.map_or("/".to_owned(), |chat| format!("/dm/{chat}"))).as_bytes(),
+            crate::error_page(&error, &back.map_or("/".to_owned(), |chat| format!("/dm/{chat}"))).as_bytes(),
             "",
             control_http::Policy::Page,
         ),

@@ -927,6 +927,8 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
     assert!(decide(&mut state, id, true, Some(&parent), Now(0)).is_err());
     state.chats[parent_index].actor = identity::Actor::LocalOperator;
     let shared = crate::store::Store::new(state);
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
     let payload = format!("id={id}&return_chat={parent}&allow=yes&response=json");
     let mut response = Vec::new();
     http_with_save(
@@ -935,7 +937,7 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
         "POST",
         "/tools/bots",
         payload.as_bytes(),
-        |_| Err(io::Error::other("full")),
+        crate::store::scripted::refused,
     );
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 400"));
     assert_eq!(pending_count(&shared.guard().unwrap(), &parent), 1);
@@ -946,7 +948,7 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
         "POST",
         "/tools/bots",
         payload.as_bytes(),
-        |_| Ok(()),
+        crate::store::scripted::stage(&writer),
     );
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 200"));
     let state = shared.guard().unwrap();
@@ -1167,6 +1169,8 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         .unwrap()
         .to_owned();
     let shared = crate::store::Store::new(state);
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
     let body = format!("id={id}&return_chat={parent}&allow=yes&response=json");
     let mut out = Vec::new();
     assert!(http_with_save(
@@ -1175,7 +1179,7 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "POST",
         "/tools/bots",
         body.as_bytes(),
-        |_| Err(io::Error::other("disk full"))
+        crate::store::scripted::refused
     ));
     assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"));
     assert!(
@@ -1183,7 +1187,14 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "a failed save leaves no bot behind"
     );
     let mut out = Vec::new();
-    http_with_save(&mut out, &shared, "POST", "/tools/bots", body.as_bytes(), |_| Ok(()));
+    http_with_save(
+        &mut out,
+        &shared,
+        "POST",
+        "/tools/bots",
+        body.as_bytes(),
+        crate::store::scripted::stage(&writer),
+    );
     assert!(String::from_utf8_lossy(&out).contains("\"ok\":true"));
     assert!(defined(&shared.guard().unwrap(), &child));
     let mut out = Vec::new();
@@ -1193,7 +1204,7 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "POST",
         "/tools/bots",
         format!("id={id}&return_chat={parent}&deny=yes").as_bytes(),
-        |_| Ok(()),
+        crate::store::scripted::stage(&writer),
     );
     assert!(
         String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"),
@@ -1205,7 +1216,7 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "POST",
         "/tools/ports",
         b"",
-        |_| Ok(())
+        crate::store::scripted::stage(&writer)
     ));
 }
 

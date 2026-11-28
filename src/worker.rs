@@ -193,7 +193,9 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                             |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
                             |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
                             |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
-                            |s, stage| crate::bots::reconcile(s, |s| stage.save(s)),
+                            // Waits under the lock: it discards watch spools once
+                            // its save returns, which must be durable first.
+                            |s, _| crate::bots::reconcile(s, crate::storage::save),
                         ];
                         for reconcile in reconciles {
                             if let Err(message) = reconcile(s, stage) {

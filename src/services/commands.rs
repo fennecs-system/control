@@ -489,11 +489,14 @@ pub(super) fn exec(
     // An invalid wait refuses the request before anything is submitted.
     let wait = wait_bound(input.wait_seconds)?;
     let service_id = input.service_id.clone();
-    let admitted = shared.write(|state| -> io::Result<Value> {
-        let mut admitted = admit(state, run, generation, nonce, node, input, crate::storage::save)?;
-        routine::hint(state, run, generation, &service_id, &mut admitted);
-        Ok(admitted)
-    })??;
+    // Waited for only once the admission is durable.
+    let admitted = shared
+        .staged(|state, stage| -> io::Result<Value> {
+            let mut admitted = admit(state, run, generation, nonce, node, input, |state| stage.save(state))?;
+            routine::hint(state, run, generation, &service_id, &mut admitted);
+            Ok(admitted)
+        })?
+        .wait()??;
     let execution_id = admitted["execution_id"].as_str().unwrap_or_default().to_owned();
     // settle keeps admitted fields, so inline results also carry the hint.
     Ok(settle(
@@ -1144,22 +1147,18 @@ fn update(
     Ok(())
 }
 fn stop(shared: &Store, service: &Service) -> io::Result<()> {
-    shared.write(|state| -> io::Result<()> {
-        if let Some(index) = state
-            .services
-            .iter()
-            .position(|s| s.resource.id == service.resource.id && s.resource.generation == service.resource.generation)
-        {
-            transition(
-                state,
-                index,
-                Event::Stop(StopReason::Requested),
-                now(),
-                crate::storage::save,
-            )?;
-        }
-        Ok(())
-    })?
+    shared
+        .staged(|state, stage| -> io::Result<()> {
+            if let Some(index) = state.services.iter().position(|s| {
+                s.resource.id == service.resource.id && s.resource.generation == service.resource.generation
+            }) {
+                transition(state, index, Event::Stop(StopReason::Requested), now(), |state| {
+                    stage.save(state)
+                })?;
+            }
+            Ok(())
+        })?
+        .wait()?
 }
 /// The command runs with `CONTROL_EXEC=<execution id>` set at exec, so it and
 /// every process it starts, detached ones included, can be found inside the
