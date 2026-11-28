@@ -511,13 +511,14 @@ pub fn regenerate(state: &Store, chat: &str, actor: &Actor, block: Block, text: 
                 run(&plan, &directory, crate::model_calls::call)
             }))
             .unwrap_or_else(|_| Err(io::Error::other("Summary regeneration stopped unexpectedly")));
-            let _ = state.write(|s| {
+            // The wake follows once the revision is durable.
+            let committed = state.staged(|s, stage| {
                 s.runtime.compaction.surgery = None;
                 let chat = plan.chat.clone();
                 let previous = s.chats.iter().find(|c| c.id == chat).map(|c| c.memory.clone());
                 let outcome = result.map_err(|e| e.to_string()).and_then(|(base, response)| {
                     commit(s, plan, base, response).map_err(str::to_owned)?;
-                    crate::storage::save(s).map_err(|e| format!("Could not save the revision: {e}"))
+                    stage.save(s).map_err(|e| format!("Could not save the revision: {e}"))
                 });
                 if let Err(error) = outcome {
                     if let (Some(previous), Some(session)) = (previous, s.chats.iter_mut().find(|c| c.id == chat)) {
@@ -526,6 +527,7 @@ pub fn regenerate(state: &Store, chat: &str, actor: &Actor, block: Block, text: 
                     s.runtime.compaction.surgery_errors.insert(chat, error);
                 }
             });
+            let _ = committed.map(crate::store::Staged::wait);
             crate::worker::wake();
         });
     if spawned.is_err() {

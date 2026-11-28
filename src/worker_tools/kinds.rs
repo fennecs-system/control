@@ -2,8 +2,8 @@
 //! The kind decides how long the state lock is held, so a handler cannot
 //! choose: a `Pure` handler never sees state, a `Read` handler sees it only
 //! through `&State` and builds its reply from an owned copy after release,
-//! a `Write` handler mutates under the lock and checkpoints through the
-//! dispatcher's interpreter, and `External` and `Family` handlers work
+//! a `Write` handler mutates under the lock and stages its checkpoint
+//! there, and its reply leaves once the checkpoint is durable, and `External` and `Family` handlers work
 //! (containers, network, waits) only after the lock is released.
 use super::authority::Caller;
 use crate::store::{Guard, Store};
@@ -13,8 +13,8 @@ use std::{borrow::Cow, path::Path};
 
 /// A refusal the model reads as a failed tool result.
 pub(super) type Refusal = Cow<'static, str>;
-/// The checkpoint interpreter a write persists through.
-pub(super) type Save = fn(&mut State) -> std::io::Result<()>;
+/// The stage a write persists through.
+pub(super) type Save<'a, 'b> = &'a mut crate::store::Stage<'b>;
 pub(super) type Shared = Store;
 
 /// One `tools/call` request after the protocol and authority checks. It
@@ -51,8 +51,9 @@ pub(super) enum Handler {
     Pure(fn(&Call<'_>) -> Value),
     /// Copies a view in one critical section; the reply is built after release.
     Read(&'static dyn ReadTool),
-    /// Changes state under the lock and persists through `Save`.
-    Write(fn(&mut State, &Caller<'_>, &Call<'_>, Save) -> Value),
+    /// Changes state and stages its checkpoint under the lock (`Save`);
+    /// the reply leaves once the checkpoint is durable.
+    Write(fn(&mut State, &Caller<'_>, &Call<'_>, Save<'_, '_>) -> Value),
     /// Prepares an owned plan under the lock, then works without it.
     External(&'static dyn ExternalTool),
     /// A family behind the `AttemptTools` host interface, which takes the
@@ -64,11 +65,11 @@ impl Handler {
     /// requires. The guard is moved in so no caller can keep it.
     pub(super) fn answer(
         &self,
-        mut state: Guard<'_>,
+        state: Guard<'_>,
         shared: &Shared,
         caller: &Caller<'_>,
         call: &Call<'_>,
-        save: Save,
+        submit: impl FnMut(&mut State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
     ) -> Value {
         match self {
             Handler::Pure(run) => {
@@ -76,7 +77,10 @@ impl Handler {
                 run(call)
             }
             Handler::Read(tool) => tool.answer(state, caller, call),
-            Handler::Write(apply) => apply(&mut state, caller, call, save),
+            Handler::Write(apply) => shared
+                .staged_in(state, |state, stage| apply(state, caller, call, stage), submit)
+                .wait()
+                .unwrap_or_else(|unsaved| control_mcp::failure(&unsaved.to_string())),
             Handler::External(tool) => tool.answer(state, shared, caller, call),
             Handler::Family(tools) => {
                 let generation = caller.generation(&state).unwrap_or_default().to_owned();

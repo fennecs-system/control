@@ -1450,8 +1450,16 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
 /// Runs in the existing worker supervisor. Feeds new room posts, finished bot
 /// turns and the current time to the supervisor, records its turn requests and
 /// queues them, then saves everything in one checkpoint.
+/// `reconcile_staged` saving under the lock, as tests drive it.
+#[cfg(test)]
 pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
     reconcile_at(state, now_ms(), save)
+}
+/// One pass, its save staged on the dispatcher pass's `stage`: the wake and
+/// the spool deletions it asks for are held until that save is durable.
+pub(crate) fn reconcile_staged(state: &mut State, stage: &mut crate::store::Stage<'_>) -> Result<(), &'static str> {
+    let (save, hold) = stage.split();
+    reconcile_with_wake_at(state, now_ms(), save, hold)
 }
 
 /// Only a successful, published session can receive an automatic recovery turn.
@@ -1636,19 +1644,23 @@ fn park(state: &mut State, chat: &str, seconds: u64, now: u64, effects: &mut Vec
     ));
 }
 
+#[cfg(test)]
 fn reconcile_at(
     state: &mut State,
     now: u64,
     save: impl FnMut(&mut State) -> std::io::Result<()>,
 ) -> Result<(), &'static str> {
-    reconcile_with_wake_at(state, now, save, crate::worker::wake)
+    // The save returned under the lock: the change is durable now.
+    reconcile_with_wake_at(state, now, save, |effects| {
+        crate::store::perform(effects.after_held_save(&Ok::<(), ()>(())))
+    })
 }
 
 fn reconcile_with_wake_at(
     state: &mut State,
     now: u64,
     mut save: impl FnMut(&mut State) -> std::io::Result<()>,
-    wake: impl FnOnce(),
+    after: impl FnOnce(Effects),
 ) -> Result<(), &'static str> {
     // Salience debounces end on this pass (at least every two seconds) even
     // when their routine has gone quiet.
@@ -2031,9 +2043,8 @@ fn reconcile_with_wake_at(
     {
         return Ok(());
     }
-    let saved = save(state);
-    let wake_queued = effects.after_held_save(&saved).wake;
-    if saved.is_err() {
+    if save(state).is_err() {
+        effects.forgo();
         state.bots = previous;
         (state.collective.claims, state.collective.claim_seq) = claims;
         state.watches = watches;
@@ -2048,14 +2059,9 @@ fn reconcile_with_wake_at(
         }
         return Err("Could not save bot progress; events remain pending.");
     }
-    // Spools go only after the deletion is durable. Unit tests never touch the
-    // node's spool directory.
-    if !cfg!(test) {
-        crate::watches::discard(&collected);
-    }
-    if resumed || wake_queued {
-        wake();
-    }
+    // Spools go, and the dispatcher wakes, only once the save is durable.
+    let resumed = if resumed { Effects::wake() } else { Effects::none() };
+    after(effects.and(resumed).and(Effects::discard(collected)));
     Ok(())
 }
 
@@ -2260,7 +2266,10 @@ fn related(state: &State, chat: &str, requester: &str, actor: &identity::Actor) 
 pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: BotCall) -> io::Result<Value> {
     // Read outside the state lock.
     let policy = control::permissions::read().auto_approval;
-    shared.write(|state| handle_with(state, attempt, call, crate::storage::save, &policy))?
+    shared
+        .staged(|state, stage| handle_with(state, attempt, call, |state| stage.save(state), &policy))?
+        .wait()
+        .map_err(io::Error::from)?
 }
 #[cfg(test)]
 fn handle(
@@ -2275,7 +2284,7 @@ fn handle_with(
     state: &mut State,
     attempt: &AttemptRef<'_>,
     call: BotCall,
-    save: impl Fn(&mut State) -> io::Result<()>,
+    mut save: impl FnMut(&mut State) -> io::Result<()>,
     policy: &AutoApproval,
 ) -> io::Result<Value> {
     let run = state
@@ -2830,15 +2839,18 @@ pub(crate) fn pending_json(state: &State, chat: &str) -> Value {
 
 /// `POST /tools/bots` from the chat panel: allow or deny, then return to the chat.
 pub fn http(stream: &mut impl io::Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
-    http_with_save(stream, shared, method, path, body, crate::storage::save)
+    http_with_save(stream, shared, method, path, body, crate::storage::submit)
 }
+/// `http`, staging the decision's save by `submit` (tests script the disk).
+/// It is waited for after the lock is released; the reply leaves once the
+/// decision is durable.
 fn http_with_save(
     stream: &mut impl io::Write,
     shared: &Store,
     method: &str,
     path: &str,
     body: &[u8],
-    save: impl Fn(&mut State) -> io::Result<()>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> bool {
     if path != "/tools/bots" {
         return false;
@@ -2849,32 +2861,38 @@ fn http_with_save(
         .get("return_chat")
         .filter(|id| crate::chat::valid_id(id))
         .cloned();
-    let result = (|| -> Result<(), &'static str> {
+    let result = (|| -> Result<(), std::borrow::Cow<'static, str>> {
         if method != "POST" {
-            return Err("Use POST");
+            return Err("Use POST".into());
         }
         let id = fields.get("id").ok_or("Missing request ID")?;
         let chat = chat.as_deref().ok_or("Missing chat")?;
         shared
-            .write(|state| {
-                let checkpoint = {
-                    let targets = state
-                        .bots
-                        .approvals
-                        .iter()
-                        .filter(|a| &a.id == id)
-                        .flat_map(|a| [a.chat.as_str(), a.requester.as_str()])
-                        .collect();
-                    crate::chat::Checkpoint::capture(state, &targets)
-                };
-                let result = decide(state, id, fields.contains_key("allow"), Some(chat), Now(now_ms()));
-                if result.is_err() || save(state).is_err() {
-                    checkpoint.restore(state);
-                    return result.and(Err("Could not save the decision. Try again."));
-                }
-                Ok(())
-            })
+            .staged_with(
+                |state, stage| {
+                    let checkpoint = {
+                        let targets = state
+                            .bots
+                            .approvals
+                            .iter()
+                            .filter(|a| &a.id == id)
+                            .flat_map(|a| [a.chat.as_str(), a.requester.as_str()])
+                            .collect();
+                        crate::chat::Checkpoint::capture(state, &targets)
+                    };
+                    let result = decide(state, id, fields.contains_key("allow"), Some(chat), Now(now_ms()));
+                    if result.is_err() || stage.save(state).is_err() {
+                        checkpoint.restore(state);
+                        return result.and(Err("Could not save the decision. Try again."));
+                    }
+                    Ok(())
+                },
+                submit,
+            )
             .map_err(|_| "State unavailable")?
+            .wait()
+            .map_err(|unsaved| unsaved.to_string())?
+            .map_err(Into::into)
     })();
     let _ = match (result, chat) {
         (result, _) if asynchronous => {
@@ -2911,7 +2929,7 @@ fn http_with_save(
             stream,
             "400 Bad Request",
             "text/html; charset=utf-8",
-            crate::error_page(error, &back.map_or("/".to_owned(), |chat| format!("/dm/{chat}"))).as_bytes(),
+            crate::error_page(&error, &back.map_or("/".to_owned(), |chat| format!("/dm/{chat}"))).as_bytes(),
             "",
             control_http::Policy::Page,
         ),

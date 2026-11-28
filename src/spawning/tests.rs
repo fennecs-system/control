@@ -259,7 +259,7 @@ fn later_originating_turn_pages_and_cancels_backlog_atomically() {
     caller.chat_id = originating;
     let caller = caller.id().as_str().to_owned();
     let args = json!({"batch":batch,"offset":10,"limit":20});
-    let page = manage(&mut s, &caller, "control_agent_spawn_status", &args, |_| {
+    let page = manage(&mut s, &caller, "control_agent_spawn_status", &args, |_: &mut State| {
         panic!("Read cannot save")
     })
     .unwrap();
@@ -272,7 +272,7 @@ fn later_originating_turn_pages_and_cancels_backlog_atomically() {
             &caller,
             "control_agent_spawn_cancel",
             &json!({"batch":batch}),
-            |_| Err(std::io::Error::other("full"))
+            |_: &mut State| Err(std::io::Error::other("full"))
         )
         .is_err()
     );
@@ -282,7 +282,7 @@ fn later_originating_turn_pages_and_cancels_backlog_atomically() {
         &caller,
         "control_agent_spawn_cancel",
         &json!({"batch":batch}),
-        |_| Ok(()),
+        |_: &mut State| Ok(()),
     )
     .unwrap();
     assert!(s.runtime.runs[0].spawns[0].cancelled);
@@ -294,7 +294,16 @@ fn later_originating_turn_pages_and_cancels_backlog_atomically() {
     reconcile(&mut s, |_| panic!("Cancelled backlog cannot spawn")).unwrap();
     assert_eq!(s.runtime.runs.len(), 33);
     s.runtime.runs.last_mut().unwrap().chat_id = Some("unrelated-chat".into());
-    assert!(manage(&mut s, &caller, "control_agent_spawn_status", &args, |_| Ok(())).is_err());
+    assert!(
+        manage(
+            &mut s,
+            &caller,
+            "control_agent_spawn_status",
+            &args,
+            |_: &mut State| Ok(())
+        )
+        .is_err()
+    );
 }
 #[test]
 fn cancellation_revocation_and_intent_limits_fence_unmaterialized_work() {
@@ -396,17 +405,17 @@ fn batch_cancel_follows_retained_continuations_and_fences_their_backlog() {
     let before = serde_json::to_vec(&s).unwrap();
     let args = json!({"batch":root["batch"]});
     assert!(
-        manage(&mut s, &id, "control_agent_spawn_cancel", &args, |_| Err(
+        manage(&mut s, &id, "control_agent_spawn_cancel", &args, |_: &mut State| Err(
             std::io::Error::other("full")
         ))
         .is_err()
     );
     assert_eq!(serde_json::to_vec(&s).unwrap(), before);
-    manage(&mut s, &id, "control_agent_spawn_cancel", &args, |_| Ok(())).unwrap();
+    manage(&mut s, &id, "control_agent_spawn_cancel", &args, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs[2].status, RunStatus::Cancelling);
     assert!(s.runtime.runs[2].spawns[0].cancelled);
     assert!(s.runtime.runs[3..].iter().all(|run| run.status == RunStatus::Cancelled));
-    reconcile(&mut s, |_| panic!("Descendant backlog must remain fenced")).unwrap();
+    reconcile(&mut s, |_: &mut State| panic!("Descendant backlog must remain fenced")).unwrap();
 }
 #[test]
 fn configured_team_above_legacy_graph_limit_remains_inspectable() {
@@ -631,4 +640,66 @@ fn a_lead_with_an_advisor_still_reads_its_workers_results() {
         run.status = RunStatus::Completed;
     }
     reconcile(&mut s, |_| Ok(())).unwrap();
+}
+
+/// Through the store's stage, a spawn's dispatcher wake is held until the
+/// save admitting its children is durable: not before, not when storage
+/// refuses (nothing is admitted) and not when storage fails after the release
+/// (the children stay queued for the dispatcher's scan).
+#[test]
+fn a_staged_spawn_wakes_the_dispatcher_only_once_its_children_are_durable() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (state, id) = active();
+    let store = crate::Store::new(state);
+    let spawn = |nonce: &'static str| {
+        let id = id.clone();
+        move |state: &mut State, stage: &mut crate::store::Stage<'_>| {
+            request_with(state, &id, "parent-attempt", nonce, input(2), stage)
+        }
+    };
+    let runs = |store: &crate::Store| store.read(|state| state.runtime.runs.len()).unwrap();
+
+    let refusal = store.staged_with(spawn("refused"), refused).unwrap();
+    assert!(refusal.wait_with(|| panic!("nothing to wake")).unwrap().is_err());
+    assert_eq!(runs(&store), 1, "a refused spawn admits no child");
+
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (open, open_rx) = std::sync::mpsc::channel();
+    let writer = Writer::new(
+        Disk {
+            gate: Some((entered, open_rx)),
+            ..Disk::default()
+        },
+        quick,
+    );
+    let woke = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let spawned = scope.spawn(|| {
+            store
+                .staged_with(spawn("durable"), stage(&writer))
+                .unwrap()
+                .wait_with(|| woke.store(true, Ordering::SeqCst))
+        });
+        entered_rx.recv().unwrap();
+        assert!(store.try_guard().is_some(), "the lock is released while the disk works");
+        assert!(!woke.load(Ordering::SeqCst), "no wake before the children are durable");
+        open.send(()).unwrap();
+        assert!(spawned.join().unwrap().unwrap().is_ok());
+    });
+    assert!(woke.load(Ordering::SeqCst));
+    assert_eq!(runs(&store), 3);
+
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = store
+        .staged_with(spawn("later"), stage(&writer))
+        .unwrap()
+        .wait_with(|| panic!("the wake is forgone"));
+    assert!(kept.is_err(), "the caller hears it is not saved yet");
+    assert_eq!(
+        runs(&store),
+        5,
+        "others may have seen the children, so they stay queued"
+    );
 }

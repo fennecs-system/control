@@ -774,25 +774,28 @@ fn bot_commands_through_chat_roll_back_when_the_save_fails() {
     let (mut state, chat) = fixture();
     let send = serde_json::json!({"id": chat, "message": "/bot on every 10"});
     assert!(
-        crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_| Err(std::io::Error::other(
-            "disk"
-        )))
+        crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_: &mut crate::State| Err(
+            std::io::Error::other("disk")
+        ))
         .is_err()
     );
     assert!(!defined(&state, &chat), "a failed save leaves no bot behind");
-    crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_| Ok(())).unwrap();
+    crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_: &mut crate::State| Ok(()))
+        .unwrap();
     assert_eq!(
         status(&state, &chat).as_deref(),
         Some("Bot · sleeping · room #general, every 10 min")
     );
     let listen = serde_json::json!({"id": chat, "message": "/listen"});
     assert!(
-        crate::session_http::change_with_save(&mut state, "control.chat.send", &listen, |_| Ok(())).is_err(),
+        crate::session_http::change_with_save(&mut state, "control.chat.send", &listen, |_: &mut crate::State| Ok(()))
+            .is_err(),
         "/listen refuses while a bot runs"
     );
     let off = serde_json::json!({"id": chat, "message": "/listen off"});
     assert!(
-        crate::session_http::change_with_save(&mut state, "control.chat.send", &off, |_| Ok(())).is_err(),
+        crate::session_http::change_with_save(&mut state, "control.chat.send", &off, |_: &mut crate::State| Ok(()))
+            .is_err(),
         "/listen off cannot remove a bot's inbox"
     );
     assert!(state.collective.room_watches.iter().any(|watch| watch.chat == chat));
@@ -924,6 +927,8 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
     assert!(decide(&mut state, id, true, Some(&parent), Now(0)).is_err());
     state.chats[parent_index].actor = identity::Actor::LocalOperator;
     let shared = crate::store::Store::new(state);
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
     let payload = format!("id={id}&return_chat={parent}&allow=yes&response=json");
     let mut response = Vec::new();
     http_with_save(
@@ -932,7 +937,7 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
         "POST",
         "/tools/bots",
         payload.as_bytes(),
-        |_| Err(io::Error::other("full")),
+        crate::store::scripted::refused,
     );
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 400"));
     assert_eq!(pending_count(&shared.guard().unwrap(), &parent), 1);
@@ -943,7 +948,7 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
         "POST",
         "/tools/bots",
         payload.as_bytes(),
-        |_| Ok(()),
+        crate::store::scripted::stage(&writer),
     );
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 200"));
     let state = shared.guard().unwrap();
@@ -1130,7 +1135,9 @@ fn approval_dispatch_follows_checkpoint_and_failed_saves_leave_no_wake() {
             &mut state,
             2,
             |_| Err(io::Error::other("disk full")),
-            || wakes.set(wakes.get() + 1)
+            |effects: Effects| if effects.after_held_save(&Ok::<(), ()>(())).wake {
+                wakes.set(wakes.get() + 1)
+            }
         )
         .is_err()
     );
@@ -1145,15 +1152,23 @@ fn approval_dispatch_follows_checkpoint_and_failed_saves_leave_no_wake() {
             checkpointed.set(true);
             Ok(())
         },
-        || {
+        |effects: Effects| {
             assert!(checkpointed.get());
-            wakes.set(wakes.get() + 1);
+            if effects.after_held_save(&Ok::<(), ()>(())).wake {
+                wakes.set(wakes.get() + 1);
+            }
         },
     )
     .unwrap();
     assert_eq!(wakes.get(), 1);
     let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    reconcile_with_wake_at(&mut restored, 2, |_| Ok(()), || panic!("no replay wake")).unwrap();
+    reconcile_with_wake_at(
+        &mut restored,
+        2,
+        |_| Ok(()),
+        |effects| assert_eq!(effects, Effects::none(), "no replay wake"),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1164,6 +1179,8 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         .unwrap()
         .to_owned();
     let shared = crate::store::Store::new(state);
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
     let body = format!("id={id}&return_chat={parent}&allow=yes&response=json");
     let mut out = Vec::new();
     assert!(http_with_save(
@@ -1172,7 +1189,7 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "POST",
         "/tools/bots",
         body.as_bytes(),
-        |_| Err(io::Error::other("disk full"))
+        crate::store::scripted::refused
     ));
     assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"));
     assert!(
@@ -1180,7 +1197,14 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "a failed save leaves no bot behind"
     );
     let mut out = Vec::new();
-    http_with_save(&mut out, &shared, "POST", "/tools/bots", body.as_bytes(), |_| Ok(()));
+    http_with_save(
+        &mut out,
+        &shared,
+        "POST",
+        "/tools/bots",
+        body.as_bytes(),
+        crate::store::scripted::stage(&writer),
+    );
     assert!(String::from_utf8_lossy(&out).contains("\"ok\":true"));
     assert!(defined(&shared.guard().unwrap(), &child));
     let mut out = Vec::new();
@@ -1190,7 +1214,7 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "POST",
         "/tools/bots",
         format!("id={id}&return_chat={parent}&deny=yes").as_bytes(),
-        |_| Ok(()),
+        crate::store::scripted::stage(&writer),
     );
     assert!(
         String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"),
@@ -1202,7 +1226,7 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         "POST",
         "/tools/ports",
         b"",
-        |_| Ok(())
+        crate::store::scripted::stage(&writer)
     ));
 }
 

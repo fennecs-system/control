@@ -482,6 +482,7 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
 pub(crate) fn handle(
     stream: &mut impl io::Write,
     state: &mut State,
+    mut save: impl crate::store::Save,
     method: &str,
     path: &str,
     query: &HashMap<String, String>,
@@ -515,7 +516,7 @@ pub(crate) fn handle(
     }
     if path == "/personas/save" && method == "POST" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        let result = draft(&fields).and_then(|d| save_with(state, d, crate::storage::save));
+        let result = draft(&fields).and_then(|d| save_with(state, d, |state| save.save(state)));
         match result {
             Ok(d) => {
                 let _ = control_http::respond(

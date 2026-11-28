@@ -210,7 +210,7 @@ fn as_text(value: &Value) -> Value {
 
 /// Spawn status and cancellation wait for any pending design answer,
 /// including one from an earlier attempt.
-fn spawn_manage(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
+fn spawn_manage(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
     if caller.run(state).question.as_ref().is_some_and(|q| q.pending()) {
         return failure("This attempt is pausing for a design answer.");
     }
@@ -240,13 +240,13 @@ impl<'a> Spawn<'a> {
         })
     }
 }
-fn spawn(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
+fn spawn(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
     let spawn = match Spawn::parse(state, caller, call) {
         Ok(spawn) => spawn,
         Err(message) => return failure(message),
     };
     let chat = caller.chat(state).map(str::to_owned);
-    match crate::spawning::request(state, caller.id(), &spawn.generation, spawn.nonce, spawn.input, save) {
+    match crate::spawning::request_with(state, caller.id(), &spawn.generation, spawn.nonce, spawn.input, save) {
         Ok(value) => data(&value),
         Err(message) => failure(&crate::delegation::refusal(state, chat.as_deref(), message)),
     }
@@ -265,13 +265,15 @@ impl<'a> Delegate<'a> {
         Ok(Self { nonce, input })
     }
 }
-fn delegate(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
+fn delegate(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
     let delegate = match Delegate::parse(call) {
         Ok(delegate) => delegate,
         Err(message) => return failure(message),
     };
     let chat = caller.chat(state).map(str::to_owned);
-    match crate::delegation::request_with_save(state, caller.id(), delegate.nonce, delegate.input, save) {
+    match crate::delegation::request_with_save(state, caller.id(), delegate.nonce, delegate.input, |state| {
+        save.save(state)
+    }) {
         Ok(value) => as_text(&value),
         Err(message) => failure(&crate::delegation::refusal(state, chat.as_deref(), message)),
     }
@@ -289,9 +291,10 @@ impl<'a> Ask<'a> {
         Ok(Self { nonce, input })
     }
 }
-fn design_ask(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
-    let result =
-        Ask::parse(call).and_then(|ask| crate::design::ask_with_save(state, caller.id(), ask.nonce, ask.input, save));
+fn design_ask(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
+    let result = Ask::parse(call).and_then(|ask| {
+        crate::design::ask_with_save(state, caller.id(), ask.nonce, ask.input, |state| save.save(state))
+    });
     outcome(result, as_text)
 }
 
@@ -309,7 +312,7 @@ impl<'a> Project<'a> {
         }
     }
 }
-fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
+fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
     let project = Project::parse(call);
     let chat = caller.chat(state).unwrap_or_default().to_owned();
     let Some(index) = state.chats.iter().position(|c| c.id == chat) else {
@@ -318,7 +321,7 @@ fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save
     let previous = state.chats[index].clone();
     let requester = crate::projects::Requester::Agent { run: Some(caller.id()) };
     match crate::projects::request_named(state, &chat, project.path, project.name, requester) {
-        Ok(value) if save(state).is_ok() => as_text(&value),
+        Ok(value) if save.save(state).is_ok() => as_text(&value),
         Ok(_) => {
             state.chats[index] = previous;
             failure("Could not save project request")
@@ -327,7 +330,7 @@ fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save
     }
 }
 
-fn knowledge(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
+fn knowledge(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
     outcome(
         crate::knowledge_tools::worker(
             state,
@@ -335,7 +338,7 @@ fn knowledge(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save
             call.name,
             call.arguments,
             call.nonce.unwrap_or(""),
-            save,
+            |state| save.save(state),
         ),
         data,
     )
@@ -343,8 +346,8 @@ fn knowledge(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save
 
 /// Room writes, cursors and wake budgets share one checkpoint. The room
 /// broker answers every `tools/call` with a result, never a protocol error.
-fn rooms(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save) -> Value {
-    let mut response = crate::rooms::checkpoint(state, caller.id(), call.envelope, save);
+fn rooms(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
+    let mut response = crate::rooms::checkpoint(state, caller.id(), call.envelope, |state| save.save(state));
     debug_assert!(response.get("error").is_none(), "{response}");
     response.get_mut("result").map(Value::take).unwrap_or_default()
 }

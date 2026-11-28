@@ -1,6 +1,8 @@
 //! The dispatch table against the if-chain it replaced: every name resolves
 //! to the same handler family and passes the same fences in the same place.
 use super::*;
+use crate::store::scripted::{Disk, quick, stage};
+use control_journal::writer::Writer;
 use kinds::Handler;
 use table::{Fence, Session};
 
@@ -127,14 +129,74 @@ fn a_write_handler_rolls_back_when_its_checkpoint_fails() {
     let before = serde_json::to_value(&*shared.guard().unwrap()).unwrap();
     let state = shared.guard().unwrap();
     let caller = authority::admit(&state, &run, None).unwrap();
-    let refused = entry.handler.answer(state, &shared, &caller, &call, |_| {
-        Err(std::io::Error::other("disk full"))
-    });
+    let refused = entry
+        .handler
+        .answer(state, &shared, &caller, &call, crate::store::scripted::refused);
     assert_eq!(refused, control_mcp::failure("Could not save project request"));
     assert_eq!(serde_json::to_value(&*shared.guard().unwrap()).unwrap(), before);
+    let writer = Writer::new(Disk::default(), quick);
     let state = shared.guard().unwrap();
     let caller = authority::admit(&state, &run, None).unwrap();
-    let accepted = entry.handler.answer(state, &shared, &caller, &call, |_| Ok(()));
+    let accepted = entry.handler.answer(state, &shared, &caller, &call, stage(&writer));
     assert_eq!(accepted["isError"], false, "{accepted}");
     assert_ne!(serde_json::to_value(&*shared.guard().unwrap()).unwrap(), before);
+}
+
+/// A write's reply leaves only once its checkpoint is durable: the lock is
+/// released while the disk is busy, and a checkpoint that fails after the
+/// release answers that it is not saved yet, while the change stays queued.
+#[test]
+fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Work", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    let run = state.runtime.runs[0].id().to_string();
+    let shared = crate::store::Store::new(state);
+    let envelope = json!({"nonce":"1-1","request":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_project_request","arguments":{"path":"/tmp/control-durable-project"}}}});
+    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now());
+    let entry = table::lookup(call.name);
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (open, open_rx) = std::sync::mpsc::channel();
+    let writer = Writer::new(
+        Disk {
+            gate: Some((entered, open_rx)),
+            ..Disk::default()
+        },
+        quick,
+    );
+    std::thread::scope(|scope| {
+        let answering = scope.spawn(|| {
+            let state = shared.guard().unwrap();
+            let caller = authority::admit(&state, &run, None).unwrap();
+            entry.handler.answer(state, &shared, &caller, &call, stage(&writer))
+        });
+        entered_rx.recv().unwrap();
+        assert!(
+            shared.try_guard().is_some(),
+            "the lock is released while the disk works"
+        );
+        assert!(!answering.is_finished(), "no reply before the checkpoint is durable");
+        open.send(()).unwrap();
+        assert_eq!(answering.join().unwrap()["isError"], false);
+    });
+    let writer = Writer::new(Disk::failing(3), quick);
+    let envelope = json!({"nonce":"1-2","request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_project_request","arguments":{"path":"/tmp/control-later-project"}}}});
+    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now());
+    let state = shared.guard().unwrap();
+    let caller = authority::admit(&state, &run, None).unwrap();
+    let kept = entry.handler.answer(state, &shared, &caller, &call, stage(&writer));
+    // The wording is pinned: agents read it.
+    assert_eq!(
+        kept,
+        control_mcp::failure("storage unavailable: disk full; not saved yet, saved once storage recovers"),
+        "the caller hears it is not saved yet"
+    );
+    let requested = shared
+        .read(|state| serde_json::to_string(&state.chats[0]).unwrap())
+        .unwrap();
+    assert!(
+        requested.contains("control-later-project"),
+        "others may have seen it, so it stays"
+    );
 }

@@ -621,3 +621,69 @@ const WRITABLE_BUILD: &[&str] = &[
     "control-command",
     "cargo build",
 ];
+
+/// A job's container starts only once its intent is durable, and a cancel
+/// reaches the supervisor only once the stop request is: neither happens
+/// when storage refuses the save under the lock (nothing changes) or fails
+/// after the release (the change stays, saved on recovery).
+#[test]
+fn a_job_starts_and_cancels_only_once_durable() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    let (mut state, run, generation) = fixture();
+    let attempt = state.runtime.runs[0].attempts.last_mut().unwrap();
+    attempt.image = Some(format!("sha256:{}", "a".repeat(64)));
+    attempt.node_id = Some("node".into());
+    attempt.started_unix = now();
+    let shared = crate::store::Store::new(state);
+    let input = || Input {
+        command: "true".into(),
+        timeout_seconds: 60,
+        environment: "worker".into(),
+    };
+    let request = |nonce| Request {
+        run: &run,
+        generation: &generation,
+        nonce,
+    };
+    let lite = |_: &str| Ok(crate::worker_profile::Profile::Lite);
+    let jobs = || {
+        shared
+            .read(|state| {
+                state.runtime.runs[0].attempts[0]
+                    .command_jobs
+                    .iter()
+                    .map(|j| j.status.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    let refusal = start_with(&shared, request("refused"), input(), lite, refused, |_| {
+        panic!("no container without a saved intent")
+    });
+    assert!(refusal.unwrap_err().to_string().contains("disk full"));
+    assert!(jobs().is_empty(), "a refused job leaves nothing");
+
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = start_with(&shared, request("kept"), input(), lite, stage(&writer), |_| {
+        panic!("no container before the intent is durable")
+    });
+    let error = kept.unwrap_err().to_string();
+    assert!(error.contains("not saved yet"), "{error}");
+    assert_eq!(jobs(), [JobStatus::Preparing], "others may have seen it, so it stays");
+
+    let job = shared
+        .read(|state| state.runtime.runs[0].attempts[0].command_jobs[0].id.clone())
+        .unwrap();
+    let refusal = status_with(&shared, &run, &generation, true, &job, refused);
+    assert!(refusal.unwrap_err().to_string().contains("disk full"));
+    assert_eq!(
+        jobs(),
+        [JobStatus::Preparing],
+        "a refused cancel asks nothing of the supervisor"
+    );
+    let writer = Writer::new(Disk::failing(3), quick);
+    let cancelled = status_with(&shared, &run, &generation, true, &job, stage(&writer));
+    assert!(cancelled.unwrap_err().to_string().contains("not saved yet"));
+    assert_eq!(jobs(), [JobStatus::Stopping], "kept, saved once storage recovers");
+}

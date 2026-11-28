@@ -1181,9 +1181,9 @@ pub(crate) fn post(
         _ => return Err("Unknown Memory Tree action"),
     };
     state
-        .write(|s| {
+        .staged(|s, stage| {
             let previous = edit(s, chat, actor, op)?;
-            if crate::storage::save(s).is_err() {
+            if stage.save(s).is_err() {
                 if let Some(session) = s.chats.iter_mut().find(|c| c.id == chat) {
                     session.memory = previous;
                 }
@@ -1192,6 +1192,10 @@ pub(crate) fn post(
             Ok(location)
         })
         .map_err(|_| "State unavailable")?
+        .wait()
+        .map_err(
+            |_| "The Memory Tree edit is not saved yet: storage is unavailable; it is saved once storage recovers",
+        )?
 }
 
 #[cfg(test)]

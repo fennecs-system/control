@@ -162,7 +162,7 @@ pub(super) fn commit(
     store: &Store,
     post: Post,
     f: &HashMap<String, String>,
-    submit: impl FnOnce(&State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
     wake: impl FnOnce(),
 ) -> Result<Commit<(), std::convert::Infallible>, crate::store::Unavailable> {
     store.commit_with(

@@ -6,12 +6,14 @@
 use super::runs::Queued;
 use control_journal::writer::Durable;
 
-/// Work held until durability. Today only the dispatcher wake a queued run
-/// needs; the live-update bump stays with the save itself.
+/// Work held until durability: the dispatcher wake a queued run needs, and
+/// the watch spools whose deletion the save records. The live-update bump
+/// stays with the save itself.
 #[must_use = "effects run only once released after durability, or are forgone with a reason"]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Effects {
     wake: bool,
+    spools: Vec<String>,
 }
 
 /// Released effects, for the driver to perform.
@@ -19,11 +21,13 @@ pub(crate) struct Effects {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Released {
     pub(crate) wake: bool,
+    /// Watches whose spool files go.
+    pub(crate) spools: Vec<String>,
 }
 
 impl From<Queued> for Effects {
     fn from(_: Queued) -> Self {
-        Self { wake: true }
+        Self::wake()
     }
 }
 
@@ -31,27 +35,51 @@ impl Effects {
     pub(crate) fn none() -> Self {
         Self::default()
     }
+    /// The dispatcher wake of an effect plan that queued a run itself and
+    /// asks for the wake only after its checkpoint (`WakeDispatcher`).
+    pub(crate) fn wake() -> Self {
+        Self {
+            wake: true,
+            spools: Vec::new(),
+        }
+    }
+    /// The spool files of `watches`, whose records the save deletes: they
+    /// go only once that deletion is durable.
+    pub(crate) fn discard(watches: Vec<String>) -> Self {
+        Self {
+            wake: false,
+            spools: watches,
+        }
+    }
     /// Both sets, for an operation that queued several things.
     pub(crate) fn and(self, other: impl Into<Self>) -> Self {
+        let other = other.into();
         Self {
-            wake: self.wake || other.into().wake,
+            wake: self.wake || other.wake,
+            spools: self.spools.into_iter().chain(other.spools).collect(),
         }
     }
     /// The effects, now that the save holding them is durable.
     pub(crate) fn release(self, _: &Durable) -> Released {
-        Released { wake: self.wake }
+        Released {
+            wake: self.wake,
+            spools: self.spools,
+        }
     }
     /// For a legacy caller that saves while still holding the state lock:
     /// its change is durable exactly when that save returned `Ok`, and no
     /// one saw it before. Converted callers use [`release`](Self::release).
     pub(crate) fn after_held_save<E>(self, saved: &Result<(), E>) -> Released {
+        let held = saved.is_ok();
         Released {
-            wake: self.wake && saved.is_ok(),
+            wake: self.wake && held,
+            spools: if held { self.spools } else { Vec::new() },
         }
     }
     /// Never released: the change was undone, or is not durable yet and
     /// whoever acts on it later finds it in state (the dispatcher scans the
-    /// queue every two seconds).
+    /// queue every two seconds; a forgone spool stays on disk, as after a
+    /// crash between a save and its discard).
     pub(crate) fn forgo(self) {}
 }
 

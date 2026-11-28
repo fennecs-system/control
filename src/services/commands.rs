@@ -4,7 +4,7 @@ use super::*;
 use crate::runtime::RunStatus;
 use crate::store::Store;
 use control_effect::sync::{CancelToken, Changes, Recv};
-use std::{io::Read, process::Child, thread::JoinHandle, time::Instant};
+use std::{io::Read, ops::ControlFlow, process::Child, thread::JoinHandle, time::Instant};
 mod routine;
 
 /// Finished command outputs retained per service. Active commands are bounded
@@ -489,11 +489,14 @@ pub(super) fn exec(
     // An invalid wait refuses the request before anything is submitted.
     let wait = wait_bound(input.wait_seconds)?;
     let service_id = input.service_id.clone();
-    let admitted = shared.write(|state| -> io::Result<Value> {
-        let mut admitted = admit(state, run, generation, nonce, node, input, crate::storage::save)?;
-        routine::hint(state, run, generation, &service_id, &mut admitted);
-        Ok(admitted)
-    })??;
+    // Waited for only once the admission is durable.
+    let admitted = shared
+        .staged(|state, stage| -> io::Result<Value> {
+            let mut admitted = admit(state, run, generation, nonce, node, input, |state| stage.save(state))?;
+            routine::hint(state, run, generation, &service_id, &mut admitted);
+            Ok(admitted)
+        })?
+        .wait()??;
     let execution_id = admitted["execution_id"].as_str().unwrap_or_default().to_owned();
     // settle keeps admitted fields, so inline results also carry the hint.
     Ok(settle(
@@ -598,30 +601,35 @@ fn wait_until(
     loop {
         // Read the generation before the state so no completion is missed.
         let seen = signal.generation();
-        let limit = {
-            let Ok(state) = shared.guard() else { return last };
+        // Break(None): stop with what it saw; Break(Some): a receipt's answer.
+        let limit = shared.read(|state| {
             // An ended run or replaced attempt stops waiting with what it saw.
             let Ok(index) = owned(
-                ServiceAuthority::of(&state),
+                ServiceAuthority::of(state),
                 waiter.run,
                 waiter.generation,
                 waiter.node,
                 waiter.service_id,
             ) else {
-                return last;
+                return ControlFlow::Break(None);
             };
             let service = &state.services[index];
             match lookup(service, execution_id) {
                 Ok(Some(Recorded::Execution(execution))) => {
                     last = execution.summary();
                     if !execution.status.active() {
-                        return last;
+                        return ControlFlow::Break(None);
                     }
                 }
-                Ok(Some(receipt)) => return receipt.summary(),
-                Ok(None) | Err(_) => return last,
+                Ok(Some(receipt)) => return ControlFlow::Break(Some(receipt.summary())),
+                Ok(None) | Err(_) => return ControlFlow::Break(None),
             }
-            turn_end(&state, waiter.run).map_or(until, |end| end.min(until))
+            ControlFlow::Continue(turn_end(state, waiter.run).map_or(until, |end| end.min(until)))
+        });
+        let limit = match limit {
+            Ok(ControlFlow::Continue(limit)) => limit,
+            Ok(ControlFlow::Break(Some(receipt))) => return receipt,
+            Ok(ControlFlow::Break(None)) | Err(_) => return last,
         };
         let now = Instant::now();
         if now >= limit || token.is_cancelled() {
@@ -1144,22 +1152,18 @@ fn update(
     Ok(())
 }
 fn stop(shared: &Store, service: &Service) -> io::Result<()> {
-    shared.write(|state| -> io::Result<()> {
-        if let Some(index) = state
-            .services
-            .iter()
-            .position(|s| s.resource.id == service.resource.id && s.resource.generation == service.resource.generation)
-        {
-            transition(
-                state,
-                index,
-                Event::Stop(StopReason::Requested),
-                now(),
-                crate::storage::save,
-            )?;
-        }
-        Ok(())
-    })?
+    shared
+        .staged(|state, stage| -> io::Result<()> {
+            if let Some(index) = state.services.iter().position(|s| {
+                s.resource.id == service.resource.id && s.resource.generation == service.resource.generation
+            }) {
+                transition(state, index, Event::Stop(StopReason::Requested), now(), |state| {
+                    stage.save(state)
+                })?;
+            }
+            Ok(())
+        })?
+        .wait()?
 }
 /// The command runs with `CONTROL_EXEC=<execution id>` set at exec, so it and
 /// every process it starts, detached ones included, can be found inside the

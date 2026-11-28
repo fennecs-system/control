@@ -594,13 +594,17 @@ pub(super) fn request_with(
         return Err(fail("timeout_seconds must be 1–1800"));
     }
     let digest = commands::hash(&serde_json::to_vec(&("copy", &transfer, input.timeout_seconds)).map_err(fail)?);
-    let bounds = {
-        let state = shared.guard()?;
-        let index = commands::owned(ServiceAuthority::of(&state), run, generation, node, &input.service_id)?;
+    let bounds = match shared.read(|state| -> io::Result<std::ops::ControlFlow<Value, _>> {
+        let index = commands::owned(ServiceAuthority::of(state), run, generation, node, &input.service_id)?;
         if let Some(value) = commands::previous(&state.services[index], run, generation, nonce, &digest)? {
-            return Ok(value);
+            return Ok(std::ops::ControlFlow::Break(value));
         }
-        bounds().for_service(&state.services[index])
+        Ok(std::ops::ControlFlow::Continue(
+            bounds().for_service(&state.services[index]),
+        ))
+    })?? {
+        std::ops::ControlFlow::Continue(bounds) => bounds,
+        std::ops::ControlFlow::Break(previous) => return Ok(previous),
     };
     // `generation` is the caller's active attempt, checked by `owned` above.
     let tally = scan(&workspace(generation)?, &transfer.from, bounds)?;
