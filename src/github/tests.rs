@@ -505,12 +505,12 @@ fn a_publication_reaches_github_only_once_its_intent_is_durable() {
     run.attempts.push(Attempt {
         status: crate::usage::AttemptStatus::Completed,
         artifact: Some("a-fixture".into()),
-        github_source: Some(Source {
+        github_source: Some(Box::new(Source {
             repository: "example/project".into(),
             source_root: "/fixture".into(),
             commit: BASE.into(),
             baseline: "original".into(),
-        }),
+        })),
         ..Default::default()
     });
     let input = || Input {
