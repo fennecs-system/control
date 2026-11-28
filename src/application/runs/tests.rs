@@ -221,3 +221,27 @@ fn the_run_ledger_finds_runs_by_id_through_every_reshaping_edit() {
     );
     assert_eq!(loaded.len(), 3);
 }
+#[test]
+fn latest_is_the_highest_queue_order_of_the_chat_and_actor_and_the_later_run_on_a_tie() {
+    let run = |id: &str, chat: &str, order: u64| {
+        let mut run = request(id).into_run(id, order, Default::default());
+        run.chat_id = Some(chat.into());
+        run
+    };
+    let mut other_actor = run("e", "chat", 9);
+    other_actor.actor = Actor::Discord {
+        user_id: "1".parse().unwrap(),
+        channel_id: "2".parse().unwrap(),
+    };
+    let runs = [
+        run("a", "chat", 1),
+        run("b", "chat", 3),
+        run("c", "chat", 3),
+        run("d", "chat", 2),
+        other_actor,
+        run("f", "other", 7),
+    ];
+    assert_eq!(latest(&runs, "chat", &Actor::LocalOperator), Some(2));
+    assert_eq!(latest(&runs[..2], "chat", &Actor::LocalOperator), Some(1));
+    assert_eq!(latest(&runs, "missing", &Actor::LocalOperator), None);
+}

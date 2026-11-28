@@ -179,14 +179,7 @@ pub use crate::application::valid_id;
 /// Latest task in scheduler order. Design answers are appended later but keep
 /// the interrupted task's queue position; append order is not continuation order.
 pub(crate) fn latest_task(state: &State, chat: &str, actor: &Actor) -> Option<usize> {
-    state
-        .runtime
-        .runs
-        .iter()
-        .enumerate()
-        .filter(|(_, run)| run.chat_id.as_deref() == Some(chat) && &run.actor == actor)
-        .max_by_key(|(index, run)| (run.queue_order, *index))
-        .map(|(index, _)| index)
+    crate::application::runs::latest(&state.runtime.runs, chat, actor)
 }
 /// A full queue defers admission; rejected input or authority does not retry.
 #[derive(Debug)]

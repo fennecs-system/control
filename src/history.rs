@@ -246,6 +246,10 @@ pub(crate) fn persisting<R>(f: impl FnOnce() -> R) -> R {
 /// written: the cache is valid by construction, with no dirty flags to
 /// forget. Every serialization other than a save's split sees the value.
 #[derive(Default)]
+// Runs sit side by side in the ledger and many passes read one field of
+// each. At 712 bytes that stride measured 10-15% slower to walk on Apple
+// silicon than 720; a 16-byte alignment rounds a run up to 720.
+#[repr(align(16))]
 pub(crate) struct Cached<T> {
     value: Part<T>,
     /// Saved in an archive block (`storage::archive`) and unchanged since: the

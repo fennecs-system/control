@@ -261,11 +261,7 @@ pub(crate) fn active<'a>(runs: &'a crate::runtime::Runs, attempt: &AttemptRef<'_
         .ok_or("Attempt is not active")
 }
 fn latest<'a>(runs: &'a crate::runtime::Runs, chat: &str, actor: &Actor) -> Option<&'a Run> {
-    runs.iter()
-        .enumerate()
-        .filter(|(_, run)| run.chat_id.as_deref() == Some(chat) && &run.actor == actor)
-        .max_by_key(|(index, run)| (run.queue_order, *index))
-        .map(|(_, run)| run)
+    super::runs::latest(runs, chat, actor).map(|index| &runs[index])
 }
 /// `id` is allocated by the driver. Everything else is decided from the borrowed
 /// ledger. Authorization is deliberately interpreted by the host before apply.

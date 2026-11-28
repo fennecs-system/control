@@ -367,6 +367,24 @@ impl Record {
 }
 /// The result prefix of a queued turn that an active run processed instead.
 const ABSORBED: &str = "Processed in active run ";
+/// Position of the chat's latest run as `actor`: the highest `queue_order`,
+/// the later run on a tie. Walks back from the newest run and tests the inline
+/// order before the chat id, whose text lives on the heap, so runs queued in
+/// order cost one comparison each.
+pub(crate) fn latest(runs: &[Run], chat: &str, actor: &Actor) -> Option<usize> {
+    runs.iter()
+        .enumerate()
+        .rev()
+        .fold(None, |best: Option<(usize, u64)>, (index, run)| {
+            let newer = best.is_none_or(|(_, order)| run.queue_order > order);
+            if newer && run.chat_id.as_deref() == Some(chat) && &run.actor == actor {
+                Some((index, run.queue_order))
+            } else {
+                best
+            }
+        })
+        .map(|(index, _)| index)
+}
 mod ledger;
 pub(crate) use ledger::Runs;
 
