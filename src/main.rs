@@ -87,7 +87,7 @@ mod solver;
 mod spawning;
 mod storage;
 mod store;
-use store::Store;
+use store::{Stage, Staged, Store};
 #[path = "main/posts.rs"]
 mod posts;
 #[cfg(test)]
@@ -862,7 +862,7 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
     ) {
         return;
     }
-    state_response(&mut stream, &state, |mut stream, state| {
+    state_response(&mut stream, &state, |mut stream, state, stage| {
         let lens = lens_ui::selected(&state.lens_library, &header, query.get("lens").map(String::as_str));
         if method == "POST" && path == "/lens" {
             let f = fields(&String::from_utf8_lossy(&data[header_end..header_end + length]));
@@ -883,7 +883,7 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
             // Clearing a cooldown changes node state, saved like any run change.
             let result = if f.get("action").is_some_and(|a| a == "account-clear") {
                 providers::clear_account(&mut state.runtime, &f)
-                    .and_then(|()| storage::save(state).map_err(|_| "Could not save the cleared account"))
+                    .and_then(|()| stage.save(state).map_err(|_| "Could not save the cleared account"))
             } else {
                 providers::save_with(&mut state.runtime, &f, providers::save_settings)
             };
@@ -904,6 +904,7 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
         if personas::handle(
             &mut stream,
             state,
+            &mut *stage,
             method,
             path,
             &query,
@@ -917,6 +918,7 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
         if knowledge::handle(
             &mut stream,
             state,
+            &mut *stage,
             method,
             path,
             &query,
@@ -924,9 +926,10 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
         ) {
             return;
         }
-        if session_http::handle(
+        if session_http::handle_with(
             &mut stream,
             state,
+            &mut *stage,
             method,
             target,
             lens,
@@ -975,9 +978,9 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
                 state.chats[index].revision = state.chats[index].revision.saturating_add(1);
             }
             let persisted = if let Some(checkpoint) = cancellation {
-                checkpoint.save(state, storage::save)
+                checkpoint.save(state, |state| stage.save(state))
             } else {
-                storage::save(state)
+                stage.save(state)
             };
             if persisted.is_err() {
                 if let Some((index, revision)) = cancel_chat {
@@ -1030,18 +1033,42 @@ fn handle(mut stream: TcpStream, state: Store, access: Arc<access::Access>) {
     });
 }
 
-// Commit while locked, then release state before touching the socket. Slow
-// readers must never prevent other clients or the supervisor from progressing.
-// Routes that change state run here; routes that only read it use `Read`.
-fn state_response(stream: &mut impl Write, state: &Store, respond: impl FnOnce(&mut Vec<u8>, &mut State)) {
+// Change and stage the save while locked, then release state before waiting
+// for the disk and touching the socket. Slow disks and readers must never
+// prevent other clients or the supervisor from progressing. Routes that
+// change state run here; routes that only read it use `Read`.
+fn state_response(
+    stream: &mut impl Write,
+    state: &Store,
+    respond: impl FnOnce(&mut Vec<u8>, &mut State, &mut Stage<'_>),
+) {
     let mut response = Vec::new();
-    match state.write_seen(|state| respond(&mut response, state)) {
-        // The reply may show a change another request let others see before
-        // it was durable: it goes out once that change is.
-        Ok(((), seen)) => seen.wait(),
+    // The reply goes out once its change is durable, and once any change
+    // another request let others see before it was durable is.
+    match state
+        .staged(|state, stage| respond(&mut response, state, stage))
+        .map(Staged::wait)
+    {
+        Ok(Ok(())) => {}
+        // Others may already see the change, so it stays and is saved when
+        // storage recovers; the reply built for it is withheld.
+        Ok(Err(unsaved)) => not_saved_yet(&mut response, &unsaved),
         Err(_) => unavailable(&mut response),
     }
     let _ = stream.write_all(&response);
+}
+/// A change applied and visible to others that storage failed to save after
+/// the release: it is saved once storage recovers.
+fn not_saved_yet(response: &mut Vec<u8>, unsaved: &control_journal::writer::Unsaved) {
+    response.clear();
+    let _ = control_http::respond(
+        response,
+        "503 Service Unavailable",
+        "text/plain; charset=utf-8",
+        unsaved.to_string().as_bytes(),
+        "",
+        control_http::Policy::Page,
+    );
 }
 fn unavailable(response: &mut Vec<u8>) {
     let body = "State unavailable. Restart Control after checking.";

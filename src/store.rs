@@ -12,8 +12,13 @@
 //! for the disk: lock, apply, stage, unlock, wait, then release the
 //! operation's effects with the writer's proof of durability. Others can see
 //! such a change before it is durable, so the store keeps the newest one's
-//! mark and `read_seen`/`write_seen` hand it to replies, which wait on it
-//! (`Seen`) before they are written.
+//! mark and `read_seen` hands it to replies, which wait on it (`Seen`)
+//! before they are written.
+//!
+//! `staged` is the same driver for sites that save through a passed-in
+//! interpreter (`Save`), possibly several times: each save is staged under
+//! the lock, effects are held (`Stage`), and the answer is released only
+//! after the unlock once the newest save is durable (`Staged::wait`).
 //!
 //! A panic while the lock is held poisons it. Every method then returns
 //! `Unavailable` and the caller keeps its own answer (503, an error, a skipped
@@ -24,6 +29,8 @@ use crate::application::{
     runs::Tx,
 };
 use control_journal::writer::{Mark, Unsaved};
+#[cfg(test)]
+pub(crate) mod scripted;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -160,12 +167,6 @@ impl Store {
         self.holding(change)
     }
 
-    /// `write`, with what a reply built inside it waits for: a save made
-    /// under the lock is durable already, a change `commit` released may not be.
-    pub(crate) fn write_seen<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<(T, Seen), Unavailable> {
-        self.holding(|state| (change(state), self.pending()))
-    }
-
     /// Lock; refuse at once while storage cannot take saves; read the clock
     /// for `Tx`; apply `operation`; stage the save; unlock; wait for the
     /// disk; release the effects with the writer's proof. A save that fails
@@ -228,6 +229,61 @@ impl Store {
         })
     }
 
+    /// `write` for a site that saves through a passed-in interpreter
+    /// (`Save`): its saves are staged under the lock and waited for after
+    /// it is released (`Staged::wait`), and the effects it holds are
+    /// released only then.
+    pub(crate) fn staged<T>(
+        &self,
+        work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
+    ) -> Result<Staged<T>, Unavailable> {
+        self.staged_with(work, crate::storage::submit)
+    }
+
+    /// `staged` with the stage passed in, so tests can stage on a writer
+    /// whose disk they script.
+    pub(crate) fn staged_with<T>(
+        &self,
+        work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
+        mut submit: impl FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+    ) -> Result<Staged<T>, Unavailable> {
+        self.holding(|state| self.stage_in(state, work, &mut submit))
+    }
+
+    /// `staged` with the lock a caller already holds, released before the
+    /// returned wait.
+    pub(crate) fn staged_in<T>(
+        &self,
+        mut guard: Guard<'_>,
+        work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
+        mut submit: impl FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+    ) -> Staged<T> {
+        self.stage_in(&mut guard, work, &mut submit)
+    }
+
+    fn stage_in<T>(
+        &self,
+        state: &mut State,
+        work: impl FnOnce(&mut State, &mut Stage<'_>) -> T,
+        submit: &mut dyn FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+    ) -> Staged<T> {
+        let mut stage = Stage {
+            saves: Saves {
+                store: self,
+                submit,
+                saving: None,
+            },
+            effects: Effects::none(),
+        };
+        let answer = work(state, &mut stage);
+        let Stage {
+            saves: Saves { saving, .. },
+            effects,
+        } = stage;
+        let wait = saving.map_or_else(|| Wait::Seen(self.pending()), Wait::Saving);
+        Staged { answer, wait, effects }
+    }
+
     /// Hold the lock across statements. Prefer `read` or `write`.
     pub(crate) fn guard(&self) -> Result<Guard<'_>, Unavailable> {
         self.lock().map(Guard)
@@ -249,6 +305,143 @@ impl Store {
     /// Whether a panic poisoned the lock; does not wait for it.
     pub(crate) fn is_unavailable(&self) -> bool {
         self.0.state.is_poisoned()
+    }
+}
+
+/// How a site saves its change through a passed-in interpreter: one that
+/// waits under the lock (a closure: `storage::save`, or a test's), or a
+/// `Stage`, which waits after the lock is released. Either way an `Err`
+/// means nothing was saved and the caller undoes its change.
+pub(crate) trait Save {
+    fn save(&mut self, state: &mut State) -> std::io::Result<()>;
+    /// `save`, then `effects` once it is durable;
+    /// forgone when the save failed.
+    fn save_then(&mut self, state: &mut State, effects: Effects) -> std::io::Result<()>;
+}
+impl<F: FnMut(&mut State) -> std::io::Result<()>> Save for F {
+    fn save(&mut self, state: &mut State) -> std::io::Result<()> {
+        self(state)
+    }
+    fn save_then(&mut self, state: &mut State, effects: Effects) -> std::io::Result<()> {
+        let saved = self(state);
+        perform(effects.after_held_save(&saved));
+        saved
+    }
+}
+
+/// The saves of one `Store::staged` call, each staged under the lock. The
+/// newest covers the earlier ones: records become durable in order.
+pub(crate) struct Stage<'a> {
+    saves: Saves<'a>,
+    effects: Effects,
+}
+struct Saves<'a> {
+    store: &'a Store,
+    submit: &'a mut dyn FnMut(&State, Staging) -> std::io::Result<crate::storage::Saving>,
+    saving: Option<crate::storage::Saving>,
+}
+impl Stage<'_> {
+    /// Stages `state`'s change; see `Save`.
+    pub(crate) fn save(&mut self, state: &mut State) -> std::io::Result<()> {
+        self.saves.save(state)
+    }
+    /// The stage as the save and the wake of a driver whose effect plan
+    /// wakes only after its checkpoint returned: the wake is held until
+    /// that save is durable.
+    pub(crate) fn split(&mut self) -> (impl FnMut(&mut State) -> std::io::Result<()> + '_, impl FnMut() + '_) {
+        let Self { saves, effects } = self;
+        (
+            |state: &mut State| saves.save(state),
+            || *effects = std::mem::take(effects).and(Effects::wake()),
+        )
+    }
+}
+impl Save for &mut Stage<'_> {
+    fn save(&mut self, state: &mut State) -> std::io::Result<()> {
+        self.saves.save(state)
+    }
+    fn save_then(&mut self, state: &mut State, effects: Effects) -> std::io::Result<()> {
+        let saved = self.saves.save(state);
+        match saved {
+            Ok(()) => self.effects = std::mem::take(&mut self.effects).and(effects),
+            Err(_) => effects.forgo(),
+        }
+        saved
+    }
+}
+impl Saves<'_> {
+    /// Refuses at once while storage cannot take saves, as `commit` does, so
+    /// the caller undoes its change before anyone sees it.
+    fn save(&mut self, state: &mut State) -> std::io::Result<()> {
+        match crate::storage::health() {
+            crate::storage::Health::Ready => {}
+            crate::storage::Health::Degraded(unavailable) => return Err(unavailable.into()),
+            crate::storage::Health::Halted(halted) => return Err(halted.into()),
+        }
+        let saving = (self.submit)(state, Staging(()))?;
+        *self.store.0.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(saving.mark());
+        // The older ticket needs no wait of its own: the newer covers it.
+        let _ = self.saving.replace(saving);
+        Ok(())
+    }
+}
+
+/// What a `Staged` answer waits for once the lock is released.
+enum Wait {
+    /// Its own saves.
+    Saving(crate::storage::Saving),
+    /// Nothing of its own: the changes of others it may show.
+    Seen(Seen),
+}
+
+/// A `Store::staged` answer, built under the lock, that its caller may use
+/// only once every change it staged is durable.
+#[must_use = "a staged answer is acknowledged only after `wait`"]
+pub(crate) struct Staged<T> {
+    answer: T,
+    wait: Wait,
+    effects: Effects,
+}
+impl<T> Staged<T> {
+    /// The answer once its changes are durable, after its held effects are
+    /// released. Err: storage failed after the release, so others may have
+    /// seen the change and it stays queued, saved once storage recovers; the
+    /// answer and the effects are forgone.
+    pub(crate) fn wait(self) -> Result<T, Unsaved> {
+        self.wait_with(crate::worker::wake)
+    }
+    /// `wait` with the wake passed in, so tests see when it happens.
+    pub(crate) fn wait_with(self, wake: impl FnOnce()) -> Result<T, Unsaved> {
+        let (answer, saved) = self.kept_with(wake);
+        saved.map(|()| answer)
+    }
+    /// The answer after the same wait, also when storage failed after the
+    /// release: for a reply about a change that stays in memory either way
+    /// (withholding it would lose what the change recorded as delivered).
+    pub(crate) fn kept(self) -> (T, Result<(), Unsaved>) {
+        self.kept_with(crate::worker::wake)
+    }
+    fn kept_with(self, wake: impl FnOnce()) -> (T, Result<(), Unsaved>) {
+        let saved = match self.wait {
+            Wait::Seen(seen) => {
+                seen.wait();
+                self.effects.forgo();
+                Ok(())
+            }
+            Wait::Saving(saving) => match saving.wait() {
+                Ok(durable) => {
+                    if self.effects.release(&durable).wake {
+                        wake();
+                    }
+                    Ok(())
+                }
+                Err(unsaved) => {
+                    self.effects.forgo();
+                    Err(unsaved)
+                }
+            },
+        };
+        (self.answer, saved)
     }
 }
 

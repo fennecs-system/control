@@ -270,13 +270,27 @@ pub fn management_definitions() -> Vec<Value> {
     ]
 }
 
+/// `request_with` through a save closure, as the tests drive it.
+#[cfg(test)]
 pub fn request(
     state: &mut State,
     id: &str,
     generation: &str,
     nonce: &str,
+    input: Input,
+    save: impl FnMut(&mut State) -> std::io::Result<()>,
+) -> Result<Value, std::borrow::Cow<'static, str>> {
+    request_with(state, id, generation, nonce, input, save)
+}
+/// Admits a spawn batch and saves it through `save`, whose wake follows
+/// the save (`Save::save_then`).
+pub fn request_with(
+    state: &mut State,
+    id: &str,
+    generation: &str,
+    nonce: &str,
     mut input: Input,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) -> Result<Value, std::borrow::Cow<'static, str>> {
     if input.objectives.is_empty()
         || input
@@ -497,9 +511,7 @@ pub fn request(
                 return Err(message);
             }
         };
-        let saved = save(state);
-        crate::store::perform(effects.after_held_save(&saved));
-        if saved.is_err() {
+        if save.save_then(state, effects).is_err() {
             state.runtime.runs[index].spawns.pop();
             return Err("Could not persist spawned agents; no child was admitted.");
         }
@@ -746,7 +758,7 @@ fn transact_batch(
     index: usize,
     batch_index: usize,
     cancel: bool,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) -> Result<(), &'static str> {
     let sizes = (state.runtime.runs.len(), state.chats.len());
     let children = state.runtime.runs[index].spawns[batch_index].children.len();
@@ -783,11 +795,9 @@ fn transact_batch(
         materialize(state, index, batch_index, crate::store::legacy_tx())
     };
     let saved = match result {
-        Ok(effects) => {
-            let saved = save(state);
-            crate::store::perform(effects.after_held_save(&saved));
-            saved.map_err(|_| "Could not persist spawn backlog transition; no work dispatched.")
-        }
+        Ok(effects) => save
+            .save_then(state, effects)
+            .map_err(|_| "Could not persist spawn backlog transition; no work dispatched."),
         Err(message) => Err(message),
     };
     if let Err(message) = saved {
@@ -811,7 +821,7 @@ fn transact_batch(
 
 /// Called at the existing dispatch boundary; queue capacity and model slots stay
 /// separate. One bounded batch transaction per pass, with no external effects.
-pub fn reconcile(state: &mut State, save: impl FnOnce(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
+pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
     // Most retained runs never spawned: find the parents in one pass and let
     // both stages walk only those.
     let parents = parents(&state.runtime.runs);
@@ -859,7 +869,7 @@ pub fn manage(
     caller: &str,
     name: &str,
     args: &Value,
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    save: impl crate::store::Save,
 ) -> Result<Value, &'static str> {
     let input: Management =
         serde_json::from_value(args.clone()).map_err(|_| "Expected batch ID and optional status page offset/limit.")?;

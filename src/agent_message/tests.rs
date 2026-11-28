@@ -754,3 +754,56 @@ fn a_wrong_argument_shape_names_the_field_and_shows_a_valid_call() {
         );
     }
 }
+
+/// Driven by the store's stage (`execute`), a delivered message wakes the
+/// dispatcher only once its checkpoint is durable, and not at all when
+/// storage refuses it (nothing is queued) or fails after the release.
+#[test]
+fn a_staged_message_wakes_the_dispatcher_only_once_durable() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (state, _, child, _) = family();
+    let run = state.runtime.runs[0].id().as_str().to_owned();
+    let store = crate::Store::new(state);
+    let deliver = |nonce: &'static str| {
+        let (run, child) = (run.clone(), child.clone());
+        move |state: &mut State, stage: &mut crate::store::Stage<'_>| {
+            let (save, wake) = stage.split();
+            let attempt = AttemptRef {
+                run: &run,
+                generation: "attempt-a",
+                nonce,
+            };
+            let call = MessageCall {
+                chat_id: child,
+                text: "Retry".into(),
+                services: vec![],
+                urgent: true,
+            };
+            transact(state, &attempt, call, |_| Ok(()), save, wake)
+        }
+    };
+    let runs = |store: &crate::Store| store.read(|state| state.runtime.runs.len()).unwrap();
+    let before = runs(&store);
+    let refusal = store.staged_with(deliver("n1"), refused).unwrap();
+    assert!(refusal.wait_with(|| panic!("nothing to wake")).unwrap().is_err());
+    assert_eq!(runs(&store), before, "a refused message queues nothing");
+
+    let writer = Writer::new(Disk::default(), quick);
+    let woke = AtomicBool::new(false);
+    let delivered = store
+        .staged_with(deliver("n2"), stage(&writer))
+        .unwrap()
+        .wait_with(|| woke.store(true, Ordering::SeqCst));
+    assert!(delivered.unwrap().is_ok());
+    assert!(woke.load(Ordering::SeqCst), "woken once durable");
+
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = store
+        .staged_with(deliver("n3"), stage(&writer))
+        .unwrap()
+        .wait_with(|| panic!("the wake is forgone"));
+    assert!(kept.is_err(), "the caller hears it is not saved yet");
+    assert_eq!(runs(&store), before + 2, "others may have seen it, so it stays queued");
+}

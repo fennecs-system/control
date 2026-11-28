@@ -774,25 +774,28 @@ fn bot_commands_through_chat_roll_back_when_the_save_fails() {
     let (mut state, chat) = fixture();
     let send = serde_json::json!({"id": chat, "message": "/bot on every 10"});
     assert!(
-        crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_| Err(std::io::Error::other(
-            "disk"
-        )))
+        crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_: &mut crate::State| Err(
+            std::io::Error::other("disk")
+        ))
         .is_err()
     );
     assert!(!defined(&state, &chat), "a failed save leaves no bot behind");
-    crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_| Ok(())).unwrap();
+    crate::session_http::change_with_save(&mut state, "control.chat.send", &send, |_: &mut crate::State| Ok(()))
+        .unwrap();
     assert_eq!(
         status(&state, &chat).as_deref(),
         Some("Bot · sleeping · room #general, every 10 min")
     );
     let listen = serde_json::json!({"id": chat, "message": "/listen"});
     assert!(
-        crate::session_http::change_with_save(&mut state, "control.chat.send", &listen, |_| Ok(())).is_err(),
+        crate::session_http::change_with_save(&mut state, "control.chat.send", &listen, |_: &mut crate::State| Ok(()))
+            .is_err(),
         "/listen refuses while a bot runs"
     );
     let off = serde_json::json!({"id": chat, "message": "/listen off"});
     assert!(
-        crate::session_http::change_with_save(&mut state, "control.chat.send", &off, |_| Ok(())).is_err(),
+        crate::session_http::change_with_save(&mut state, "control.chat.send", &off, |_: &mut crate::State| Ok(()))
+            .is_err(),
         "/listen off cannot remove a bot's inbox"
     );
     assert!(state.collective.room_watches.iter().any(|watch| watch.chat == chat));

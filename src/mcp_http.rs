@@ -73,8 +73,8 @@ pub(crate) fn handle(
         crate::read_response(stream, shared, &READ_TOOLS, call);
         return true;
     }
-    crate::state_response(stream, shared, |stream, state| {
-        locked(stream, state, method, version, request.as_ref())
+    crate::state_response(stream, shared, |stream, state, stage| {
+        locked(stream, state, stage, method, version, request.as_ref())
     });
     true
 }
@@ -176,7 +176,14 @@ const READ_TOOLS: crate::Read<ReadCall, ReadResult> = crate::Read {
 };
 
 /// The operator MCP under the state lock, with its own HTTP checks.
-fn locked(stream: &mut Vec<u8>, state: &mut State, method: &str, version: Option<&str>, request: Option<&Value>) {
+fn locked(
+    stream: &mut Vec<u8>,
+    state: &mut State,
+    stage: &mut crate::store::Stage<'_>,
+    method: &str,
+    version: Option<&str>,
+    request: Option<&Value>,
+) {
     let mut respond = |status: &str, mime: &str, body: &str, extra: &str| {
         let _ = control_http::respond(stream, status, mime, body.as_bytes(), extra, Policy::Embedded);
     };
@@ -209,7 +216,7 @@ fn locked(stream: &mut Vec<u8>, state: &mut State, method: &str, version: Option
     respond(
         "200 OK",
         "application/json",
-        &crate::session_http::rpc(state, request).to_string(),
+        &crate::session_http::rpc_with(state, stage, request).to_string(),
         "",
     );
 }

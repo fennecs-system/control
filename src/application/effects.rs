@@ -31,6 +31,11 @@ impl Effects {
     pub(crate) fn none() -> Self {
         Self::default()
     }
+    /// The dispatcher wake of an effect plan that queued a run itself and
+    /// asks for the wake only after its checkpoint (`WakeDispatcher`).
+    pub(crate) fn wake() -> Self {
+        Self { wake: true }
+    }
     /// Both sets, for an operation that queued several things.
     pub(crate) fn and(self, other: impl Into<Self>) -> Self {
         Self {

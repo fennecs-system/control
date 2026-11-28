@@ -27,7 +27,7 @@ fn socket_writes_release_state_even_when_the_client_stalls_or_disconnects() {
         }
     }
     let state = Store::new(State::default());
-    state_response(&mut DisconnectedClient(&state), &state, |response, state| {
+    state_response(&mut DisconnectedClient(&state), &state, |response, state, _| {
         state.runtime.notice = "committed".into();
         session_http::handle(response, state, "GET", "/dms", "none", "", b"");
     });
@@ -104,7 +104,7 @@ fn poisoned_state_returns_503_without_rendering_or_mutating() {
         panic!("simulate interrupted state mutation");
     });
     let mut response = Vec::new();
-    state_response(&mut response, &state, |_, _| panic!("poisoned state used"));
+    state_response(&mut response, &state, |_, _, _| panic!("poisoned state used"));
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
     let (header, body) = response.split_once("\r\n\r\n").unwrap();

@@ -184,8 +184,10 @@ impl AttemptTools for Tools {
     fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
         cx.host
             .0
-            .write(|state| handle_at(state, &cx.attempt, name, args, cx.now, crate::storage::save))
+            .staged(|state, stage| handle_at(state, &cx.attempt, name, args, cx.now, |state| stage.save(state)))
             .map_err(|_| err(format!("State unavailable. {OPERATOR_FIX}")))?
+            .wait()
+            .map_err(io::Error::from)?
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

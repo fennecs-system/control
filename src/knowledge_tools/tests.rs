@@ -430,6 +430,7 @@ fn a_proposal_is_an_operator_request_decided_only_through_review() {
         assert!(crate::knowledge::handle(
             &mut out,
             state,
+            crate::storage::save,
             "POST",
             "/review",
             &Default::default(),

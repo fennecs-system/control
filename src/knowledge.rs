@@ -365,6 +365,7 @@ pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
 pub fn handle(
     stream: &mut impl Write,
     state: &mut State,
+    mut save: impl crate::store::Save,
     method: &str,
     path: &str,
     query: &HashMap<String, String>,
@@ -372,7 +373,7 @@ pub fn handle(
 ) -> bool {
     if ["/propose", "/review"].contains(&path) && method == "POST" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        let result = crate::knowledge_tools::review_action(state, path, &fields, crate::storage::save);
+        let result = crate::knowledge_tools::review_action(state, path, &fields, |state| save.save(state));
         let status = |error: &str| {
             if error == crate::knowledge_tools::STALE {
                 "409 Conflict"
@@ -449,7 +450,7 @@ pub fn handle(
             );
             fields.insert("body".into(), fields.get("note").cloned().unwrap_or_default());
         }
-        match save_with(state, &fields, crate::storage::save) {
+        match save_with(state, &fields, |state| save.save(state)) {
             Ok(id) => {
                 let revision = state.documents.iter().find(|d| d.id == id).unwrap().revision;
                 let _ = control_http::respond(

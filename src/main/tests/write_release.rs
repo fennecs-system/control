@@ -3,85 +3,15 @@
 //! dispatcher is woken only once the change is durable, and that a reply
 //! showing a pending change waits for it. The disk is a scripted writer.
 use super::*;
-use crate::storage::Saving;
-use crate::store::{Commit, Staging};
-use control_journal::writer::{Attempt, Fault, Log, Record, Sink, Verdict, Writer, retry_then_degrade};
+use crate::store::Commit;
+use crate::store::scripted::{Disk, quick, refused, stage, until};
+use control_journal::writer::Writer;
 use std::sync::{
-    Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// A disk a test scripts: failures before writes succeed, a gate that holds
-/// its first write until the test opens it, and what it wrote.
-#[derive(Default)]
-struct Disk {
-    written: Arc<Mutex<Vec<String>>>,
-    failures: Arc<AtomicUsize>,
-    gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
-}
-impl Disk {
-    fn fail(&self) -> bool {
-        self.failures
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
-            .is_ok()
-    }
-    fn call(&mut self, what: String) -> Result<(), Fault> {
-        if let Some((entered, open)) = self.gate.take() {
-            entered.send(()).unwrap();
-            open.recv().unwrap();
-        }
-        if self.fail() {
-            return Err(Fault::NotReplaced(std::io::Error::other("disk full")));
-        }
-        self.written.lock().unwrap().push(what);
-        Ok(())
-    }
-}
-impl Sink for Disk {
-    fn append(&mut self, lines: &[&[u8]]) -> Result<(), Fault> {
-        self.call(format!("{} line(s)", lines.len()))
-    }
-    fn compact(&mut self, _: &[u8], _: &[u8]) -> Result<Log, Fault> {
-        self.call("compact".into()).map(|()| Log::Restarted)
-    }
-    fn probe(&mut self) -> std::io::Result<()> {
-        if self.fail() {
-            Err(std::io::Error::other("disk full"))
-        } else {
-            Ok(())
-        }
-    }
-}
-/// `retry_then_degrade` with pauses short enough for a test.
-fn quick(attempt: &Attempt) -> Verdict {
-    match retry_then_degrade(attempt) {
-        Verdict::Retry(_) => Verdict::Retry(Duration::from_millis(1)),
-        Verdict::Degrade(_) => Verdict::Degrade(Duration::from_millis(2)),
-        Verdict::Halt => Verdict::Halt,
-    }
-}
-/// Stages one line on `writer`, as `storage::submit` does on the node's.
-fn stage(writer: &Writer) -> impl FnOnce(&State, Staging) -> std::io::Result<Saving> + '_ {
-    move |_, _| {
-        writer
-            .submit(Some(Record::Line(b"{}".to_vec())))
-            .map(Saving::staged)
-            .map_err(|refused| std::io::Error::other(format!("{refused:?}")))
-    }
-}
-/// Refuses before staging, as `storage::submit` does while storage is unavailable.
-fn refused(_: &State, _: Staging) -> std::io::Result<Saving> {
-    Err(std::io::Error::other("storage unavailable: disk full; not saved"))
-}
-fn until(done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
 fn with_chat() -> (Store, String) {
     let mut state = State::default();
     let id = chat::create(&mut state);

@@ -408,13 +408,20 @@ fn browser_fixture(long_messages_only: bool) {
                     // Leave transcript polling live while operator validation
                     // is slow, including one recoverable persistence error.
                     std::thread::sleep(Duration::from_millis(1800));
-                    crate::ports::http_with_save(&mut stream, &served, &method, &path, &body, |_| {
-                        if fail_save {
-                            Err(std::io::Error::other("fixture port save failed"))
-                        } else {
-                            Ok(())
-                        }
-                    });
+                    crate::ports::http_with_save(
+                        &mut stream,
+                        &served,
+                        &method,
+                        &path,
+                        &body,
+                        |_: &mut crate::State| {
+                            if fail_save {
+                                Err(std::io::Error::other("fixture port save failed"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    );
                 });
             } else if path.contains("/transcript") && fail.load(Ordering::Relaxed) {
                 let _ = stream
@@ -423,13 +430,21 @@ fn browser_fixture(long_messages_only: bool) {
                 let id = path.trim_start_matches("/dm/").trim_end_matches("/messages");
                 let fields = crate::fields(&String::from_utf8_lossy(&body));
                 let mut state = served.guard().unwrap();
-                send_message(&mut stream, &mut state, id, "engineering", &headers, &fields, |_| {
-                    if reject.load(Ordering::Relaxed) {
-                        Err(std::io::Error::other("fixture disk full"))
-                    } else {
-                        Ok(())
-                    }
-                });
+                send_message(
+                    &mut stream,
+                    &mut state,
+                    id,
+                    "engineering",
+                    &headers,
+                    &fields,
+                    |_: &mut crate::State| {
+                        if reject.load(Ordering::Relaxed) {
+                            Err(std::io::Error::other("fixture disk full"))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
                 for run in state.runtime.runs.iter_mut() {
                     if run.chat_id.as_deref() == Some(id) && run.status == RunStatus::Queued {
                         run.status = RunStatus::Completed;
@@ -1322,7 +1337,7 @@ fn asynchronous_send_commits_before_ack_and_preserves_native_navigation() {
         "engineering",
         "Accept: application/json",
         &fields,
-        |_| Err(std::io::Error::other("disk full")),
+        |_: &mut crate::State| Err(std::io::Error::other("disk full")),
     );
     assert_eq!(serde_json::to_vec(&state).unwrap(), before);
     assert!(
@@ -1338,7 +1353,7 @@ fn asynchronous_send_commits_before_ack_and_preserves_native_navigation() {
         "engineering",
         "Accept: application/json",
         &fields,
-        |_| Ok(()),
+        |_: &mut crate::State| Ok(()),
     );
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
@@ -1353,7 +1368,7 @@ fn asynchronous_send_commits_before_ack_and_preserves_native_navigation() {
         "engineering",
         "",
         &crate::fields("message=%2Fopen"),
-        |_| panic!("Picker navigation must not save"),
+        |_: &mut crate::State| panic!("Picker navigation must not save"),
     );
     assert!(
         String::from_utf8(response)
@@ -1369,7 +1384,7 @@ fn asynchronous_send_commits_before_ack_and_preserves_native_navigation() {
         "engineering",
         "",
         &crate::fields("message=%2Fcancel"),
-        |_| Ok(()),
+        |_: &mut crate::State| Ok(()),
     );
     assert!(
         String::from_utf8(response)
@@ -1389,12 +1404,20 @@ fn long_form_messages_checkpoint_completely_or_restore_the_draft() {
         let mut state = State::default();
         let id = chat::create(&mut state);
         let mut response = Vec::new();
-        send_message(&mut response, &mut state, &id, "none", header, &fields, |saved| {
-            let restored: State = serde_json::from_slice(&serde_json::to_vec(saved)?).unwrap();
-            assert_eq!(restored.chats[0].messages[0].text, text);
-            assert_eq!(restored.runtime.runs[0].objective.as_str(), text);
-            Ok(())
-        });
+        send_message(
+            &mut response,
+            &mut state,
+            &id,
+            "none",
+            header,
+            &fields,
+            |saved: &mut crate::State| {
+                let restored: State = serde_json::from_slice(&serde_json::to_vec(saved)?).unwrap();
+                assert_eq!(restored.chats[0].messages[0].text, text);
+                assert_eq!(restored.runtime.runs[0].objective.as_str(), text);
+                Ok(())
+            },
+        );
         assert!(String::from_utf8(response).unwrap().starts_with(if header.is_empty() {
             "HTTP/1.1 303"
         } else {
@@ -1402,9 +1425,15 @@ fn long_form_messages_checkpoint_completely_or_restore_the_draft() {
         }));
         let before = serde_json::to_vec(&state).unwrap();
         let mut response = Vec::new();
-        send_message(&mut response, &mut state, &id, "none", header, &fields, |_| {
-            Err(std::io::Error::other("fixture disk full"))
-        });
+        send_message(
+            &mut response,
+            &mut state,
+            &id,
+            "none",
+            header,
+            &fields,
+            |_: &mut crate::State| Err(std::io::Error::other("fixture disk full")),
+        );
         let response = String::from_utf8(response).unwrap();
         assert!(response.starts_with("HTTP/1.1 400"));
         if header.is_empty() {
@@ -1419,9 +1448,12 @@ fn failed_design_answer_checkpoint_restores_question_and_does_not_resume() {
     let (mut state, id) = crate::design::tests::paused();
     let before = serde_json::to_vec(&state).unwrap();
     assert!(
-        change_with_save(&mut state, "control.chat.send", &json!({"id":id,"message":"2"}), |_| {
-            Err(std::io::Error::other("disk full"))
-        })
+        change_with_save(
+            &mut state,
+            "control.chat.send",
+            &json!({"id":id,"message":"2"}),
+            |_: &mut crate::State| { Err(std::io::Error::other("disk full")) }
+        )
         .is_err()
     );
     assert_eq!(serde_json::to_vec(&state).unwrap(), before);
@@ -1430,7 +1462,7 @@ fn failed_design_answer_checkpoint_restores_question_and_does_not_resume() {
             &mut state,
             "control.chat.send",
             &json!({"id":id,"message":"2"}),
-            |_| Ok(())
+            |_: &mut crate::State| Ok(())
         )
         .is_ok()
     );
@@ -1470,7 +1502,7 @@ fn failed_cancel_checkpoint_restores_existing_run_and_conversation() {
                 &mut state,
                 "control.chat.send",
                 &json!({"id":id,"message":"/cancel"}),
-                |_| Err(std::io::Error::other("disk full"))
+                |_: &mut crate::State| Err(std::io::Error::other("disk full"))
             )
             .is_err()
         );
@@ -1485,7 +1517,7 @@ fn failed_chat_checkpoint_rolls_back_message_and_run() {
         &mut state,
         "control.chat.send",
         &json!({"id":id,"message":"Test request"}),
-        |_| Err(std::io::Error::other("disk full")),
+        |_: &mut crate::State| Err(std::io::Error::other("disk full")),
     );
     assert!(error.is_err());
     assert!(state.runtime.runs.is_empty());
@@ -1496,7 +1528,7 @@ fn failed_chat_checkpoint_rolls_back_message_and_run() {
             &mut state,
             "control.chat.send",
             &json!({"id":id,"message":"Test request"}),
-            |_| Ok(())
+            |_: &mut crate::State| Ok(())
         )
         .is_ok()
     );
@@ -1512,7 +1544,7 @@ fn failed_mode_change_does_not_persist_mode_or_new_source_work() {
             &mut state,
             "control.chat.send",
             &json!({"id":id,"mode":"improve","message":"Discuss a simpler UI"}),
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut crate::State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );
@@ -1551,7 +1583,7 @@ fn room_checkpoint_failure_rolls_back_and_invalid_membership_creates_nothing() {
             &mut state,
             "control.room.post",
             &json!({"room":"research","message":"A finding"}),
-            |_| Err(std::io::Error::other("disk full"))
+            |_: &mut crate::State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
     );
@@ -1561,14 +1593,17 @@ fn room_checkpoint_failure_rolls_back_and_invalid_membership_creates_nothing() {
             &mut state,
             "control.chat.create",
             &json!({"room":"../../private"}),
-            |_| Ok(())
+            |_: &mut crate::State| Ok(())
         )
         .is_err()
     );
     assert!(state.chats.is_empty());
-    let chat = change_with_save(&mut state, "control.chat.create", &json!({"room":"research"}), |_| {
-        Ok(())
-    })
+    let chat = change_with_save(
+        &mut state,
+        "control.chat.create",
+        &json!({"room":"research"}),
+        |_: &mut crate::State| Ok(()),
+    )
     .unwrap();
     assert_eq!(chat["room"], format!("research/{}", chat["id"].as_str().unwrap()));
     assert!(
@@ -1722,10 +1757,20 @@ fn refused_chat_writes_stage_and_save_nothing() {
         store
             .write(|state| {
                 let none = std::collections::HashMap::from([("lens".to_owned(), "none".to_owned())]);
-                assert!(change_lenses(state, id, &none, |_| panic!("a refused change saves nothing")).is_err());
+                assert!(
+                    change_lenses(state, id, &none, |_: &mut crate::State| panic!(
+                        "a refused change saves nothing"
+                    ))
+                    .is_err()
+                );
                 for message in ["Not allowed", "/model", "/cancel"] {
                     let arguments = json!({"id":id,"message":message});
-                    assert!(send_with_tail(state, &arguments, |_| panic!("a refused send saves nothing")).is_err());
+                    assert!(
+                        send_with_tail(state, &arguments, |_: &mut crate::State| panic!(
+                            "a refused send saves nothing"
+                        ))
+                        .is_err()
+                    );
                 }
             })
             .unwrap();

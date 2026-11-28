@@ -124,16 +124,21 @@ fn run(ops: &dyn MessageOps, attempt: &AttemptRef<'_>, args: &Value) -> io::Resu
 /// The blocking driver owns the lock, clock, policy/config reads, persistence
 /// and dispatcher. The operation underneath receives only borrowed domain data.
 fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: MessageCall) -> io::Result<MessageResult> {
-    shared.write(|state| {
-        transact(
-            state,
-            attempt,
-            call,
-            |run| crate::history::archive_run(run).map(|_| ()),
-            crate::storage::save,
-            crate::worker::wake,
-        )
-    })?
+    // The wake waits with the reply until the checkpoint is durable.
+    shared
+        .staged(|state, stage| {
+            let (save, wake) = stage.split();
+            transact(
+                state,
+                attempt,
+                call,
+                |run| crate::history::archive_run(run).map(|_| ()),
+                save,
+                wake,
+            )
+        })?
+        .wait()
+        .map_err(io::Error::from)?
 }
 #[cfg(test)]
 fn handle(
