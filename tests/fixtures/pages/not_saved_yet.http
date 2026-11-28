@@ -1,0 +1,10 @@
+HTTP/1.1 503 Service Unavailable
+Content-Type: text/plain; charset=utf-8
+Content-Length: 74
+Cache-Control: no-store
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: same-origin
+Content-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
+
+storage unavailable: disk full; not saved yet, saved once storage recovers

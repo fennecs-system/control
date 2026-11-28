@@ -186,10 +186,11 @@ fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
     let state = shared.guard().unwrap();
     let caller = authority::admit(&state, &run, None).unwrap();
     let kept = entry.handler.answer(state, &shared, &caller, &call, stage(&writer));
-    assert_eq!(kept["isError"], true, "{kept}");
-    assert!(
-        kept.to_string().contains("not saved yet"),
-        "the caller hears it is not saved yet: {kept}"
+    // The wording is pinned: agents read it.
+    assert_eq!(
+        kept,
+        control_mcp::failure("storage unavailable: disk full; not saved yet, saved once storage recovers"),
+        "the caller hears it is not saved yet"
     );
     let requested = shared
         .read(|state| serde_json::to_string(&state.chats[0]).unwrap())

@@ -531,3 +531,57 @@ fn state_derived_controls_sit_inside_the_refreshed_region() {
         "{stopped}"
     );
 }
+
+/// Volumes go and containers are asked to stop only once the change that
+/// says so is durable: not when storage refuses it under the lock (nothing
+/// changes), and not when it fails after the release (the change stays,
+/// saved once storage recovers).
+#[test]
+fn clean_up_and_stop_act_only_once_durable() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    let (mut state, run, _, time) = super::super::tests::fixture();
+    for nonce in ["live", "old"] {
+        admit(
+            &mut state,
+            Request {
+                run: &run,
+                generation: "attempt-a",
+                nonce,
+            },
+            Input {
+                command: "sleep 30".to_owned().try_into().unwrap(),
+                lease_seconds: -1,
+                storage_limit_mb: None,
+                shape: None,
+            },
+            "node-a".to_owned().try_into().unwrap(),
+            time,
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+    state.services[1].resource.phase = Phase::Stopped(StopReason::Requested);
+    let live = state.services[0].resource.id.as_str().to_owned();
+    let shared = crate::store::Store::new(state);
+    let records = || shared.read(|state| state.services.len()).unwrap();
+    let phase = || shared.read(|state| state.services[0].phase_name()).unwrap();
+    let admitted = phase();
+    let removal = |_: &HashSet<String>, _: Option<&str>| -> io::Result<Vec<String>> {
+        panic!("no volume goes before its records are durably forgotten")
+    };
+
+    assert!(clean_up_with(&shared, None, refused, removal).is_err());
+    assert_eq!(records(), 2, "a refused clean-up forgets nothing");
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = clean_up_with(&shared, None, stage(&writer), removal);
+    assert!(kept.unwrap_err().to_string().contains("not saved yet"));
+    assert_eq!(records(), 1, "others may have seen it, so it stays forgotten");
+
+    assert!(request_stop(&shared, &live, refused).is_err());
+    assert_eq!(phase(), admitted, "a refused stop asks nothing of the supervisor");
+    let writer = Writer::new(Disk::failing(3), quick);
+    let kept = request_stop(&shared, &live, stage(&writer));
+    assert!(kept.unwrap_err().to_string().contains("not saved yet"));
+    assert_ne!(phase(), admitted, "kept, saved once storage recovers");
+}

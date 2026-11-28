@@ -174,31 +174,46 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: JobCall) -
         JobCall::Status(job_id) => (false, job_id),
         JobCall::Cancel(job_id) => (true, job_id),
     };
+    status_with(shared, run, generation, cancel, &job_id, crate::storage::submit)
+}
+/// A job's status, after asking it to stop when `cancel`: the supervisor
+/// stops it only once that request is durable (tests script the disk).
+fn status_with(
+    shared: &Store,
+    run: &str,
+    generation: &str,
+    cancel: bool,
+    job_id: &str,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> io::Result<Value> {
     shared
-        .staged(|state, stage| {
-            let attempt = current(state, run, generation)?;
-            let job = attempt
-                .command_jobs
-                .iter_mut()
-                .find(|j| j.id == job_id)
-                .ok_or_else(|| fail("Unknown job in this attempt"))?;
-            if cancel && job.active() {
-                let old = job.status.clone();
-                job.status = JobStatus::Stopping;
-                let summary = job.summary();
-                if let Err(e) = stage.save(state) {
-                    current(state, run, generation)?
-                        .command_jobs
-                        .iter_mut()
-                        .find(|j| j.id == job_id)
-                        .unwrap()
-                        .status = old;
-                    return Err(e);
+        .staged_with(
+            |state, stage| {
+                let attempt = current(state, run, generation)?;
+                let job = attempt
+                    .command_jobs
+                    .iter_mut()
+                    .find(|j| j.id == job_id)
+                    .ok_or_else(|| fail("Unknown job in this attempt"))?;
+                if cancel && job.active() {
+                    let old = job.status.clone();
+                    job.status = JobStatus::Stopping;
+                    let summary = job.summary();
+                    if let Err(e) = stage.save(state) {
+                        current(state, run, generation)?
+                            .command_jobs
+                            .iter_mut()
+                            .find(|j| j.id == job_id)
+                            .unwrap()
+                            .status = old;
+                        return Err(e);
+                    }
+                    return Ok(summary);
                 }
-                return Ok(summary);
-            }
-            Ok(job.summary())
-        })?
+                Ok(job.summary())
+            },
+            submit,
+        )?
         .wait()?
 }
 /// What a job start found under the lock: the same job already admitted, or
@@ -208,6 +223,38 @@ enum Admitted {
     New(Box<Job>, u64),
 }
 fn start(shared: &Store, run: &str, generation: &str, nonce: &str, input: Input) -> io::Result<Value> {
+    start_with(
+        shared,
+        Request { run, generation, nonce },
+        input,
+        |image| crate::worker_profile::Profile::inspect(crate::engine::isolation(), image),
+        crate::storage::submit,
+        |job| {
+            let (thread_state, thread_run) = (shared.clone(), run.to_owned());
+            std::thread::Builder::new()
+                .name("workspace-command".into())
+                .spawn(move || supervise(thread_state, thread_run, job))
+                .map(drop)
+        },
+    )
+}
+/// Who asks for a job: the run, its attempt and the request's nonce.
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    run: &'a str,
+    generation: &'a str,
+    nonce: &'a str,
+}
+/// `start` with the engine's profile read, the stage and the supervisor's
+/// launch passed in (tests script the disk and see whether it launches).
+fn start_with(
+    shared: &Store,
+    Request { run, generation, nonce }: Request<'_>,
+    input: Input,
+    profile: impl FnOnce(&str) -> io::Result<crate::worker_profile::Profile>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    launch: impl FnOnce(Job) -> io::Result<()>,
+) -> io::Result<Value> {
     if crate::shutdown::requested() {
         return Err(fail("Control is stopping"));
     }
@@ -234,76 +281,73 @@ fn start(shared: &Store, run: &str, generation: &str, nonce: &str, input: Input)
     let profile = if input.environment != "worker" {
         crate::worker_profile::Profile::Lite
     } else {
-        crate::worker_profile::Profile::inspect(crate::engine::isolation(), &image)?
+        profile(&image)?
     };
     let timeout_seconds = input.timeout_seconds;
     // The job's intent is staged under the lock; its container starts only
     // once the intent is durable.
-    let admitted = shared.staged(|state, stage| -> io::Result<Admitted> {
-        let owner_deadline = state.runtime.runs.get(run).and_then(|r| {
-            r.attempts.last().and_then(|a| {
-                crate::attempt_control::deadline(state, r, a).map(|limit| a.started_unix.saturating_add(limit))
-            })
-        });
-        let started = now();
-        let deadline_unix = effective_deadline(started, input.timeout_seconds, owner_deadline)?;
-        let attempt = current(state, run, generation)?;
-        if attempt.turn_mailbox.as_ref().is_some_and(|m| m.accepted().is_some()) {
-            return Err(fail("The attempt has handed off; no new workspace jobs may start"));
-        }
-        if environment_image(attempt, &input.environment)? != image {
-            return Err(fail("Captured command image changed"));
-        }
-        if let Some(job) = attempt.command_jobs.iter().find(|j| j.id == id) {
-            return Ok(Admitted::Existing(job.summary()));
-        }
-        if attempt.command_jobs.iter().any(Job::active) {
-            return Err(fail("An active command already owns this attempt; await or cancel it"));
-        }
-        if attempt.command_jobs.len() >= MAX_JOBS {
-            return Err(fail("Attempt command limit reached; continue in a new turn"));
-        }
-        let job = Job {
-            id,
-            generation: generation.into(),
-            image,
-            node: attempt
-                .node_id
-                .clone()
-                .ok_or_else(|| fail("Missing captured node identity"))?,
-            command: input.command,
-            read_only: attempt.review_only,
-            build_environment: input.environment == "build",
-            review_source: attempt.review_only && attempt.backend.agent().review_mount(),
-            profile,
-            deadline_unix,
-            container_id: None,
-            status: JobStatus::Preparing,
-            output: String::new(),
-            exit_code: None,
-        };
-        attempt.command_jobs.push(job.clone());
-        if let Err(e) = stage.save(state) {
-            current(state, run, generation)?.command_jobs.pop();
-            return Err(e);
-        }
-        Ok(Admitted::New(Box::new(job), started))
-    })?;
+    let admitted = shared.staged_with(
+        |state, stage| -> io::Result<Admitted> {
+            let owner_deadline = state.runtime.runs.get(run).and_then(|r| {
+                r.attempts.last().and_then(|a| {
+                    crate::attempt_control::deadline(state, r, a).map(|limit| a.started_unix.saturating_add(limit))
+                })
+            });
+            let started = now();
+            let deadline_unix = effective_deadline(started, input.timeout_seconds, owner_deadline)?;
+            let attempt = current(state, run, generation)?;
+            if attempt.turn_mailbox.as_ref().is_some_and(|m| m.accepted().is_some()) {
+                return Err(fail("The attempt has handed off; no new workspace jobs may start"));
+            }
+            if environment_image(attempt, &input.environment)? != image {
+                return Err(fail("Captured command image changed"));
+            }
+            if let Some(job) = attempt.command_jobs.iter().find(|j| j.id == id) {
+                return Ok(Admitted::Existing(job.summary()));
+            }
+            if attempt.command_jobs.iter().any(Job::active) {
+                return Err(fail("An active command already owns this attempt; await or cancel it"));
+            }
+            if attempt.command_jobs.len() >= MAX_JOBS {
+                return Err(fail("Attempt command limit reached; continue in a new turn"));
+            }
+            let job = Job {
+                id,
+                generation: generation.into(),
+                image,
+                node: attempt
+                    .node_id
+                    .clone()
+                    .ok_or_else(|| fail("Missing captured node identity"))?,
+                command: input.command,
+                read_only: attempt.review_only,
+                build_environment: input.environment == "build",
+                review_source: attempt.review_only && attempt.backend.agent().review_mount(),
+                profile,
+                deadline_unix,
+                container_id: None,
+                status: JobStatus::Preparing,
+                output: String::new(),
+                exit_code: None,
+            };
+            attempt.command_jobs.push(job.clone());
+            if let Err(e) = stage.save(state) {
+                current(state, run, generation)?.command_jobs.pop();
+                return Err(e);
+            }
+            Ok(Admitted::New(Box::new(job), started))
+        },
+        submit,
+    )?;
     let (job, started) = match admitted.wait()?? {
         Admitted::Existing(summary) => return Ok(summary),
         Admitted::New(job, started) => (*job, started),
     };
     let deadline_unix = job.deadline_unix;
-    let thread_state = shared.clone();
-    let thread_run = run.to_owned();
-    let thread_job = job.clone();
     let mut summary = job.summary();
     summary["requested_timeout_seconds"] = json!(timeout_seconds);
     summary["effective_timeout_seconds"] = json!(deadline_unix.saturating_sub(started));
-    if let Err(e) = std::thread::Builder::new()
-        .name("workspace-command".into())
-        .spawn(move || supervise(thread_state, thread_run, thread_job))
-    {
+    if let Err(e) = launch(job.clone()) {
         let mut job = job;
         job.status = JobStatus::Failed;
         job.output = "Could not start command supervisor; no command was launched.".into();

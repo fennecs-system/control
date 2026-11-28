@@ -58,11 +58,7 @@ pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path
         "POST" => fields
             .get("id")
             .ok_or_else(|| fail("Missing service ID"))
-            .and_then(|id| {
-                shared
-                    .staged(|state, stage| stop(state, id, now(), |state| stage.save(state)))?
-                    .wait()?
-            })
+            .and_then(|id| request_stop(shared, id, crate::storage::submit))
             .map(|()| None),
         _ => Err(fail("Use GET or POST")),
     };
@@ -100,6 +96,17 @@ pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path
 
 /// The operator's stop: the same transition an owning agent's stop makes. Ports
 /// bound to the service lose authorization with it.
+/// The page's stop: the supervisor stops the container once the request is
+/// durable (tests script the disk).
+fn request_stop(
+    shared: &Store,
+    id: &str,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> io::Result<()> {
+    shared
+        .staged_with(|state, stage| stop(state, id, now(), |state| stage.save(state)), submit)?
+        .wait()?
+}
 pub(crate) fn stop(
     state: &mut State,
     id: &str,
@@ -271,12 +278,24 @@ pub(crate) fn forget(
 /// Records change under the lock; engine volume removal runs after it is
 /// released, once the change is durable.
 fn clean_up(shared: &Store, id: Option<&str>) -> io::Result<()> {
+    clean_up_with(shared, id, crate::storage::submit, |keep, chat| {
+        let node = crate::config::node_id().map_err(fail)?;
+        Ok(workspace::remove_unused(crate::engine::isolation(), &node, keep, chat).1)
+    })
+}
+/// `clean_up` with the stage and the volume removal passed in (tests script
+/// the disk and see whether volumes go). `remove` answers its failures.
+fn clean_up_with(
+    shared: &Store,
+    id: Option<&str>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    remove: impl FnOnce(&HashSet<String>, Option<&str>) -> io::Result<Vec<String>>,
+) -> io::Result<()> {
     // The volumes go only once their records are durably forgotten.
     let (keep, chat) = shared
-        .staged(|state, stage| forget(state, id, |state| stage.save(state)))?
+        .staged_with(|state, stage| forget(state, id, |state| stage.save(state)), submit)?
         .wait()??;
-    let node = crate::config::node_id().map_err(fail)?;
-    let (_, failures) = workspace::remove_unused(crate::engine::isolation(), &node, &keep, chat.as_deref());
+    let failures = remove(&keep, chat.as_deref())?;
     if failures.is_empty() {
         Ok(())
     } else {
