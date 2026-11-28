@@ -972,6 +972,15 @@ pub(crate) fn pending_for_chat<'a>(state: &'a State, id: &str) -> Vec<&'a Port> 
     let Some(chat) = state.chats.iter().find(|chat| chat.id == id) else {
         return vec![];
     };
+    // The delegation walk below scans the runs once per run of this chat; it
+    // is only worth making when this actor has a port request waiting.
+    if !state
+        .ports
+        .iter()
+        .any(|port| port.status == Status::Pending && port.actor == chat.actor)
+    {
+        return vec![];
+    }
     let mut runs = std::collections::HashSet::new();
     for run in state
         .runtime

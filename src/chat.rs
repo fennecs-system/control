@@ -1208,6 +1208,51 @@ pub fn detail(state: &State, id: &str) -> Result<Value, &'static str> {
         value
     })
 }
+/// What a sender is told of a chat after its send (the chat MCP's
+/// `chat_send`, `chat_model`, `chat_cancel`): its message count and its last
+/// message's status and reply, as `detail` shows them.
+pub(crate) struct Tail {
+    pub(crate) messages: usize,
+    /// The last message's status (absent in a detail without one) and reply.
+    last: Option<(Option<String>, String)>,
+}
+impl Tail {
+    /// Copied from the chat: proportional to one message, not the chat.
+    pub(crate) fn of(state: &State, id: &str) -> Result<Self, &'static str> {
+        let session = viewable(&state.chats, id)?;
+        Ok(Self {
+            messages: session.messages.len(),
+            last: session.messages.last().map(|message| {
+                let run = message.run_id.as_deref().and_then(|run| state.runtime.runs.get(run));
+                let (status, reply) = response_from_run(message, run);
+                (Some(status.as_str().to_owned()), reply.to_owned())
+            }),
+        })
+    }
+    /// Read from a chat's detail, as a server answers a send.
+    pub(crate) fn of_detail(detail: &Value) -> Self {
+        let messages = detail["messages"].as_array();
+        Self {
+            messages: messages.map_or(0, Vec::len),
+            last: messages.and_then(|messages| messages.last()).map(|message| {
+                (
+                    message["status"].as_str().map(str::to_owned),
+                    message["reply"].as_str().unwrap_or("").to_owned(),
+                )
+            }),
+        }
+    }
+    pub(crate) fn status(&self) -> Option<&str> {
+        self.last.as_ref()?.0.as_deref()
+    }
+    /// The last message's reply, or "Done." when it has none.
+    pub(crate) fn reply(self) -> String {
+        self.last
+            .map(|(_, reply)| reply)
+            .filter(|reply| !reply.is_empty())
+            .unwrap_or_else(|| "Done.".into())
+    }
+}
 /// `control.chats.list` (`session_http::reads` answers it).
 #[cfg(test)]
 pub fn list(state: &State) -> Value {
@@ -1636,65 +1681,85 @@ pub(crate) fn fixed_tool(state: &mut State, name: &str, arguments: &Value) -> Re
             detail(state, id)
         }
         "control.chat.lenses" => {
-            let id = id()?;
-            if arguments.get("lenses").is_none() {
-                return Err("Specify a list of lenses, including an empty list to clear them.");
-            }
-            let lenses = parse_lenses(arguments, state)?;
-            crate::lens_library::resolve(crate::lens_library::Sources::of(state), &lenses)
-                .map_err(|_| "Selected context cannot be resolved.")?;
-            let session = state.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
-            identity::authorize(&session.actor, Action::Task)?;
-            session.lens = if lenses.len() == 1 {
-                Some(lenses[0].clone())
-            } else {
-                None
-            };
-            session.lenses = Some(lenses);
-            session.revision = session.revision.saturating_add(1);
+            let id = set_lenses(state, arguments)?;
             detail(state, id)
         }
         "control.chat.create" => {
-            let improve = parse_mode(arguments.get("mode"), false)?;
-            identity::authorize(
-                &Actor::LocalOperator,
-                if improve { Action::Improve } else { Action::Task },
-            )?;
-            let design_context = match arguments.get("design_context") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(value)) => {
-                    identity::authorize(&Actor::LocalOperator, Action::Improve)?;
-                    Some(design_topic(value).ok_or("Unknown design topic.")?.0.to_owned())
-                }
-                _ => return Err("Unknown design topic."),
-            };
-            let room = match arguments.get("room") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) if crate::rooms::valid(s) => Some(s.clone()),
-                _ => return Err("Unknown room."),
-            };
-            let lenses = parse_lenses(arguments, state)?;
-            crate::lens_library::resolve(crate::lens_library::Sources::of(state), &lenses)
-                .map_err(|_| "Selected context cannot be resolved.")?;
-            let id = create(state);
-            state.chats.last_mut().unwrap().improve_mode = improve;
-            state.chats.last_mut().unwrap().lens = if lenses.len() == 1 {
-                Some(lenses[0].clone())
-            } else {
-                None
-            };
-            state.chats.last_mut().unwrap().lenses = Some(lenses);
-            state.chats.last_mut().unwrap().room = room
-                .as_deref()
-                .map(|room| crate::rooms::for_task(room, &id))
-                .transpose()?;
-            state.chats.last_mut().unwrap().design_context = design_context;
+            let id = create_from(state, arguments)?;
             detail(state, &id)
         }
         _ => Err("Unknown tool."),
     }
 }
+// The chat tools that change a chat answer with its detail, which reads far
+// more of the state than the change; a caller answering otherwise (the web
+// routes) applies the change alone. Each change authorizes what the detail
+// would (a Task, or an Improve, which needs more), so neither refuses after it.
+
+/// `control.chat.lenses`'s change; answers the chat id.
+pub(crate) fn set_lenses<'a>(state: &mut State, arguments: &'a Value) -> Result<&'a str, &'static str> {
+    let id = chat_id(arguments)?;
+    if arguments.get("lenses").is_none() {
+        return Err("Specify a list of lenses, including an empty list to clear them.");
+    }
+    let lenses = parse_lenses(arguments, state)?;
+    crate::lens_library::resolve(crate::lens_library::Sources::of(state), &lenses)
+        .map_err(|_| "Selected context cannot be resolved.")?;
+    let session = state.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+    identity::authorize(&session.actor, Action::Task)?;
+    session.lens = if lenses.len() == 1 {
+        Some(lenses[0].clone())
+    } else {
+        None
+    };
+    session.lenses = Some(lenses);
+    session.revision = session.revision.saturating_add(1);
+    Ok(id)
+}
+/// `control.chat.create`'s change; answers the new chat's id.
+pub(crate) fn create_from(state: &mut State, arguments: &Value) -> Result<String, &'static str> {
+    let improve = parse_mode(arguments.get("mode"), false)?;
+    identity::authorize(
+        &Actor::LocalOperator,
+        if improve { Action::Improve } else { Action::Task },
+    )?;
+    let design_context = match arguments.get("design_context") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => {
+            identity::authorize(&Actor::LocalOperator, Action::Improve)?;
+            Some(design_topic(value).ok_or("Unknown design topic.")?.0.to_owned())
+        }
+        _ => return Err("Unknown design topic."),
+    };
+    let room = match arguments.get("room") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if crate::rooms::valid(s) => Some(s.clone()),
+        _ => return Err("Unknown room."),
+    };
+    let lenses = parse_lenses(arguments, state)?;
+    crate::lens_library::resolve(crate::lens_library::Sources::of(state), &lenses)
+        .map_err(|_| "Selected context cannot be resolved.")?;
+    let id = create(state);
+    state.chats.last_mut().unwrap().improve_mode = improve;
+    state.chats.last_mut().unwrap().lens = if lenses.len() == 1 {
+        Some(lenses[0].clone())
+    } else {
+        None
+    };
+    state.chats.last_mut().unwrap().lenses = Some(lenses);
+    state.chats.last_mut().unwrap().room = room
+        .as_deref()
+        .map(|room| crate::rooms::for_task(room, &id))
+        .transpose()?;
+    state.chats.last_mut().unwrap().design_context = design_context;
+    Ok(id)
+}
 fn send_tool(state: &mut State, arguments: &Value, tx: Tx) -> Result<(Value, Effects), Cow<'static, str>> {
+    let effects = send_applied(state, arguments, tx)?;
+    Ok((detail(state, chat_id(arguments)?)?, effects))
+}
+/// `control.chat.send`'s change: the wake to release once it is durable.
+pub(crate) fn send_applied(state: &mut State, arguments: &Value, tx: Tx) -> Result<Effects, Cow<'static, str>> {
     let id = chat_id(arguments)?;
     let text = arguments["message"].as_str().ok_or("Missing message.")?;
     let index = state.chats.iter().position(|c| c.id == id).ok_or("Chat not found.")?;
@@ -1718,18 +1783,13 @@ fn send_tool(state: &mut State, arguments: &Value, tx: Tx) -> Result<(Value, Eff
         state.chats[index].lenses = Some(lenses);
     }
     state.chats[index].improve_mode = improve;
-    let effects = match send_queued(state, id, text, "session-chat", tx) {
-        Ok(effects) => effects,
-        Err(error) => {
-            (
-                state.chats[index].lens,
-                state.chats[index].lenses,
-                state.chats[index].improve_mode,
-            ) = previous;
-            return Err(error);
-        }
-    };
-    Ok((detail(state, id)?, effects))
+    send_queued(state, id, text, "session-chat", tx).inspect_err(|_| {
+        (
+            state.chats[index].lens,
+            state.chats[index].lenses,
+            state.chats[index].improve_mode,
+        ) = previous;
+    })
 }
 
 /// The given chats and every chat spawned from them, at any depth.
@@ -1775,6 +1835,8 @@ impl Checkpoint {
         Self::scoped(state, targets, changes_bots(text))
     }
     fn scoped(state: &State, targets: &std::collections::HashSet<&str>, bots: bool) -> Self {
+        let lineage = Lineage::of(&state.chats);
+        let subtree = lineage.subtree(targets.iter().copied());
         Self {
             chats: state.chats.len(),
             previous: state
@@ -1785,12 +1847,9 @@ impl Checkpoint {
                 .map(|(i, s)| (i, s.clone()))
                 .collect(),
             runs: state.runtime.runs.len(),
-            pending: {
-                let chats = Lineage::of(&state.chats).subtree(targets.iter().copied());
-                crate::runtime::RunStatusCheckpoint::capture(&state.runtime, |run| {
-                    run.chat_id.as_deref().is_some_and(|chat| chats.contains(chat))
-                })
-            },
+            pending: crate::runtime::RunStatusCheckpoint::capture(&state.runtime, |run| {
+                run.chat_id.as_deref().is_some_and(|chat| subtree.contains(chat))
+            }),
             notice: state.runtime.notice.clone(),
             posts: state.collective.posts.len(),
             watches: state.collective.room_watches.clone(),
@@ -1811,16 +1870,13 @@ impl Checkpoint {
                         .map(|m| (i, m.baseline.clone()))
                 })
                 .collect(),
-            cancelled: {
-                let chats = Lineage::of(&state.chats).subtree(targets.iter().copied());
-                state
-                    .chats
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| chats.contains(s.id.as_str()))
-                    .map(|(i, s)| (i, s.cancelled_through))
-                    .collect()
-            },
+            cancelled: state
+                .chats
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| subtree.contains(s.id.as_str()))
+                .map(|(i, s)| (i, s.cancelled_through))
+                .collect(),
         }
     }
     pub(crate) fn restore(self, state: &mut State) {
