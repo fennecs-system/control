@@ -217,9 +217,7 @@ impl Store {
         };
         Ok(match saving.wait() {
             Ok(durable) => {
-                if effects.release(&durable).wake {
-                    wake();
-                }
+                perform_with(effects.release(&durable), wake);
                 Commit::Saved(answer)
             }
             Err(unsaved) => {
@@ -345,14 +343,19 @@ impl Stage<'_> {
     pub(crate) fn save(&mut self, state: &mut State) -> std::io::Result<()> {
         self.saves.save(state)
     }
-    /// The stage as the save and the wake of a driver whose effect plan
-    /// wakes only after its checkpoint returned: the wake is held until
+    /// The stage as the save and the effect holder of a driver that hands
+    /// over its effects only after its save returned: they are held until
     /// that save is durable.
-    pub(crate) fn split(&mut self) -> (impl FnMut(&mut State) -> std::io::Result<()> + '_, impl FnMut() + '_) {
+    pub(crate) fn split(
+        &mut self,
+    ) -> (
+        impl FnMut(&mut State) -> std::io::Result<()> + '_,
+        impl FnMut(Effects) + '_,
+    ) {
         let Self { saves, effects } = self;
         (
             |state: &mut State| saves.save(state),
-            || *effects = std::mem::take(effects).and(Effects::wake()),
+            |more: Effects| *effects = std::mem::take(effects).and(more),
         )
     }
 }
@@ -432,9 +435,7 @@ impl<T> Staged<T> {
             }
             Wait::Saving(saving) => match saving.wait() {
                 Ok(durable) => {
-                    if self.effects.release(&durable).wake {
-                        wake();
-                    }
+                    perform_with(self.effects.release(&durable), wake);
                     Ok(())
                 }
                 Err(unsaved) => {
@@ -456,8 +457,16 @@ pub(crate) fn legacy_tx() -> Tx {
 /// Performs released effects for a legacy driver, after its save under the
 /// lock returned (`Effects::after_held_save`).
 pub(crate) fn perform(released: Released) {
+    perform_with(released, crate::worker::wake);
+}
+/// Performs released effects, with the wake passed in (tests see it).
+/// Unit tests never touch the node's spool directory.
+fn perform_with(released: Released, wake: impl FnOnce()) {
     if released.wake {
-        crate::worker::wake();
+        wake();
+    }
+    if !cfg!(test) {
+        crate::watches::discard(&released.spools);
     }
 }
 

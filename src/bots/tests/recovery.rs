@@ -799,3 +799,37 @@ fn recovery_wake(error: &str) -> String {
         .objective
         .to_string()
 }
+
+/// A collected watch's spool files are an effect of the save that deletes
+/// its record: handed to the driver only once that save returned, never
+/// when it failed (the record is restored and the spool kept).
+#[test]
+fn a_collected_watch_spool_goes_only_with_its_saved_deletion() {
+    let processed = |id: &str, through| Range::Watch {
+        watch: id.into(),
+        after: 0,
+        through,
+    };
+    let (mut state, chat) = fixture();
+    managed_bot(&mut state, &chat);
+    watching(&mut state, &chat, "w-stopped");
+    state.watches[0].observe_for_test(1, None);
+    state.watches[0].stopped = true;
+    reconcile_at(&mut state, 1_000, ok).unwrap();
+    publish(&mut state, &chat, 1, vec![processed("w-stopped", 1)]);
+    let refused = reconcile_with_wake_at(
+        &mut state,
+        40_000,
+        |_| Err(io::Error::other("disk full")),
+        |_| panic!("no effect of a refused save"),
+    );
+    assert!(refused.is_err());
+    assert_eq!(state.watches.len(), 1, "the record is restored");
+    let mut spools = Vec::new();
+    reconcile_with_wake_at(&mut state, 40_000, ok, |effects| {
+        spools = effects.after_held_save(&Ok::<(), ()>(())).spools;
+    })
+    .unwrap();
+    assert!(state.watches.is_empty());
+    assert_eq!(spools, ["w-stopped"], "its spool goes once the deletion is saved");
+}

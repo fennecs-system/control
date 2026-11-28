@@ -127,14 +127,14 @@ fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: MessageCall) -> io::R
     // The wake waits with the reply until the checkpoint is durable.
     shared
         .staged(|state, stage| {
-            let (save, wake) = stage.split();
+            let (save, mut hold) = stage.split();
             transact(
                 state,
                 attempt,
                 call,
                 |run| crate::history::archive_run(run).map(|_| ()),
                 save,
-                wake,
+                || hold(crate::application::effects::Effects::wake()),
             )
         })?
         .wait()

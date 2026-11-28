@@ -1450,8 +1450,16 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
 /// Runs in the existing worker supervisor. Feeds new room posts, finished bot
 /// turns and the current time to the supervisor, records its turn requests and
 /// queues them, then saves everything in one checkpoint.
+/// `reconcile_staged` saving under the lock, as tests drive it.
+#[cfg(test)]
 pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
     reconcile_at(state, now_ms(), save)
+}
+/// One pass, its save staged on the dispatcher pass's `stage`: the wake and
+/// the spool deletions it asks for are held until that save is durable.
+pub(crate) fn reconcile_staged(state: &mut State, stage: &mut crate::store::Stage<'_>) -> Result<(), &'static str> {
+    let (save, hold) = stage.split();
+    reconcile_with_wake_at(state, now_ms(), save, hold)
 }
 
 /// Only a successful, published session can receive an automatic recovery turn.
@@ -1636,19 +1644,23 @@ fn park(state: &mut State, chat: &str, seconds: u64, now: u64, effects: &mut Vec
     ));
 }
 
+#[cfg(test)]
 fn reconcile_at(
     state: &mut State,
     now: u64,
     save: impl FnMut(&mut State) -> std::io::Result<()>,
 ) -> Result<(), &'static str> {
-    reconcile_with_wake_at(state, now, save, crate::worker::wake)
+    // The save returned under the lock: the change is durable now.
+    reconcile_with_wake_at(state, now, save, |effects| {
+        crate::store::perform(effects.after_held_save(&Ok::<(), ()>(())))
+    })
 }
 
 fn reconcile_with_wake_at(
     state: &mut State,
     now: u64,
     mut save: impl FnMut(&mut State) -> std::io::Result<()>,
-    wake: impl FnOnce(),
+    after: impl FnOnce(Effects),
 ) -> Result<(), &'static str> {
     // Salience debounces end on this pass (at least every two seconds) even
     // when their routine has gone quiet.
@@ -2031,9 +2043,8 @@ fn reconcile_with_wake_at(
     {
         return Ok(());
     }
-    let saved = save(state);
-    let wake_queued = effects.after_held_save(&saved).wake;
-    if saved.is_err() {
+    if save(state).is_err() {
+        effects.forgo();
         state.bots = previous;
         (state.collective.claims, state.collective.claim_seq) = claims;
         state.watches = watches;
@@ -2048,14 +2059,9 @@ fn reconcile_with_wake_at(
         }
         return Err("Could not save bot progress; events remain pending.");
     }
-    // Spools go only after the deletion is durable. Unit tests never touch the
-    // node's spool directory.
-    if !cfg!(test) {
-        crate::watches::discard(&collected);
-    }
-    if resumed || wake_queued {
-        wake();
-    }
+    // Spools go, and the dispatcher wakes, only once the save is durable.
+    let resumed = if resumed { Effects::wake() } else { Effects::none() };
+    after(effects.and(resumed).and(Effects::discard(collected)));
     Ok(())
 }
 

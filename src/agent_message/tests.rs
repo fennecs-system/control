@@ -769,7 +769,7 @@ fn a_staged_message_wakes_the_dispatcher_only_once_durable() {
     let deliver = |nonce: &'static str| {
         let (run, child) = (run.clone(), child.clone());
         move |state: &mut State, stage: &mut crate::store::Stage<'_>| {
-            let (save, wake) = stage.split();
+            let (save, mut hold) = stage.split();
             let attempt = AttemptRef {
                 run: &run,
                 generation: "attempt-a",
@@ -781,7 +781,14 @@ fn a_staged_message_wakes_the_dispatcher_only_once_durable() {
                 services: vec![],
                 urgent: true,
             };
-            transact(state, &attempt, call, |_| Ok(()), save, wake)
+            transact(
+                state,
+                &attempt,
+                call,
+                |_| Ok(()),
+                save,
+                || hold(crate::application::effects::Effects::wake()),
+            )
         }
     };
     let runs = |store: &crate::Store| store.read(|state| state.runtime.runs.len()).unwrap();

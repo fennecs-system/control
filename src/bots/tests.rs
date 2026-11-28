@@ -1135,7 +1135,9 @@ fn approval_dispatch_follows_checkpoint_and_failed_saves_leave_no_wake() {
             &mut state,
             2,
             |_| Err(io::Error::other("disk full")),
-            || wakes.set(wakes.get() + 1)
+            |effects: Effects| if effects.after_held_save(&Ok::<(), ()>(())).wake {
+                wakes.set(wakes.get() + 1)
+            }
         )
         .is_err()
     );
@@ -1150,15 +1152,23 @@ fn approval_dispatch_follows_checkpoint_and_failed_saves_leave_no_wake() {
             checkpointed.set(true);
             Ok(())
         },
-        || {
+        |effects: Effects| {
             assert!(checkpointed.get());
-            wakes.set(wakes.get() + 1);
+            if effects.after_held_save(&Ok::<(), ()>(())).wake {
+                wakes.set(wakes.get() + 1);
+            }
         },
     )
     .unwrap();
     assert_eq!(wakes.get(), 1);
     let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    reconcile_with_wake_at(&mut restored, 2, |_| Ok(()), || panic!("no replay wake")).unwrap();
+    reconcile_with_wake_at(
+        &mut restored,
+        2,
+        |_| Ok(()),
+        |effects| assert_eq!(effects, Effects::none(), "no replay wake"),
+    )
+    .unwrap();
 }
 
 #[test]
