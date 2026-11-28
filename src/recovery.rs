@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs, io,
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
@@ -256,8 +257,7 @@ impl AttemptTools for Tools {
     }
     fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
         let input: Input = serde_json::from_value(args.clone())?;
-        let (candidate, target) = {
-            let state = cx.host.0.guard()?;
+        let found = cx.host.0.read(|state| -> io::Result<ControlFlow<Value, _>> {
             let run = state
                 .runtime
                 .runs
@@ -273,7 +273,7 @@ impl AttemptTools for Tools {
                 .last()
                 .filter(|a| a.workspace_id.as_deref() == Some(cx.attempt.generation) && !a.review_only)
                 .ok_or_else(|| io::Error::other("Recovery requires the current writable attempt"))?;
-            let all = candidates(&state, run);
+            let all = candidates(state, run);
             let Some(generation) = input.generation.as_deref() else {
                 let page: Vec<_> = all
                     .iter()
@@ -282,9 +282,9 @@ impl AttemptTools for Tools {
                     .take(16)
                     .map(|c| json!({"generation":c.generation,"cause":c.cause,"captured":c.captured,"error":c.error}))
                     .collect();
-                return Ok(
+                return Ok(ControlFlow::Break(
                     json!({"candidates":page,"total":all.len(),"next_offset":input.offset.saturating_add(16).min(all.len())}),
-                );
+                ));
             };
             let candidate = all
                 .into_iter()
@@ -317,10 +317,14 @@ impl AttemptTools for Tools {
                     ));
                 }
             }
-            (
+            Ok(ControlFlow::Continue((
                 candidate,
                 crate::runtime::workspace(cx.attempt.generation).map_err(io::Error::other)?,
-            )
+            )))
+        })??;
+        let (candidate, target) = match found {
+            ControlFlow::Continue(found) => found,
+            ControlFlow::Break(page) => return Ok(page),
         };
         if !candidate.captured {
             return Ok(json!({"candidate":candidate}));

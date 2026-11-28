@@ -270,13 +270,16 @@ fn start_with(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let image = {
-        let mut state = shared.guard()?;
-        let attempt = current(&mut state, run, generation)?;
+    // `current` checks the caller through the mutable path the start uses.
+    let image = match shared.write(|state| -> io::Result<std::ops::ControlFlow<Value, String>> {
+        let attempt = current(state, run, generation)?;
         if let Some(job) = attempt.command_jobs.iter().find(|j| j.id == id) {
-            return Ok(job.summary());
+            return Ok(std::ops::ControlFlow::Break(job.summary()));
         }
-        environment_image(attempt, &input.environment)?
+        environment_image(attempt, &input.environment).map(std::ops::ControlFlow::Continue)
+    })?? {
+        std::ops::ControlFlow::Continue(image) => image,
+        std::ops::ControlFlow::Break(existing) => return Ok(existing),
     };
     let profile = if input.environment != "worker" {
         crate::worker_profile::Profile::Lite

@@ -4,7 +4,7 @@ use super::*;
 use crate::runtime::RunStatus;
 use crate::store::Store;
 use control_effect::sync::{CancelToken, Changes, Recv};
-use std::{io::Read, process::Child, thread::JoinHandle, time::Instant};
+use std::{io::Read, ops::ControlFlow, process::Child, thread::JoinHandle, time::Instant};
 mod routine;
 
 /// Finished command outputs retained per service. Active commands are bounded
@@ -601,30 +601,35 @@ fn wait_until(
     loop {
         // Read the generation before the state so no completion is missed.
         let seen = signal.generation();
-        let limit = {
-            let Ok(state) = shared.guard() else { return last };
+        // Break(None): stop with what it saw; Break(Some): a receipt's answer.
+        let limit = shared.read(|state| {
             // An ended run or replaced attempt stops waiting with what it saw.
             let Ok(index) = owned(
-                ServiceAuthority::of(&state),
+                ServiceAuthority::of(state),
                 waiter.run,
                 waiter.generation,
                 waiter.node,
                 waiter.service_id,
             ) else {
-                return last;
+                return ControlFlow::Break(None);
             };
             let service = &state.services[index];
             match lookup(service, execution_id) {
                 Ok(Some(Recorded::Execution(execution))) => {
                     last = execution.summary();
                     if !execution.status.active() {
-                        return last;
+                        return ControlFlow::Break(None);
                     }
                 }
-                Ok(Some(receipt)) => return receipt.summary(),
-                Ok(None) | Err(_) => return last,
+                Ok(Some(receipt)) => return ControlFlow::Break(Some(receipt.summary())),
+                Ok(None) | Err(_) => return ControlFlow::Break(None),
             }
-            turn_end(&state, waiter.run).map_or(until, |end| end.min(until))
+            ControlFlow::Continue(turn_end(state, waiter.run).map_or(until, |end| end.min(until)))
+        });
+        let limit = match limit {
+            Ok(ControlFlow::Continue(limit)) => limit,
+            Ok(ControlFlow::Break(Some(receipt))) => return receipt,
+            Ok(ControlFlow::Break(None)) | Err(_) => return last,
         };
         let now = Instant::now();
         if now >= limit || token.is_cancelled() {
