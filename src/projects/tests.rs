@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::RunStatus;
+use crate::store::scripted::{durable, refused};
 use std::os::unix::fs::PermissionsExt;
 struct Fixture(PathBuf);
 /// Agent requests are never probed, so fixtures may name absent folders.
@@ -658,10 +659,7 @@ impl Drop for Held {
         HELD.1.notify_all();
     }
 }
-fn no_save(_: &mut State) -> io::Result<()> {
-    Ok(())
-}
-fn exchange(shared: &Store, method: &str, path: &str, query: &str, body: &str, save: Save) -> String {
+fn exchange(shared: &Store, method: &str, path: &str, query: &str, body: &str, save: Submit) -> String {
     let mut response = Vec::new();
     assert!(http_in(
         &mut response,
@@ -705,7 +703,7 @@ fn approval_responds_at_once_imports_in_the_background_and_returns_to_the_chat()
         &page,
         "",
         &format!("request={request}&approve=yes"),
-        no_save,
+        durable,
     );
     assert!(response.starts_with("HTTP/1.1 303"), "{response}");
     assert!(
@@ -720,7 +718,7 @@ fn approval_responds_at_once_imports_in_the_background_and_returns_to_the_chat()
         &page,
         "",
         &format!("request={request}&approve=yes"),
-        no_save,
+        durable,
     );
     assert!(repeated.starts_with("HTTP/1.1 303"), "{repeated}");
     assert_eq!(
@@ -732,7 +730,7 @@ fn approval_responds_at_once_imports_in_the_background_and_returns_to_the_chat()
             .count(),
         1
     );
-    let progress = exchange(&shared, "GET", &page, &format!("importing={request}"), "", no_save);
+    let progress = exchange(&shared, "GET", &page, &format!("importing={request}"), "", durable);
     assert!(progress.starts_with("HTTP/1.1 200"), "{progress}");
     assert!(
         progress.contains("Importing folder…") && progress.contains("role='status'"),
@@ -763,7 +761,7 @@ fn approval_responds_at_once_imports_in_the_background_and_returns_to_the_chat()
     }
     drop(held);
     wait_for_import(&id);
-    let done = exchange(&shared, "GET", &page, &format!("importing={request}"), "", no_save);
+    let done = exchange(&shared, "GET", &page, &format!("importing={request}"), "", durable);
     assert!(done.starts_with("HTTP/1.1 303"), "{done}");
     assert!(done.contains(&format!("location: /dm/{id}\r\n")), "{done}");
     let grant = {
@@ -788,14 +786,14 @@ fn approval_responds_at_once_imports_in_the_background_and_returns_to_the_chat()
         &page,
         "",
         &format!("request={request}&approve=yes"),
-        no_save,
+        durable,
     );
     assert!(
         response.contains(&format!("location: /dm/{id}/project?importing={request}\r\n")),
         "{response}"
     );
     wait_for_import(&id);
-    let done = exchange(&shared, "GET", &page, &format!("importing={request}"), "", no_save);
+    let done = exchange(&shared, "GET", &page, &format!("importing={request}"), "", durable);
     assert!(done.contains(&format!("location: /dm/{id}\r\n")), "{done}");
     let state = shared.guard().unwrap();
     let project = state.chats[0].project.as_ref().unwrap();
@@ -872,7 +870,7 @@ fn in_chat_folder_decisions_answer_like_port_decisions() {
         &page,
         "",
         "request=p-0&approve=yes&response=json",
-        no_save,
+        durable,
     );
     assert!(
         stale.starts_with("HTTP/1.1 400") && stale.contains("application/json") && stale.contains("request changed"),
@@ -885,7 +883,7 @@ fn in_chat_folder_decisions_answer_like_port_decisions() {
         &page,
         "",
         &format!("request={request}&approve=yes&response=json"),
-        no_save,
+        durable,
     );
     assert!(
         accepted.starts_with("HTTP/1.1 200") && accepted.ends_with("{\"ok\":true}"),
@@ -914,7 +912,7 @@ fn in_chat_folder_decisions_answer_like_port_decisions() {
         &page,
         "",
         &format!("request={request}&approve=yes&response=json"),
-        no_save,
+        durable,
     );
     if accepted.starts_with("HTTP/1.1 200") {
         wait_for_import(&id);
@@ -949,14 +947,14 @@ fn background_import_errors_appear_beside_the_request_for_retry() {
         &page,
         "",
         &format!("request={request}&approve=yes"),
-        no_save,
+        durable,
     );
     assert!(
         response.contains(&format!("location: /dm/{id}/project?importing={request}\r\n")),
         "{response}"
     );
     wait_for_import(&id);
-    let shown = exchange(&shared, "GET", &page, &format!("importing={request}"), "", no_save);
+    let shown = exchange(&shared, "GET", &page, &format!("importing={request}"), "", durable);
     assert!(shown.starts_with("HTTP/1.1 200"), "{shown}");
     assert!(shown.contains("role='alert'"), "{shown}");
     assert!(
@@ -976,7 +974,7 @@ fn background_import_errors_appear_beside_the_request_for_retry() {
         );
     }
     // Approving a replaced request is refused and grants nothing.
-    let stale = exchange(&shared, "POST", &page, "", "request=p-0&approve=yes", no_save);
+    let stale = exchange(&shared, "POST", &page, "", "request=p-0&approve=yes", durable);
     assert!(
         stale.starts_with("HTTP/1.1 400") && stale.contains("request changed"),
         "{stale}"
@@ -990,7 +988,7 @@ fn background_import_errors_appear_beside_the_request_for_retry() {
         &page,
         "",
         &format!("request={request}&approve=yes"),
-        no_save,
+        durable,
     );
     assert!(retry.starts_with("HTTP/1.1 303"), "{retry}");
     wait_for_import(&id);
@@ -1249,7 +1247,7 @@ fn dismissal_from_the_page_names_its_request_and_never_breaks_the_page() {
         &page,
         "",
         "request=p-0&dismiss=yes&response=json",
-        no_save,
+        durable,
     );
     assert!(
         stale.starts_with("HTTP/1.1 200") && stale.contains("already dismissed, replaced or approved"),
@@ -1268,7 +1266,7 @@ fn dismissal_from_the_page_names_its_request_and_never_breaks_the_page() {
         &page,
         "",
         &format!("request={request}&dismiss=yes&response=json"),
-        failed_save,
+        refused,
     );
     assert!(
         unsaved.starts_with("HTTP/1.1 400") && unsaved.contains("request is unchanged"),
@@ -1287,7 +1285,7 @@ fn dismissal_from_the_page_names_its_request_and_never_breaks_the_page() {
         &page,
         "",
         &format!("request={request}&dismiss=yes&response=json"),
-        no_save,
+        durable,
     );
     assert!(
         dismissed.starts_with("HTTP/1.1 200") && dismissed.contains(&format!("\"message\":\"{DISMISSED}\"")),
@@ -1315,7 +1313,7 @@ fn dismissal_from_the_page_names_its_request_and_never_breaks_the_page() {
         &page,
         "",
         &format!("request={request}&dismiss=yes"),
-        no_save,
+        durable,
     );
     assert!(
         again.starts_with("HTTP/1.1 200") && again.contains("role='status'>That folder request was already dismissed"),
@@ -1328,13 +1326,10 @@ fn dismissal_from_the_page_names_its_request_and_never_breaks_the_page() {
         &page,
         "",
         &format!("request={request}&approve=yes&response=json"),
-        no_save,
+        durable,
     );
     assert!(late.starts_with("HTTP/1.1 400"), "{late}");
     assert!(importing(&id).is_none() && shared.guard().unwrap().chats[0].project.is_none());
-}
-fn failed_save(_: &mut State) -> io::Result<()> {
-    Err(io::Error::other("disk full"))
 }
 /// The copy cannot be cancelled: once approved, a request imports to the end.
 #[test]
@@ -1376,7 +1371,7 @@ fn approving_twice_starts_one_import_and_keeps_its_grant() {
         &page,
         "",
         &format!("request={request}&approve=yes&response=json"),
-        no_save,
+        durable,
     );
     assert!(first.ends_with("{\"ok\":true}"), "{first}");
     wait_for_import(&id);
@@ -1387,7 +1382,7 @@ fn approving_twice_starts_one_import_and_keeps_its_grant() {
         format!("request={request}&approve=yes&response=json"),
         format!("request={request}&approve=yes"),
     ] {
-        let repeated = exchange(&shared, "POST", &page, "", &body, no_save);
+        let repeated = exchange(&shared, "POST", &page, "", &body, durable);
         assert!(
             repeated.starts_with("HTTP/1.1 400") && repeated.contains("request changed"),
             "{repeated}"
@@ -1427,7 +1422,7 @@ fn failed_or_interrupted_imports_publish_nothing() {
     // Superusers read anything; the unreadable-entry case needs a normal user.
     if !readable {
         assert!(
-            import_in(&root, &shared, &id, &project.request, project.clone(), no_save)
+            import_in(&root, &shared, &id, &project.request, project.clone(), durable)
                 .unwrap_err()
                 .to_string()
                 .contains("unreadable")
@@ -1436,7 +1431,7 @@ fn failed_or_interrupted_imports_publish_nothing() {
     }
     fs::set_permissions(folder.join("z.txt"), fs::Permissions::from_mode(0o600)).unwrap();
     // A checkpoint that cannot be written attaches nothing and keeps no copy.
-    assert!(import_in(&root, &shared, &id, &project.request, project.clone(), failed_save).is_err());
+    assert!(import_in(&root, &shared, &id, &project.request, project.clone(), refused).is_err());
     assert!(published().is_empty(), "{:?}", published());
     assert!(
         shared.guard().unwrap().chats[0]
@@ -1449,7 +1444,7 @@ fn failed_or_interrupted_imports_publish_nothing() {
     // next start removes; published grants stay.
     fs::create_dir_all(root.join("grants/.pending-p-1/combined")).unwrap();
     fs::write(root.join("grants/.pending-p-1/combined/half.txt"), "partial").unwrap();
-    import_in(&root, &shared, &id, &project.request, project.clone(), no_save).unwrap();
+    import_in(&root, &shared, &id, &project.request, project.clone(), durable).unwrap();
     let grant = shared.guard().unwrap().chats[0]
         .project
         .as_ref()
@@ -1464,6 +1459,37 @@ fn failed_or_interrupted_imports_publish_nothing() {
     discard_interrupted_in(&root).unwrap();
     assert_eq!(published(), [grant]);
     discard_interrupted_in(&fixture.0.join("absent")).unwrap();
+}
+
+/// An approval the disk loses after the lock is released stays attached with
+/// its copy (others may have seen it) and is answered "not saved yet".
+#[test]
+fn an_approval_lost_after_the_release_keeps_its_grant() {
+    fn lost(state: &mut State, staging: crate::store::Staging) -> io::Result<crate::storage::Saving> {
+        static WRITER: std::sync::LazyLock<control_journal::writer::Writer> = std::sync::LazyLock::new(|| {
+            control_journal::writer::Writer::new(
+                crate::store::scripted::Disk::failing(3),
+                crate::store::scripted::quick,
+            )
+        });
+        crate::store::scripted::stage(&WRITER)(state, staging)
+    }
+    let fixture = Fixture::new();
+    let root = fixture.0.join("projects");
+    let folder = fixture.source();
+    fs::write(folder.join("a.txt"), "copied").unwrap();
+    let mut state = State::default();
+    let id = crate::chat::create(&mut state);
+    request(&mut state, &id, folder.to_str().unwrap(), AGENT).unwrap();
+    let project = state.chats[0].project.clone().unwrap();
+    let shared = crate::store::Store::new(state);
+    let error = import_in(&root, &shared, &id, &project.request, project.clone(), lost).unwrap_err();
+    assert!(error.to_string().contains("not saved yet"), "{error}");
+    let grant = shared
+        .read(|state| state.chats[0].project.as_ref().unwrap().grant.clone())
+        .unwrap()
+        .unwrap();
+    assert!(root.join("grants").join(grant).is_dir());
 }
 
 #[test]
@@ -1575,7 +1601,7 @@ fn operator_open_list_reports_each_path_and_requests_the_valid_folders_together(
     let shared = crate::store::Store::new(state);
     fs::write(api.join("a.txt"), "a").unwrap();
     fs::write(other.join("b.txt"), "b").unwrap();
-    import_in(&root, &shared, &id, &project.request, project.clone(), no_save).unwrap();
+    import_in(&root, &shared, &id, &project.request, project.clone(), durable).unwrap();
     let state = shared.guard().unwrap();
     let opened = state.chats[0].project.as_ref().unwrap();
     assert!(!opened.pending && opened.also.is_empty());

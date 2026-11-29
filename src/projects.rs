@@ -1,7 +1,8 @@
 //! Operator-approved project resources. Models can request access, never grant it.
 //! Host Git only touches the initial operator-approved source and fresh metadata;
 //! subsequent agent-written repositories are copied without executing host Git.
-use crate::store::Store;
+use crate::application::effects::Effects;
+use crate::store::{Save, Store};
 use crate::{State, identity::Action};
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
@@ -1004,8 +1005,9 @@ fn publish_with(
     Ok(())
 }
 
-/// Durable checkpoint of approval outcomes (`storage::save` outside tests).
-type Save = fn(&mut State) -> io::Result<()>;
+/// Stages the checkpoint of an approval outcome under the lock, waited for
+/// after it (`storage::submit` outside tests).
+type Submit = fn(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>;
 /// A folder import running in the background after the operator's approval.
 /// Held in memory only: a restart interrupts it, grants nothing, and the
 /// approval form reappears for the unchanged request.
@@ -1122,7 +1124,7 @@ impl Drop for PendingGrant {
 /// its own thread. Failures are recorded beside the request (`Project::error`).
 /// `Ok` means the approval was accepted or its outcome recorded; `Err` only
 /// when even the error could not be saved.
-fn start(shared: &Store, id: &str, request: &str, save: Save) -> io::Result<()> {
+fn start(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<()> {
     let (project, entries) = match accept(shared, id, request) {
         Ok(Some(accepted)) => accepted,
         Ok(None) => return Ok(()),
@@ -1164,29 +1166,34 @@ fn start(shared: &Store, id: &str, request: &str, save: Save) -> io::Result<()> 
 }
 /// Show an import failure beside the request it belongs to. A request that has
 /// since been replaced or approved keeps its own state.
-fn record(shared: &Store, id: &str, request: &str, error: io::Error, save: Save) -> io::Result<()> {
-    shared.write(|state| {
-        let chat = state
-            .chats
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or_else(|| io::Error::other("Chat not found"))?;
-        if !chat
-            .project
-            .as_ref()
-            .is_some_and(|p| p.request == request && p.needs_approval())
-        {
-            return Err(error);
-        }
-        let previous = chat.clone();
-        chat.project.as_mut().unwrap().error = Some(error.to_string());
-        chat.revision = chat.revision.saturating_add(1);
-        if save(state).is_err() {
-            *state.chats.iter_mut().find(|c| c.id == id).unwrap() = previous;
-            return Err(io::Error::other("Could not save folder error; access was not granted"));
-        }
-        Ok(())
-    })?
+fn record(shared: &Store, id: &str, request: &str, error: io::Error, save: Submit) -> io::Result<()> {
+    shared
+        .staged_with(
+            |state, stage| {
+                let chat = state
+                    .chats
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| io::Error::other("Chat not found"))?;
+                if !chat
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.request == request && p.needs_approval())
+                {
+                    return Err(error);
+                }
+                let previous = chat.clone();
+                chat.project.as_mut().unwrap().error = Some(error.to_string());
+                chat.revision = chat.revision.saturating_add(1);
+                if stage.save(state).is_err() {
+                    *state.chats.iter_mut().find(|c| c.id == id).unwrap() = previous;
+                    return Err(io::Error::other("Could not save folder error; access was not granted"));
+                }
+                Ok(())
+            },
+            save,
+        )?
+        .wait()?
 }
 /// Check the displayed request and register its import. `None`: this request
 /// is already importing (a repeated click), so nothing new starts. Approving it
@@ -1242,7 +1249,7 @@ fn accept(shared: &Store, id: &str, request: &str) -> io::Result<Option<(Project
 }
 /// Slow copies/Git run without holding the shared state lock; the approval is
 /// rechecked before its durable attachment to the chat.
-fn import(shared: &Store, id: &str, request: &str, project: Project, save: Save) -> io::Result<()> {
+fn import(shared: &Store, id: &str, request: &str, project: Project, save: Submit) -> io::Result<()> {
     import_in(&root()?, shared, id, request, project, save)
 }
 /// Staging prefix of grants still being composed. Nothing references them.
@@ -1252,7 +1259,7 @@ const STAGING: &str = ".pending-";
 /// import removes its directory; one cut short by a crash or restart leaves
 /// only a staging directory, discarded at the next start, so a partial copy is
 /// never published or mounted.
-fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Project, save: Save) -> io::Result<()> {
+fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Project, save: Submit) -> io::Result<()> {
     let grant = nonce();
     let grants = root.join("grants");
     fs::create_dir_all(&grants)?;
@@ -1264,65 +1271,71 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
     // state lock, to observe the chat while the copy is still in progress.
     #[cfg(test)]
     tests::hold(id);
-    shared.write(|state| {
-        if crate::shutdown::requested() {
-            return Err(io::Error::other(
-                "Control stopped during approval; folder access was not granted",
-            ));
-        }
-        if state
-            .runtime
-            .runs
-            .iter()
-            .any(|r| r.chat_id.as_deref() == Some(id) && r.status.is_active())
-        {
-            return Err(io::Error::other("Chat changed during approval; request access again"));
-        }
-        let chat = state
-            .chats
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or_else(|| io::Error::other("Chat not found"))?;
-        if !chat.project.as_ref().is_some_and(|p| {
-            p.request == request && p.needs_approval() && p.grant == project.grant && p.head == project.head
-        }) {
-            return Err(io::Error::other("Project request changed during approval"));
-        }
-        let previous = chat.clone();
-        crate::identity::authorize(&chat.actor, Action::Task).map_err(io::Error::other)?;
-        let directory = grants.join(&grant);
-        fs::rename(&staging, &directory)?;
-        pending.0 = Some(directory);
-        fs::File::open(&grants)?.sync_all()?;
-        chat.project.as_mut().unwrap().grant = Some(grant);
-        chat.project.as_mut().unwrap().error = None;
-        let approved = chat.project.as_mut().unwrap();
-        approved.head = None;
-        approved.pending = false;
-        approved.named = true;
-        approved.previous = None;
-        approved.origin = None;
-        approved.mounts.push(Mount {
-            name: approved.name.clone(),
-            path: approved.path.clone(),
-            message_index: approved.message_index,
-        });
-        let also = std::mem::take(&mut approved.also);
-        approved.mounts.extend(also);
-        chat.workspace = None;
-        chat.improve_mode = false;
-        chat.revision = chat.revision.saturating_add(1);
-        if save(state).is_err() {
-            *state.chats.iter_mut().find(|c| c.id == id).unwrap() = previous;
-            return Err(io::Error::other("Could not save project approval"));
-        }
-        pending.0 = None;
-        Ok(())
-    })?
+    // The grant is attached once its checkpoint is durable.
+    shared
+        .staged_with(
+            |state, stage| {
+                if crate::shutdown::requested() {
+                    return Err(io::Error::other(
+                        "Control stopped during approval; folder access was not granted",
+                    ));
+                }
+                if state
+                    .runtime
+                    .runs
+                    .iter()
+                    .any(|r| r.chat_id.as_deref() == Some(id) && r.status.is_active())
+                {
+                    return Err(io::Error::other("Chat changed during approval; request access again"));
+                }
+                let chat = state
+                    .chats
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| io::Error::other("Chat not found"))?;
+                if !chat.project.as_ref().is_some_and(|p| {
+                    p.request == request && p.needs_approval() && p.grant == project.grant && p.head == project.head
+                }) {
+                    return Err(io::Error::other("Project request changed during approval"));
+                }
+                let previous = chat.clone();
+                crate::identity::authorize(&chat.actor, Action::Task).map_err(io::Error::other)?;
+                let directory = grants.join(&grant);
+                fs::rename(&staging, &directory)?;
+                pending.0 = Some(directory);
+                fs::File::open(&grants)?.sync_all()?;
+                chat.project.as_mut().unwrap().grant = Some(grant);
+                chat.project.as_mut().unwrap().error = None;
+                let approved = chat.project.as_mut().unwrap();
+                approved.head = None;
+                approved.pending = false;
+                approved.named = true;
+                approved.previous = None;
+                approved.origin = None;
+                approved.mounts.push(Mount {
+                    name: approved.name.clone(),
+                    path: approved.path.clone(),
+                    message_index: approved.message_index,
+                });
+                let also = std::mem::take(&mut approved.also);
+                approved.mounts.extend(also);
+                chat.workspace = None;
+                chat.improve_mode = false;
+                chat.revision = chat.revision.saturating_add(1);
+                if stage.save(state).is_err() {
+                    *state.chats.iter_mut().find(|c| c.id == id).unwrap() = previous;
+                    return Err(io::Error::other("Could not save project approval"));
+                }
+                pending.0 = None;
+                Ok(())
+            },
+            save,
+        )?
+        .wait()?
 }
 
 pub fn http(stream: &mut impl Write, shared: &Store, method: &str, path: &str, query: &str, body: &[u8]) -> bool {
-    http_in(stream, shared, method, path, query, body, crate::storage::save)
+    http_in(stream, shared, method, path, query, body, crate::storage::submit)
 }
 fn http_in(
     stream: &mut impl Write,
@@ -1331,7 +1344,7 @@ fn http_in(
     path: &str,
     query: &str,
     body: &[u8],
-    save: Save,
+    save: Submit,
 ) -> bool {
     if let Some(id) = path
         .strip_prefix("/dm/")
@@ -1437,41 +1450,49 @@ fn http_in(
         if fields.get("dismiss").is_some_and(|v| v == "yes") {
             // Names the displayed request, like approval; a stale one is a no-op.
             let request = fields.get("request").map(String::as_str).unwrap_or("");
-            return shared.write(|state| {
-                let index = state
-                    .chats
-                    .iter()
-                    .position(|c| c.id == id)
-                    .ok_or_else(|| io::Error::other("Chat not found"))?;
-                let (previous, runs, notice) = (
-                    state.chats[index].clone(),
-                    state.runtime.runs.len(),
-                    state.runtime.notice.clone(),
-                );
-                let message = match dismiss(state, id, request).map_err(io::Error::other)? {
-                    None => "That folder request was already dismissed, replaced or approved; nothing changed.",
-                    Some(outcome) => {
-                        if save(state).is_err() {
-                            state.chats[index] = previous;
-                            state.runtime.runs.truncate(runs);
-                            state.runtime.notice = notice;
-                            return Err(io::Error::other(
-                                "Could not save the dismissal; the request is unchanged",
-                            ));
-                        }
-                        if matches!(outcome, crate::approvals::Outcome::Resumed(_)) {
-                            crate::worker::wake();
-                        }
-                        crate::live_updates::notify();
-                        DISMISSED
-                    }
-                };
-                Ok(if asynchronous {
-                    Reply::Dismissed(message.into())
-                } else {
-                    Reply::Page(page(state, &format!("<p role='status'>{}</p>", crate::escape(message))))
-                })
-            })?;
+            // A resumed run is woken once the dismissal is durable.
+            return shared
+                .staged_with(
+                    |state, mut stage| {
+                        let index = state
+                            .chats
+                            .iter()
+                            .position(|c| c.id == id)
+                            .ok_or_else(|| io::Error::other("Chat not found"))?;
+                        let (previous, runs, notice) = (
+                            state.chats[index].clone(),
+                            state.runtime.runs.len(),
+                            state.runtime.notice.clone(),
+                        );
+                        let message = match dismiss(state, id, request).map_err(io::Error::other)? {
+                            None => "That folder request was already dismissed, replaced or approved; nothing changed.",
+                            Some(outcome) => {
+                                let wake = if matches!(outcome, crate::approvals::Outcome::Resumed(_)) {
+                                    Effects::wake()
+                                } else {
+                                    Effects::none()
+                                };
+                                if stage.save_then(state, wake).is_err() {
+                                    state.chats[index] = previous;
+                                    state.runtime.runs.truncate(runs);
+                                    state.runtime.notice = notice;
+                                    return Err(io::Error::other(
+                                        "Could not save the dismissal; the request is unchanged",
+                                    ));
+                                }
+                                crate::live_updates::notify();
+                                DISMISSED
+                            }
+                        };
+                        Ok(if asynchronous {
+                            Reply::Dismissed(message.into())
+                        } else {
+                            Reply::Page(page(state, &format!("<p role='status'>{}</p>", crate::escape(message))))
+                        })
+                    },
+                    save,
+                )?
+                .wait()?;
         }
         if fields.get("approve").is_some_and(|v| v == "yes") {
             // Respond at once; the approval page shows the import's progress,
@@ -1501,35 +1522,40 @@ fn http_in(
                 )))
             })?;
         } else {
-            shared.write(|state| -> io::Result<()> {
-                let index = state
-                    .chats
-                    .iter()
-                    .position(|c| c.id == id)
-                    .ok_or_else(|| io::Error::other("Chat not found"))?;
-                let previous = state.chats[index].clone();
-                let command = match fields.get("name").filter(|name| !name.is_empty()) {
-                    Some(name) if valid_name(name) => format!(
-                        "/open --as {name} {}",
-                        fields.get("path").map(String::as_str).unwrap_or("")
-                    ),
-                    Some(_) => {
-                        return Err(io::Error::other(
-                            "Choose a simple workspace name without spaces or path separators",
-                        ));
-                    }
-                    None => format!("/open {}", fields.get("path").map(String::as_str).unwrap_or("")),
-                };
-                let effects = crate::chat::send_queued(state, id, &command, "website", crate::store::legacy_tx())
-                    .map_err(io::Error::other)?;
-                let saved = save(state);
-                crate::store::perform(effects.after_held_save(&saved));
-                if saved.is_err() {
-                    state.chats[index] = previous;
-                    return Err(io::Error::other("Could not save project request"));
-                }
-                Ok(())
-            })??;
+            // The queued run is woken once the request is durable.
+            shared
+                .staged_with(
+                    |state, mut stage| -> io::Result<()> {
+                        let index = state
+                            .chats
+                            .iter()
+                            .position(|c| c.id == id)
+                            .ok_or_else(|| io::Error::other("Chat not found"))?;
+                        let previous = state.chats[index].clone();
+                        let command = match fields.get("name").filter(|name| !name.is_empty()) {
+                            Some(name) if valid_name(name) => format!(
+                                "/open --as {name} {}",
+                                fields.get("path").map(String::as_str).unwrap_or("")
+                            ),
+                            Some(_) => {
+                                return Err(io::Error::other(
+                                    "Choose a simple workspace name without spaces or path separators",
+                                ));
+                            }
+                            None => format!("/open {}", fields.get("path").map(String::as_str).unwrap_or("")),
+                        };
+                        let effects =
+                            crate::chat::send_queued(state, id, &command, "website", crate::store::legacy_tx())
+                                .map_err(io::Error::other)?;
+                        if stage.save_then(state, effects).is_err() {
+                            state.chats[index] = previous;
+                            return Err(io::Error::other("Could not save project request"));
+                        }
+                        Ok(())
+                    },
+                    save,
+                )?
+                .wait()??;
         }
         Ok(Reply::Redirect(format!("/dm/{id}")))
     })();
