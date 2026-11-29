@@ -348,6 +348,7 @@ pub fn create(state: &mut State) -> String {
             name: None,
             cancelled_through: None,
             memory: None,
+            goal: None,
             messages: Vec::new(),
         }
         .into(),
@@ -386,6 +387,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 name: None,
                 cancelled_through: None,
                 memory: None,
+                goal: None,
                 messages: Vec::new(),
             }
             .into(),
@@ -537,7 +539,8 @@ fn changes_bots(text: &str) -> bool {
         | Kind::Rename
         | Kind::Memory
         | Kind::Compact
-        | Kind::Services => false,
+        | Kind::Services
+        | Kind::Goal => false,
     })
 }
 fn next_activity(state: &State) -> u64 {
@@ -657,6 +660,18 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             .iter_mut()
             .find(|session| session.id == id)
             .ok_or("Chat not found.")?;
+        session.messages.push(Message {
+            speaker: Default::default(),
+            text: text.trim().into(),
+            run_id: None,
+            reply,
+        });
+        session.revision = session.revision.saturating_add(1);
+        return Ok(Effects::none());
+    }
+    if let Some(option) = commands::tail(text.trim(), Kind::Goal) {
+        let reply = crate::goal::command(state, id, option)?;
+        let session = state.chats.iter_mut().find(|session| session.id == id).unwrap();
         session.messages.push(Message {
             speaker: Default::default(),
             text: text.trim().into(),
@@ -801,6 +816,7 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
                 crate::lifecycle::request_cancel(&mut state.runtime, run, &actor)?;
             }
             mark_cancelled(state, &chats);
+            cancel_goal(state, id);
             let bots = crate::bots::stop_all(state, &chats);
             let session = state.chats.iter_mut().find(|s| s.id == id).unwrap();
             session.messages.push(Message { speaker: Default::default(),
@@ -822,6 +838,7 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
         let run_id = run.id().as_str().to_owned();
         crate::lifecycle::request_cancel(&mut state.runtime, &run_id, &actor)?;
         mark_cancelled(state, &[id.to_owned()]);
+        cancel_goal(state, id);
         let stopping = state
             .runtime
             .runs
@@ -1476,6 +1493,8 @@ pub struct Page {
     commands: (bool, bool),
     picker: crate::navigation::Picker,
     scores: Vec<String>,
+    /// The goal's summary and condition (`/goal`).
+    goal: Option<(String, String)>,
     genes: crate::texts::Texts,
     selected: Vec<String>,
 }
@@ -1499,6 +1518,10 @@ impl Page {
             ),
             picker: crate::navigation::Picker::of(chats, id),
             scores: crate::scores::summaries(scores, id),
+            goal: session
+                .goal
+                .as_deref()
+                .map(|goal| (goal.summary(), goal.condition().to_owned())),
             genes: crate::lens_library::names(library),
             selected: selected_lenses(session),
         })
@@ -1527,10 +1550,15 @@ impl Page {
             ""
         };
         format!(
-            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}<a href='/dm/{id}/artifacts'>Artifacts ↗</a></span>{}<details class='chat-requests'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
+            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}<a href='/dm/{id}/artifacts'>Artifacts ↗</a></span>{}{}<details class='chat-requests'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
             self.picker.button(),
             escape(&self.title),
             crate::scores::line(&self.scores),
+            self.goal.as_ref().map_or(String::new(), |(summary, condition)| format!(
+                "<p class='muted tiny chat-goal' title='{}'>{}</p>",
+                escape(condition),
+                escape(summary)
+            )),
             command_menu_for(self.commands.0, self.commands.1),
             crate::lens_library::choices(&self.genes, &self.selected, "session-message")
         )
@@ -1800,6 +1828,18 @@ fn mark_cancelled(state: &mut State, chats: &[String]) {
     let through = state.runtime.runs.iter().map(|run| run.queue_order).max().unwrap_or(0);
     for session in state.chats.iter_mut().filter(|session| chats.contains(&session.id)) {
         session.cancelled_through = Some(through);
+    }
+}
+/// `/cancel` in a chat stops its goal, so no continuation follows the cancelled
+/// work. The chat is the command's target, which its checkpoint restores.
+fn cancel_goal(state: &mut State, id: &str) {
+    if let Some(goal) = state
+        .chats
+        .iter_mut()
+        .find(|session| session.id == id)
+        .and_then(|session| session.goal.as_deref_mut())
+    {
+        goal.cancel();
     }
 }
 /// The operator cancelled `run`'s chat after `run` was queued.

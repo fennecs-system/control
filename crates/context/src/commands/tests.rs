@@ -66,3 +66,19 @@ fn services_lists_and_highlights_its_stop_subcommand() {
         .collect::<Vec<_>>();
     assert_eq!(names, ["/services", "/services stop"]);
 }
+
+#[test]
+fn goal_highlights_clear_and_keeps_its_condition_as_tail() {
+    let text = "/goal stone_placed >= 300 a stone castle";
+    let command = parse(text).unwrap();
+    assert_eq!((command.kind, &text[command.highlight]), (Kind::Goal, "/goal"));
+    assert_eq!(command.tail, " stone_placed >= 300 a stone castle");
+    assert_eq!(&"/goal clear"[parse("/goal clear").unwrap().highlight], "/goal clear");
+    assert_eq!(tail("/goal", Kind::Goal), Some(""));
+    assert!(parse("/goals").is_none());
+    let names = completions("/goa")
+        .into_iter()
+        .map(|i| DEFINITIONS[i].text)
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["/goal", "/goal clear"]);
+}

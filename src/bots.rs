@@ -1408,6 +1408,18 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
         ),
         _ => objective,
     };
+    // A goal's continuation carries what its check last observed.
+    let goal = state
+        .chats
+        .iter()
+        .find(|session| session.id == chat)
+        .and_then(|session| session.goal.as_deref())
+        .and_then(crate::goal::Goal::prompt)
+        .filter(|_| reasons.contains(&Reason::Continue));
+    let objective = match goal {
+        Some(goal) => format!("{objective}\n{goal}"),
+        None => objective,
+    };
     let woke = match &note {
         Some(note) => format!("{woke}. {note}"),
         None => woke,
@@ -1781,6 +1793,7 @@ fn reconcile_with_wake_at(
                     .continuity
                     .as_ref()
                     .map(|mode| (mode.recovered.clone(), mode.checkpointing.clone())),
+                session.goal.clone(),
             )
         })
         .collect::<Vec<_>>();
@@ -1868,15 +1881,22 @@ fn reconcile_with_wake_at(
             }
         }
         if *resume {
-            match &working.disposition {
-                control_context::turn_mailbox::Disposition::Continue => {
+            use crate::goal::Steer;
+            use control_context::turn_mailbox::Disposition;
+            // A goal bends the handoff's disposition through the same
+            // continuation, so a turn end issues at most one.
+            match (&working.disposition, crate::goal::turn_ended(state, chat, &working.run)) {
+                (_, Steer::Continue) | (Disposition::Continue, Steer::Keep) => {
                     select_wait(state, chat, &[], Now(now), &mut effects);
                     effects.extend(state.bots.supervisor.step(Event::Continue(bot(chat)), Now(now)));
                 }
-                control_context::turn_mailbox::Disposition::Wait {
-                    topics,
-                    recheck_seconds,
-                } => {
+                (
+                    Disposition::Wait {
+                        topics,
+                        recheck_seconds,
+                    },
+                    Steer::Keep | Steer::Park,
+                ) => {
                     let topics = select_wait(state, chat, topics, Now(now), &mut effects);
                     // A recheck is a fallback: each consecutive turn it alone
                     // woke doubles it (up to eight times) until an event arrives.
@@ -1891,7 +1911,7 @@ fn reconcile_with_wake_at(
                         Now(now),
                     ));
                 }
-                control_context::turn_mailbox::Disposition::Done => {
+                (Disposition::Done, Steer::Keep | Steer::Park) | (Disposition::Continue, Steer::Park) => {
                     select_wait(state, chat, &[], Now(now), &mut effects);
                 }
             }
@@ -2050,9 +2070,12 @@ fn reconcile_with_wake_at(
         state.watches = watches;
         state.runtime.runs.truncate(runs);
         state.runtime.notice = notice;
-        for (session, (messages, revision, continuity)) in state.chats.iter_mut().zip(chats) {
+        // A parked goal's question may have created the Decisions DM.
+        state.chats.truncate(chats.len());
+        for (session, (messages, revision, continuity, goal)) in state.chats.iter_mut().zip(chats) {
             session.messages.truncate(messages);
             session.revision = revision;
+            session.goal = goal;
             if let (Some(mode), Some((recovered, checkpointing))) = (session.continuity.as_mut(), continuity) {
                 (mode.recovered, mode.checkpointing) = (recovered, checkpointing);
             }

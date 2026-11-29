@@ -2362,3 +2362,95 @@ fn approval_state_reads_every_saved_decision_and_acknowledgement() {
         assert_eq!(decided.state(), ApprovalState::Acknowledged);
     }
 }
+
+/// A bot whose published handoff ended with `disposition`, its chat holding
+/// an active goal the declared observation does not meet.
+fn goal_turn_end(disposition: control_context::turn_mailbox::Disposition, tool_calls: u32) -> (State, String) {
+    use control_context::{turn_mailbox::WorkingState, working_state::Payload};
+    let (mut state, chat) = fixture();
+    command(&mut state, &chat, "on").unwrap();
+    crate::observe::seed(&mut state.observations, &chat, Some("{\"stone_placed\":7}"));
+    crate::chat::send(&mut state, &chat, "/goal stone_placed >= 300", "test").unwrap();
+    state.runtime.runs[0].attempts.push(crate::usage::Attempt {
+        tool_calls: crate::goal::ToolCalls(tool_calls),
+        ..Default::default()
+    });
+    let id = state.runtime.runs[0].id().as_str().to_owned();
+    state.chats[0].workspace = Some("published".into());
+    state.chats[0].continuity = Some(Box::new(crate::turn_context::Managed {
+        working: Some(WorkingState {
+            revision: 1,
+            run: id,
+            generation: "attempt".into(),
+            checkpoint: "published".into(),
+            payload: Payload {
+                subgoal: "Place stone".into(),
+                ..Default::default()
+            },
+            processed: vec![],
+            disposition,
+        }),
+        ..Default::default()
+    }));
+    (state, chat)
+}
+#[test]
+fn an_unmet_goal_continues_a_waiting_bot_once_per_turn_end() {
+    use control_context::turn_mailbox::Disposition;
+    for disposition in [
+        Disposition::Wait {
+            topics: vec![],
+            recheck_seconds: Some(600),
+        },
+        Disposition::Done,
+        Disposition::Continue,
+    ] {
+        let (mut state, chat) = goal_turn_end(disposition, 2);
+        let before = serde_json::to_value(&state).unwrap();
+        assert!(reconcile_at(&mut state, 1_000, |_| Err(io::Error::other("disk full"))).is_err());
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            before,
+            "a failed save keeps the goal untouched"
+        );
+        reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
+        reconcile_at(&mut state, 2_000, |_| Ok(())).unwrap();
+        let runs = bot_runs(&state);
+        assert_eq!(runs.len(), 1, "one continuation for one turn end");
+        assert!(
+            runs[0].objective.contains("Goal not met: stone_placed >= 300"),
+            "{}",
+            runs[0].objective
+        );
+        assert!(runs[0].objective.contains("stone_placed = 7"));
+        let goal = state
+            .chats
+            .iter()
+            .find(|c| c.id == chat)
+            .unwrap()
+            .goal
+            .as_deref()
+            .unwrap();
+        assert!(goal.summary().ends_with("1/24 continuations"), "{}", goal.summary());
+    }
+}
+#[test]
+fn a_parked_goal_holds_a_bot_whose_handoff_asked_to_continue() {
+    use control_context::turn_mailbox::Disposition;
+    let (mut state, chat) = goal_turn_end(Disposition::Continue, 0);
+    // Two turns without a tool call already passed under this goal.
+    let index = state.chats.iter().position(|c| c.id == chat).unwrap();
+    let run = state.runtime.runs[0].id().as_str().to_owned();
+    for _ in 0..2 {
+        assert_eq!(
+            crate::goal::turn_ended(&mut state, &chat, &run),
+            crate::goal::Steer::Continue
+        );
+    }
+    reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
+    reconcile_at(&mut state, 2_000, |_| Ok(())).unwrap();
+    assert!(bot_runs(&state).is_empty(), "the stall breaker parks the bot");
+    assert!(state.chats[index].goal.as_deref().unwrap().summary().contains("parked"));
+    let desk = crate::design::desk(&state).unwrap();
+    assert_eq!(crate::design::pending(&state, desk).len(), 1);
+}

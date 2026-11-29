@@ -629,6 +629,7 @@ fn commit(
     let mut interrupted = None;
     let previous_attempt = r.attempts.last_mut().map(|last| {
         attempt.activity = std::mem::take(&mut last.activity);
+        attempt.tool_calls = crate::goal::ToolCalls::of(&attempt.activity);
         attempt.command_jobs = std::mem::take(&mut last.command_jobs);
         if status == RunStatus::Failed {
             interrupted = crate::turn_context::HostCheckpoint::of(&attempt, &attempt.activity);
