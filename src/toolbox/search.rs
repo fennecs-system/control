@@ -1,15 +1,15 @@
 //! The network edge of `control.web.search`: decisions and parsing live in
 //! `control-search`; this module sends the one request.
-use control_search::{Clip, Count, Hit, Query};
+use control_search::{Attempt, Clip, Count, Hit, Limits, Millis, Query, Quota, Settings, Ticket};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read},
-    sync::Mutex,
-    time::Duration,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 pub const NAME: &str = "control.web.search";
-static SEARCH: Mutex<()> = Mutex::new(());
+static SEARCHER: LazyLock<Searcher> = LazyLock::new(|| Searcher::new(Settings::default()));
 
 pub fn definition() -> Value {
     json!({
@@ -58,27 +58,92 @@ impl TryFrom<&Value> for Request {
     }
 }
 
+/// A search by the operator or a bridge, outside any attempt.
 pub fn call(args: &Value) -> io::Result<Value> {
-    let request = Request::try_from(args)?;
-    let _guard = SEARCH.try_lock().map_err(|_| io::Error::other("Search tool is busy"))?;
-    // Bing's API was retired in August 2025 and its HTML page is no API, so
-    // there is no fallback: the agent reads why and decides.
-    fetch(&request.query)
-        .and_then(|page| control_search::parse(&page, request.count, Clip::DEFAULT).map_err(io::Error::other))
-        .map(|hits| answer(&request.query, &hits))
-        .map_err(|error| io::Error::other(format!("{UNAVAILABLE} ({error}).")))
+    SEARCHER.search(None, args, fetch)
+}
+/// A search by a worker, charged to its attempt (`run`).
+pub fn worker(run: &str, args: &Value) -> io::Result<Value> {
+    SEARCHER.search(Some(&Attempt(run.to_owned())), args, fetch)
+}
+
+/// The node's search accounting and the clock it is read with. Decisions
+/// are made by `control-search` under the lock; the request is sent after
+/// it is released, so a slow provider never holds other searches up.
+pub(super) struct Searcher {
+    limits: Mutex<Limits>,
+    epoch: Instant,
+}
+impl Searcher {
+    pub(super) fn new(settings: Settings) -> Self {
+        Self {
+            limits: Mutex::new(Limits::new(settings)),
+            epoch: Instant::now(),
+        }
+    }
+    fn now(&self) -> Millis {
+        Millis(u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+    fn limits(&self) -> MutexGuard<'_, Limits> {
+        self.limits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Answers one search; `fetch` is called only for an admitted search.
+    pub(super) fn search(
+        &self,
+        attempt: Option<&Attempt>,
+        args: &Value,
+        fetch: impl FnOnce(&Query) -> io::Result<String>,
+    ) -> io::Result<Value> {
+        let request = Request::try_from(args)?;
+        let ticket = self
+            .limits()
+            .admit(attempt, self.now())
+            .map_err(|refusal| io::Error::other(refusal.to_string()))?;
+        let hits = {
+            let _slot = Slot {
+                searcher: self,
+                ticket: Some(ticket),
+            };
+            // Bing's API was retired in August 2025 and its HTML page is no
+            // API, so there is no fallback: the agent reads why and decides.
+            fetch(&request.query)
+                .and_then(|page| control_search::parse(&page, request.count, Clip::DEFAULT).map_err(io::Error::other))
+                .map_err(|error| io::Error::other(format!("{UNAVAILABLE} ({error}).")))?
+        };
+        let quota = self.limits().quota(attempt, self.now());
+        Ok(answer(&request.query, &hits, quota))
+    }
+}
+
+/// An admitted search's slot, released however the search ends.
+struct Slot<'a> {
+    searcher: &'a Searcher,
+    ticket: Option<Ticket>,
+}
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            self.searcher.limits().release(ticket);
+        }
+    }
 }
 
 /// The no-key backend scrapes a page that may change or challenge us.
 const UNAVAILABLE: &str = "Web search unavailable: best-effort DuckDuckGo search failed; retry later \
                            or fetch a known URL with control_web_fetch";
 
-fn answer(query: &Query, hits: &[Hit]) -> Value {
+fn answer(query: &Query, hits: &[Hit], quota: Quota) -> Value {
     let results = hits
         .iter()
         .map(|hit| json!({"title":hit.title,"url":hit.url.as_str(),"snippet":hit.snippet}))
         .collect::<Vec<_>>();
-    json!({"query":query.as_str(),"provider":"DuckDuckGo","results":results,"best_effort":true})
+    json!({
+        "query": query.as_str(),
+        "provider": "DuckDuckGo",
+        "best_effort": true,
+        "results": results,
+        "quota": {"attempt_left": quota.attempt_left.map(|left| left.0), "node_left": quota.node_left.0},
+    })
 }
 
 /// The result page for `query`, at most 1 MiB.
@@ -105,3 +170,6 @@ fn fetch(query: &Query) -> io::Result<String> {
     }
     String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid search response"))
 }
+
+#[cfg(test)]
+mod tests;

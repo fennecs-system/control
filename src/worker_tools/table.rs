@@ -129,7 +129,8 @@ fn table() -> HashMap<&'static str, Entry> {
             .map(move |&name| (name, entry(Fence::Design, Handler::Family(family))))
     });
     // Toolbox tools answer to their registered (dotted) names and to their
-    // worker spellings; generation also observes the attempt's cancellation.
+    // worker spellings; generation also observes the attempt's cancellation and
+    // web search is charged to the attempt.
     let toolbox = crate::tool_registry::entries()
         .iter()
         .filter(|e| e.route == crate::tool_registry::Route::Toolbox)
@@ -137,6 +138,8 @@ fn table() -> HashMap<&'static str, Entry> {
             let dotted = registered.name();
             let handler = if dotted == crate::model_calls::tool::NAME {
                 Handler::External(&MODEL_GENERATE)
+            } else if dotted == crate::toolbox::search::NAME {
+                Handler::External(&WEB_SEARCH)
             } else {
                 Handler::Pure(toolbox)
             };
@@ -377,6 +380,11 @@ static MODEL_GENERATE: External<String> = External {
             crate::lifecycle::cancelled(Some((shared, &run)))
         }))
     },
+};
+/// Searches are charged to the attempt; the request is sent after release.
+static WEB_SEARCH: External<String> = External {
+    prepare: |_, caller, _| Ok(caller.id().to_owned()),
+    run: |run, _, call| crate::toolbox::result(crate::toolbox::search::worker(&run, call.arguments)),
 };
 static WEB_FETCH: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),

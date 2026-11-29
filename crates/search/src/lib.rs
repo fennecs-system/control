@@ -5,6 +5,9 @@
 use scraper::{Html, Selector};
 use std::fmt;
 
+mod limits;
+pub use limits::{Attempt, Limits, Millis, Quota, Rate, Refusal, Searches, Settings, Slots, Ticket};
+
 /// The longest query accepted, in characters.
 pub const QUERY_CHARS: usize = 500;
 

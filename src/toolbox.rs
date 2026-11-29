@@ -143,6 +143,6 @@ pub(crate) fn playground_mode(code: &str, optimized: bool) -> io::Result<Value> 
     Ok(json!({"status":status,"success":status=="run 0","output":output,"truncated":truncated,"image":image}))
 }
 
-mod search;
+pub(crate) mod search;
 #[cfg(test)]
 mod tests;
