@@ -1104,7 +1104,10 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use isolated server with workers disabled");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let driver = std::env::var("CONTROL_WEBDRIVER_URL").unwrap_or_else(|_| "http://127.0.0.1:18082".into());
-    local_server(&driver).unwrap();
+    assert!(matches!(
+        driver.parse::<control_client::ServerAddress>(),
+        Ok(control_client::ServerAddress::Loopback(_))
+    ));
     let client = Client::builder().timeout(Duration::from_secs(20)).build().unwrap();
     let session: Value = client.post(format!("{driver}/session")).json(&json!({"capabilities":{"alwaysMatch":{"browserName":"firefox","moz:firefoxOptions":{"args":["-headless"],"binary":"/Applications/Firefox.app/Contents/MacOS/firefox"}}}})).send().unwrap().json().unwrap();
     let id = session["value"]["sessionId"].as_str().expect("Firefox session failed");

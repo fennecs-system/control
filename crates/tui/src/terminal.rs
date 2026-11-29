@@ -86,8 +86,7 @@ use control_client::{
 fn failure(message: impl std::fmt::Display) -> io::Error {
     io::Error::other(message.to_string())
 }
-#[cfg(test)]
-use control_client::local_server;
+
 #[derive(Default)]
 struct App {
     history: history::layout::Cache,
