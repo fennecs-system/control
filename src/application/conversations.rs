@@ -100,5 +100,8 @@ pub struct Session {
     /// entries and ranges dropped from the agent's view. Absent until edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Box<crate::compaction::Edits>>,
+    /// The operator's `/goal` for this bot DM (`crate::goal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<crate::goal::Goal>>,
     pub messages: Vec<Message>,
 }

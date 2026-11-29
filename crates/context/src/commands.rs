@@ -20,6 +20,8 @@ pub enum Kind {
     Compact,
     /// `/services [stop ID | all]`: list or stop the services of this DM's team.
     Services,
+    /// `/goal [NAME OP NUMBER TEXT | clear]`: show, set or clear this bot DM's goal.
+    Goal,
 }
 
 pub struct Definition {
@@ -161,6 +163,18 @@ pub const DEFINITIONS: &[Definition] = &[
         description: "Stop a service by ID (or all); /workspace is kept",
         architect: false,
     },
+    Definition {
+        id: "goal",
+        text: "/goal",
+        description: "Show, or set (NAME OP NUMBER), this bot DM's checked goal",
+        architect: false,
+    },
+    Definition {
+        id: "goal-clear",
+        text: "/goal clear",
+        description: "Remove this DM's goal",
+        architect: false,
+    },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -189,12 +203,14 @@ pub fn parse(text: &str) -> Option<Parsed<'_>> {
         "/memory" => Kind::Memory,
         "/compact" => Kind::Compact,
         "/services" => Kind::Services,
+        "/goal" => Kind::Goal,
         _ => return None,
     };
     let tail = &trimmed[end..];
     let suffixes: &[&str] = match kind {
         Kind::Improve | Kind::Memory => &[" off", " on"],
         Kind::Services => &[" stop"],
+        Kind::Goal => &[" clear"],
         _ => &[],
     };
     let suffix = suffixes

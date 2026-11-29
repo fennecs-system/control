@@ -205,6 +205,31 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Show, set or clear a bot chat's goal (as /goal does). goal is NAME OP NUMBER [what it means], checked against a field of the score object on the last line of the chat's declared observation, e.g. stone_placed >= 300 a stone castle; \"clear\" removes it; omit it to show the goal and its progress.",
+      "inputSchema": {
+        "properties": {
+          "goal": {
+            "maxLength": 600,
+            "type": "string"
+          },
+          "id": {
+            "description": "Chat ID (c-…), as chats_list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "chat_goal"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Set a chat's genes (lens IDs, its DNA) for future messages; an empty list clears them. Existing runs keep theirs.",
       "inputSchema": {
         "properties": {

@@ -106,6 +106,10 @@ pub struct Attempt {
     pub artifact: Option<String>,
     pub workspace_id: Option<String>,
     pub activity: Vec<Activity>,
+    /// Tool calls the finished attempt made, counted before its activity
+    /// moves to the journal, for a goal's progress check (`crate::goal`).
+    #[serde(skip_serializing_if = "crate::goal::ToolCalls::is_zero")]
+    pub tool_calls: crate::goal::ToolCalls,
     /// Line of the chat's history journal holding this finished attempt's
     /// activity, once it has left state.
     #[serde(skip_serializing_if = "Option::is_none")]

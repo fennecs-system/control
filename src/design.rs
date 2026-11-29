@@ -429,6 +429,16 @@ pub fn ask_operator(
     input: Input,
     at: UnixSeconds,
 ) -> Result<Value, &'static str> {
+    ask_operator_for(state, chat, input, at, "Decision requested by the chat MCP caller")
+}
+/// [`ask_operator`] for a host-side asker, named by its `notice` in the DM.
+pub(crate) fn ask_operator_for(
+    state: &mut State,
+    chat: Option<&str>,
+    input: Input,
+    at: UnixSeconds,
+    notice: &str,
+) -> Result<Value, &'static str> {
     validate_input(&input)?;
     identity::authorize(&identity::Actor::LocalOperator, identity::Action::Task)?;
     if state
@@ -501,10 +511,7 @@ pub fn ask_operator(
     state.runtime.runs.push(run);
     chat::touch(state, &chat_id);
     let session = state.chats.iter_mut().find(|c| c.id == chat_id).unwrap();
-    session.messages.push(chat::Message::notice(
-        "Decision requested by the chat MCP caller",
-        Some(run_id),
-    ));
+    session.messages.push(chat::Message::notice(notice, Some(run_id)));
     session.revision = session.revision.saturating_add(1);
     Ok(json!({"question_id":id,"chat_id":chat_id}))
 }

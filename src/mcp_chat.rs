@@ -129,6 +129,12 @@ const TOOLS: &[Tool] = &[
         schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"model":{"type":"string","maxLength":128}},"required":["id"]}),
     },
     Tool {
+        name: "chat_goal",
+        write: true,
+        description: "Show, set or clear a bot chat's goal (as /goal does). goal is NAME OP NUMBER [what it means], checked against a field of the score object on the last line of the chat's declared observation, e.g. stone_placed >= 300 a stone castle; \"clear\" removes it; omit it to show the goal and its progress.",
+        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"goal":{"type":"string","maxLength":600}},"required":["id"]}),
+    },
+    Tool {
         name: "chat_genes",
         write: true,
         description: "Set a chat's genes (lens IDs, its DNA) for future messages; an empty list clears them. Existing runs keep theirs.",
@@ -759,6 +765,15 @@ fn chat_model(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
             .to_owned(),
     )
 }
+fn chat_goal(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
+    let id = chat_id(args)?;
+    let goal = match args.get("goal") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(goal)) if !goal.contains(['\n', '\r']) => goal.trim(),
+        _ => return Err(io::Error::other("goal must be one line of text.")),
+    };
+    command(remote, id, format!("/goal {goal}").trim_end().to_owned())
+}
 fn chat_genes(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let id = chat_id(args)?;
     let genes = genes(args)?.ok_or_else(|| io::Error::other("Specify genes, or an empty list to clear them."))?;
@@ -816,6 +831,7 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "chat_create" => chat_create(remote, args),
         "chat_send" => chat_send(remote, args),
         "chat_model" => chat_model(remote, args),
+        "chat_goal" => chat_goal(remote, args),
         "chat_genes" => chat_genes(remote, args),
         "chat_cancel" => chat_cancel(remote, args),
         "chat_stop_services" => chat_stop_services(remote, args),

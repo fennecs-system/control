@@ -123,6 +123,51 @@ struct Rendered {
 
 type Prober = fn(&Service, &str, &str, Duration) -> io::Result<ProbeOutput>;
 
+/// What a chat's declared observation holds now, for a check that reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Observed<'a> {
+    Undeclared,
+    NoValue,
+    Text(&'a str),
+}
+/// The latest value of `chat`'s declared source, as the last refresh left it.
+pub(crate) fn observed<'a>(observations: &'a Observations, chat: &str) -> Observed<'a> {
+    let Some(declaration) = observations.declared.get(chat) else {
+        return Observed::Undeclared;
+    };
+    observations
+        .latest
+        .get(chat)
+        .filter(|latest| latest.source == declaration.source)
+        .and_then(|latest| latest.text.as_deref())
+        .map_or(Observed::NoValue, Observed::Text)
+}
+/// Declares a watch source for `chat` holding `text`, as a refresh would.
+#[cfg(test)]
+pub(crate) fn seed(observations: &mut Observations, chat: &str, text: Option<&str>) {
+    let source = Source::Watch { watch: "w-goal".into() };
+    observations.declared.insert(
+        chat.to_owned(),
+        Declaration {
+            source: source.clone(),
+            max_bytes: MIN_BYTES,
+            refresh_seconds: DEFAULT_REFRESH_SECONDS,
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            _exec_results: false,
+        },
+    );
+    observations.latest.insert(
+        chat.to_owned(),
+        Latest {
+            source,
+            text: text.map(str::to_owned),
+            at_ms: 0,
+            checked_ms: 0,
+            note: None,
+        },
+    );
+}
+
 /// The chat a run belongs to, when that chat declared an observation.
 fn declared(runs: &crate::runtime::Runs, observations: &Observations, run: &str) -> Option<(String, Declaration)> {
     let chat = runs.get(run)?.chat_id.clone()?;

@@ -50,6 +50,7 @@ mod doctor;
 mod engine;
 mod federation;
 mod github;
+mod goal;
 mod graph_search;
 mod graveyard;
 mod guidance;
