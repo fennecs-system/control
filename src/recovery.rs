@@ -142,38 +142,40 @@ pub fn reconcile(isolation: &dyn control_isolation::Isolation, shared: &Store) -
     })?;
     for (id, mut attempt) in pending {
         capture(isolation, Some((shared, &id)), &mut attempt);
-        shared.write(|state| -> io::Result<()> {
-            let Some(live) = state
-                .runtime
-                .runs
-                .get_mut(&id)
-                .filter(|r| {
-                    matches!(
-                        r.status,
-                        RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled
-                    )
-                })
-                .and_then(|r| r.attempts.last_mut())
-                .filter(|a| a.workspace_id == attempt.workspace_id)
-            else {
-                return Ok(());
-            };
-            let previous = live.recovery.clone();
-            live.recovery = attempt.recovery;
-            if let Err(error) = crate::storage::save(state) {
-                state
+        shared
+            .staged(|state, stage| -> io::Result<()> {
+                let Some(live) = state
                     .runtime
                     .runs
                     .get_mut(&id)
-                    .unwrap()
-                    .attempts
-                    .last_mut()
-                    .unwrap()
-                    .recovery = previous;
-                return Err(error);
-            }
-            Ok(())
-        })??;
+                    .filter(|r| {
+                        matches!(
+                            r.status,
+                            RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled
+                        )
+                    })
+                    .and_then(|r| r.attempts.last_mut())
+                    .filter(|a| a.workspace_id == attempt.workspace_id)
+                else {
+                    return Ok(());
+                };
+                let previous = live.recovery.clone();
+                live.recovery = attempt.recovery;
+                if let Err(error) = stage.save(state) {
+                    state
+                        .runtime
+                        .runs
+                        .get_mut(&id)
+                        .unwrap()
+                        .attempts
+                        .last_mut()
+                        .unwrap()
+                        .recovery = previous;
+                    return Err(error);
+                }
+                Ok(())
+            })?
+            .wait()??;
     }
     Ok(())
 }
