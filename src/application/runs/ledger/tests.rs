@@ -99,6 +99,24 @@ fn reads_as(runs: &Runs, model: &[usize]) {
         model.len(),
     ];
     for start in edges {
+        let wanted = named(model).get(start).cloned();
+        let is = |run: &Run| Some(run.id().as_str()) == wanted.as_deref();
+        assert_eq!(runs.iter().position(is), wanted.as_ref().map(|_| start));
+        assert_eq!(runs.iter().rposition(is), wanted.as_ref().map(|_| start));
+        assert_eq!(
+            runs.iter().find(|run| is(run)).map(|run| run.id().as_str().to_owned()),
+            wanted
+        );
+        assert_eq!(runs.iter().any(is), wanted.is_some());
+        assert_eq!(runs.iter().all(|run| !is(run)), wanted.is_none());
+        let mut rest = runs.iter();
+        if rest.any(is) {
+            assert_eq!(
+                rest.len(),
+                model.len() - start - 1,
+                "a search leaves the iterator after its find"
+            );
+        }
         assert_eq!(
             runs.iter().nth(start).map(|run| run.id().as_str().to_owned()),
             named(model).get(start).cloned()
@@ -196,9 +214,9 @@ fn a_copy_shares_every_block_and_an_edit_copies_only_the_block_it_touches() {
     let mut runs: Runs = (0..total).map(numbered).collect();
     let copy = runs.clone();
     let shared = |runs: &Runs, copy: &Runs| {
-        let same = |a: &[Arc<Vec<Run>>], b: &[Arc<Vec<Run>>]| {
-            a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(a, b)).collect::<Vec<_>>()
-        };
+        fn same<T: ?Sized>(a: &[Arc<T>], b: &[Arc<T>]) -> Vec<bool> {
+            a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(a, b)).collect()
+        }
         (
             same(&runs.shelf.segments, &copy.shelf.segments),
             same(&runs.shelf.chunks, &copy.shelf.chunks),
