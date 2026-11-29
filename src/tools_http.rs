@@ -1,8 +1,8 @@
 use crate::{escape, toolbox};
 use serde_json::json;
-use std::net::TcpStream;
+use std::io::Write;
 
-pub fn handle(stream: &mut TcpStream, method: &str, target: &str, body: &[u8]) -> bool {
+pub fn handle(stream: &mut impl Write, method: &str, target: &str, body: &[u8]) -> bool {
     let (path, _) = target.split_once('?').unwrap_or((target, ""));
     if !["/tools/search", "/tools/rust"].contains(&path) {
         return false;

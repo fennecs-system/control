@@ -2,7 +2,7 @@
 //! what a call answers out of one critical section, and the answer is
 //! finished after release: Discord actors authorized (their policy is read
 //! from disk), artifact manifests and files read, the reply encoded. `/mcp`
-//! serves them through `crate::read_response`; the in-process operator MCP
+//! serves them through `read_reply`; the in-process operator MCP
 //! (`session_http::rpc`) runs the same steps under the lock it holds.
 use crate::{State, chat, identity};
 use serde_json::{Value, value::RawValue};

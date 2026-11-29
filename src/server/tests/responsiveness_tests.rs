@@ -1,4 +1,7 @@
 use super::*;
+use crate::pages::{INTERNAL_VIEWS, public_render, stylesheet as stylesheet_response};
+use crate::server::routes::{Body, body_length, body_limit, state_reply};
+use std::io::Write;
 
 #[test]
 fn page_assembly_preserves_literal_template_and_demo_text_in_documents() {
@@ -27,10 +30,12 @@ fn socket_writes_release_state_even_when_the_client_stalls_or_disconnects() {
         }
     }
     let state = Store::new(State::default());
-    state_response(&mut DisconnectedClient(&state), &state, |response, state, _| {
+    // The socket writes the reply once it is built, so after the state is released.
+    let reply = state_reply(&state, |response, state, _| {
         state.runtime.notice = "committed".into();
         session_http::handle(response, state, "GET", "/dms", "none", "", b"");
     });
+    let _ = DisconnectedClient(&state).write_all(&reply);
     assert_eq!(state.guard().unwrap().runtime.notice, "committed");
 }
 
@@ -103,8 +108,7 @@ fn poisoned_state_returns_503_without_rendering_or_mutating() {
         let _guard = state.guard().unwrap();
         panic!("simulate interrupted state mutation");
     });
-    let mut response = Vec::new();
-    state_response(&mut response, &state, |_, _, _| panic!("poisoned state used"));
+    let response = state_reply(&state, |_, _, _| panic!("poisoned state used"));
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
     let (header, body) = response.split_once("\r\n\r\n").unwrap();
@@ -112,7 +116,8 @@ fn poisoned_state_returns_503_without_rendering_or_mutating() {
     assert!(state.is_unavailable());
     // Static UI dependencies remain available without touching mutable state.
     let mut stylesheet = Vec::new();
-    assert!(serve_stylesheet(&mut stylesheet, "/style.css"));
+    let served = stylesheet_response("/style.css").expect("served");
+    crate::server::socket::write(&mut stylesheet, &served).unwrap();
     assert!(stylesheet.starts_with(b"HTTP/1.1 200 OK\r\n"));
 }
 #[test]
@@ -193,7 +198,7 @@ fn every_document_declares_its_dark_scheme_before_styles_load() {
     for (file, source) in [
         ("access.rs", include_str!("../../access.rs")),
         ("chat.rs", include_str!("../../chat.rs")),
-        ("main.rs", include_str!("../../main.rs")),
+        ("pages.rs", include_str!("../../pages.rs")),
         ("projects.rs", include_str!("../../projects.rs")),
         ("session_http.rs", include_str!("../../session_http.rs")),
         ("compaction/recall.rs", include_str!("../../compaction/recall.rs")),

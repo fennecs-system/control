@@ -192,7 +192,7 @@ impl Remote for Scoped<'_> {
 pub struct Tools;
 impl AttemptTools for Tools {
     fn definitions(&self) -> Vec<Value> {
-        if !control::permissions::read().agent_chat_tools {
+        if !crate::permissions::read().agent_chat_tools {
             return Vec::new();
         }
         vec![
@@ -206,7 +206,7 @@ impl AttemptTools for Tools {
         &["control_chat"]
     }
     fn call(&self, cx: &AttemptCall<'_>, _name: &str, args: &Value) -> io::Result<Value> {
-        if !control::permissions::read().agent_chat_tools {
+        if !crate::permissions::read().agent_chat_tools {
             return Err(io::Error::other(
                 "The operator has not enabled chat tools for agents (Manage → Permissions).",
             ));
@@ -238,7 +238,7 @@ impl AttemptTools for Tools {
             &mut Scoped { shared: cx.host.0, own },
             tool,
             &arguments,
-            control::permissions::Approvals::default(),
+            crate::permissions::Approvals::default(),
         )?;
         Ok(json!({"text":text}))
     }

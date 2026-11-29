@@ -1,4 +1,5 @@
-use std::{net::TcpStream, path::Path};
+use crate::server::routes::Response;
+use std::path::Path;
 
 include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 
@@ -20,22 +21,21 @@ fn asset(name: &str) -> Option<&'static [u8]> {
     ASSETS.iter().find(|(key, _)| *key == name).map(|(_, bytes)| *bytes)
 }
 
-pub fn serve(stream: &mut TcpStream, path: &str) {
+/// The response for a `/tool-window/` path: an asset of the browser client.
+pub(crate) fn serve(path: &str) -> Response {
     if path == "/tool-window/chat-bootstrap.js" {
         let bootstrap = asset("index.html")
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .and_then(generated_bootstrap);
-        let _ = match bootstrap {
-            Some(body) => control_http::respond(
-                stream,
+        return match bootstrap {
+            Some(body) => Response::of(
                 "200 OK",
                 "text/javascript",
                 body.as_bytes(),
                 "",
                 control_http::Policy::Asset,
             ),
-            None => control_http::respond(
-                stream,
+            None => Response::of(
                 "503 Service Unavailable",
                 "text/plain",
                 b"Build the Rust/WASM UI with Trunk.",
@@ -43,33 +43,28 @@ pub fn serve(stream: &mut TcpStream, path: &str) {
                 control_http::Policy::Asset,
             ),
         };
-        return;
     }
     let name = path
         .strip_prefix("/tool-window/")
         .filter(|s| !s.is_empty())
         .unwrap_or("index.html");
     if name.contains("..") || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
-        let _ = control_http::respond(
-            stream,
+        return Response::of(
             "404 Not Found",
             "text/plain",
             b"Not found.",
             "",
             control_http::Policy::Asset,
         );
-        return;
     }
     let Some(body) = asset(name) else {
-        let _ = control_http::respond(
-            stream,
+        return Response::of(
             "404 Not Found",
             "text/plain",
             b"Asset not found.",
             "",
             control_http::Policy::Asset,
         );
-        return;
     };
     let mime = match Path::new(name).extension().and_then(|s| s.to_str()) {
         Some("wasm") => "application/wasm",
@@ -78,7 +73,7 @@ pub fn serve(stream: &mut TcpStream, path: &str) {
         Some("html") => "text/html; charset=utf-8",
         _ => "application/octet-stream",
     };
-    let _ = control_http::respond(stream, "200 OK", mime, body, "", control_http::Policy::ToolWindow);
+    Response::of("200 OK", mime, body, "", control_http::Policy::ToolWindow)
 }
 // Reuse Trunk's generated module verbatim, served externally so chat needs no inline scripts.
 fn generated_bootstrap(html: &str) -> Option<&str> {

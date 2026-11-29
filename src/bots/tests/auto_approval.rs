@@ -73,7 +73,7 @@ fn bots_over_the_limits_strict_mode_or_strict_principals_wait_for_the_operator()
         (AutoApproval::default(), "strict mode"),
         (
             AutoApproval {
-                bot: control::permissions::KindMode::Ask,
+                bot: crate::permissions::KindMode::Ask,
                 ..auto()
             },
             "bots ask",

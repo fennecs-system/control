@@ -57,8 +57,8 @@ libc = "0.2"
 [dev-dependencies]
 # Alternate-driver conformance only; production runtime remains unchanged.
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
-# Every test build of the binary links a library whose node directories are
-# isolated; `#[cfg(test)]` alone would not reach the library from binary tests.
+# Every test build enables `test-isolation`, so `control-config` isolates node
+# directories; `#[cfg(test)]` here alone would not reach that separate crate.
 control = { path = ".", default-features = false, features = ["test-isolation"] }
 # The scripted container backend that whole-attempt tests drive.
 control-isolation = { path = "crates/isolation", features = ["testing"] }

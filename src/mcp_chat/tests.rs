@@ -836,7 +836,7 @@ fn chat_bridge_envelopes_are_pinned() {
     );
     assert_eq!(
         listed,
-        json!({"jsonrpc":"2.0","id":9,"result":{"tools":definitions(false, control::permissions::read().mcp_approvals)}})
+        json!({"jsonrpc":"2.0","id":9,"result":{"tools":definitions(false, crate::permissions::read().mcp_approvals)}})
     );
     let ok = dispatch(
         &mut connect,

@@ -2,7 +2,12 @@
 //! serve, legacy names redirect permanently with their tail and query, and
 //! rendered pages only link to current names.
 use super::*;
-use std::io::Read;
+use crate::server::socket::handle;
+use std::{
+    io::{Read, Write},
+    net::TcpStream,
+    sync::Arc,
+};
 
 const SESSION: &str = "url-names-operator-session";
 

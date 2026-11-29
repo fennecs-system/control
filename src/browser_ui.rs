@@ -1,7 +1,6 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    net::TcpStream,
 };
 
 fn valid_name(name: &str) -> bool {
@@ -33,7 +32,7 @@ fn artifact(name: &str) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn respond(stream: &mut TcpStream, status: &str, mime: &str, body: &[u8], extra: &str) {
+fn respond(stream: &mut impl Write, status: &str, mime: &str, body: &[u8], extra: &str) {
     let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{extra}Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\nConnection: close\r\n\r\n",
@@ -41,7 +40,7 @@ fn respond(stream: &mut TcpStream, status: &str, mime: &str, body: &[u8], extra:
     );
     let _ = stream.write_all(body);
 }
-pub fn handle(stream: &mut TcpStream, method: &str, target: &str, body: &[u8]) -> bool {
+pub fn handle(stream: &mut impl Write, method: &str, target: &str, body: &[u8]) -> bool {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !path.starts_with("/tools/browser") {
         return false;

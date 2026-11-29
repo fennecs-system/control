@@ -104,7 +104,7 @@ fn attempt_tools_route_each_name_to_exactly_one_group() {
 #[test]
 fn tool_catalogue_matches_the_pinned_snapshot() {
     const FIXTURE: &str = include_str!("../../tests/fixtures/tool_catalogue.json");
-    let all = control::permissions::Approvals {
+    let all = crate::permissions::Approvals {
         folder: true,
         port: true,
         bot: true,

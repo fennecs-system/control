@@ -74,7 +74,7 @@ fn resolve_state(
 }
 
 /// Root of this test process's node directories. Test builds (`cfg(test)`, or
-/// the `test-isolation` feature that every `cargo test` build of the binary
+/// the `test-isolation` feature that every `cargo test` build of the server
 /// enables) resolve configuration and state below it unless
 /// `CONTROL_CONFIG_DIR`/`CONTROL_STATE_DIR` name scratch directories, so a test
 /// can never read or overwrite the operator's live node.

@@ -3,10 +3,13 @@
 //! dispatcher is woken only once the change is durable, and that a reply
 //! showing a pending change waits for it. The disk is a scripted writer.
 use super::*;
+use crate::server::routes::read_reply;
 use crate::store::Commit;
 use crate::store::scripted::{Disk, quick, refused, stage, until};
 use control_journal::writer::Writer;
+use std::collections::HashMap;
 use std::sync::{
+    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
@@ -192,9 +195,7 @@ fn a_reply_that_showed_a_pending_change_waits_until_it_is_durable() {
         // visible to others and not durable.
         entered_rx.recv().unwrap();
         let reader = scope.spawn(|| {
-            let mut reply = Vec::new();
-            read_response(
-                &mut reply,
+            let reply = read_reply(
                 &store,
                 &session_http::CHAT_PAGES,
                 session_http::ChatPage::Transcript(id.clone()),

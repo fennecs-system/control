@@ -512,7 +512,7 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
                 })?
                 .wait()??;
             // The policy is read and the endpoint pinned without the state lock.
-            let policy = control::permissions::read().auto_approval;
+            let policy = crate::permissions::read().auto_approval;
             let Some(id) = value["port_id"].as_str().filter(|_| value["status"] == "pending") else {
                 return Ok(value);
             };
@@ -735,7 +735,7 @@ fn describe(port: &Port) -> String {
 fn auto_approve(
     shared: &Store,
     id: &str,
-    policy: &control::permissions::AutoApproval,
+    policy: &crate::permissions::AutoApproval,
     submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
     verify: impl FnOnce(&Service, &ContainerId) -> io::Result<()>,
     pin: impl FnOnce(&Endpoint, bool) -> io::Result<SocketAddr>,

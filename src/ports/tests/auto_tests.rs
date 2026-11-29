@@ -1,8 +1,8 @@
 //! Port requests under the node's automatic approval policy. Service checks
 //! and DNS pinning are injected; the transition is the operator's `approve`.
 use super::*;
+use crate::permissions::{AutoApproval, Mode};
 use crate::runtime::RunStatus;
-use control::permissions::{AutoApproval, Mode};
 
 fn auto() -> AutoApproval {
     AutoApproval {

@@ -1,5 +1,6 @@
 use super::*;
 use std::io::Read;
+use std::net::TcpStream;
 
 /// The whole response of a refused method, so a change to how the tools
 /// pages respond cannot move a byte.

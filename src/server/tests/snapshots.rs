@@ -7,6 +7,7 @@ use super::*;
 use crate::store::Commit;
 use crate::store::scripted::{Disk, quick, stage};
 use control_journal::writer::Writer;
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::Duration;
 
