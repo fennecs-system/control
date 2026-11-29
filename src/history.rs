@@ -6,7 +6,7 @@
 use crate::usage::{Activity, Attempt};
 use control_journal::{
     FileJournal, Journal,
-    snapshot::{Part, Tree},
+    snapshot::{Encoding, Tree},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -239,7 +239,9 @@ pub(crate) fn persisting<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// A run as a [`Part`]: a save encodes it once and then shares that encoding
+/// A run that keeps its encoding as a part does (`Part`), but inline: runs sit
+/// side by side in the ledger, where scans read them, rather than behind a
+/// shared pointer each. A save encodes it once and then shares that encoding
 /// until the run is next borrowed mutably, so encoding the state costs what
 /// changed rather than everything kept. Any `&mut` access (field assignment
 /// through `DerefMut` included) forgets it, so a stale encoding cannot be
@@ -251,7 +253,8 @@ pub(crate) fn persisting<R>(f: impl FnOnce() -> R) -> R {
 // silicon than 720; a 16-byte alignment rounds a run up to 720.
 #[repr(align(16))]
 pub(crate) struct Cached<T> {
-    value: Part<T>,
+    value: T,
+    encoding: Encoding,
     /// Saved in an archive block (`storage::archive`) and unchanged since: the
     /// state's own encoding leaves it out. Forgotten with the encoding.
     archived: bool,
@@ -260,13 +263,14 @@ impl<T> Cached<T> {
     /// A value read back from `saved`, its exact saved form.
     pub(crate) fn restored(value: T, saved: Tree, archived: bool) -> Self {
         Self {
-            value: Part::restored(value, saved),
+            value,
+            encoding: Encoding::restored(saved),
             archived,
         }
     }
     /// The saved form, when the value is unchanged since it was saved.
     pub(crate) fn saved(&self) -> Option<&Tree> {
-        self.value.saved()
+        self.encoding.saved()
     }
     pub(crate) fn archived(&self) -> bool {
         self.archived
@@ -283,13 +287,14 @@ impl<T> Cached<T> {
     /// archived mark, which any other `&mut` access forgets: un-archiving every
     /// run at load would put the whole archive back into the next snapshot.
     pub(crate) fn unchanged_mut(&mut self) -> &mut T {
-        self.value.unchanged_mut()
+        &mut self.value
     }
 }
 impl<T> From<T> for Cached<T> {
     fn from(value: T) -> Self {
         Self {
-            value: value.into(),
+            value,
+            encoding: Encoding::default(),
             archived: false,
         }
     }
@@ -298,6 +303,7 @@ impl<T: Clone> Clone for Cached<T> {
     fn clone(&self) -> Self {
         Self {
             value: self.value.clone(),
+            encoding: self.encoding.clone(),
             archived: self.archived,
         }
     }
@@ -321,12 +327,13 @@ impl<T> std::ops::Deref for Cached<T> {
 impl<T> std::ops::DerefMut for Cached<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.archived = false;
+        self.encoding.forget();
         &mut self.value
     }
 }
 impl<T: Serialize> Serialize for Cached<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.value.serialize(serializer)
+        self.encoding.serialize(&self.value, serializer)
     }
 }
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Cached<T> {
@@ -375,18 +382,20 @@ struct Text<'a> {
     context: Cow<'a, Option<control_context::Resolved>>,
     continuation: Cow<'a, Option<Box<crate::design::Continuation>>>,
 }
+/// Where a run's journal-backed text starts, if any of it is in the journal.
+fn journaled(run: &crate::application::runs::Record) -> Option<u64> {
+    run.objective
+        .at
+        .or(run.result.at)
+        .or(run.context.at)
+        .or(run.continuation.at)
+}
 /// Fills journal-backed run text back in after loading. Only in-memory text
 /// changes, never the saved form, so archived runs stay archived.
 pub(crate) fn hydrate_text(state: &mut crate::State) -> io::Result<()> {
-    for run in state.runtime.runs.iter_mut() {
+    for run in state.runtime.runs.edit_where(|run| journaled(run).is_some()) {
         let run = run.unchanged_mut();
-        if let Some(at) = run
-            .objective
-            .at
-            .or(run.result.at)
-            .or(run.context.at)
-            .or(run.continuation.at)
-        {
+        if let Some(at) = journaled(run) {
             let line = with(run.chat_id.as_deref(), |journal| journal.read(at))?
                 .ok_or_else(|| io::Error::other("History entry missing"))?;
             let text: Text<'static> = serde_json::from_slice(&line).map_err(io::Error::other)?;

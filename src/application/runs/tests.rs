@@ -233,15 +233,20 @@ fn latest_is_the_highest_queue_order_of_the_chat_and_actor_and_the_later_run_on_
         user_id: "1".parse().unwrap(),
         channel_id: "2".parse().unwrap(),
     };
-    let runs = [
+    let runs: Runs = [
         run("a", "chat", 1),
         run("b", "chat", 3),
         run("c", "chat", 3),
         run("d", "chat", 2),
         other_actor,
         run("f", "other", 7),
-    ];
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(latest(&runs, "chat", &Actor::LocalOperator), Some(2));
-    assert_eq!(latest(&runs[..2], "chat", &Actor::LocalOperator), Some(1));
+    assert_eq!(
+        latest(&runs.iter().take(2).cloned().collect(), "chat", &Actor::LocalOperator),
+        Some(1)
+    );
     assert_eq!(latest(&runs, "missing", &Actor::LocalOperator), None);
 }

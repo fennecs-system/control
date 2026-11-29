@@ -307,7 +307,7 @@ pub struct Owner {
     pub active: bool,
     pub attempts: Vec<Attempt>,
 }
-pub fn owners(runs: &[crate::runtime::Run]) -> Vec<Owner> {
+pub fn owners(runs: &crate::runtime::Runs) -> Vec<Owner> {
     runs.iter()
         .filter(|r| !r.attempts.is_empty())
         .map(|r| Owner {

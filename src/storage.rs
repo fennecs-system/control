@@ -270,37 +270,34 @@ pub fn compact(state: &State) -> io::Result<()> {
 
 fn interrupt_active(state: &mut State) -> bool {
     let mut changed = false;
-    for run in state.runtime.runs.iter_mut() {
-        if run.status.occupies_slot() {
-            changed = true;
-            run.status = RunStatus::Interrupted;
-            run.result = "The control plane stopped during this run. Inspect the container before retrying.".into();
-            if let Some(attempt) = run.attempts.last_mut() {
-                attempt.status = crate::usage::AttemptStatus::Interrupted;
-                attempt
-                    .termination
-                    .get_or_insert(crate::attempt_control::Termination::Restarted);
-                for activity in &mut attempt.activity {
-                    if activity.kind == "workspace" && activity.status == "in_progress" {
+    for run in state.runtime.runs.edit_where(|run| run.status.occupies_slot()) {
+        changed = true;
+        run.status = RunStatus::Interrupted;
+        run.result = "The control plane stopped during this run. Inspect the container before retrying.".into();
+        if let Some(attempt) = run.attempts.last_mut() {
+            attempt.status = crate::usage::AttemptStatus::Interrupted;
+            attempt
+                .termination
+                .get_or_insert(crate::attempt_control::Termination::Restarted);
+            for activity in &mut attempt.activity {
+                if activity.kind == "workspace" && activity.status == "in_progress" {
+                    activity.status = "interrupted".into();
+                }
+            }
+            for job in &mut attempt.command_jobs {
+                if job.status.is_active() {
+                    job.status = crate::command_jobs::JobStatus::Interrupted;
+                    if let Some(activity) = attempt.activity.iter_mut().find(|a| a.id == format!("job-{}", job.id)) {
                         activity.status = "interrupted".into();
                     }
                 }
-                for job in &mut attempt.command_jobs {
-                    if job.status.is_active() {
-                        job.status = crate::command_jobs::JobStatus::Interrupted;
-                        if let Some(activity) = attempt.activity.iter_mut().find(|a| a.id == format!("job-{}", job.id))
-                        {
-                            activity.status = "interrupted".into();
-                        }
-                    }
-                }
             }
-            // A run a crash interrupted is finished: its text and activity leave
-            // state for its journal like any other (on failure they stay).
-            let _ = crate::history::archive_run(run);
-            if let Some(session) = state.chats.iter_mut().find(|c| Some(&c.id) == run.chat_id.as_ref()) {
-                session.revision = session.revision.saturating_add(1);
-            }
+        }
+        // A run a crash interrupted is finished: its text and activity leave
+        // state for its journal like any other (on failure they stay).
+        let _ = crate::history::archive_run(run);
+        if let Some(session) = state.chats.iter_mut().find(|c| Some(&c.id) == run.chat_id.as_ref()) {
+            session.revision = session.revision.saturating_add(1);
         }
     }
     changed

@@ -731,24 +731,23 @@ fn owned_ids(state: &State, index: usize, batch_index: usize) -> std::collection
 fn cancel_owned(state: &mut State, index: usize, batch_index: usize, selected: &std::collections::HashSet<String>) {
     let actor = state.runtime.runs[index].actor.clone();
     let action = state.runtime.runs[index].action;
-    for run in state.runtime.runs.iter_mut() {
-        if run.actor == actor && run.action == action && selected.contains(run.id().as_str()) {
-            for batch in &mut run.spawns {
-                batch.cancelled = true;
-            }
-            match run.status {
-                RunStatus::Running | RunStatus::Cancelling => run.status = RunStatus::Cancelling,
-                RunStatus::Queued | RunStatus::Waiting => run.status = RunStatus::Cancelled,
-                RunStatus::Completed
-                | RunStatus::Blocked
-                | RunStatus::Failed
-                | RunStatus::Interrupted
-                | RunStatus::Cancelled
-                | RunStatus::Continued
-                | RunStatus::Unrecognised(_) => continue,
-            }
-            run.result = "Spawn batch cancelled; pending workers will not start.".into();
+    let owned = |run: &runtime::Run| run.actor == actor && run.action == action && selected.contains(run.id().as_str());
+    for run in state.runtime.runs.edit_where(owned) {
+        for batch in &mut run.spawns {
+            batch.cancelled = true;
         }
+        match run.status {
+            RunStatus::Running | RunStatus::Cancelling => run.status = RunStatus::Cancelling,
+            RunStatus::Queued | RunStatus::Waiting => run.status = RunStatus::Cancelled,
+            RunStatus::Completed
+            | RunStatus::Blocked
+            | RunStatus::Failed
+            | RunStatus::Interrupted
+            | RunStatus::Cancelled
+            | RunStatus::Continued
+            | RunStatus::Unrecognised(_) => continue,
+        }
+        run.result = "Spawn batch cancelled; pending workers will not start.".into();
     }
     state.runtime.runs[index].spawns[batch_index].cancelled = true;
 }
@@ -849,7 +848,7 @@ pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Res
 }
 
 /// Positions of the runs that have spawn batches, in ledger order.
-fn parents(runs: &[runtime::Run]) -> Vec<usize> {
+fn parents(runs: &runtime::Runs) -> Vec<usize> {
     runs.iter()
         .enumerate()
         .filter(|(_, run)| !run.spawns.is_empty())

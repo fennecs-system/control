@@ -568,11 +568,9 @@ pub(crate) fn stop_all(state: &mut State, chats: &[String]) -> usize {
     stopped
 }
 fn cancel_queued_turns(state: &mut State, chat: &str) {
-    for run in
-        state.runtime.runs.iter_mut().filter(|run| {
-            run.chat_id.as_deref() == Some(chat) && run.bot_turn.is_some() && run.status == RunStatus::Queued
-        })
-    {
+    for run in state.runtime.runs.edit_where(|run| {
+        run.chat_id.as_deref() == Some(chat) && run.bot_turn.is_some() && run.status == RunStatus::Queued
+    }) {
         run.status = RunStatus::Cancelled;
         run.result = "Bot stopped before dispatch; retained conversation evidence is unchanged.".into();
     }
@@ -1502,10 +1500,12 @@ fn needs_recovery(state: &State, index: usize) -> bool {
         || continuity.working.as_ref().is_some_and(|working| {
             matches!(working.disposition, control_context::turn_mailbox::Disposition::Done)
                 && state.runtime.runs.position(&working.run).is_none_or(|previous| {
-                    state.runtime.runs[..]
-                        .get(previous.saturating_add(1)..=index)
-                        .is_none_or(|newer| {
-                            !newer.iter().any(|input| {
+                    state
+                        .runtime
+                        .runs
+                        .range(previous.saturating_add(1)..=index)
+                        .is_none_or(|mut newer| {
+                            !newer.any(|input| {
                                 input.chat_id == run.chat_id
                                     && input.actor == run.actor
                                     && input.kind.prompt_role()
@@ -1539,7 +1539,7 @@ fn needs_recovery(state: &State, index: usize) -> bool {
     }
     // A queued decision/steering/child completion already supplies the next
     // writer. Never race it with a generic recovery or supersede newer input.
-    !state.runtime.runs[index + 1..].iter().any(|newer| {
+    !state.runtime.runs.iter().skip(index + 1).any(|newer| {
         newer.chat_id == run.chat_id
             && (newer.status.is_proceeding()
                 || newer.kind.prompt_role() == control_context::agent_policy::PromptRole::Instruction)
@@ -1725,7 +1725,7 @@ fn reconcile_with_wake_at(
                 .max()
                 .unwrap_or(0);
             let conversation = crate::conversation::Conversation::of(state, chat);
-            let later_input = state.runtime.runs[run + 1..].iter().any(|r| {
+            let later_input = state.runtime.runs.iter().skip(run + 1).any(|r| {
                 r.chat_id.as_deref() == Some(&chat.id)
                     && r.kind.prompt_role() == control_context::agent_policy::PromptRole::Instruction
                     && (r.status != RunStatus::Completed

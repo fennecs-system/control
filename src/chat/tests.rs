@@ -422,6 +422,8 @@ fn steering_is_durable_ordered_and_never_mutates_an_active_request() {
         restored
             .runtime
             .runs
+            .iter()
+            .collect::<Vec<_>>()
             .windows(2)
             .all(|pair| pair[0].queue_order < pair[1].queue_order)
     );

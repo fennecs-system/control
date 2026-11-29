@@ -98,7 +98,7 @@ impl Settings {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Memory {
     pub settings: Settings,
     /// Step trees of recent local-model attempts (`turn`).
@@ -112,6 +112,7 @@ pub struct Memory {
     surgery: Option<(String, Block)>,
     surgery_errors: HashMap<String, String>,
 }
+#[derive(Clone)]
 struct View {
     identity: String,
     revision: u64,
@@ -601,7 +602,7 @@ fn source_page(state: &State, job: &Job, start: usize, count: usize) -> io::Resu
             .get(position)
             .copied()
             .flatten()
-            .and_then(|at| state.runtime.runs[..].get(at));
+            .and_then(|at| state.runtime.runs.iter().nth(at));
         if run.map(|r| r.id().as_str()) != message.run_id.as_deref() || run.is_some_and(|r| !r.status.is_finished()) {
             return Err(io::Error::other("Source generation changed"));
         }

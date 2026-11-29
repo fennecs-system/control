@@ -5,6 +5,10 @@ use crate::{
     identity::{Action, Actor},
 };
 
+/// `super::decide` over a ledger of `runs`.
+fn decide(runs: &[Run], chat: &str, origins: &[&str], cancelled_through: Option<u64>) -> Eligibility {
+    super::decide(&runs.iter().cloned().collect(), chat, origins, cancelled_through)
+}
 fn run(id: &str, chat: &str, status: &str, kind: RunKind) -> Run {
     let mut run = Submission {
         objective: "task".into(),

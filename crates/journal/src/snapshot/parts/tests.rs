@@ -241,3 +241,27 @@ fn joined_members_encode_as_the_whole_value() {
         assert_eq!(leaf(split(&map).unwrap()), encode(&map).unwrap());
     }
 }
+
+#[test]
+fn a_clone_shares_its_value_until_one_side_changes_it() {
+    let mut part = Part::from(vec![1, 2]);
+    split(&part).unwrap();
+    let copy = part.clone();
+    assert!(std::ptr::eq(&*part, &*copy), "a clone counts, it does not copy");
+    part.push(3);
+    assert_eq!(
+        (&part[..], &copy[..]),
+        (&[1, 2, 3][..], &[1, 2][..]),
+        "a change copies first"
+    );
+    assert!(
+        part.saved().is_none() && copy.saved().is_some(),
+        "only the changed side forgets its tree"
+    );
+    let unshared: *const Vec<i32> = &*part;
+    part.push(4);
+    assert!(
+        std::ptr::eq(unshared, &*part),
+        "a value nothing shares changes in place"
+    );
+}

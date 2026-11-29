@@ -371,7 +371,7 @@ const ABSORBED: &str = "Processed in active run ";
 /// the later run on a tie. Walks back from the newest run and tests the inline
 /// order before the chat id, whose text lives on the heap, so runs queued in
 /// order cost one comparison each.
-pub(crate) fn latest(runs: &[Run], chat: &str, actor: &Actor) -> Option<usize> {
+pub(crate) fn latest(runs: &Runs, chat: &str, actor: &Actor) -> Option<usize> {
     runs.iter()
         .enumerate()
         .rev()

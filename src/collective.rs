@@ -2,7 +2,7 @@ use crate::escape;
 use control_journal::snapshot::Part;
 use std::collections::HashMap;
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Collective {
     /// Each field is a part (but the one counter), and each post: a room
@@ -64,7 +64,7 @@ impl RequestStatus {
         }
     }
 }
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Knowledge {
     pub claim: String,
     pub evidence: String,

@@ -206,8 +206,9 @@ pub(crate) fn awaiting(runs: &crate::runtime::Runs, chats: &[Part<Session>], sen
         return false;
     };
     !delivered(runs, chats, &sent.chat, cursor)
-        && !runs[index + 1..]
+        && !runs
             .iter()
+            .skip(index + 1)
             .any(|run| run.chat_id.as_deref() == Some(sent.chat.as_str()) && !record(run))
 }
 /// Whether conversation position `cursor` of `chat` already reached a turn:

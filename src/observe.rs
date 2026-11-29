@@ -90,7 +90,7 @@ struct Latest {
     /// Why the last refresh did not replace the value, or its exit status.
     note: Option<String>,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Observations {
     declared: BTreeMap<String, Declaration>,
@@ -105,7 +105,7 @@ pub(crate) struct Observations {
     #[serde(skip)]
     polling: BTreeMap<String, Polling>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Polling {
     service: String,
     count: u32,
