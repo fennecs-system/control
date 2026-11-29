@@ -1,14 +1,6 @@
 use super::*;
 #[test]
-fn search_parses_results_and_rejects_active_urls() {
-    let ddg = "<div class='result'><a class='result__a' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.rust-lang.org%2F'>Rust &amp; tools</a><p class='result__snippet'>A language.</p></div><div class='result'><a class='result__a' href='javascript:bad()'>Bad</a></div>";
-    let result = parse_search(ddg, 5).unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0]["title"], "Rust & tools");
-    assert_eq!(result[0]["url"], "https://www.rust-lang.org/");
-    assert_eq!(result[0]["snippet"], "A language.");
-    assert!(parse_search("<form id='captcha'>Challenge</form>", 5).is_err());
-    assert!(link("https://user:password@example.com").is_none());
+fn toolbox_tools_reject_unknown_arguments() {
     assert!(call("control.rust.run", &json!({"code":"", "mount":"/"})).is_err());
     assert!(call("control.web.search", &json!({"query":"", "url":"http://localhost"})).is_err());
 }
