@@ -13,7 +13,7 @@ use std::{
 const SESSION: &str = "artifact-pane-operator-session";
 
 /// A raw request to the whole handler, as a browser on this host sends it.
-fn exchange(state: &Store, target: &str, host: Option<&str>, cookie: bool) -> Vec<u8> {
+pub(crate) fn exchange(state: &Store, target: &str, host: Option<&str>, cookie: bool) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let mut client = TcpStream::connect(address).unwrap();
@@ -39,15 +39,15 @@ fn exchange(state: &Store, target: &str, host: Option<&str>, cookie: bool) -> Ve
     handler.join().unwrap();
     response
 }
-struct Answer {
-    head: String,
-    body: Vec<u8>,
+pub(crate) struct Answer {
+    pub(crate) head: String,
+    pub(crate) body: Vec<u8>,
 }
 impl Answer {
-    fn status(&self) -> &str {
+    pub(crate) fn status(&self) -> &str {
         self.head.lines().next().unwrap_or("")
     }
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.head
             .lines()
             .filter_map(|line| line.split_once(':'))
@@ -55,7 +55,7 @@ impl Answer {
             .map(|(_, value)| value.trim())
     }
 }
-fn get(state: &Store, target: &str) -> Answer {
+pub(crate) fn get(state: &Store, target: &str) -> Answer {
     let response = exchange(state, target, None, true);
     let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     Answer {

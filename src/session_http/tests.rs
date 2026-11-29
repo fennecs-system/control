@@ -1682,7 +1682,7 @@ fn operator_mcp_envelopes_are_pinned() {
 fn chat_route_response_bytes_are_pinned() {
     const SECURITY: &str = "Cache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n";
     const EMBEDDED: &str = "Content-Security-Policy: default-src 'self'; script-src 'none'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\n";
-    const CHAT: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\n";
+    const CHAT: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'none'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\n";
     let mut state = State::default();
     let mut get = |target: &str| {
         let mut response = Vec::new();

@@ -5,7 +5,8 @@ use crate::{
     State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
     graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
-    permissions_page, personas, ports, posts, projects, providers, public_page, rooms, runtime, services, session_http,
+    permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, runtime, services,
+    session_http,
     store::{self, Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
 };
@@ -264,6 +265,9 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store) -> Resp
     }
     if let Some(request) = artifacts::pane::Request::of(method, path, &query) {
         return Response::Built(read_reply(state, &artifacts::pane::PANE, request));
+    }
+    if let Some(request) = previews::pane::Request::of(method, path) {
+        return Response::Built(read_reply(state, &previews::pane::PANE, request));
     }
     if let Some(page) = BotsPage::of(method, path, &query) {
         return Response::Built(read_reply(state, &BOTS_PAGE, page));
@@ -524,7 +528,7 @@ impl<B: AsRef<[u8]>> Reply<B> {
             self.mime,
             self.body.as_ref(),
             &self.extra,
-            self.policy,
+            self.policy.clone(),
         )
     }
 }
