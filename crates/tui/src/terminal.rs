@@ -977,7 +977,7 @@ pub fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|s| s == "--help") {
         println!(
-            "control tui [--server {}] [--resume ID] [--directory PATH] [--check]\nAlso available as control-harness. Starts a fresh DM; --resume ID (or --session ID) explicitly resumes one. CONTROL_ADDR sets the default server.\n\n/resume · /open /absolute/path [/another/path …] · /trust [REQUEST] · /dismiss [REQUEST] · /port allow|deny ID · /services [stop ID|all] · /answer QUESTION_ID choice · /genes · /use GENE GENE · /use none · /personas · /persona NAME · /context · /chat · /help",
+            "control tui [--server {}] [--resume ID] [--directory PATH] [--check]\nAlso available as control-harness. Starts a fresh DM; --resume ID (or --session ID) explicitly resumes one. Without --server: CONTROL_SERVER, then the server-address file in the configuration directory, then CONTROL_ADDR. Off this machine the address must be https.\n\n/resume · /open /absolute/path [/another/path …] · /trust [REQUEST] · /dismiss [REQUEST] · /port allow|deny ID · /services [stop ID|all] · /answer QUESTION_ID choice · /genes · /use GENE GENE · /use none · /personas · /persona NAME · /context · /chat · /help",
             control_config::server_url()
         );
         return Ok(());
@@ -989,8 +989,7 @@ pub fn run() -> io::Result<()> {
             .map(String::as_str)
     };
     let selected = resume_selection(&args)?;
-    let default = control_config::server_url();
-    let mut hive = Hive::connect(option("--server").unwrap_or(&default))?;
+    let mut hive = Hive::connect(&control_client::ServerAddress::resolve(option("--server"))?)?;
     let mut app = App {
         follow: true,
         active: selected.unwrap_or("").into(),

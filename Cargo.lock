@@ -245,6 +245,7 @@ dependencies = [
  "control-identity",
  "control-mcp",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
 ]

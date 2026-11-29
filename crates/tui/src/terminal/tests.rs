@@ -716,7 +716,7 @@ fn live_rust_benchmarks_use_mcp_and_compare_html_escaping() {
                 .is_some_and(|n| n.to_string_lossy().starts_with("control-bench-qa."))
     }));
     let server = std::env::var("CONTROL_QA_URL").unwrap();
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let tools = hive.rpc("tools/list", json!({})).unwrap();
     assert!(
         tools["tools"]
@@ -776,7 +776,7 @@ fn live_improve_build_and_independent_judge_roundtrip() {
             "Configure the isolated node's GitHub binding before starting: publication provenance cannot be added retroactively"
         );
     }
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let chat = hive.tool("control.chat.create", json!({"mode":"improve"})).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -883,7 +883,7 @@ fn live_improve_build_and_independent_judge_roundtrip() {
 #[ignore = "requires isolated server and authenticated worker; two small model calls, optional reload mode makes no calls"]
 fn live_workspace_diff_tracks_real_edits_and_persists() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let fixture = control_config::state("diff-qa-chat").unwrap();
     let id = if std::env::var_os("CONTROL_QA_DIFF_RELOAD").is_some() {
         fs::read_to_string(&fixture).unwrap()
@@ -952,7 +952,7 @@ fn live_workspace_diff_tracks_real_edits_and_persists() {
 #[ignore = "requires isolated server, authenticated container worker and two small model calls; optional pause/resume phases test server restart"]
 fn live_design_question_pauses_and_resumes_checkpoint() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let fixture = control_config::state("design-question-qa-id").unwrap();
     let id = if std::env::var_os("CONTROL_QA_DESIGN_RESUME").is_some() {
         fs::read_to_string(&fixture).unwrap()
@@ -1040,7 +1040,7 @@ fn live_design_question_pauses_and_resumes_checkpoint() {
 #[ignore = "requires isolated local server with workers disabled; no model calls"]
 fn live_harness_commands_create_children_and_cancel_without_losing_history() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let parent = hive.tool("control.chat.create", json!({})).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -1102,7 +1102,7 @@ fn live_harness_commands_create_children_and_cancel_without_losing_history() {
 #[ignore = "requires isolated server with workers disabled, built WASM assets, and local Firefox WebDriver"]
 fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use isolated server with workers disabled");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let driver = std::env::var("CONTROL_WEBDRIVER_URL").unwrap_or_else(|_| "http://127.0.0.1:18082".into());
     local_server(&driver).unwrap();
     let client = Client::builder().timeout(Duration::from_secs(20)).build().unwrap();
@@ -1376,7 +1376,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
 #[ignore = "requires an isolated Control server and pinned Nix development image; no model calls"]
 fn live_tools_catalog_and_rust_roundtrip() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let page = hive
         .http()
         .get(format!("{server}/?view=tools"))
@@ -1431,7 +1431,7 @@ fn live_tools_catalog_and_rust_roundtrip() {
 #[ignore = "requires isolated Control server, authenticated worker image, and one model call"]
 fn live_worker_uses_credential_free_playground_tool() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let chat = hive.tool("control.chat.create", json!({})).unwrap();
     let id = chat["id"].as_str().unwrap();
     hive.tool("control.chat.send", json!({"id":id,"message":"Use the control_rust_run MCP tool to compile and run fn main() { println!(\"worker-playground-ok\"); }. Do not use shell commands. Reply briefly with its output."})).unwrap();
@@ -1608,7 +1608,7 @@ fn visible_messages_render_as_chat_and_do_not_duplicate_the_final_reply() {
 #[ignore = "requires an isolated Control server and pinned browser image; no model calls"]
 fn live_browser_ui_capture_and_protected_artifact() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let hive = Hive::connect(&server).unwrap();
+    let hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let page = hive.http().get(format!("{server}/tools/browser")).send().unwrap();
     assert_eq!(page.status().as_u16(), 200);
     assert_eq!(page.headers()["referrer-policy"], "same-origin");
@@ -1665,7 +1665,7 @@ fn terminal_control_injection_is_rejected_and_lenses_remain_readable() {
 #[ignore = "requires an isolated local Control server; no model calls"]
 fn live_tui_lens_commands() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let mut app = App {
         input: "/use engineering, missing-lens".into(),
         ..App::default()
@@ -1704,7 +1704,7 @@ fn live_tui_lens_commands() {
 #[ignore = "requires an isolated local Control server; no model calls"]
 fn live_declarative_lens_library() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1800,7 +1800,7 @@ fn live_declarative_lens_library() {
 #[ignore = "requires an isolated local Control server; no model calls"]
 fn live_chat_composition_and_design_entry() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let before = hive.tool("control.chats.list", json!({})).unwrap();
     let response = hive
         .http()
@@ -1878,7 +1878,7 @@ fn live_chat_composition_and_design_entry() {
 #[ignore = "requires an isolated local Control server; no model calls"]
 fn live_knowledge_save_and_graph() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let hive = Hive::connect(&server).unwrap();
+    let hive = Hive::connect(&server.parse().unwrap()).unwrap();
     if std::env::var_os("CONTROL_QA_VERIFY_RELOAD").is_some() {
         let page = hive
             .http()
@@ -1944,7 +1944,7 @@ fn live_knowledge_save_and_graph() {
 #[ignore = "requires an isolated Control server and authenticated Nix worker image with room MCP"]
 fn live_room_tools_connect_worker_chat_and_ui() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let chat = hive
         .tool("control.chat.create", json!({"room":"research","lens":"research"}))
         .unwrap();
@@ -2004,7 +2004,7 @@ fn live_room_tools_connect_worker_chat_and_ui() {
 #[ignore = "requires an isolated Control server; no model calls or containers"]
 fn live_task_threads_isolate_operator_posts_and_ui() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let first = hive.tool("control.chat.create", json!({"room":"general"})).unwrap();
     let second = hive.tool("control.chat.create", json!({"room":"general"})).unwrap();
     let first_room = first["room"].as_str().unwrap();
@@ -2059,7 +2059,7 @@ fn live_task_threads_isolate_operator_posts_and_ui() {
 #[ignore = "requires an isolated local Control server and authenticated container workers"]
 fn live_shared_chat_keeps_context_and_web_transcript() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server URL");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let value = hive.tool("control.chat.create", json!({})).unwrap();
     let id = value["id"].as_str().unwrap().to_string();
     for request in [
@@ -2103,7 +2103,7 @@ fn live_shared_chat_keeps_context_and_web_transcript() {
 #[ignore = "requires an isolated Control server, authenticated Nix worker image and two small model calls; reload mode uses one call"]
 fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let mut hive = Hive::connect(&server).unwrap();
+    let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let reload = std::env::var_os("CONTROL_QA_VERIFY_RELOAD").is_some();
     let improve = std::env::var_os("CONTROL_QA_IMPROVE_MODE").is_some();
     let chat = if reload {
@@ -2212,7 +2212,7 @@ fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
 #[ignore = "requires an isolated Control server; modifies only its model configuration, no model calls"]
 fn live_model_library_selection_and_reload() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
-    let hive = Hive::connect(&server).unwrap();
+    let hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let page = || {
         hive.http()
             .get(format!("{server}/?view=providers"))

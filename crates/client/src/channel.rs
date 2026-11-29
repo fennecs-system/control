@@ -599,8 +599,8 @@ impl Channel {
     /// The operator interface, connected on first use and after a failure.
     fn hive(&mut self) -> Result<&mut Hive, &'static str> {
         if self.hive.is_none() {
-            let hive = Hive::connect(&control_config::server_url())
-                .map_err(|_| "Operator interface unavailable; is control serve running?")?;
+            let hive =
+                Hive::connect_configured().map_err(|_| "Operator interface unavailable; is control serve running?")?;
             let updates = hive.updates().map_err(|_| "Operator update stream unavailable.")?;
             self.hive = Some((hive, updates));
             self.refreshed = None;
