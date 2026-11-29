@@ -99,7 +99,7 @@ fn operator_import_admits_an_immutable_tagged_version_with_provenance() {
     let store = temp.0.join("store");
     let shared = shared();
     let started = std::time::Instant::now();
-    let manifest = import_at(&store, &shared, request(&repo), |_| Ok(())).unwrap();
+    let manifest = import_at(&store, &shared, request(&repo), crate::store::scripted::durable).unwrap();
     eprintln!("import of a 3-file package: {:?}", started.elapsed());
     assert_eq!(
         (manifest.name.as_str(), manifest.version, manifest.tag.as_str()),
@@ -122,12 +122,14 @@ fn operator_import_admits_an_immutable_tagged_version_with_provenance() {
 
     // The same commit is idempotent; a new commit is v2 and v1 is unchanged.
     assert_eq!(
-        import_at(&store, &shared, request(&repo), |_| Ok(())).unwrap().version,
+        import_at(&store, &shared, request(&repo), crate::store::scripted::durable)
+            .unwrap()
+            .version,
         1
     );
     fs::write(repo.join("client/gateway.cjs"), "module.exports = { light: true };\n").unwrap();
     let second = commit(&repo, "light-data fix");
-    let v2 = import_at(&store, &shared, request(&repo), |_| Ok(())).unwrap();
+    let v2 = import_at(&store, &shared, request(&repo), crate::store::scripted::durable).unwrap();
     assert_eq!((v2.version, v2.commit.as_str()), (2, second.as_str()));
     assert_eq!(
         fs::read_to_string(version.join("tree/client/gateway.cjs")).unwrap(),
@@ -147,7 +149,7 @@ fn import_rejects_unsafe_trees_and_rolls_back_a_failed_save() {
     let rejected = |change: &dyn Fn(&Path), expected: &str| {
         change(&repo);
         commit(&repo, "unsafe");
-        let error = import_at(&store, &shared, request(&repo), |_| Ok(()))
+        let error = import_at(&store, &shared, request(&repo), crate::store::scripted::durable)
             .unwrap_err()
             .to_string();
         assert!(error.contains(expected), "{error}");
@@ -232,7 +234,9 @@ fn import_rejects_unsafe_trees_and_rolls_back_a_failed_save() {
             "one line",
         ),
     ] {
-        let error = import_at(&store, &shared, input, |_| Ok(())).unwrap_err().to_string();
+        let error = import_at(&store, &shared, input, crate::store::scripted::durable)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(expected), "{error}");
     }
     assert!(
@@ -243,20 +247,32 @@ fn import_rejects_unsafe_trees_and_rolls_back_a_failed_save() {
                 path: temp.0.display().to_string(),
                 ..request(&repo)
             },
-            |_| Ok(())
+            crate::store::scripted::durable
         )
         .is_err()
     );
 
     // A failed checkpoint admits nothing and removes the version and its tag.
-    assert!(import_at(&store, &shared, request(&repo), |_| Err(io::Error::other("full"))).is_err());
+    assert!(import_at(&store, &shared, request(&repo), crate::store::scripted::refused).is_err());
     assert!(shared.guard().unwrap().packages.is_empty());
     assert!(!store.join("mc263-client/versions/1").exists());
     assert!(git(&store.join("mc263-client/repository.git"), &["tag"]).is_empty());
     assert_eq!(
-        import_at(&store, &shared, request(&repo), |_| Ok(())).unwrap().version,
+        import_at(&store, &shared, request(&repo), crate::store::scripted::durable)
+            .unwrap()
+            .version,
         1
     );
+    // One the disk loses after the lock is released is answered "not saved
+    // yet" and kept with its files: others may already have seen it.
+    fs::write(repo.join("client/gateway.cjs"), "module.exports = { light: true };\n").unwrap();
+    commit(&repo, "second");
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::failing(3), crate::store::scripted::quick);
+    let error = import_at(&store, &shared, request(&repo), crate::store::scripted::stage(&writer)).unwrap_err();
+    assert!(error.to_string().contains("not saved yet"), "{error}");
+    assert_eq!(shared.read(|state| state.packages.len()).unwrap(), 2);
+    assert!(store.join("mc263-client/versions/2").exists());
 }
 
 #[test]
@@ -274,7 +290,7 @@ fn a_package_may_declare_its_manifest_fields_and_operator_values_win() {
             setup: None,
             ..request(&repo)
         },
-        |_| Ok(()),
+        crate::store::scripted::durable,
     )
     .unwrap();
     assert_eq!(
@@ -291,7 +307,7 @@ fn a_package_may_declare_its_manifest_fields_and_operator_values_win() {
             description: Some("Operator".into()),
             ..request(&repo)
         },
-        |_| Ok(()),
+        crate::store::scripted::durable,
     )
     .unwrap();
     assert_eq!(overridden.description, "Operator");
@@ -303,7 +319,7 @@ fn revocation_is_terminal_and_removes_the_version_from_new_contexts_and_attempts
     let repo = repository(&temp);
     let store = temp.0.join("store");
     let shared = shared();
-    let v1 = import_at(&store, &shared, request(&repo), |_| Ok(())).unwrap();
+    let v1 = import_at(&store, &shared, request(&repo), crate::store::scripted::durable).unwrap();
     let mut state = shared.guard().unwrap();
     let admitted = inputs(&state.packages);
     let run = running(&mut state, admitted);
@@ -317,7 +333,7 @@ fn revocation_is_terminal_and_removes_the_version_from_new_contexts_and_attempts
     // The captured run keeps its record but a new attempt receives nothing.
     assert!(planned_in(&state, &run).is_empty());
     drop(state);
-    let error = import_at(&store, &shared, request(&repo), |_| Ok(()))
+    let error = import_at(&store, &shared, request(&repo), crate::store::scripted::durable)
         .unwrap_err()
         .to_string();
     assert!(error.contains("revoked"), "{error}");
@@ -337,7 +353,7 @@ fn workers_discover_only_captured_packages_and_read_them_as_evidence() {
     let repo = repository(&temp);
     let store = temp.0.join("store");
     let shared = shared();
-    import_at(&store, &shared, request(&repo), |_| Ok(())).unwrap();
+    import_at(&store, &shared, request(&repo), crate::store::scripted::durable).unwrap();
     let (opted, plain) = {
         let mut state = shared.guard().unwrap();
         let admitted = inputs(&state.packages);
@@ -407,7 +423,7 @@ fn attempts_get_a_private_copy_outside_checkpoints() {
     let temp = Temp::new("copy");
     let repo = repository(&temp);
     let store = temp.0.join("store");
-    import_at(&store, &shared(), request(&repo), |_| Ok(())).unwrap();
+    import_at(&store, &shared(), request(&repo), crate::store::scripted::durable).unwrap();
     let workspace = temp.0.join("workspace");
     fs::create_dir(&workspace).unwrap();
     assert!(copy_into(&store, &[], &workspace).unwrap().is_empty());
@@ -435,7 +451,13 @@ fn lenses_opt_runs_in_and_the_prompt_frames_packages_as_evidence() {
     let temp = Temp::new("lens");
     let repo = repository(&temp);
     let shared = shared();
-    import_at(&temp.0.join("store"), &shared, request(&repo), |_| Ok(())).unwrap();
+    import_at(
+        &temp.0.join("store"),
+        &shared,
+        request(&repo),
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     let mut state = shared.guard().unwrap();
     let mut fields = std::collections::HashMap::new();
     fields.insert("id".to_string(), "minecraft-tools".to_string());
