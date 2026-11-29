@@ -1,5 +1,7 @@
 //! Pure lens selection. Resource permissions remain outside this function.
 pub mod agent_policy;
+/// The artifact pane's data, shared by the server and its clients.
+pub mod artifact_view;
 pub mod commands;
 /// Arguments of the GitHub tools and the `/github` command grammar that produces them.
 pub mod github;
