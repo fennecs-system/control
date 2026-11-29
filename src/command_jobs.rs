@@ -641,39 +641,47 @@ fn live<'a>(state: &'a mut State, run: &str, job: &Job) -> Option<&'a mut Job> {
         .find(|j| j.id == job.id)
 }
 fn activity(shared: &Store, run: &str, job: &Job, persist: bool) -> bool {
-    shared
-        .write(|state| {
-            if let Some(stored) = live(state, run, job) {
-                // A cancellation request wins over an in-flight progress update.
-                let stopping = stored.status == JobStatus::Stopping && job.active();
-                let status = if stopping { &JobStatus::Stopping } else { &job.status };
-                if &stored.status == status
-                    && stored.output == job.output
-                    && stored.container_id == job.container_id
-                    && stored.exit_code == job.exit_code
-                {
-                    return !persist || crate::storage::save(state).is_ok();
-                }
-                *stored = job.clone();
-                if stopping {
-                    stored.status = JobStatus::Stopping;
-                }
+    let apply = |state: &mut State, save: &mut dyn FnMut(&mut State) -> io::Result<()>| {
+        if let Some(stored) = live(state, run, job) {
+            // A cancellation request wins over an in-flight progress update.
+            let stopping = stored.status == JobStatus::Stopping && job.active();
+            let status = if stopping { &JobStatus::Stopping } else { &job.status };
+            if &stored.status == status
+                && stored.output == job.output
+                && stored.container_id == job.container_id
+                && stored.exit_code == job.exit_code
+            {
+                return !persist || save(state).is_ok();
             }
-            crate::worker::record_activity_for(
-                state,
-                run,
-                &job.generation,
-                crate::usage::Activity {
-                    id: format!("job-{}", job.id),
-                    kind: "command_execution".into(),
-                    text: job.command.chars().take(2000).collect(),
-                    output: job.output.clone(),
-                    status: job.status.to_string(),
-                },
-            );
-            !persist || crate::storage::save(state).is_ok()
-        })
-        .unwrap_or(false)
+            *stored = job.clone();
+            if stopping {
+                stored.status = JobStatus::Stopping;
+            }
+        }
+        crate::worker::record_activity_for(
+            state,
+            run,
+            &job.generation,
+            crate::usage::Activity {
+                id: format!("job-{}", job.id),
+                kind: "command_execution".into(),
+                text: job.command.chars().take(2000).collect(),
+                output: job.output.clone(),
+                status: job.status.to_string(),
+            },
+        );
+        !persist || save(state).is_ok()
+    };
+    if persist {
+        // Staged under the lock; reported saved once durable.
+        shared
+            .staged(|state, stage| apply(state, &mut |state| stage.save(state)))
+            .ok()
+            .and_then(|staged| staged.wait().ok())
+            .unwrap_or(false)
+    } else {
+        shared.write(|state| apply(state, &mut |_| Ok(()))).unwrap_or(false)
+    }
 }
 fn should_stop(shared: &Store, run: &str, job: &Job) -> bool {
     if crate::shutdown::requested() || now() >= job.deadline_unix {
