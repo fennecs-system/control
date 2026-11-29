@@ -316,12 +316,26 @@ impl serde::Serialize for Runs {
 /// The runs themselves, in creation order: full segments of [`SEGMENT`],
 /// then chunks of [`CHUNK`], every chunk full but the last (which is never
 /// empty). Positions below `settled()` are in segments.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Shelf {
     /// Segments are slices, one indirection from a position to its run.
     segments: Vec<Arc<[Run]>>,
     chunks: Vec<Arc<Vec<Run>>>,
     len: usize,
+    /// The last chunk a rollback emptied, kept for the next push: at a chunk
+    /// boundary a push and its rollback would otherwise allocate and free a
+    /// whole chunk each time. Never shared and never a copy's.
+    spare: Option<Arc<Vec<Run>>>,
+}
+impl Clone for Shelf {
+    fn clone(&self) -> Self {
+        Self {
+            segments: self.segments.clone(),
+            chunks: self.chunks.clone(),
+            len: self.len,
+            spare: None,
+        }
+    }
 }
 impl Shelf {
     /// Runs in segments.
@@ -369,7 +383,8 @@ impl Shelf {
     }
     fn push(&mut self, run: Run) {
         if (self.len - self.settled()).is_multiple_of(CHUNK) {
-            self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
+            let chunk = self.spare.take().unwrap_or_else(|| Arc::new(Vec::with_capacity(CHUNK)));
+            self.chunks.push(chunk);
         }
         Arc::make_mut(self.chunks.last_mut().expect("a chunk was just opened")).push(run);
         self.len += 1;
@@ -405,7 +420,8 @@ impl Shelf {
         let last = self.chunks.last_mut().expect("a run to pop");
         let run = Arc::make_mut(last).pop();
         if last.is_empty() {
-            self.chunks.pop();
+            let emptied = self.chunks.pop().expect("the chunk just emptied");
+            self.keep_spare(emptied);
         }
         self.len -= 1;
         run
@@ -416,11 +432,22 @@ impl Shelf {
             self.unsettle_from(kept);
         }
         let recent = len - self.settled();
-        self.chunks.truncate(recent.div_ceil(CHUNK));
+        let first_dropped = self.chunks.drain(recent.div_ceil(CHUNK)..).next();
+        if let Some(chunk) = first_dropped {
+            self.keep_spare(chunk);
+        }
         if !recent.is_multiple_of(CHUNK) {
             Arc::make_mut(self.chunks.last_mut().expect("a chunk holds the cut")).truncate(recent % CHUNK);
         }
         self.len = len;
+    }
+    /// Keeps a dropped chunk as the spare when nobody else holds it and it
+    /// has a whole chunk's room (a copy made for a shared chunk may not).
+    fn keep_spare(&mut self, mut chunk: Arc<Vec<Run>>) {
+        if let Some(runs) = Arc::get_mut(&mut chunk).filter(|runs| runs.capacity() >= CHUNK) {
+            runs.clear();
+            self.spare = Some(chunk);
+        }
     }
 }
 /// A block's runs, moved out when nobody else holds them, else copied.

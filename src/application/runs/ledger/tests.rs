@@ -209,6 +209,42 @@ fn generational_runs_read_and_reshape_as_the_list_they_replaced() {
 }
 
 #[test]
+fn a_rollback_at_a_chunk_boundary_reuses_the_chunk_it_emptied() {
+    let mut runs: Runs = (0..16 * CHUNK).map(numbered).collect();
+    let mut model: Vec<usize> = (0..16 * CHUNK).collect();
+    runs.push(numbered(10_000));
+    let opened = Arc::as_ptr(runs.shelf.chunks.last().unwrap());
+    runs.truncate(16 * CHUNK);
+    reads_as(&runs, &model);
+    runs.push(numbered(10_001));
+    assert_eq!(
+        Arc::as_ptr(runs.shelf.chunks.last().unwrap()),
+        opened,
+        "truncate kept it"
+    );
+    runs.pop();
+    reads_as(&runs, &model);
+    runs.push(numbered(10_002));
+    assert_eq!(Arc::as_ptr(runs.shelf.chunks.last().unwrap()), opened, "pop kept it");
+    model.push(10_002);
+    reads_as(&runs, &model);
+    // A copy never holds the spare, and a chunk a copy shares is never one.
+    let copy = runs.clone();
+    runs.pop();
+    model.pop();
+    assert!(runs.shelf.spare.is_none() && copy.shelf.spare.is_none());
+    reads_as(&runs, &model);
+    reads_as(&copy, &(0..16 * CHUNK).chain([10_002]).collect::<Vec<_>>());
+    runs.push(numbered(10_003));
+    runs.truncate(16 * CHUNK);
+    assert!(runs.clone().shelf.spare.is_none());
+    runs.push(numbered(10_004));
+    model.push(10_004);
+    reads_as(&runs, &model);
+    reads_as(&copy, &(0..16 * CHUNK).chain([10_002]).collect::<Vec<_>>());
+}
+
+#[test]
 fn a_copy_shares_every_block_and_an_edit_copies_only_the_block_it_touches() {
     let total = KEEP + 2 * SEGMENT + 5;
     let mut runs: Runs = (0..total).map(numbered).collect();
