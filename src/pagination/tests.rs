@@ -9,6 +9,12 @@ fn windows_are_bounded_and_stale_cursors_return_to_latest() {
     assert_eq!(window(25, Some(usize::MAX), None), 0..10);
     assert_eq!(window(25, Some(24), None), 0..10);
     assert_eq!(window(25, None, Some(0)), 0..10);
+    assert_eq!(following(0, None, 10), 0..0);
+    assert_eq!(following(25, None, 10), 0..10);
+    assert_eq!(following(25, Some(9), 10), 10..20);
+    assert_eq!(following(25, Some(19), 10), 20..25);
+    assert_eq!(following(25, Some(24), 10), 25..25, "past the end is empty");
+    assert_eq!(following(25, Some(usize::MAX), 10), 25..25);
     let html = controls("/?view=runs", Some("r &x"), None);
     assert!(html.contains("view=runs&amp;newer=r+%26x"));
 }

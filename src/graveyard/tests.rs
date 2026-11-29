@@ -153,8 +153,9 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
     assert_eq!(first.matches("<li class='grave'").count(), PAGE);
     assert!(first.contains(&format!("data-more='/bots/graveyard?older={}'", chats[PAGE - 1])));
     assert!(first.contains(&format!(
-        "href='/?view=agents&amp;older={}#graveyard'>Show {PAGE} more",
-        chats[PAGE - 1]
+        "href='/?view=agents&amp;older={}#graveyard' title='{} older'>Load {PAGE} more",
+        chats[PAGE - 1],
+        PAGE + 7
     )));
     let second = rows(
         &graves,
@@ -166,7 +167,7 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
     assert!(
         second.contains(&format!("/dm/{}'", chats[PAGE])) && !second.contains(&format!("/dm/{}'", chats[PAGE - 1]))
     );
-    assert!(second.contains("Show 7 more"));
+    assert!(second.contains("Load 7 more"));
     let last = rows(
         &graves,
         &Query {
@@ -292,6 +293,109 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
         !response.contains("<html") && !response.contains("data-more"),
         "a fragment of rows, ending the list"
     );
+}
+
+fn get(state: &mut State, target: &str) -> String {
+    let mut response = Vec::new();
+    assert!(crate::session_http::handle(
+        &mut response,
+        state,
+        "GET",
+        target,
+        "none",
+        "",
+        &[]
+    ));
+    String::from_utf8(response).unwrap()
+}
+/// The chats whose stones `html` lists, in order.
+fn stone_ids(html: &str) -> Vec<String> {
+    html.split("<a class='grave-name' href='/dm/")
+        .skip(1)
+        .map(|rest| rest.split('\'').next().unwrap().to_owned())
+        .collect()
+}
+/// The fragment a Load more click on `html` fetches.
+fn load_more(html: &str) -> Option<String> {
+    html.split("data-more='")
+        .nth(1)
+        .map(|rest| rest.split('\'').next().unwrap().replace("&amp;", "&"))
+}
+/// Every stone from the Bots page at `fields` onwards, following Load more to
+/// the end, and how many pages that took.
+fn walk(state: &mut State, fields: &str) -> (Vec<String>, usize) {
+    let first = crate::pages::public_render(state, &crate::fields(fields), "none");
+    let mut stones = stone_ids(&first);
+    let mut pages = 1;
+    let mut next = load_more(&first);
+    while let Some(target) = next {
+        let fragment = get(state, &target);
+        assert!(fragment.starts_with("HTTP/1.1 200 OK") && !fragment.contains("<html"));
+        stones.extend(stone_ids(&fragment));
+        pages += 1;
+        next = load_more(&fragment);
+    }
+    (stones, pages)
+}
+
+#[test]
+fn load_more_walks_the_whole_graveyard_and_search_covers_every_page() {
+    let mut state = State::default();
+    let mut chats = (0..(PAGE * 2 + 30))
+        .map(|index| {
+            let title = if index % 2 == 0 {
+                format!("Deep tunnel {index}")
+            } else {
+                format!("Ordinary job {index}")
+            };
+            grave(&mut state, &title, "completed", true, 1_000 + index as u64, None)
+        })
+        .collect::<Vec<_>>();
+    chats.reverse();
+
+    // First page: the newest PAGE stones, with a slot for the rest.
+    let first = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
+    assert_eq!(stone_ids(&first), chats[..PAGE]);
+    assert!(first.contains(&format!("{} dead bots · newest first", chats.len())));
+    assert!(first.contains(&format!(">Load {PAGE} more ↓</a>")));
+
+    // Load more continues exactly where the previous page stopped.
+    let (all, pages) = walk(&mut state, "view=agents");
+    assert_eq!(all, chats, "no stone repeats or goes missing across pages");
+    assert_eq!(pages, 3);
+
+    // A search covers stones far past the first page and pages the same way.
+    let (found, pages) = walk(&mut state, "view=agents&q=DEEP+tunnel");
+    let expected = ids(&dead(&state, "deep tunnel"));
+    assert_eq!(found, expected);
+    assert_eq!((found.len(), pages), (PAGE + 15, 2));
+    assert_eq!(found.last(), chats.last(), "the oldest stone is found");
+    assert!(
+        load_more(&crate::pages::public_render(
+            &state,
+            &crate::fields("view=agents&q=deep+tunnel"),
+            "none"
+        ))
+        .is_some_and(|more| more.contains("q=deep+tunnel")),
+        "Load more keeps the search"
+    );
+
+    // An empty search result has no stones and no slot, on the page and the route.
+    let none = crate::pages::public_render(&state, &crate::fields("view=agents&q=zzzz"), "none");
+    assert!(none.contains("No dead bots match that search.") && load_more(&none).is_none());
+    let none = get(&mut state, "/bots/graveyard?q=zzzz");
+    assert!(stone_ids(&none).is_empty() && load_more(&none).is_none());
+
+    // A cursor past the end appends nothing; one that is no longer a grave
+    // appends a reload link, never the newest stones again.
+    let past = get(&mut state, &format!("/bots/graveyard?older={}", chats[chats.len() - 1]));
+    assert!(stone_ids(&past).is_empty() && !past.contains("graveyard-more"));
+    let gone = get(&mut state, "/bots/graveyard?older=c-missing-1&q=deep");
+    assert!(stone_ids(&gone).is_empty() && load_more(&gone).is_none());
+    assert!(gone.contains("<a href='/?view=agents&amp;q=deep#graveyard'>The graveyard changed · reload ↻</a>"));
+    // The Bots page itself starts a stale cursor at the newest stone.
+    let stale = crate::pages::public_render(&state, &crate::fields("view=agents&older=c-missing-1"), "none");
+    assert_eq!(stone_ids(&stale), chats[..PAGE]);
 }
 
 #[test]
@@ -897,8 +1001,8 @@ fn every_toolbar_control_shares_one_height() {
 fn headstones_are_small_low_poly_stones_in_staggered_rows() {
     // Odd rows hold one stone fewer and start half a stone in, so the first
     // stone of each odd row repeats every 2c-1 stones for c columns. The rule
-    // depends only on a stone's position in the list, so stones the scroll
-    // loader appends continue the pattern.
+    // depends only on a stone's position in the list, so stones a Load more
+    // click appends continue the pattern.
     let css = include_str!("../../assets/runtime.css");
     let graveyard = css.lines().find(|line| line.starts_with(".bots-search{")).unwrap();
     let bands = graveyard.split("@container graveyard (").skip(1).collect::<Vec<_>>();
