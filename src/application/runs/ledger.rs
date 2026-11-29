@@ -183,11 +183,7 @@ impl Runs {
         found
     }
     pub(crate) fn push(&mut self, run: Run) {
-        if self.len % CHUNK == 0 {
-            self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
-        }
-        self.last_chunk().push(run);
-        self.len += 1;
+        self.push_unindexed(run);
         if self.len - self.indexed > TAIL {
             self.index_tail();
         }
@@ -208,7 +204,7 @@ impl Runs {
         }
         self.unindex_from(len);
         self.chunks.truncate(len.div_ceil(CHUNK));
-        if len % CHUNK != 0 {
+        if !len.is_multiple_of(CHUNK) {
             self.last_chunk().truncate(len % CHUNK);
         }
         self.len = len;
@@ -293,15 +289,17 @@ impl Extend<Run> for Runs {
     }
 }
 impl Runs {
+    /// Adds `run` past the indexed prefix, opening a chunk when the last is full.
+    fn push_unindexed(&mut self, run: Run) {
+        if self.len.is_multiple_of(CHUNK) {
+            self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
+        }
+        self.last_chunk().push(run);
+        self.len += 1;
+    }
     /// Adds `runs` and indexes them once, as loading does.
     fn append(&mut self, runs: impl IntoIterator<Item = Run>) {
-        runs.into_iter().for_each(|run| {
-            if self.len % CHUNK == 0 {
-                self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
-            }
-            self.last_chunk().push(run);
-            self.len += 1;
-        });
+        runs.into_iter().for_each(|run| self.push_unindexed(run));
         self.index_tail();
     }
 }
