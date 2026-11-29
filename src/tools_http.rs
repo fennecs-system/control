@@ -61,10 +61,9 @@ pub fn handle(stream: &mut impl Write, method: &str, target: &str, body: &[u8]) 
             Ok(value) => {
                 let results = value["results"].as_array().unwrap();
                 content.push_str(&format!(
-                    "<p class='muted' role='status'>{} · {} results{}</p>",
+                    "<p class='muted' role='status'>{} · {} results · best effort</p>",
                     escape(value["provider"].as_str().unwrap()),
                     results.len(),
-                    if value["fallback"] == true { " · fallback" } else { "" }
                 ));
                 for result in results {
                     content.push_str(&format!(
