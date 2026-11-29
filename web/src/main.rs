@@ -6,6 +6,8 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 mod artifacts;
 mod canvas;
+mod drawer;
+mod previews;
 use control_context::commands::{self, DEFINITIONS as COMMANDS};
 
 fn completions(value: &str) -> Vec<usize> {
@@ -1555,6 +1557,7 @@ fn main() -> Result<(), JsValue> {
     if let Some(input) = document.query_selector(".conversation-composer textarea[name=message]")? {
         attach_composer(&document, input.dyn_into()?)?;
         artifacts::attach(&document)?;
+        previews::attach(&document)?;
         attach_transcript(&document)?;
         attach_navigation(&document)?;
         attach_updates(&document)?;

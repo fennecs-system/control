@@ -9,6 +9,8 @@ mod library;
 pub mod limits;
 pub mod nudges;
 pub mod persona;
+/// The Preview drawer's data, shared by the server and its clients.
+pub mod preview_view;
 pub mod tool_policy;
 pub mod turn_context;
 pub mod turn_mailbox;

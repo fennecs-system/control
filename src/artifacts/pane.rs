@@ -229,7 +229,7 @@ fn filename(path: &str) -> String {
         name
     }
 }
-fn json(value: &impl serde::Serialize) -> Result<Reply<Vec<u8>>, &'static str> {
+pub(crate) fn json(value: &impl serde::Serialize) -> Result<Reply<Vec<u8>>, &'static str> {
     Ok(Reply {
         status: "200 OK",
         mime: "application/json",
@@ -238,7 +238,7 @@ fn json(value: &impl serde::Serialize) -> Result<Reply<Vec<u8>>, &'static str> {
         policy: control_http::Policy::Access,
     })
 }
-fn refused(message: &'static str) -> Reply<Vec<u8>> {
+pub(crate) fn refused(message: &'static str) -> Reply<Vec<u8>> {
     Reply {
         status: "404 Not Found",
         mime: "text/plain; charset=utf-8",
@@ -249,4 +249,4 @@ fn refused(message: &'static str) -> Reply<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
