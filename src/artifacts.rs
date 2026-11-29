@@ -591,19 +591,27 @@ fn published(state: &crate::State, id: &str) -> Result<crate::identity::Unchecke
     let chat = state.chats.iter().find(|c| c.id == id).ok_or("Chat not found")?;
     Ok(crate::identity::Unchecked::new(
         chat.actor.clone(),
-        chat.messages
-            .iter()
-            .filter_map(|message| message.run_id.as_ref())
-            .filter_map(|id| state.runtime.runs.get(id).filter(|r| r.actor == chat.actor))
-            .flat_map(|r| &r.attempts)
-            .filter_map(|a| {
-                a.artifact.clone().map(|id| Published {
-                    id,
-                    unix: a.started_unix.saturating_add(a.elapsed_ms / 1000),
-                })
-            })
-            .collect(),
+        outputs(state, chat).collect(),
     ))
+}
+fn outputs<'a>(state: &'a crate::State, chat: &'a crate::chat::Session) -> impl Iterator<Item = Published> + 'a {
+    chat.messages
+        .iter()
+        .filter_map(|message| message.run_id.as_ref())
+        .filter_map(|id| state.runtime.runs.get(id).filter(|r| r.actor == chat.actor))
+        .flat_map(|r| &r.attempts)
+        .filter_map(|a| {
+            a.artifact.clone().map(|id| Published {
+                id,
+                unix: a.started_unix.saturating_add(a.elapsed_ms / 1000),
+            })
+        })
+}
+/// The id of `chat`'s newest output. The DM transcript carries it so the
+/// artifact pane lists again when a turn publishes; it names an output, it
+/// does not open one.
+pub(crate) fn newest(state: &crate::State, chat: &crate::chat::Session) -> Option<String> {
+    outputs(state, chat).last().map(|output| output.id)
 }
 fn ids(published: &[Published]) -> Vec<&str> {
     published.iter().map(|output| output.id.as_str()).collect()

@@ -23,22 +23,22 @@ pub(crate) struct Drawer {
     shown: Cell<u32>,
 }
 
-/// Calls `opened` each time the drawer in `slots` opens; nothing if the page
-/// has no such drawer.
+/// Calls `opened` each time the drawer in `slots` opens, and returns the
+/// drawer; nothing if the page has none.
 pub(crate) fn attach(
     document: &web_sys::Document,
     slots: &Slots,
     opened: impl Fn(&Rc<Drawer>) + 'static,
-) -> Result<(), JsValue> {
+) -> Result<Option<Rc<Drawer>>, JsValue> {
     let Some(details) = document.query_selector(&format!("details[{}]", slots.base))? else {
-        return Ok(());
+        return Ok(None);
     };
     let (Some(base), Some(list), Some(view)) = (
         details.get_attribute(slots.base),
         details.query_selector(slots.list)?,
         details.query_selector(slots.view)?,
     ) else {
-        return Ok(());
+        return Ok(None);
     };
     let drawer = Rc::new(Drawer {
         document: document.clone(),
@@ -48,15 +48,15 @@ pub(crate) fn attach(
         shown: Cell::new(0),
     });
     let details: web_sys::HtmlDetailsElement = details.dyn_into()?;
-    let open = details.clone();
+    let (open, shown) = (details.clone(), drawer.clone());
     let toggled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         if open.open() {
-            opened(&drawer);
+            opened(&shown);
         }
     });
     details.add_event_listener_with_callback("toggle", toggled.as_ref().unchecked_ref())?;
     toggled.forget();
-    Ok(())
+    Ok(Some(drawer))
 }
 
 impl Drawer {

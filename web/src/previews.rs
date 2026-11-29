@@ -15,7 +15,7 @@ const SLOTS: Slots = Slots {
 };
 
 pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
-    drawer::attach(document, &SLOTS, list)
+    drawer::attach(document, &SLOTS, list).map(|_| ())
 }
 
 fn list(drawer: &Rc<Drawer>) {

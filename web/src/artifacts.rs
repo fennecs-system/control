@@ -3,19 +3,81 @@
 //! below: text as plain text, images through `<img>` (an SVG's scripts never
 //! run there), anything else as a download link. Without the client the
 //! drawer links to the artifacts page.
+//!
+//! The drawer starts closed, so its toggle counts the newest output's files,
+//! and a turn that adds files while the DM is open opens it, unless another
+//! drawer (Preview, Requests) is open. The transcript names the newest
+//! output; the pane lists again only when that name changes.
 use crate::drawer::{self, Drawer, Slots, read};
 use control_context::artifact_view::{File, Kind, Listing, Preview};
 use std::rc::Rc;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 const SLOTS: Slots = Slots {
     base: "data-artifacts",
     list: "[data-artifact-files]",
     view: "[data-artifact-view]",
 };
+/// The drawer's `<details>`.
+const DETAILS: &str = "details[data-artifacts]";
+/// Asks the pane to list again: a transcript named a newer output.
+const CHANGED: &str = "control-artifacts-changed";
 
 pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
-    drawer::attach(document, &SLOTS, list)
+    let Some(drawer) = drawer::attach(document, &SLOTS, list)? else {
+        return Ok(());
+    };
+    let listed = Closure::<dyn FnMut()>::new(move || list(&drawer));
+    document.add_event_listener_with_callback(CHANGED, listed.as_ref().unchecked_ref())?;
+    listed.forget();
+    Ok(())
+}
+/// Reads the newest output a transcript `body` names (`data-artifact`) and has
+/// the pane list again when it differs from the one last seen. A DM first seen
+/// without outputs counts as having none, so its first files open the pane.
+pub(crate) fn notice(document: &web_sys::Document, body: &web_sys::HtmlElement) {
+    if !body.class_list().contains("transcript") {
+        return;
+    }
+    let Ok(Some(details)) = document.query_selector(DETAILS) else {
+        return;
+    };
+    let newest = body.get_attribute("data-artifact").unwrap_or_default();
+    if details.get_attribute("data-listed").as_deref() == Some(newest.as_str()) {
+        return;
+    }
+    let _ = details.set_attribute("data-listed", &newest);
+    if newest.is_empty() {
+        let _ = details.set_attribute("data-count", "0");
+    } else if let Ok(event) = web_sys::Event::new(CHANGED) {
+        let _ = document.dispatch_event(&event);
+    }
+}
+/// Whether a listing of `current` files opens the drawer: only when files
+/// were added since a count the page already showed, and no other drawer
+/// is open (the drawers share a name, so opening one closes the others).
+fn opens(previous: Option<usize>, current: usize, other_open: bool) -> bool {
+    !other_open && previous.is_some_and(|previous| current > previous)
+}
+/// Shows `files` on the toggle and opens the drawer when files were added.
+fn counted(drawer: &Drawer, files: usize) {
+    let Ok(Some(details)) = drawer.document.query_selector(DETAILS) else {
+        return;
+    };
+    let previous = details.get_attribute("data-count").and_then(|count| count.parse().ok());
+    let _ = details.set_attribute("data-count", &files.to_string());
+    if let Ok(Some(count)) = details.query_selector(".artifact-count") {
+        count.set_text_content((files > 0).then(|| files.to_string()).as_deref());
+    }
+    let other_open = drawer
+        .document
+        .query_selector("details[name=chat-drawer][open]:not([data-artifacts])")
+        .ok()
+        .flatten()
+        .is_some();
+    if opens(previous, files, other_open) {
+        let _ = details.set_attribute("open", "");
+    }
 }
 
 fn list(drawer: &Rc<Drawer>) {
@@ -32,6 +94,7 @@ fn list(drawer: &Rc<Drawer>) {
 }
 fn show_files(drawer: &Rc<Drawer>, listing: Listing) {
     drawer.list.set_text_content(None);
+    counted(drawer, listing.files.len());
     let Some(artifact) = listing.artifact else {
         drawer.say(&drawer.list, "No published files yet.");
         return;
@@ -133,5 +196,17 @@ mod tests {
         assert_eq!(size(2 * 1_048_576), "2.0 MiB");
         assert_eq!(minute("2026-11-30T14:02:09.000Z"), "2026-11-30 14:02 UTC");
         assert_eq!(minute("bad"), "");
+    }
+    #[test]
+    fn only_added_files_open_the_drawer_and_never_over_another() {
+        assert!(!opens(None, 3, false), "a DM opened with files only shows the count");
+        assert!(opens(Some(0), 2, false), "a turn's first files open it");
+        assert!(opens(Some(2), 3, false));
+        assert!(!opens(Some(3), 3, false), "an edit to existing files does not");
+        assert!(!opens(Some(3), 1, false));
+        assert!(
+            !opens(Some(0), 2, true),
+            "an open Preview or Requests drawer stays open"
+        );
     }
 }
