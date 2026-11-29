@@ -39,6 +39,8 @@ fn an_admitted_search_answers_with_results_and_quota() {
         .unwrap();
     assert_eq!(value["provider"], "DuckDuckGo");
     assert_eq!(value["best_effort"], true);
+    assert_eq!(value["untrusted"], true);
+    assert_eq!(value["results"][1]["n"], 2);
     assert_eq!(value["results"].as_array().unwrap().len(), 2);
     assert_eq!(value["results"][0]["url"], "https://www.rust-lang.org/");
     assert_eq!(value["quota"], json!({"attempt_left": 2, "node_left": 9}));

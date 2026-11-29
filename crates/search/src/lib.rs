@@ -99,9 +99,10 @@ pub struct Clip {
     pub snippet: Chars,
 }
 impl Clip {
+    /// Short enough that five results cost a small model about 500 tokens.
     pub const DEFAULT: Self = Self {
-        title: Chars(300),
-        snippet: Chars(1000),
+        title: Chars(120),
+        snippet: Chars(300),
     };
 }
 

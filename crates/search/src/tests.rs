@@ -77,3 +77,16 @@ fn queries_and_counts_are_checked_once() {
     assert_eq!(Count::try_from(11), Err(Invalid));
     assert_eq!(Count::try_from(300), Err(Invalid));
 }
+
+#[test]
+fn default_clip_keeps_results_short_for_small_models() {
+    let page = format!(
+        "<div class='result'><a class='result__a' href='https://example.com/'>{}</a>\
+         <a class='result__snippet'>{}</a></div>",
+        "t".repeat(500),
+        "s ".repeat(1000)
+    );
+    let hits = parse(&page, Count::DEFAULT, Clip::DEFAULT).unwrap();
+    assert_eq!(hits[0].title.chars().count(), 120);
+    assert_eq!(hits[0].snippet.chars().count(), 300);
+}
