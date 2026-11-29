@@ -19,7 +19,7 @@ fn post(store: &crate::store::Store, target: &str, body: &str) -> String {
         body.len()
     )
     .unwrap();
-    crate::handle(
+    crate::server::socket::handle(
         server,
         store.clone(),
         std::sync::Arc::new(crate::access::Access::for_tests(SESSION)),

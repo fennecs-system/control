@@ -6,11 +6,11 @@ pub(crate) mod lifecycle;
 mod pathology;
 mod tools;
 use crate::application::{effects::Effects, runs::Tx};
+use crate::permissions::{AutoApproval, Mode};
 use crate::runtime::RunKind;
 use crate::runtime::RunStatus;
 use crate::store::Store;
 use crate::{State, identity, tool_registry::AttemptRef};
-use control::permissions::{AutoApproval, Mode};
 use control_bot::{BotId, Budget, ChatId, Definition, Event, Restart, Source, Status, Topic, TurnId};
 use control_effect::machine::{Machine, Now, Planned};
 pub use lifecycle::Facts;
@@ -2265,7 +2265,7 @@ fn related(state: &State, chat: &str, requester: &str, actor: &identity::Actor) 
 /// Worker tool entry point: agents request bots and read their state.
 pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: BotCall) -> io::Result<Value> {
     // Read outside the state lock.
-    let policy = control::permissions::read().auto_approval;
+    let policy = crate::permissions::read().auto_approval;
     shared
         .staged(|state, stage| handle_with(state, attempt, call, |state| stage.save(state), &policy))?
         .wait()

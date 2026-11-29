@@ -438,13 +438,13 @@ fn bots_page() {
         let next: &'static str = next.leak();
         let workloads: [(&str, &View); 4] = [
             ("web_bots_page", &|s| {
-                crate::public_render(s, &crate::fields("view=agents"), "none").len()
+                crate::pages::public_render(s, &crate::fields("view=agents"), "none").len()
             }),
             ("web_bots_page_search", &|s| {
-                crate::public_render(s, &crate::fields("view=agents&q=tunnel+9"), "none").len()
+                crate::pages::public_render(s, &crate::fields("view=agents&q=tunnel+9"), "none").len()
             }),
             ("web_bots_page_search_miss", &|s| {
-                crate::public_render(s, &crate::fields("view=agents&q=zzzz"), "none").len()
+                crate::pages::public_render(s, &crate::fields("view=agents&q=zzzz"), "none").len()
             }),
             ("graveyard_next_page", &move |s| {
                 let query = crate::graveyard::Query {

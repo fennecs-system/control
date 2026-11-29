@@ -1,0 +1,56 @@
+//! The application state every operation borrows from, behind `Store`.
+use crate::{
+    application, auto_approval, bots, chat, collective, github, knowledge, observe, packages, ports, previews, runtime,
+    scores, services, watches, web_access,
+};
+use control_journal::snapshot::Part;
+
+/// Each field is a `Part` (`runtime` holds its runs as parts): a save encodes
+/// and diffs only the fields, room posts, agent notes and runs borrowed
+/// mutably since the last one. A clone shares every part: it is what reads see
+/// (`Store::read`), and a later change copies only what it touches.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct State {
+    pub(crate) ports: Part<Vec<ports::Port>>,
+    pub(crate) web_grants: Part<Vec<web_access::Grant>>,
+    pub(crate) services: Part<Vec<services::Service>>,
+    pub(crate) github_publications: Part<Vec<github::Publication>>,
+    pub(crate) previews: Part<Vec<previews::Preview>>,
+    pub(crate) chats: Part<Vec<Part<chat::Session>>>,
+    pub(crate) discord_seen: Part<Vec<String>>,
+    /// Its runs are parts too; archiving one (`storage::archive`) is a
+    /// mutation like any other.
+    pub(crate) runtime: Part<runtime::Runtime>,
+    pub(crate) collective: Part<collective::Collective>,
+    pub(crate) bots: Part<bots::Bots>,
+    pub(crate) watches: Part<Vec<watches::Watch>>,
+    #[serde(skip_serializing_if = "is_empty")]
+    pub(crate) scores: Part<Vec<scores::Probe>>,
+    pub(crate) observations: Part<observe::Observations>,
+    pub(crate) agent_messages: Part<Vec<application::messages::Sent>>,
+    pub(crate) documents: Part<Vec<knowledge::Document>>,
+    pub(crate) lens_library: Part<control_context::Library>,
+    pub(crate) personas: Part<control_context::persona::Library>,
+    pub(crate) packages: Part<Vec<packages::Manifest>>,
+    /// Requests the node's policy approved, newest last and bounded.
+    #[serde(skip_serializing_if = "is_empty")]
+    pub(crate) auto_decisions: Part<Vec<auto_approval::Record>>,
+    pub(crate) messages: Part<Vec<String>>,
+    pub(crate) agents: Part<Vec<Part<String>>>,
+    pub(crate) note: Part<String>,
+    pub(crate) saved: Part<bool>,
+}
+fn is_empty<T>(items: &Part<Vec<T>>) -> bool {
+    items.is_empty()
+}
+impl State {
+    pub(crate) fn initial() -> Self {
+        let mut state = Self {
+            note: include_str!("../DESIGN.md").to_owned().into(),
+            ..Self::default()
+        };
+        knowledge::migrate(&mut state);
+        state
+    }
+}

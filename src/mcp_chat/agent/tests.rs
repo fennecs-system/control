@@ -1,5 +1,5 @@
 use super::*;
-use control::permissions::Approvals;
+use crate::permissions::Approvals;
 
 /// An operator DM (`root`) whose agent runs in `own`, with an unrelated DM.
 fn task() -> (Store, String, String, String) {

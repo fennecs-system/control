@@ -561,7 +561,7 @@ running Codex directly, from about 2.5 s with polling. Five turns cannot
 establish population latency.
 
 **HTTP admission.** At most 32 HTTP handlers run at once
-(`http_admission::MAX_HANDLERS`), alongside at most 16 live streams. With 16
+(`server::socket::MAX_HANDLERS`), alongside at most 16 live streams. With 16
 streams and 128 slow partial request bodies, the server held 39 threads and
 38 MiB RSS instead of 151 threads and 82 MiB, and shut down in 0.06 s instead
 of 10 s. Ordinary health requests were unchanged (about 28 µs on loopback).

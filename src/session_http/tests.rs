@@ -393,13 +393,14 @@ fn browser_fixture(long_messages_only: bool) {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             if path.starts_with("/tool-window/") {
-                crate::web_assets::serve(&mut stream, &path);
+                let _ = crate::server::socket::write(&mut stream, &crate::web_assets::serve(&path));
             } else if path == "/events" {
                 let token = events.clone();
                 std::thread::spawn(move || {
                     let _ = crate::live_updates::fixture_stream(&mut stream, &token);
                 });
-            } else if crate::serve_stylesheet(&mut stream, &path) {
+            } else if let Some(stylesheet) = crate::stylesheet(&path) {
+                let _ = crate::server::socket::write(&mut stream, &stylesheet);
             } else if path == "/tools/ports" {
                 posted_ports.fetch_add(1, Ordering::Relaxed);
                 let fail_save = rejected_port.swap(false, Ordering::Relaxed);
@@ -450,7 +451,7 @@ fn browser_fixture(long_messages_only: bool) {
                     }
                 }
             } else if let Some(query) = path.strip_prefix("/?") {
-                let html = crate::public_render(&served.guard().unwrap(), &crate::fields(query), "none");
+                let html = crate::pages::public_render(&served.guard().unwrap(), &crate::fields(query), "none");
                 let _ = control_http::respond(
                     &mut stream,
                     "200 OK",

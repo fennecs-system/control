@@ -217,11 +217,10 @@ fn saving_a_gene_redirects_once_durable_and_answers_a_stale_revision_in_place() 
     crate::storage::initialize().unwrap();
     let state = crate::Store::new(State::default());
     let post = |body: &str| {
-        let mut out = Vec::new();
-        assert!(http(&mut out, &state, "POST", "/dna/save", body.as_bytes()));
+        let out = http(&state, "POST", "/dna/save", body.as_bytes()).expect("served");
         String::from_utf8(out).unwrap()
     };
-    assert!(!http(&mut Vec::new(), &state, "GET", "/dna/save", b""));
+    assert!(http(&state, "GET", "/dna/save", b"").is_none());
     let saved = post("id=durable-gene&name=Durable&revision=0&instructions=Kept");
     assert!(
         saved.starts_with("HTTP/1.1 303 ") && saved.contains("location: /dna?id=durable-gene&saved=1\r\n"),

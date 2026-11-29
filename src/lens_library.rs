@@ -504,10 +504,11 @@ pub fn handle(
 /// waited for after releasing it, so other requests do not queue behind the
 /// disk. While storage is unavailable the edit is refused before it is applied;
 /// once staged it is not rolled back (others may already read it), and if
-/// storage fails meanwhile the answer says it is not saved yet.
-pub(crate) fn http(stream: &mut impl Write, state: &crate::Store, method: &str, path: &str, body: &[u8]) -> bool {
+/// storage fails meanwhile the answer says it is not saved yet. `None` for any
+/// other request.
+pub(crate) fn http(state: &crate::Store, method: &str, path: &str, body: &[u8]) -> Option<Vec<u8>> {
     if path != "/dna/save" || method != "POST" {
-        return false;
+        return None;
     }
     use crate::store::{Applied, Commit};
     let draft = draft(&crate::fields(&String::from_utf8_lossy(body)));
@@ -557,8 +558,7 @@ pub(crate) fn http(stream: &mut impl Write, state: &crate::Store, method: &str, 
         }
         Err(_) => crate::unavailable(&mut response),
     }
-    let _ = stream.write_all(&response);
-    true
+    Some(response)
 }
 #[cfg(test)]
 mod tests;

@@ -9,7 +9,6 @@ use crate::session_http::reads::{ReadTool, Viewed};
 use crate::store::Store;
 use control_http::Policy;
 use serde_json::Value;
-use std::io::Write;
 
 /// The `Mcp-Protocol-Version` header, when the client sent one.
 fn protocol_version(header: &str) -> Option<&str> {
@@ -19,17 +18,12 @@ fn protocol_version(header: &str) -> Option<&str> {
         .find(|(key, _)| key.eq_ignore_ascii_case("mcp-protocol-version"))
         .map(|(_, value)| value.trim())
 }
-pub(crate) fn handle(
-    stream: &mut impl Write,
-    shared: &Store,
-    method: &str,
-    path: &str,
-    header: &str,
-    body: &[u8],
-) -> bool {
+/// The response to a request for `/mcp`; `None` for any other path.
+pub(crate) fn handle(shared: &Store, method: &str, path: &str, header: &str, body: &[u8]) -> Option<Vec<u8>> {
     if path != "/mcp" {
-        return false;
+        return None;
     }
+    let mut stream = Vec::new();
     let request = control_mcp::parse(body);
     let version = protocol_version(header);
     if method == "POST"
@@ -38,18 +32,23 @@ pub(crate) fn handle(
     {
         let _ = match reply {
             Ok(reply) => control_http::respond(
-                stream,
+                &mut stream,
                 "200 OK",
                 "application/json",
                 reply.to_string().as_bytes(),
                 "",
                 policy,
             ),
-            Err(message) => {
-                control_http::respond(stream, "400 Bad Request", "text/plain", message.as_bytes(), "", policy)
-            }
+            Err(message) => control_http::respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                message.as_bytes(),
+                "",
+                policy,
+            ),
         };
-        return true;
+        return Some(stream);
     }
     // A poisoned state still answers 503, as under the lock.
     if !shared.is_unavailable()
@@ -57,26 +56,24 @@ pub(crate) fn handle(
     {
         // It shows no state, so it waits for no change to be durable.
         let _ = control_http::respond(
-            stream,
+            &mut stream,
             "200 OK",
             "application/json",
             list.as_bytes(),
             "",
             Policy::Embedded,
         );
-        return true;
+        return Some(stream);
     }
     if let Some(call) = request
         .as_ref()
         .and_then(|request| ReadCall::of(method, version, request))
     {
-        crate::read_response(stream, shared, &READ_TOOLS, call);
-        return true;
+        return Some(crate::server::routes::read_reply(shared, &READ_TOOLS, call));
     }
-    crate::state_response(stream, shared, |stream, state, stage| {
+    Some(crate::server::routes::state_reply(shared, |stream, state, stage| {
         locked(stream, state, stage, method, version, request.as_ref())
-    });
-    true
+    }))
 }
 
 type Reply = Result<Value, &'static str>;

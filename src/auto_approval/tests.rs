@@ -168,7 +168,7 @@ fn folder_access_is_never_automatic() {
     // There is no folder setting: a file that tries one is invalid, and an
     // invalid file reads as the strict default.
     let file = r#"{"auto_approval":{"mode":"auto","folder":"auto"}}"#;
-    assert!(serde_json::from_str::<control::permissions::Permissions>(file).is_err());
+    assert!(serde_json::from_str::<crate::permissions::Permissions>(file).is_err());
     // A folder request stays pending in Auto mode: nothing on its path consults the policy.
     let mut state = State::default();
     let chat = crate::chat::create(&mut state);
