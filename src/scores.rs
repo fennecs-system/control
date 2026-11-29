@@ -340,15 +340,17 @@ fn retire(scores: &mut Vec<Probe>, chats: &[Part<crate::chat::Session>]) -> bool
 pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         while !crate::shutdown::pause(TICK) {
-            let Ok(pending) = shared.write(|state| {
+            // A save that fails leaves the change in memory, saved by the next one.
+            let Ok(pending) = shared.staged(|state, stage| {
                 let State { scores, chats, .. } = &mut *state;
                 if retire(scores, chats) {
-                    let _ = crate::storage::save(state);
+                    let _ = stage.save(state);
                 }
                 due(state, now())
             }) else {
                 return;
             };
+            let (pending, _) = pending.kept();
             for item in pending {
                 if crate::shutdown::requested() {
                     return;
@@ -356,7 +358,7 @@ pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
                 let outcome = item
                     .target
                     .and_then(|(service, command)| sample(&service, &command, TIMEOUT));
-                let applied = shared.write(|state| {
+                let applied = shared.staged(|state, stage| {
                     if apply(
                         state,
                         &item.chat,
@@ -366,12 +368,13 @@ pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
                         item.milestones,
                         outcome,
                     ) {
-                        let _ = crate::storage::save(state);
+                        let _ = stage.save(state);
                     }
                 });
-                if applied.is_err() {
+                let Ok(applied) = applied else {
                     return;
-                }
+                };
+                let _ = applied.kept();
             }
         }
     })
@@ -584,16 +587,18 @@ fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, call: ScoreCall) -> i
         Ok((run.clone(), chat))
     })??;
     match call {
-        ScoreCall::Clear { name } => shared.write(|state| {
-            let previous = state.scores.clone();
-            state.scores.retain(|probe| !(probe.chat == chat && probe.name == name));
-            let removed = previous.len() != state.scores.len();
-            if removed && let Err(error) = crate::storage::save(state) {
-                state.scores = previous;
-                return Err(error);
-            }
-            Ok(json!({"cleared":removed,"name":name}))
-        })?,
+        ScoreCall::Clear { name } => shared
+            .staged(|state, stage| {
+                let previous = state.scores.clone();
+                state.scores.retain(|probe| !(probe.chat == chat && probe.name == name));
+                let removed = previous.len() != state.scores.len();
+                if removed && let Err(error) = stage.save(state) {
+                    state.scores = previous;
+                    return Err(error);
+                }
+                Ok(json!({"cleared":removed,"name":name}))
+            })?
+            .wait()?,
         ScoreCall::Declare {
             name,
             service_id,
@@ -635,7 +640,8 @@ fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, call: ScoreCall) -> i
             let values = sample(&service, &command, TEST_TIMEOUT)
                 .map_err(|error| io::Error::other(format!("The probe was not saved: {error}")))?;
             let time = now();
-            shared.write(|state| {
+            // The probe is answered once it is durable.
+            shared.staged(|state, stage| {
                 let milestones = milestones(TeamProgress::of(state), &chat);
                 let mut probe = Probe {
                     chat: chat.clone(),
@@ -669,13 +675,14 @@ fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, call: ScoreCall) -> i
                     ));
                 }
                 state.scores.push(probe);
-                if let Err(error) = crate::storage::save(state) {
+                if let Err(error) = stage.save(state) {
                     state.scores = previous;
                     return Err(error);
                 }
                 Ok(json!({"name":name,"values":values,"interval_seconds":interval_seconds,
                     "note":"Saved. Control samples it on schedule and at team milestones; the operator reads the series. Keep it quick and read-only."}))
             })?
+            .wait()?
         }
     }
 }
