@@ -1,13 +1,13 @@
 //! The pure core of Control's web search: typed queries and results, the
-//! DuckDuckGo HTML result page parsed into results, and clipping. No network,
-//! clock or filesystem; the host's edge (`src/toolbox.rs`) sends the request
-//! and hands the page in.
+//! DuckDuckGo HTML result page parsed into results, clipping, search
+//! limits and the answer cache. No network, clock or filesystem; the host's
+//! edge (`src/toolbox/search.rs`) sends the request and hands the page in.
 use scraper::{Html, Selector};
 use std::fmt;
 
 mod cache;
 mod limits;
-pub use cache::{Cache, CacheSettings, Key};
+pub use cache::{Cache, CacheSettings};
 pub use limits::{Attempt, Limits, Millis, Quota, Rate, Refusal, Searches, Settings, Slots, Ticket};
 
 /// The longest query accepted, in characters.
