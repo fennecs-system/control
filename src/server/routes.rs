@@ -5,7 +5,8 @@ use crate::{
     State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
     graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
-    permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, runtime, services, session_http,
+    permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, runtime, services,
+    session_http,
     store::{self, Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
 };

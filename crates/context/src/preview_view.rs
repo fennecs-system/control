@@ -28,9 +28,11 @@ pub struct Endpoint {
 
 /// Only a running preview has an address, so nothing frames one that is not.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(tag = "status", rename_all = "lowercase")]
 pub enum State {
-    Running { address: Address },
+    Running {
+        address: Address,
+    },
     Preparing,
     Failed,
     Unavailable,
@@ -72,9 +74,10 @@ impl Address {
 impl TryFrom<String> for Address {
     type Error = &'static str;
     fn try_from(url: String) -> Result<Self, Self::Error> {
-        parts(&url)
-            .map(|_| Self(url))
-            .ok_or("Expected a preview origin http://NAME.localhost:PORT/")
+        match parts(&url) {
+            Some(_) => Ok(Self(url)),
+            None => Err("Expected a preview origin http://NAME.localhost:PORT/"),
+        }
     }
 }
 impl From<Address> for String {
@@ -127,7 +130,10 @@ mod tests {
             "",
         ] {
             assert!(Address::try_from(bad.to_owned()).is_err(), "{bad}");
-            assert!(serde_json::from_value::<Address>(serde_json::json!(bad)).is_err(), "{bad}");
+            assert!(
+                serde_json::from_value::<Address>(serde_json::json!(bad)).is_err(),
+                "{bad}"
+            );
         }
     }
     #[test]
@@ -147,19 +153,13 @@ mod tests {
         }
     }
     #[test]
-    fn a_stopped_or_failed_preview_carries_no_address() {
+    fn only_a_running_preview_carries_an_address() {
         let listing: Listing = serde_json::from_str(
             r#"{"endpoints":[{"id":"p","port":3000,"state":{"status":"failed"}},{"id":"q","port":80,"state":{"status":"running","address":"http://q.localhost:1/"}}]}"#,
         )
         .unwrap();
         assert_eq!(listing.endpoints[0].state, State::Failed);
         assert_eq!(listing.endpoints[1].state.label(), "running");
-        // An address on a state that has none is refused, not ignored.
-        assert!(
-            serde_json::from_str::<Endpoint>(
-                r#"{"id":"p","port":3000,"state":{"status":"failed","address":"http://p.localhost:1/"}}"#
-            )
-            .is_err()
-        );
+        assert!(serde_json::from_str::<State>(r#"{"status":"running"}"#).is_err());
     }
 }

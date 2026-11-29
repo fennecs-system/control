@@ -37,7 +37,7 @@ fn seeded() -> Seeded {
     let chat = crate::chat::create(&mut state);
     let other = crate::chat::create(&mut state);
     let own = |workspace: &str, port| Some(origin(&format!("control-{workspace}-preview"), port));
-    state.previews = vec![
+    [
         preview(&chat, "live", PreviewStatus::Running, own("live", 41001)),
         preview(&chat, "booting", PreviewStatus::Preparing, own("booting", 41002)),
         preview(&chat, "broken", PreviewStatus::Failed, own("broken", 41003)),
@@ -52,7 +52,9 @@ fn seeded() -> Seeded {
         ),
         preview(&chat, "borrowed", PreviewStatus::Running, own("live", 41001)),
         preview(&other, "theirs", PreviewStatus::Running, own("theirs", 41006)),
-    ];
+    ]
+    .into_iter()
+    .for_each(|preview| state.previews.push(preview));
     Seeded { state, chat, other }
 }
 fn listing(state: &Store, chat: &str) -> Listing {

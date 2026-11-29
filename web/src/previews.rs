@@ -101,7 +101,9 @@ mod tests {
     #[test]
     fn only_a_listed_preview_origin_reaches_a_frame() {
         let listed = |address: &str| {
-            serde_json::from_value::<Listing>(serde_json::json!({"endpoints":[{"id":"p","port":3000,"state":{"status":"running","address":address}}]}))
+            serde_json::from_value::<Listing>(
+                serde_json::json!({"endpoints":[{"id":"p","port":3000,"state":{"status":"running","address":address}}]}),
+            )
         };
         assert!(listed("http://p.localhost:41234/").is_ok());
         for other in [
