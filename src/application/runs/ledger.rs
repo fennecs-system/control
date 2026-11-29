@@ -9,10 +9,12 @@
 //! falls back to a scan), and debug builds assert that a miss is a real miss:
 //! that catches a run replaced wholesale through `&mut Run`, which no code does.
 //!
-//! Runs sit inline in fixed-size chunks, each shared by reference count: a
-//! copy of the ledger (a published snapshot of the state) costs one count
-//! per chunk and the small recent part of the index, and a change copies
-//! only the chunks it touches while a copy still shares them.
+//! Runs sit inline, shared by reference count in two generations (`Shelf`):
+//! the newest [`KEEP`] or more in small chunks, where nearly every edit lands,
+//! and older ones in large segments that scan like one slice. A copy of the
+//! ledger (a published snapshot of the state) costs one count per chunk and
+//! segment and the small recent part of the index; an edit copies only the
+//! chunk or segment holding the run, and only while a copy still shares it.
 use super::Run;
 use std::{collections::HashMap, sync::Arc};
 
@@ -20,19 +22,24 @@ use std::{collections::HashMap, sync::Arc};
 /// Most rollbacks pop or truncate runs pushed moments earlier, so they never
 /// touch the map; a longer tail is indexed on the next push.
 const TAIL: usize = 8;
-/// Runs per chunk, a power of two. A change to a run a snapshot still
-/// shares copies its chunk (this many runs); copying the ledger copies one
-/// pointer per chunk.
-const CHUNK: usize = 32;
+/// Runs per chunk of the newest generation, a power of two: what an edit
+/// copies while a snapshot shares the chunk.
+const CHUNK: usize = 64;
+/// Runs per segment of the older generation, a multiple of `CHUNK`. A scan
+/// slows at each chunk or segment boundary; past about a thousand runs per
+/// segment it walks as fast as one slice.
+const SEGMENT: usize = 1024;
+/// The newest runs that stay in chunks, at least: the edits of running work,
+/// and the archive's marks (runs leave the hot state once older than the
+/// newest `storage::archive::RECENT`, 512), land within them.
+const KEEP: usize = 2048;
 /// The most recently indexed runs, at most this many, sit in a map a copy
 /// duplicates; the rest sit in a shared map a copy only counts.
 const RECENT: usize = 256;
 
 #[derive(Clone, Default)]
 pub(crate) struct Runs {
-    /// Every chunk is full but the last, which is never empty.
-    chunks: Vec<Arc<Vec<Run>>>,
-    len: usize,
+    shelf: Shelf,
     /// Runs `..indexed` are in `index`; the rest is the scanned tail.
     indexed: usize,
     index: Index,
@@ -107,37 +114,30 @@ impl std::hash::Hasher for Hashed {
 }
 impl Runs {
     fn index_tail(&mut self) {
-        let Self {
-            chunks,
-            len,
-            indexed,
-            index,
-        } = self;
+        let Self { shelf, indexed, index } = self;
         (*indexed..)
-            .zip(Iter::new(chunks, *indexed..*len))
+            .zip(shelf.iter(*indexed..shelf.len))
             .for_each(|(position, run)| index.insert_first(key(run.id()), position));
-        *indexed = *len;
+        *indexed = shelf.len;
     }
     /// Forgets the indexed runs from `len` on.
     fn unindex_from(&mut self, len: usize) {
-        let Self {
-            chunks, indexed, index, ..
-        } = self;
+        let Self { shelf, indexed, index } = self;
         (len..)
-            .zip(Iter::new(chunks, len..*indexed))
+            .zip(shelf.iter(len..*indexed))
             .for_each(|(position, run)| index.remove(key(run.id()), position));
         *indexed = (*indexed).min(len);
     }
     pub(crate) fn len(&self) -> usize {
-        self.len
+        self.shelf.len
     }
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
+        self.shelf.len == 0
     }
     /// The runs in creation order.
     pub(crate) fn iter(&self) -> Iter<'_> {
-        Iter::new(&self.chunks, 0..self.len)
+        self.shelf.iter(0..self.shelf.len)
     }
     /// The runs in `range`, or `None` where slicing would panic.
     pub(crate) fn range(&self, range: impl std::ops::RangeBounds<usize>) -> Option<Iter<'_>> {
@@ -150,13 +150,13 @@ impl Runs {
         let end = match range.end_bound() {
             Bound::Included(&end) => end.checked_add(1)?,
             Bound::Excluded(&end) => end,
-            Bound::Unbounded => self.len,
+            Bound::Unbounded => self.shelf.len,
         };
-        (start <= end && end <= self.len).then(|| Iter::new(&self.chunks, start..end))
+        (start <= end && end <= self.shelf.len).then(|| self.shelf.iter(start..end))
     }
     #[cfg(test)]
     pub(crate) fn last(&self) -> Option<&Run> {
-        self.chunks.last().and_then(|chunk| chunk.last())
+        self.shelf.len.checked_sub(1).map(|last| &self[last])
     }
     /// The run with this id.
     pub(crate) fn get(&self, id: &str) -> Option<&Run> {
@@ -183,58 +183,48 @@ impl Runs {
         found
     }
     pub(crate) fn push(&mut self, run: Run) {
-        self.push_unindexed(run);
-        if self.len - self.indexed > TAIL {
+        self.shelf.push(run);
+        if self.shelf.len - self.indexed > TAIL {
             self.index_tail();
         }
+        self.shelf.settle();
     }
     pub(crate) fn pop(&mut self) -> Option<Run> {
-        self.unindex_from(self.len.checked_sub(1)?);
-        let run = self.last_chunk().pop();
-        if self.chunks.last().is_some_and(|chunk| chunk.is_empty()) {
-            self.chunks.pop();
-        }
-        self.len -= 1;
-        run
+        self.unindex_from(self.shelf.len.checked_sub(1)?);
+        self.shelf.pop()
     }
     /// Drops runs added after the first `len` (rolling back an unsaved edit).
     pub(crate) fn truncate(&mut self, len: usize) {
-        if len >= self.len {
-            return;
+        if len < self.shelf.len {
+            self.unindex_from(len);
+            self.shelf.truncate(len);
         }
-        self.unindex_from(len);
-        self.chunks.truncate(len.div_ceil(CHUNK));
-        if !len.is_multiple_of(CHUNK) {
-            self.last_chunk().truncate(len % CHUNK);
-        }
-        self.len = len;
-    }
-    /// The last chunk, copied first if a snapshot shares it.
-    fn last_chunk(&mut self) -> &mut Vec<Run> {
-        Arc::make_mut(self.chunks.last_mut().expect("a chunk to edit"))
     }
     pub(crate) fn last_mut(&mut self) -> Option<&mut Run> {
-        self.chunks.last_mut().and_then(|chunk| Arc::make_mut(chunk).last_mut())
+        let last = self.shelf.len.checked_sub(1)?;
+        Some(&mut self[last])
     }
-    /// The runs `select` picks, to edit. Only the chunks holding one are
-    /// copied when a snapshot shares them; reading the rest copies nothing.
+    /// The runs `select` picks, to edit. Only the chunks and segments holding
+    /// one are copied when a snapshot shares them; reading the rest copies
+    /// nothing.
     pub(crate) fn edit_where(
         &mut self,
         select: impl Fn(&Run) -> bool + Copy,
     ) -> impl DoubleEndedIterator<Item = &mut Run> {
-        self.chunks
+        let Shelf { segments, chunks, .. } = &mut self.shelf;
+        segments
             .iter_mut()
-            .filter(move |chunk| chunk.iter().any(select))
-            .flat_map(move |chunk| Arc::make_mut(chunk).iter_mut().filter(move |run| select(run)))
+            .chain(chunks.iter_mut())
+            .filter(move |block| block.iter().any(select))
+            .flat_map(move |block| Arc::make_mut(block).iter_mut().filter(move |run| select(run)))
     }
-    /// The runs in creation order, leaving the ledger behind; a chunk a
+    /// The runs in creation order, leaving the ledger behind; a block a
     /// snapshot still shares is copied.
     pub(crate) fn into_runs(self) -> impl DoubleEndedIterator<Item = Run> {
-        self.chunks
-            .into_iter()
-            .flat_map(|chunk| Arc::try_unwrap(chunk).unwrap_or_else(|shared| Vec::clone(&shared)))
+        let Shelf { segments, chunks, .. } = self.shelf;
+        segments.into_iter().chain(chunks).flat_map(owned)
     }
-    /// Every run, to edit; copies every chunk a snapshot shares.
+    /// Every run, to edit; copies every block a snapshot shares.
     #[cfg(test)]
     pub(crate) fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Run> {
         self.edit_where(|_| true)
@@ -247,28 +237,38 @@ impl Runs {
         edit(&mut list);
         *self = list.into_iter().collect();
     }
+    /// Adds `runs` and indexes them once, as loading does.
+    fn append(&mut self, runs: impl IntoIterator<Item = Run>) {
+        runs.into_iter().for_each(|run| {
+            self.shelf.push(run);
+            self.shelf.settle();
+        });
+        self.index_tail();
+    }
 }
 impl std::ops::Index<usize> for Runs {
     type Output = Run;
     fn index(&self, position: usize) -> &Run {
         assert!(
-            position < self.len,
+            position < self.shelf.len,
             "run position {position} out of range for {} runs",
-            self.len
+            self.shelf.len
         );
-        &self.chunks[position / CHUNK][position % CHUNK]
+        let (block, at) = self.shelf.at(position);
+        &self.shelf.block(block)[at]
     }
 }
-/// Only single runs are edited in place; the chunk holding one is copied
+/// Only single runs are edited in place; the block holding one is copied
 /// first if a snapshot shares it.
 impl std::ops::IndexMut<usize> for Runs {
     fn index_mut(&mut self, position: usize) -> &mut Run {
         assert!(
-            position < self.len,
+            position < self.shelf.len,
             "run position {position} out of range for {} runs",
-            self.len
+            self.shelf.len
         );
-        &mut Arc::make_mut(&mut self.chunks[position / CHUNK])[position % CHUNK]
+        let (block, at) = self.shelf.at(position);
+        &mut Arc::make_mut(self.shelf.block_mut(block))[at]
     }
 }
 impl From<Vec<Run>> for Runs {
@@ -286,21 +286,6 @@ impl FromIterator<Run> for Runs {
 impl Extend<Run> for Runs {
     fn extend<I: IntoIterator<Item = Run>>(&mut self, runs: I) {
         runs.into_iter().for_each(|run| self.push(run));
-    }
-}
-impl Runs {
-    /// Adds `run` past the indexed prefix, opening a chunk when the last is full.
-    fn push_unindexed(&mut self, run: Run) {
-        if self.len.is_multiple_of(CHUNK) {
-            self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
-        }
-        self.last_chunk().push(run);
-        self.len += 1;
-    }
-    /// Adds `runs` and indexes them once, as loading does.
-    fn append(&mut self, runs: impl IntoIterator<Item = Run>) {
-        runs.into_iter().for_each(|run| self.push_unindexed(run));
-        self.index_tail();
     }
 }
 /// Saved as the plain array it always was; the index is rebuilt on load.
@@ -333,47 +318,200 @@ impl serde::Serialize for Runs {
     }
 }
 
-/// The runs of a ledger in order: a slice iterator per chunk, so a scan
-/// walks runs side by side as it would walk one slice.
-#[derive(Clone)]
-pub(crate) struct Iter<'a> {
-    front: std::slice::Iter<'a, Run>,
-    /// Full chunks between `front` and `back`.
-    middle: std::slice::Iter<'a, Arc<Vec<Run>>>,
-    back: std::slice::Iter<'a, Run>,
+/// The runs themselves, in creation order: full segments of [`SEGMENT`],
+/// then chunks of [`CHUNK`], every chunk full but the last (which is never
+/// empty). Positions below `settled()` are in segments.
+#[derive(Clone, Default)]
+struct Shelf {
+    segments: Vec<Arc<Vec<Run>>>,
+    chunks: Vec<Arc<Vec<Run>>>,
     len: usize,
 }
-impl<'a> Iter<'a> {
-    /// Runs `start..end` of `chunks`, which must hold them.
-    fn new(chunks: &'a [Arc<Vec<Run>>], std::ops::Range { start, end }: std::ops::Range<usize>) -> Self {
-        if start >= end {
-            return Self {
-                front: [].iter(),
-                middle: [].iter(),
-                back: [].iter(),
-                len: 0,
-            };
+impl Shelf {
+    /// Runs in segments.
+    fn settled(&self) -> usize {
+        self.segments.len() * SEGMENT
+    }
+    /// The block (segments first, then chunks) and the place in it of `position`.
+    fn at(&self, position: usize) -> (usize, usize) {
+        match position.checked_sub(self.settled()) {
+            None => (position / SEGMENT, position % SEGMENT),
+            Some(recent) => (self.segments.len() + recent / CHUNK, recent % CHUNK),
         }
-        let (first, last) = (start / CHUNK, (end - 1) / CHUNK);
-        let (from, through) = (start % CHUNK, (end - 1) % CHUNK);
+    }
+    fn block(&self, block: usize) -> &Vec<Run> {
+        match block.checked_sub(self.segments.len()) {
+            None => &self.segments[block],
+            Some(chunk) => &self.chunks[chunk],
+        }
+    }
+    fn block_mut(&mut self, block: usize) -> &mut Arc<Vec<Run>> {
+        match block.checked_sub(self.segments.len()) {
+            None => &mut self.segments[block],
+            Some(chunk) => &mut self.chunks[chunk],
+        }
+    }
+    fn iter(&self, std::ops::Range { start, end }: std::ops::Range<usize>) -> Iter<'_> {
+        let settled = self.settled();
+        let recent = |at: usize| at.saturating_sub(settled);
+        Iter {
+            old: Span::new(&self.segments, SEGMENT, start.min(settled)..end.min(settled)),
+            new: Span::new(&self.chunks, CHUNK, recent(start)..recent(end)),
+        }
+    }
+    fn push(&mut self, run: Run) {
+        if (self.len - self.settled()).is_multiple_of(CHUNK) {
+            self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
+        }
+        Arc::make_mut(self.chunks.last_mut().expect("a chunk was just opened")).push(run);
+        self.len += 1;
+    }
+    /// Moves the oldest chunks into a segment once more than [`KEEP`] runs
+    /// would stay recent. Moves runs nobody else holds; copies the rest.
+    fn settle(&mut self) {
+        while self.len - self.settled() >= KEEP + SEGMENT {
+            let mut segment = Vec::with_capacity(SEGMENT);
+            self.chunks
+                .drain(..SEGMENT / CHUNK)
+                .for_each(|chunk| segment.extend(owned(chunk)));
+            self.segments.push(Arc::new(segment));
+        }
+    }
+    /// Puts segments `from..` back into chunks, ahead of the newest ones, so
+    /// a rollback can shorten them.
+    fn unsettle_from(&mut self, from: usize) {
+        let runs: Vec<Run> = self.segments.drain(from..).flat_map(owned).collect();
+        let mut chunks: Vec<Arc<Vec<Run>>> = runs.chunks(CHUNK).map(|chunk| Arc::new(chunk.to_vec())).collect();
+        chunks.append(&mut self.chunks);
+        self.chunks = chunks;
+    }
+    fn pop(&mut self) -> Option<Run> {
+        self.len.checked_sub(1)?;
+        if self.chunks.is_empty() {
+            self.unsettle_from(self.segments.len() - 1);
+        }
+        let last = self.chunks.last_mut().expect("a run to pop");
+        let run = Arc::make_mut(last).pop();
+        if last.is_empty() {
+            self.chunks.pop();
+        }
+        self.len -= 1;
+        run
+    }
+    fn truncate(&mut self, len: usize) {
+        let kept = len / SEGMENT;
+        if kept < self.segments.len() {
+            self.unsettle_from(kept);
+        }
+        let recent = len - self.settled();
+        self.chunks.truncate(recent.div_ceil(CHUNK));
+        if !recent.is_multiple_of(CHUNK) {
+            Arc::make_mut(self.chunks.last_mut().expect("a chunk holds the cut")).truncate(recent % CHUNK);
+        }
+        self.len = len;
+    }
+}
+/// A block's runs, moved out when nobody else holds them, else copied.
+fn owned(block: Arc<Vec<Run>>) -> Vec<Run> {
+    Arc::try_unwrap(block).unwrap_or_else(|shared| Vec::clone(&shared))
+}
+
+/// The runs of a ledger in order: its segments, then its chunks, each walked
+/// as a slice.
+#[derive(Clone)]
+pub(crate) struct Iter<'a> {
+    old: Span<'a>,
+    new: Span<'a>,
+}
+impl<'a> Iterator for Iter<'a> {
+    type Item = &'a Run;
+    fn next(&mut self) -> Option<&'a Run> {
+        self.old.next().or_else(|| self.new.next())
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.old.len + self.new.len;
+        (len, Some(len))
+    }
+    fn count(self) -> usize {
+        self.old.len + self.new.len
+    }
+    fn last(mut self) -> Option<&'a Run> {
+        self.next_back()
+    }
+    fn nth(&mut self, n: usize) -> Option<&'a Run> {
+        match n.checked_sub(self.old.len) {
+            None => self.old.nth(n),
+            Some(n) => {
+                self.old = Span::empty();
+                self.new.nth(n)
+            }
+        }
+    }
+    fn fold<B, F: FnMut(B, &'a Run) -> B>(self, init: B, mut f: F) -> B {
+        let init = self.old.fold(init, &mut f);
+        self.new.fold(init, f)
+    }
+}
+impl<'a> DoubleEndedIterator for Iter<'a> {
+    fn next_back(&mut self) -> Option<&'a Run> {
+        self.new.next_back().or_else(|| self.old.next_back())
+    }
+    fn rfold<B, F: FnMut(B, &'a Run) -> B>(self, init: B, mut f: F) -> B {
+        let init = self.new.rfold(init, &mut f);
+        self.old.rfold(init, f)
+    }
+}
+impl ExactSizeIterator for Iter<'_> {}
+impl std::iter::FusedIterator for Iter<'_> {}
+
+/// Runs of one generation: a slice iterator per block, so a scan walks runs
+/// side by side as it would walk one slice.
+#[derive(Clone)]
+struct Span<'a> {
+    front: std::slice::Iter<'a, Run>,
+    /// Full blocks between `front` and `back`.
+    middle: std::slice::Iter<'a, Arc<Vec<Run>>>,
+    back: std::slice::Iter<'a, Run>,
+    /// Runs per full block.
+    size: usize,
+    len: usize,
+}
+impl<'a> Span<'a> {
+    fn empty() -> Self {
+        Self {
+            front: [].iter(),
+            middle: [].iter(),
+            back: [].iter(),
+            size: 1,
+            len: 0,
+        }
+    }
+    /// Runs `start..end` of `blocks` of `size` runs each, which must hold them.
+    fn new(blocks: &'a [Arc<Vec<Run>>], size: usize, std::ops::Range { start, end }: std::ops::Range<usize>) -> Self {
+        if start >= end {
+            return Self::empty();
+        }
+        let (first, last) = (start / size, (end - 1) / size);
+        let (from, through) = (start % size, (end - 1) % size);
         let (front, middle, back) = if first == last {
-            (&chunks[first][from..=through], &[][..], &[][..])
+            (&blocks[first][from..=through], &[][..], &[][..])
         } else {
             (
-                &chunks[first][from..],
-                &chunks[first + 1..last],
-                &chunks[last][..=through],
+                &blocks[first][from..],
+                &blocks[first + 1..last],
+                &blocks[last][..=through],
             )
         };
         Self {
             front: front.iter(),
             middle: middle.iter(),
             back: back.iter(),
+            size,
             len: end - start,
         }
     }
 }
-impl<'a> Iterator for Iter<'a> {
+impl<'a> Iterator for Span<'a> {
     type Item = &'a Run;
     fn next(&mut self) -> Option<&'a Run> {
         loop {
@@ -382,7 +520,7 @@ impl<'a> Iterator for Iter<'a> {
                 return Some(run);
             }
             match self.middle.next() {
-                Some(chunk) => self.front = chunk.iter(),
+                Some(block) => self.front = block.iter(),
                 None => {
                     let run = self.back.next()?;
                     self.len -= 1;
@@ -394,30 +532,24 @@ impl<'a> Iterator for Iter<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.len, Some(self.len))
     }
-    fn count(self) -> usize {
-        self.len
-    }
-    fn last(mut self) -> Option<&'a Run> {
-        self.next_back()
-    }
-    /// Skips whole chunks without walking them.
+    /// Skips whole blocks without walking them.
     fn nth(&mut self, n: usize) -> Option<&'a Run> {
         if n >= self.len {
-            *self = Self::new(&[], 0..0);
+            *self = Self::empty();
             return None;
         }
         let mut n = n;
         if n >= self.front.len() {
             n -= self.front.len();
             self.len -= self.front.len();
-            let whole = (n / CHUNK).min(self.middle.len());
+            let whole = (n / self.size).min(self.middle.len());
             if whole > 0 {
                 self.middle.nth(whole - 1);
             }
-            n -= whole * CHUNK;
-            self.len -= whole * CHUNK;
+            n -= whole * self.size;
+            self.len -= whole * self.size;
             self.front = match self.middle.next() {
-                Some(chunk) => chunk.iter(),
+                Some(block) => block.iter(),
                 None => std::mem::replace(&mut self.back, [].iter()),
             };
         }
@@ -426,11 +558,11 @@ impl<'a> Iterator for Iter<'a> {
     }
     fn fold<B, F: FnMut(B, &'a Run) -> B>(self, init: B, mut f: F) -> B {
         let init = self.front.fold(init, &mut f);
-        let init = self.middle.fold(init, |acc, chunk| chunk.iter().fold(acc, &mut f));
+        let init = self.middle.fold(init, |acc, block| block.iter().fold(acc, &mut f));
         self.back.fold(init, f)
     }
 }
-impl<'a> DoubleEndedIterator for Iter<'a> {
+impl<'a> DoubleEndedIterator for Span<'a> {
     fn next_back(&mut self) -> Option<&'a Run> {
         loop {
             if let Some(run) = self.back.next_back() {
@@ -438,7 +570,7 @@ impl<'a> DoubleEndedIterator for Iter<'a> {
                 return Some(run);
             }
             match self.middle.next_back() {
-                Some(chunk) => self.back = chunk.iter(),
+                Some(block) => self.back = block.iter(),
                 None => {
                     let run = self.front.next_back()?;
                     self.len -= 1;
@@ -449,12 +581,10 @@ impl<'a> DoubleEndedIterator for Iter<'a> {
     }
     fn rfold<B, F: FnMut(B, &'a Run) -> B>(self, init: B, mut f: F) -> B {
         let init = self.back.rfold(init, &mut f);
-        let init = self.middle.rfold(init, |acc, chunk| chunk.iter().rfold(acc, &mut f));
+        let init = self.middle.rfold(init, |acc, block| block.iter().rfold(acc, &mut f));
         self.front.rfold(init, f)
     }
 }
-impl ExactSizeIterator for Iter<'_> {}
-impl std::iter::FusedIterator for Iter<'_> {}
 
 #[cfg(test)]
 mod tests;

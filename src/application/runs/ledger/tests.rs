@@ -80,6 +80,7 @@ fn reads_as(runs: &Runs, model: &[usize]) {
         runs.iter().rev().map(|run| run.id().as_str()).collect::<Vec<_>>(),
         named(model).iter().rev().map(String::as_str).collect::<Vec<_>>()
     );
+    let settled = runs.shelf.settled();
     let edges = [
         0,
         1,
@@ -87,6 +88,13 @@ fn reads_as(runs: &Runs, model: &[usize]) {
         CHUNK,
         CHUNK + 1,
         2 * CHUNK + 3,
+        SEGMENT - 1,
+        SEGMENT,
+        SEGMENT + 1,
+        settled.saturating_sub(1),
+        settled,
+        settled + 1,
+        settled + CHUNK,
         model.len().saturating_sub(1),
         model.len(),
     ];
@@ -96,7 +104,7 @@ fn reads_as(runs: &Runs, model: &[usize]) {
             named(model).get(start).cloned()
         );
         assert_eq!(runs.iter().skip(start).len(), model.len().saturating_sub(start));
-        for end in [start, start + 1, start + CHUNK, model.len()] {
+        for end in [start, start + 1, start + CHUNK, settled + 1, model.len()] {
             assert_eq!(
                 runs.range(start..end).map(ids),
                 named(model).get(start..end).map(<[String]>::to_vec),
@@ -111,74 +119,125 @@ fn reads_as(runs: &Runs, model: &[usize]) {
     }
     assert_eq!(runs.position("run-missing"), None);
     assert!(runs.indexed <= runs.len() && runs.len() - runs.indexed <= TAIL);
-    assert_eq!(runs.index.len(), runs.indexed);
-    assert_eq!(runs.chunks.len(), runs.len().div_ceil(CHUNK), "no empty chunk");
+    // A hash two ids share is indexed once; lookups still find both.
+    assert!(runs.index.len() <= runs.indexed);
+    let shelf = &runs.shelf;
+    assert!(
+        shelf.segments.iter().all(|segment| segment.len() == SEGMENT),
+        "segments are full"
+    );
+    assert_eq!(
+        shelf.chunks.len(),
+        (runs.len() - settled).div_ceil(CHUNK),
+        "no empty chunk"
+    );
+    assert!(
+        shelf.chunks.iter().rev().skip(1).all(|chunk| chunk.len() == CHUNK),
+        "chunks are full but the last"
+    );
+    assert!(
+        runs.len() - settled < KEEP + SEGMENT,
+        "no more than a segment beyond KEEP stays recent"
+    );
 }
 
 #[test]
-fn chunked_runs_read_and_reshape_as_the_list_they_replaced() {
+fn generational_runs_read_and_reshape_as_the_list_they_replaced() {
     let mut runs = Runs::default();
     let mut model = Vec::new();
-    for index in 0..RECENT + 3 * CHUNK + 5 {
+    let total = KEEP + 2 * SEGMENT + 5;
+    for index in 0..total {
         runs.push(numbered(index));
         model.push(index);
-        if index % 37 == 0 || index < 2 * CHUNK + 2 {
+        if index % 499 == 0 || index < 2 * CHUNK + 2 || (KEEP + SEGMENT - 2..KEEP + SEGMENT + 2).contains(&index) {
             reads_as(&runs, &model);
         }
     }
+    assert_eq!(
+        runs.shelf.segments.len(),
+        2,
+        "runs past the newest KEEP settled into segments"
+    );
     reads_as(&runs, &model);
-    for len in [RECENT + 2 * CHUNK, RECENT + CHUNK + 3, CHUNK, CHUNK - 1, 3] {
+    // Into the chunks, to the segment boundary, into a segment, and almost all.
+    for len in [
+        total - 3,
+        2 * SEGMENT + CHUNK + 1,
+        2 * SEGMENT,
+        SEGMENT + 7,
+        CHUNK - 1,
+        3,
+    ] {
         runs.truncate(len);
         model.truncate(len);
         reads_as(&runs, &model);
-        runs.extend((1000..1000 + CHUNK + 2).map(numbered));
-        model.extend(1000..1000 + CHUNK + 2);
+        runs.extend((10_000..10_000 + CHUNK + 2).map(numbered));
+        model.extend(10_000..10_000 + CHUNK + 2);
         reads_as(&runs, &model);
         runs.truncate(len);
         model.truncate(len);
     }
-    while runs.pop().is_some() {
+    let loaded: Runs = (0..total).map(numbered).collect();
+    reads_as(&loaded, &(0..total).collect::<Vec<_>>());
+    let mut popping = loaded;
+    let mut model: Vec<usize> = (0..total).collect();
+    for _ in 0..KEEP + 3 {
+        popping.pop();
         model.pop();
     }
-    reads_as(&runs, &model);
+    reads_as(&popping, &model);
+    while runs.pop().is_some() {}
+    reads_as(&runs, &[]);
 }
 
 #[test]
-fn a_copy_shares_every_chunk_and_an_edit_copies_only_the_chunk_it_touches() {
-    let mut runs: Runs = (0..RECENT + 3 * CHUNK).map(numbered).collect();
+fn a_copy_shares_every_block_and_an_edit_copies_only_the_block_it_touches() {
+    let total = KEEP + 2 * SEGMENT + 5;
+    let mut runs: Runs = (0..total).map(numbered).collect();
     let copy = runs.clone();
     let shared = |runs: &Runs, copy: &Runs| {
-        runs.chunks
-            .iter()
-            .zip(&copy.chunks)
-            .map(|(a, b)| Arc::ptr_eq(a, b))
-            .collect::<Vec<_>>()
+        let same = |a: &[Arc<Vec<Run>>], b: &[Arc<Vec<Run>>]| {
+            a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(a, b)).collect::<Vec<_>>()
+        };
+        (
+            same(&runs.shelf.segments, &copy.shelf.segments),
+            same(&runs.shelf.chunks, &copy.shelf.chunks),
+        )
     };
-    assert!(shared(&runs, &copy).iter().all(|&same| same));
+    let (segments, chunks) = shared(&runs, &copy);
+    assert!(segments.iter().chain(&chunks).all(|&same| same));
     assert!(
         Arc::ptr_eq(&runs.index.settled, &copy.index.settled),
         "the settled index is shared too"
     );
-    runs[CHUNK + 1].room_wake_used = true;
-    let picked = format!("run-{}", 3 * CHUNK);
+    let recent = 2 * SEGMENT + 3 * CHUNK + 1;
+    runs[10].room_wake_used = true;
+    let picked = format!("run-{recent}");
     runs.edit_where(|run| run.id().as_str() == picked)
         .for_each(|run| run.room_wake_used = true);
-    let copied: Vec<usize> = shared(&runs, &copy)
+    let (segments, chunks) = shared(&runs, &copy);
+    assert_eq!(
+        segments,
+        [false, true],
+        "only the segment holding an edited run was copied"
+    );
+    let copied: Vec<usize> = chunks
         .iter()
         .enumerate()
         .filter(|(_, same)| !**same)
         .map(|(chunk, _)| chunk)
         .collect();
-    assert_eq!(copied, [1, 3], "only the chunks holding an edited run were copied");
+    assert_eq!(copied, [3], "only the chunk holding an edited run was copied");
     assert!(
-        !copy[CHUNK + 1].room_wake_used && !copy[3 * CHUNK].room_wake_used,
+        !copy[10].room_wake_used && !copy[recent].room_wake_used,
         "the copy is unaffected"
     );
-    assert!(runs[CHUNK + 1].room_wake_used && runs[3 * CHUNK].room_wake_used);
-    runs.truncate(CHUNK + 2);
-    runs.push(numbered(9999));
-    reads_as(&copy, &(0..RECENT + 3 * CHUNK).collect::<Vec<_>>());
-    let mut model: Vec<usize> = (0..CHUNK + 2).collect();
-    model.push(9999);
+    assert!(runs[10].room_wake_used && runs[recent].room_wake_used);
+    // Settling moves chunks a copy still holds by copying them.
+    runs.extend((10_000..10_000 + SEGMENT).map(numbered));
+    assert_eq!(runs.shelf.segments.len(), 3);
+    reads_as(&copy, &(0..total).collect::<Vec<_>>());
+    let mut model: Vec<usize> = (0..total).collect();
+    model.extend(10_000..10_000 + SEGMENT);
     reads_as(&runs, &model);
 }
