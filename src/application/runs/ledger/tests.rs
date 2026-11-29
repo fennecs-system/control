@@ -217,7 +217,11 @@ fn a_rollback_at_a_chunk_boundary_reuses_the_chunk_it_emptied() {
     runs.truncate(16 * CHUNK);
     reads_as(&runs, &model);
     runs.push(numbered(10_001));
-    assert_eq!(Arc::as_ptr(runs.shelf.chunks.last().unwrap()), opened, "truncate kept it");
+    assert_eq!(
+        Arc::as_ptr(runs.shelf.chunks.last().unwrap()),
+        opened,
+        "truncate kept it"
+    );
     runs.pop();
     reads_as(&runs, &model);
     runs.push(numbered(10_002));
