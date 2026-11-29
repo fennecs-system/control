@@ -228,20 +228,21 @@ fn next_where(runtime: &Runtime, permitted: impl Fn(&crate::runtime::Run) -> boo
     if runtime.paused.is_some() {
         return None;
     }
+    // Both passes over the ledger use `for_each`, a slice loop per block
+    // (see `ledger::Iter`): collecting `lanes` took twice as long.
     let mut heads = std::collections::HashMap::new();
-    for (index, run) in runtime
+    runtime
         .runs
         .iter()
         .enumerate()
         .filter(|(_, run)| run.status == RunStatus::Queued && permitted(run))
-    {
-        if let Some(chat) = run.chat_id.as_deref() {
+        .filter_map(|(index, run)| Some((run.chat_id.as_deref()?, (run.queue_order, index))))
+        .for_each(|(chat, head)| {
             heads
                 .entry(chat)
-                .and_modify(|head: &mut (u64, usize)| *head = (*head).min((run.queue_order, index)))
-                .or_insert((run.queue_order, index));
-        }
-    }
+                .and_modify(|first: &mut (u64, usize)| *first = (*first).min(head))
+                .or_insert(head);
+        });
     let candidate = |index: usize, run: &crate::runtime::Run| {
         run.status == RunStatus::Queued
             && permitted(run)
@@ -250,15 +251,13 @@ fn next_where(runtime: &Runtime, permitted: impl Fn(&crate::runtime::Run) -> boo
                 .as_deref()
                 .is_none_or(|chat| heads.get(chat).is_some_and(|head| head.1 == index))
     };
-    let mut lanes = runtime
-        .runs
-        .iter()
-        .enumerate()
-        .map(|(index, run)| Lane {
+    let mut lanes = Vec::with_capacity(runtime.runs.len());
+    runtime.runs.iter().enumerate().for_each(|(index, run)| {
+        lanes.push(Lane {
             run,
             queued: candidate(index, run) && !background(run),
         })
-        .collect::<Vec<_>>();
+    });
     if let Some(index) = scheduling::next(lanes.iter(), capacity, false) {
         return Some(index);
     }

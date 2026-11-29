@@ -430,6 +430,10 @@ fn owned(block: Arc<Vec<Run>>) -> Vec<Run> {
 
 /// The runs of a ledger in order. A step within a block is one slice step;
 /// only crossing into the next block (a segment or a chunk) does more.
+/// Consumers built on `fold` (`for_each`, `count`, `max`, collecting into a
+/// map or set) run a slice loop per block. Collecting into a `Vec` calls
+/// `next` through every adapter once per run instead: on a hot path that cost
+/// the scheduler twice a slice's time, so push from `for_each` there.
 #[derive(Clone)]
 pub(crate) struct Iter<'a> {
     front: std::slice::Iter<'a, Run>,
