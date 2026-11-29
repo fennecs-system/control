@@ -30,6 +30,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
     io,
+    ops::ControlFlow,
     time::Duration,
 };
 
@@ -629,11 +630,13 @@ fn set_with(
     shared: &Store,
     attempt: &AttemptRef<'_>,
     input: Input,
-    save: impl Fn(&mut State) -> io::Result<()>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
     probe: Prober,
 ) -> io::Result<Value> {
-    let (chat, declaration) = {
-        let mut state = shared.guard()?;
+    // Break: the current observation, shown. The declaration is staged under
+    // the lock and probed once it is durable.
+    let declared = shared.staged_with(
+        |state, stage| -> io::Result<ControlFlow<Value, (String, Option<Declaration>)>> {
         let run = state
             .runtime
             .runs
@@ -658,7 +661,9 @@ fn set_with(
                 let preview = current
                     .as_ref()
                     .map(|d| render(&state.watches, &state.observations, &chat, d, now_ms()).text);
-                return Ok(json!({"observation":summary(current.as_ref()),"preview":preview}));
+                return Ok(ControlFlow::Break(
+                    json!({"observation":summary(current.as_ref()),"preview":preview}),
+                ));
             }
             (Some(service), Some(command), None, false) => {
                 let command = command.trim().to_owned();
@@ -733,7 +738,7 @@ fn set_with(
             Some(declaration) => state.observations.declared.insert(chat.clone(), declaration.clone()),
             None => state.observations.declared.remove(&chat),
         };
-        if let Err(error) = save(&mut state) {
+        if let Err(error) = stage.save(state) {
             match previous {
                 Some(previous) => state.observations.declared.insert(chat.clone(), previous),
                 None => state.observations.declared.remove(&chat),
@@ -741,7 +746,13 @@ fn set_with(
             return Err(error);
         }
         state.observations.latest.remove(&chat);
-        (chat, declaration)
+        Ok(ControlFlow::Continue((chat, declaration)))
+    },
+        submit,
+    )?;
+    let (chat, declaration) = match declared.wait()?? {
+        ControlFlow::Break(shown) => return Ok(shown),
+        ControlFlow::Continue(set) => set,
     };
     let Some(declaration) = declaration else {
         return Ok(json!({"observation":null,"cleared":true}));
@@ -820,7 +831,7 @@ impl AttemptTools for Tools {
             cx.host.0,
             &cx.attempt,
             input,
-            crate::storage::save,
+            crate::storage::submit,
             crate::services::probe,
         )
     }

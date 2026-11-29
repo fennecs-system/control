@@ -34,7 +34,14 @@ fn input(args: Value) -> Input {
     serde_json::from_value(args).unwrap()
 }
 fn declare(shared: &Store, run: &str, args: Value, probe: Prober) -> Value {
-    set_with(shared, &attempt(run), input(args), |_| Ok(()), probe).unwrap()
+    set_with(
+        shared,
+        &attempt(run),
+        input(args),
+        crate::store::scripted::durable,
+        probe,
+    )
+    .unwrap()
 }
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
@@ -260,7 +267,7 @@ fn values_are_capped_to_max_bytes_on_a_character_boundary() {
         &shared,
         &attempt(&run),
         input(json!({"service_id":"svc-game","command":"dump","max_bytes":100_000})),
-        |_| Ok(()),
+        crate::store::scripted::durable,
         huge,
     );
     assert!(
@@ -650,7 +657,7 @@ fn a_watch_source_reuses_its_latest_notification_without_running_anything() {
         &shared,
         &attempt(&run),
         input(json!({"watch_id":"w-1"})),
-        |_| Ok(()),
+        crate::store::scripted::durable,
         broken,
     )
     .unwrap_err();
@@ -675,11 +682,28 @@ fn declarations_are_visible_clearable_and_checked() {
         &shared,
         &attempt(&run),
         input(json!({"clear":true})),
-        |_| Err(io::Error::other("disk full")),
+        crate::store::scripted::refused,
         ticking,
     );
     assert!(error.is_err());
     assert!(declare(&shared, &run, json!({}), ticking)["observation"].is_object());
+    // One the disk loses after the lock is released stays declared (others
+    // may have seen it) and is answered "not saved yet", without a probe.
+    let writer =
+        control_journal::writer::Writer::new(crate::store::scripted::Disk::failing(3), crate::store::scripted::quick);
+    let error = set_with(
+        &shared,
+        &attempt(&run),
+        input(json!({"service_id":"svc-game","command":"inventory"})),
+        crate::store::scripted::stage(&writer),
+        |_, _, _, _| panic!("probed before the declaration is durable"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("not saved yet"), "{error}");
+    assert_eq!(
+        declare(&shared, &run, json!({}), ticking)["observation"]["source"]["command"],
+        "inventory"
+    );
     assert_eq!(declare(&shared, &run, json!({"clear":true}), ticking)["cleared"], true);
     assert_eq!(
         append_with(&shared, &run, "input".into(), ticking),
@@ -692,7 +716,16 @@ fn declarations_are_visible_clearable_and_checked() {
         json!({"service_id":"svc-game","command":"look","watch_id":"w"}),
         json!({"command":"look"}),
     ] {
-        assert!(set_with(&shared, &attempt(&run), input(args), |_| Ok(()), ticking).is_err());
+        assert!(
+            set_with(
+                &shared,
+                &attempt(&run),
+                input(args),
+                crate::store::scripted::durable,
+                ticking
+            )
+            .is_err()
+        );
     }
 }
 
