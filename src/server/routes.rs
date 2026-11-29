@@ -2,8 +2,8 @@
 //! socket, thread or clock: the socket module reads the request, writes what
 //! these functions return and interprets [`Admission::Events`].
 use crate::{
-    State, access, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github, graveyard,
-    history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
+    State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
+    graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
     permissions_page, personas, ports, posts, projects, providers, public_page, rooms, runtime, services, session_http,
     store::{self, Stage, Staged, Store},
@@ -262,6 +262,9 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store) -> Resp
     if let Some(page) = session_http::FilePage::of(method, path, &query) {
         return Response::Built(read_reply(state, &session_http::FILE_PAGES, page));
     }
+    if let Some(request) = artifacts::pane::Request::of(method, path, &query) {
+        return Response::Built(read_reply(state, &artifacts::pane::PANE, request));
+    }
     if let Some(page) = BotsPage::of(method, path, &query) {
         return Response::Built(read_reply(state, &BOTS_PAGE, page));
     }
@@ -500,39 +503,40 @@ pub(crate) fn unavailable(response: &mut Vec<u8>) {
 /// the lock is released. `render` gets nothing but that copy: the copy is
 /// `'static`, so it cannot borrow `State`, and a `fn` captures nothing that
 /// could reach the lock. `view` gets `&State`, so it cannot change state.
-pub(crate) struct Read<Q, V: 'static> {
+pub(crate) struct Read<Q, V: 'static, B = String> {
     pub view: fn(&State, Q) -> V,
-    pub render: fn(V) -> Reply,
+    pub render: fn(V) -> Reply<B>,
 }
-/// A response that a read route built without the state lock.
-pub(crate) struct Reply {
+/// A response that a read route built without the state lock: a page as
+/// text, or (`B = Vec<u8>`) a file's bytes.
+pub(crate) struct Reply<B = String> {
     pub status: &'static str,
     pub mime: &'static str,
-    pub body: String,
+    pub body: B,
     pub extra: String,
     pub policy: control_http::Policy,
 }
-impl Reply {
+impl<B: AsRef<[u8]>> Reply<B> {
     pub(crate) fn write(&self, output: &mut impl Write) -> std::io::Result<()> {
         control_http::respond(
             output,
             self.status,
             self.mime,
-            self.body.as_bytes(),
+            self.body.as_ref(),
             &self.extra,
             self.policy,
         )
     }
 }
-impl<Q, V: 'static> Read<Q, V> {
+impl<Q, V: 'static, B> Read<Q, V, B> {
     /// The response for a caller that already holds the state.
-    pub(crate) fn reply(&self, state: &State, request: Q) -> Reply {
+    pub(crate) fn reply(&self, state: &State, request: Q) -> Reply<B> {
         (self.render)((self.view)(state, request))
     }
 }
 // Not inlined, so profiles can tell its wait for the state lock from rendering.
 #[inline(never)]
-pub(crate) fn read_reply<Q, V: 'static>(state: &Store, route: &Read<Q, V>, request: Q) -> Vec<u8> {
+pub(crate) fn read_reply<Q, V: 'static, B: AsRef<[u8]>>(state: &Store, route: &Read<Q, V, B>, request: Q) -> Vec<u8> {
     // The guard is dropped as soon as the view is copied.
     let view = state.read_seen(|state| (route.view)(state, request));
     let mut response = Vec::new();

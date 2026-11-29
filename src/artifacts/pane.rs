@@ -1,0 +1,252 @@
+//! The DM page's artifact pane, as three reads of a chat's published outputs:
+//! `GET /dm/{id}/artifacts/list` (the newest output's files),
+//! `/artifacts/preview?artifact=…&file=…` (a text file's clipped start) and
+//! `/artifacts/file?artifact=…&file=…` (one file's bytes). The first two are
+//! `control_context::artifact_view` data; none is markup. A file is served
+//! only from the chat's own outputs, under a content type from [`Format`],
+//! and never as a document that could run in Control's origin.
+use super::{Chosen, Entry, Manifest, Published, ids, manifest};
+use crate::{Read, Reply};
+use control_context::artifact_view::{File, Kind, Listing};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::Path,
+};
+
+/// Text previews stop after this many bytes; the pane says when a file goes on.
+pub(crate) const PREVIEW_BYTES: u64 = 64 * 1024;
+/// Outputs compared to date each file's last change, newest first.
+const COMPARED: usize = 16;
+
+/// How a published file is served. Its content type comes only from this
+/// list, never from the artifact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Svg,
+    Text,
+    Binary,
+}
+impl Format {
+    /// The file's extension picks an image type; otherwise what publication
+    /// found (text or not) decides.
+    pub(crate) fn of(entry: &Entry) -> Self {
+        let extension = Path::new(&entry.path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        match (extension.as_deref(), entry.is_text()) {
+            (Some("png"), _) => Self::Png,
+            (Some("jpg" | "jpeg"), _) => Self::Jpeg,
+            (Some("gif"), _) => Self::Gif,
+            (Some("webp"), _) => Self::Webp,
+            (Some("svg"), true) => Self::Svg,
+            (_, true) => Self::Text,
+            (_, false) => Self::Binary,
+        }
+    }
+    pub(crate) fn kind(self) -> Kind {
+        match self {
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Svg => Kind::Image,
+            Self::Text => Kind::Text,
+            Self::Binary => Kind::Binary,
+        }
+    }
+    /// HTML, scripts and the like are text here: with `nosniff` a browser
+    /// shows them as plain text and runs nothing.
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Svg => "image/svg+xml",
+            Self::Text => "text/plain; charset=utf-8",
+            Self::Binary => "application/octet-stream",
+        }
+    }
+    /// Only raster images open in a tab. Everything else, SVG included,
+    /// downloads when opened directly, so no artifact becomes a Control page;
+    /// the pane shows SVG through `<img>`, where its scripts never run.
+    fn disposition(self) -> &'static str {
+        match self {
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp => "inline",
+            Self::Svg | Self::Text | Self::Binary => "attachment",
+        }
+    }
+}
+
+/// The newest output (of the newest [`COMPARED`]) that has files, each dated
+/// by the oldest consecutive output that already held its content.
+pub(crate) fn listing(
+    published: &[Published],
+    mut load: impl FnMut(&str) -> io::Result<Manifest>,
+) -> io::Result<Listing> {
+    let mut seen = HashSet::new();
+    let recent = published
+        .iter()
+        .rev()
+        .filter(|output| seen.insert(output.id.as_str()))
+        .take(COMPARED)
+        .map(|output| load(&output.id).map(|manifest| (output.unix, manifest)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let Some(newest) = recent.iter().position(|(_, manifest)| !manifest.files.is_empty()) else {
+        return Ok(Listing::default());
+    };
+    let recent = &recent[newest..];
+    let contents = recent
+        .iter()
+        .map(|(unix, manifest)| {
+            let files = manifest
+                .files
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.sha256.as_str()))
+                .collect::<HashMap<_, _>>();
+            (*unix, files)
+        })
+        .collect::<Vec<_>>();
+    let (_, manifest) = &recent[0];
+    Ok(Listing {
+        artifact: Some(manifest.id.clone()),
+        files: manifest
+            .files
+            .iter()
+            .map(|entry| File {
+                path: entry.path.clone(),
+                bytes: entry.bytes,
+                kind: Format::of(entry).kind(),
+                changed_unix: contents
+                    .iter()
+                    .take_while(|(_, files)| files.get(entry.path.as_str()) == Some(&entry.sha256.as_str()))
+                    .last()
+                    .map_or(0, |(unix, _)| *unix),
+            })
+            .collect(),
+    })
+}
+
+/// A pane read, its path and query parsed before locking.
+pub(crate) struct Request {
+    chat: String,
+    route: Route,
+    artifact: Option<String>,
+    file: Option<String>,
+}
+#[derive(Clone, Copy)]
+enum Route {
+    List,
+    Preview,
+    File,
+}
+impl Request {
+    pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>) -> Option<Self> {
+        let (chat, route) = path
+            .strip_prefix("/dm/")
+            .filter(|_| method == "GET")?
+            .split_once("/artifacts/")?;
+        let route = match route {
+            "list" => Route::List,
+            "preview" => Route::Preview,
+            "file" => Route::File,
+            _ => return None,
+        };
+        crate::chat::valid_id(chat).then(|| Self {
+            chat: chat.to_owned(),
+            route,
+            artifact: query.get("artifact").cloned(),
+            file: query.get("file").cloned(),
+        })
+    }
+}
+/// What state says about a pane read: the chat's outputs, for its actor.
+/// Manifests and files are read after the lock.
+pub(crate) struct Located {
+    request: Request,
+    outputs: Result<crate::identity::Unchecked<Vec<Published>>, &'static str>,
+}
+pub(crate) const PANE: Read<Request, Located, Vec<u8>> = Read {
+    view: |state, request| Located {
+        outputs: super::published(state, &request.chat),
+        request,
+    },
+    render: |located| located.answer().unwrap_or_else(refused),
+};
+impl Located {
+    /// Authorizes the chat's actor, then reads only what it published.
+    fn answer(self) -> Result<Reply<Vec<u8>>, &'static str> {
+        let Self { request, outputs } = self;
+        let published = outputs?.check(crate::identity::authorize)?;
+        let chosen = || Chosen::of(&ids(&published), request.artifact.as_deref(), request.file.as_deref());
+        match request.route {
+            Route::List => {
+                json(&listing(&published, manifest).map_err(|_| "Published artifact unavailable or invalid")?)
+            }
+            Route::Preview => json(&chosen()?.text(PREVIEW_BYTES)?),
+            Route::File => {
+                let chosen = chosen()?;
+                let format = Format::of(chosen.entry());
+                let body = chosen
+                    .bytes()
+                    .map_err(|_| "Artifact unavailable, unsafe or changed since publication")?;
+                Ok(Reply {
+                    status: "200 OK",
+                    mime: format.content_type(),
+                    body,
+                    extra: format!(
+                        "Content-Disposition: {}; filename=\"{}\"\r\n",
+                        format.disposition(),
+                        filename(&chosen.entry().path)
+                    ),
+                    policy: control_http::Policy::Access,
+                })
+            }
+        }
+    }
+}
+/// The file's own name, reduced to characters every header and file system
+/// accepts.
+fn filename(path: &str) -> String {
+    let name = path
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if name.trim_matches('.').is_empty() {
+        "artifact".to_owned()
+    } else {
+        name
+    }
+}
+fn json(value: &impl serde::Serialize) -> Result<Reply<Vec<u8>>, &'static str> {
+    Ok(Reply {
+        status: "200 OK",
+        mime: "application/json",
+        body: serde_json::to_vec(value).map_err(|_| "Artifact data unavailable")?,
+        extra: String::new(),
+        policy: control_http::Policy::Access,
+    })
+}
+fn refused(message: &'static str) -> Reply<Vec<u8>> {
+    Reply {
+        status: "404 Not Found",
+        mime: "text/plain; charset=utf-8",
+        body: message.as_bytes().to_vec(),
+        extra: String::new(),
+        policy: control_http::Policy::Access,
+    }
+}
+
+#[cfg(test)]
+mod tests;

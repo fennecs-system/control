@@ -4,6 +4,7 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
+mod artifacts;
 mod canvas;
 use control_context::commands::{self, DEFINITIONS as COMMANDS};
 
@@ -1576,6 +1577,7 @@ fn main() -> Result<(), JsValue> {
     }
     if let Some(input) = document.query_selector(".conversation-composer textarea[name=message]")? {
         attach_composer(&document, input.dyn_into()?)?;
+        artifacts::attach(&document)?;
         attach_transcript(&document)?;
         attach_navigation(&document)?;
         attach_updates(&document)?;
