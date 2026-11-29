@@ -951,3 +951,20 @@ fn a_held_turn_says_why_in_chat_read_and_chats_list() {
         "an earlier notice still covers it"
     );
 }
+
+#[test]
+fn chat_goal_sends_one_goal_command_and_shows_refusals() {
+    let mut remote = Local::new();
+    let id = created(&run(&mut remote, "chat_create", &json!({})).unwrap());
+    remote.calls.clear();
+    assert!(run(&mut remote, "chat_goal", &json!({"id":id,"goal":"x > 1\n/open /etc"})).is_err());
+    assert!(remote.calls.is_empty(), "{:?}", remote.calls);
+    assert!(
+        run(&mut remote, "chat_goal", &json!({"id":id}))
+            .unwrap()
+            .starts_with("No goal.")
+    );
+    // A DM that is not a bot cannot be re-woken, so the goal is refused.
+    let refused = run(&mut remote, "chat_goal", &json!({"id":id,"goal":"stone_placed >= 300"})).unwrap_err();
+    assert!(refused.to_string().contains("/bot on"), "{refused}");
+}
