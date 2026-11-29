@@ -189,7 +189,11 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
     let query = Query::from(&crate::fields("view=agents&q=TUNNEL+survey"));
     assert_eq!(query.search, "TUNNEL survey");
     let found = dead(&state, &query.search);
-    assert_eq!(found.len(), (PAGE * 2 + 7).div_ceil(10), "search matches objectives case-insensitively");
+    assert_eq!(
+        found.len(),
+        (PAGE * 2 + 7).div_ceil(10),
+        "search matches objectives case-insensitively"
+    );
     let name = crate::callsigns::name(&state.chats, &chats[3]).unwrap().into_owned();
     let by_name = dead(&state, &name.to_uppercase());
     assert!(ids(&by_name).contains(&chats[3]), "and names");
