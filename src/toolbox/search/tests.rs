@@ -6,15 +6,25 @@ use std::cell::Cell;
 const PAGE: &str = include_str!("../../../crates/search/tests/fixtures/results.html");
 
 fn searcher(per_attempt: u32, burst: u32) -> Searcher {
-    Searcher::new(Settings {
-        per_attempt: Searches(per_attempt),
-        node: Rate {
-            burst: Searches(burst),
-            refill: Millis(3_600_000),
+    caching(per_attempt, burst, 0)
+}
+fn caching(per_attempt: u32, burst: u32, entries: usize) -> Searcher {
+    let cache = CacheSettings {
+        ttl: Millis(3_600_000),
+        entries,
+    };
+    Searcher::new(
+        Settings {
+            per_attempt: Searches(per_attempt),
+            node: Rate {
+                burst: Searches(burst),
+                refill: Millis(3_600_000),
+            },
+            in_flight: Slots(1),
+            attempts_kept: 16,
         },
-        in_flight: Slots(1),
-        attempts_kept: 16,
-    })
+        cache,
+    )
 }
 
 #[test]
@@ -108,4 +118,33 @@ fn invalid_arguments_are_refused_before_any_charge() {
             .search(Some(&run), &json!({"query":"rust"}), |_| Ok(PAGE.into()))
             .is_ok()
     );
+}
+
+#[test]
+fn a_repeated_query_is_answered_from_memory_without_a_charge() {
+    let searcher = caching(1, 10, 16);
+    let run = Attempt("run-1".into());
+    let calls = Cell::new(0);
+    let fetch = |_: &Query| {
+        calls.set(calls.get() + 1);
+        Ok(PAGE.to_owned())
+    };
+    let first = searcher
+        .search(Some(&run), &json!({"query":"Rust language"}), fetch)
+        .unwrap();
+    assert_eq!(first["cached"], false);
+    // The attempt's only search is spent, yet the same question is answered.
+    let again = searcher
+        .search(Some(&run), &json!({"query":"rust  LANGUAGE","limit":2}), fetch)
+        .unwrap();
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["results"].as_array().unwrap().len(), 2);
+    assert_eq!(again["quota"], json!({"attempt_left": 0, "node_left": 9}));
+    assert_eq!(calls.get(), 1);
+    // Failures are not kept.
+    let failing = caching(10, 10, 16);
+    let args = json!({"query":"flaky"});
+    assert!(failing.search(None, &args, |_| Err(io::Error::other("down"))).is_err());
+    assert_eq!(failing.search(None, &args, fetch).unwrap()["cached"], false);
+    assert_eq!(calls.get(), 2);
 }

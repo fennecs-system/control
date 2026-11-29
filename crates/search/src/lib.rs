@@ -5,7 +5,9 @@
 use scraper::{Html, Selector};
 use std::fmt;
 
+mod cache;
 mod limits;
+pub use cache::{Cache, CacheSettings, Key};
 pub use limits::{Attempt, Limits, Millis, Quota, Rate, Refusal, Searches, Settings, Slots, Ticket};
 
 /// The longest query accepted, in characters.

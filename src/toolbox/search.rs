@@ -1,6 +1,6 @@
 //! The network edge of `control.web.search`: decisions and parsing live in
 //! `control-search`; this module sends the one request.
-use control_search::{Attempt, Clip, Count, Hit, Limits, Millis, Query, Quota, Settings, Ticket};
+use control_search::{Attempt, Cache, CacheSettings, Clip, Count, Hit, Limits, Millis, Query, Quota, Settings, Ticket};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read},
@@ -9,7 +9,7 @@ use std::{
 };
 
 pub const NAME: &str = "control.web.search";
-static SEARCHER: LazyLock<Searcher> = LazyLock::new(|| Searcher::new(Settings::default()));
+static SEARCHER: LazyLock<Searcher> = LazyLock::new(|| Searcher::new(Settings::default(), CacheSettings::default()));
 
 pub fn definition() -> Value {
     json!({
@@ -67,27 +67,36 @@ pub fn worker(run: &str, args: &Value) -> io::Result<Value> {
     SEARCHER.search(Some(&Attempt(run.to_owned())), args, fetch)
 }
 
-/// The node's search accounting and the clock it is read with. Decisions
-/// are made by `control-search` under the lock; the request is sent after
-/// it is released, so a slow provider never holds other searches up.
+/// The node's search accounting, its answer cache and the clock both are
+/// read with. Decisions are made by `control-search` under the lock; the
+/// request is sent after it is released, so a slow provider never holds
+/// other searches up. The cache lives only in this process's memory.
 pub(super) struct Searcher {
-    limits: Mutex<Limits>,
+    books: Mutex<Books>,
     epoch: Instant,
 }
+struct Books {
+    limits: Limits,
+    cache: Cache,
+}
 impl Searcher {
-    pub(super) fn new(settings: Settings) -> Self {
+    pub(super) fn new(settings: Settings, cache: CacheSettings) -> Self {
         Self {
-            limits: Mutex::new(Limits::new(settings)),
+            books: Mutex::new(Books {
+                limits: Limits::new(settings),
+                cache: Cache::new(cache),
+            }),
             epoch: Instant::now(),
         }
     }
     fn now(&self) -> Millis {
         Millis(u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX))
     }
-    fn limits(&self) -> MutexGuard<'_, Limits> {
-        self.limits.lock().unwrap_or_else(PoisonError::into_inner)
+    fn books(&self) -> MutexGuard<'_, Books> {
+        self.books.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    /// Answers one search; `fetch` is called only for an admitted search.
+    /// Answers one search; `fetch` is called only for an admitted search
+    /// that the cache cannot answer. Cached answers charge nothing.
     pub(super) fn search(
         &self,
         attempt: Option<&Attempt>,
@@ -95,10 +104,18 @@ impl Searcher {
         fetch: impl FnOnce(&Query) -> io::Result<String>,
     ) -> io::Result<Value> {
         let request = Request::try_from(args)?;
-        let ticket = self
-            .limits()
-            .admit(attempt, self.now())
-            .map_err(|refusal| io::Error::other(refusal.to_string()))?;
+        let ticket = {
+            let mut books = self.books();
+            let now = self.now();
+            if let Some(hits) = books.cache.get(&request.query, request.count, now) {
+                let quota = books.limits.quota(attempt, now);
+                return Ok(answer(&request.query, &hits, quota, true));
+            }
+            books
+                .limits
+                .admit(attempt, now)
+                .map_err(|refusal| io::Error::other(refusal.to_string()))?
+        };
         let hits = {
             let _slot = Slot {
                 searcher: self,
@@ -110,8 +127,10 @@ impl Searcher {
                 .and_then(|page| control_search::parse(&page, request.count, Clip::DEFAULT).map_err(io::Error::other))
                 .map_err(|error| io::Error::other(format!("{UNAVAILABLE} ({error}).")))?
         };
-        let quota = self.limits().quota(attempt, self.now());
-        Ok(answer(&request.query, &hits, quota))
+        let mut books = self.books();
+        let now = self.now();
+        books.cache.put(&request.query, request.count, hits.clone(), now);
+        Ok(answer(&request.query, &hits, books.limits.quota(attempt, now), false))
     }
 }
 
@@ -123,7 +142,7 @@ struct Slot<'a> {
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket.take() {
-            self.searcher.limits().release(ticket);
+            self.searcher.books().limits.release(ticket);
         }
     }
 }
@@ -132,7 +151,7 @@ impl Drop for Slot<'_> {
 const UNAVAILABLE: &str = "Web search unavailable: best-effort DuckDuckGo search failed; retry later \
                            or fetch a known URL with control_web_fetch";
 
-fn answer(query: &Query, hits: &[Hit], quota: Quota) -> Value {
+fn answer(query: &Query, hits: &[Hit], quota: Quota, cached: bool) -> Value {
     let results = hits
         .iter()
         .map(|hit| json!({"title":hit.title,"url":hit.url.as_str(),"snippet":hit.snippet}))
@@ -141,6 +160,7 @@ fn answer(query: &Query, hits: &[Hit], quota: Quota) -> Value {
         "query": query.as_str(),
         "provider": "DuckDuckGo",
         "best_effort": true,
+        "cached": cached,
         "results": results,
         "quota": {"attempt_left": quota.attempt_left.map(|left| left.0), "node_left": quota.node_left.0},
     })
