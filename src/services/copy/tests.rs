@@ -342,7 +342,7 @@ fn admission_is_scoped_bounded_durable_and_idempotent() {
             &node,
             input(&id, "tool", "tool"),
             workspace,
-            |_| Err(fail("disk full"))
+            crate::store::scripted::refused
         )
         .is_err()
     );
@@ -353,7 +353,7 @@ fn admission_is_scoped_bounded_durable_and_idempotent() {
         &node,
         input(&id, "/workspace/tool", "tool"),
         workspace,
-        |_| Ok(()),
+        crate::store::scripted::durable,
     )
     .unwrap();
     assert_eq!(admitted["status"], "requested");
@@ -393,7 +393,7 @@ fn admission_is_scoped_bounded_durable_and_idempotent() {
         &node,
         input(&id, "tool", "tool"),
         |_| panic!("Retries never rescan"),
-        |_| panic!("Retries never save"),
+        |_, _| panic!("Retries never save"),
     )
     .unwrap();
     assert_eq!(retried["execution_id"], admitted["execution_id"]);
@@ -403,7 +403,7 @@ fn admission_is_scoped_bounded_durable_and_idempotent() {
         &node,
         input(&id, "tool", "elsewhere"),
         |_| panic!("no scan"),
-        |_| panic!("no save"),
+        |_, _| panic!("no save"),
     )
     .unwrap_err();
     assert!(error.to_string().contains("reused with different arguments"));
@@ -432,7 +432,7 @@ fn admission_is_scoped_bounded_durable_and_idempotent() {
         &node,
         input(&id, "tool", "tool"),
         workspace,
-        |_| panic!("no save"),
+        |_, _| panic!("no save"),
     )
     .unwrap_err();
     assert!(busy.to_string().contains("reserved for copy"), "{busy}");
@@ -450,7 +450,7 @@ fn admission_rejects_foreign_services_judges_stale_attempts_and_oversized_source
             node,
             input(id, "tool", "tool"),
             never,
-            |_| panic!("no save"),
+            |_, _| panic!("no save"),
         )
         .unwrap_err()
         .to_string()
@@ -501,7 +501,7 @@ fn admission_rejects_foreign_services_judges_stale_attempts_and_oversized_source
         &node,
         input(&id, "tool", "tool"),
         |_| Ok(root.0.clone()),
-        |_| panic!("no save"),
+        |_, _| panic!("no save"),
     )
     .unwrap_err();
     assert!(error.to_string().contains("limit"), "{error}");
@@ -516,7 +516,7 @@ fn admission_rejects_foreign_services_judges_stale_attempts_and_oversized_source
         &node,
         input(&id, "tool", "tool"),
         |_| Ok(root.0.clone()),
-        |_| Ok(()),
+        crate::store::scripted::durable,
     )
     .unwrap();
     shared.guard().unwrap().runtime.runs[0].status = RunStatus::Completed;

@@ -1,12 +1,14 @@
 //! Watch operations for a calling attempt: authority, ownership, the runner's
 //! `watch-put`/`watch-rm`, and reads from the local spool.
 use super::{MAX_WATCHES, Watch, WatchCall};
+use crate::application::effects::Effects;
 use crate::runtime::RunStatus;
-use crate::store::Store;
+use crate::store::{Save, Store};
 use crate::{State, identity, tool_registry::AttemptRef, watch_frame::Event};
 use serde_json::{Value, json};
 use std::{
     io::{self, Write},
+    ops::ControlFlow,
     time::{Duration, Instant},
 };
 
@@ -177,10 +179,10 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                 "w-{}",
                 digest(&[attempt.run, attempt.generation, attempt.nonce, &service_id, &name])
             );
-            let (service, proxy) = {
-                let state = shared.guard()?;
+            // Break: this request's watch, started before.
+            let (found, seen) = shared.read_seen(|state| -> io::Result<ControlFlow<Value, _>> {
                 if let Some(existing) = state.watches.iter().find(|watch| watch.id == id) {
-                    return Ok(existing.brief());
+                    return Ok(ControlFlow::Break(existing.brief()));
                 }
                 if state
                     .watches
@@ -206,7 +208,15 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                     .ok_or_else(|| fail("Service is not owned by this chat or its team"))?
                     .binding_snapshot();
                 let proxy = crate::ports::proxy_exports(&state.ports, &service);
-                (service, proxy)
+                Ok(ControlFlow::Continue((service, proxy)))
+            })?;
+            let (service, proxy) = match found? {
+                ControlFlow::Break(existing) => {
+                    // The watch it shows may not be durable yet.
+                    seen.wait();
+                    return Ok(existing);
+                }
+                ControlFlow::Continue(found) => found,
             };
             // Approved egress brings HTTPS_PROXY, as for exec, when it fits the runner's bound.
             let launched = if command.len() + proxy.len() <= 16_000 {
@@ -260,47 +270,54 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                 recent: Vec::new(),
             };
             let summary = watch.brief();
-            let mut state = shared.guard()?;
-            let finished = {
-                let State { watches, bots, .. } = &mut *state;
-                retire(watches, &chat, |id| bots.retains_watch(id))
-            };
-            state.watches.push(watch);
-            let bots = wake.then(|| state.bots.clone());
-            let notice = state.runtime.notice.clone();
-            let pending = Pending::capture(&state.watches, &chat);
-            let saved = if wake {
-                crate::bots::arm(&mut state, &chat).map_err(fail)
-            } else {
-                Ok(false)
-            }
-            .and_then(|armed| crate::storage::save(&mut state).map(|()| armed));
-            let armed = match saved {
-                Ok(armed) => armed,
-                Err(error) => {
-                    if let Some(bots) = bots {
-                        state.bots = bots;
+            // Answered, and the retired watches' spools discarded, once durable.
+            let staged = shared.staged(|state, mut stage| -> io::Result<(bool, bool)> {
+                let finished = {
+                    let State { watches, bots, .. } = &mut *state;
+                    retire(watches, &chat, |id| bots.retains_watch(id))
+                };
+                state.watches.push(watch);
+                let bots = wake.then(|| state.bots.clone());
+                let notice = state.runtime.notice.clone();
+                let pending = Pending::capture(&state.watches, &chat);
+                let discard = Effects::discard(finished.iter().map(|old| old.id.clone()).collect());
+                let saved = if wake {
+                    crate::bots::arm(state, &chat).map_err(fail)
+                } else {
+                    Ok(false)
+                }
+                .and_then(|armed| stage.save_then(state, discard).map(|()| armed));
+                match saved {
+                    Ok(armed) => Ok((armed, crate::bots::defined(state, &chat))),
+                    Err(error) => {
+                        if let Some(bots) = bots {
+                            state.bots = bots;
+                        }
+                        state.runtime.notice = notice;
+                        state.watches.retain(|watch| watch.id != id);
+                        state.watches.extend(finished);
+                        pending.restore(&mut state.watches);
+                        Err(error)
                     }
-                    state.runtime.notice = notice;
-                    state.watches.retain(|watch| watch.id != id);
-                    state.watches.extend(finished);
-                    pending.restore(&mut state.watches);
-                    drop(state);
+                }
+            })?;
+            let (armed, bot) = match staged.wait()? {
+                Ok(answer) => answer,
+                Err(error) => {
                     let _ = runner(&service, &["watch-rm", &id], "");
                     return Err(error);
                 }
             };
-            let bot = crate::bots::defined(&state, &chat);
-            drop(state);
-            super::discard(&finished.iter().map(|old| old.id.clone()).collect::<Vec<_>>());
             let mut value = summary;
             value["wakes"] = json!(wakes(armed, bot));
             Ok(value)
         }
-        WatchCall::Wake => shared.write(|state| {
-            let armed = arm_saved(state, &chat, crate::storage::save)?;
-            Ok(json!({"armed":armed,"wakes":wakes(armed, true)}))
-        })?,
+        WatchCall::Wake => shared
+            .staged(|state, stage| {
+                let armed = arm_saved(state, &chat, |state| stage.save(state))?;
+                Ok(json!({"armed":armed,"wakes":wakes(armed, true)}))
+            })?
+            .wait()?,
         WatchCall::Status { watch_id } => shared.read(|state| {
             let watches = state
                 .watches
@@ -334,17 +351,14 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
             })??;
             let page = super::page(&watch_id, read.after, read.maximum.unwrap_or(seen), logs);
             let (events, cursor, source_gap) = (page.events, page.cursor, page.gap || read.gap);
-            let receipt = shared.write(|state| {
-                super::delivery::record(
-                    state,
-                    attempt,
-                    &watch_id,
-                    &read,
-                    cursor,
-                    source_gap,
-                    crate::storage::save,
-                )
-            })??;
+            // The receipt is handed out once the delivery it records is durable.
+            let receipt = shared
+                .staged(|state, stage| {
+                    super::delivery::record(state, attempt, &watch_id, &read, cursor, source_gap, |state| {
+                        stage.save(state)
+                    })
+                })?
+                .wait()??;
             let events = events.into_iter().map(|(frame, truncated)| match frame.event {
                 Event::Line(line) => json!({"seq":frame.seq,"line":String::from_utf8_lossy(&line),"truncated":truncated}),
                 Event::Notification(payload) => json!({"seq":frame.seq,"notification":String::from_utf8_lossy(&payload),"truncated":truncated}),
@@ -378,20 +392,22 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
             {
                 return Err(fail("The service could not stop the watch"));
             }
-            shared.write(|state| {
-                let index = state
-                    .watches
-                    .iter()
-                    .position(|watch| watch.id == watch_id)
-                    .ok_or_else(|| fail("Watch not found in this chat"))?;
-                let previous = state.watches[index].stopped;
-                state.watches[index].stopped = true;
-                if let Err(error) = crate::storage::save(state) {
-                    state.watches[index].stopped = previous;
-                    return Err(error);
-                }
-                Ok(state.watches[index].brief())
-            })?
+            shared
+                .staged(|state, stage| {
+                    let index = state
+                        .watches
+                        .iter()
+                        .position(|watch| watch.id == watch_id)
+                        .ok_or_else(|| fail("Watch not found in this chat"))?;
+                    let previous = state.watches[index].stopped;
+                    state.watches[index].stopped = true;
+                    if let Err(error) = stage.save(state) {
+                        state.watches[index].stopped = previous;
+                        return Err(error);
+                    }
+                    Ok(state.watches[index].brief())
+                })?
+                .wait()?
         }
     }
 }

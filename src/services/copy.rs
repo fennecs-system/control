@@ -562,7 +562,7 @@ pub(super) fn request(shared: &Store, attempt: &AttemptRef<'_>, node: &NodeId, i
         node,
         input,
         |generation| crate::runtime::workspace(generation).map_err(fail),
-        crate::storage::save,
+        crate::storage::submit,
     )?;
     let execution_id = admitted["execution_id"].as_str().unwrap_or_default().to_owned();
     let waiter = commands::Waiter {
@@ -586,7 +586,7 @@ pub(super) fn request_with(
     node: &NodeId,
     input: Input,
     workspace: impl FnOnce(&str) -> io::Result<PathBuf>,
-    save: impl FnOnce(&mut State) -> io::Result<()>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> io::Result<Value> {
     let (run, generation, nonce) = (attempt.run, attempt.generation, attempt.nonce);
     let transfer = Transfer::new(&input.from, &input.to)?;
@@ -608,19 +608,26 @@ pub(super) fn request_with(
     };
     // `generation` is the caller's active attempt, checked by `owned` above.
     let tally = scan(&workspace(generation)?, &transfer.from, bounds)?;
-    shared.write(|state| -> io::Result<Value> {
-        let work = commands::Work {
-            service_id: input.service_id,
-            digest,
-            command: String::new(),
-            display: transfer.display(),
-            timeout_seconds: input.timeout_seconds,
-            copy: Some(transfer),
-        };
-        let mut value = commands::admit_work(state, run, generation, nonce, node, work, save)?;
-        value["copy"] = tally.summary(bounds);
-        Ok(value)
-    })?
+    // The copy is answered, and launched, once its admission is durable.
+    shared
+        .staged_with(
+            |state, stage| -> io::Result<Value> {
+                let work = commands::Work {
+                    service_id: input.service_id,
+                    digest,
+                    command: String::new(),
+                    display: transfer.display(),
+                    timeout_seconds: input.timeout_seconds,
+                    copy: Some(transfer),
+                };
+                let mut value =
+                    commands::admit_work(state, run, generation, nonce, node, work, |state| stage.save(state))?;
+                value["copy"] = tally.summary(bounds);
+                Ok(value)
+            },
+            submit,
+        )?
+        .wait()?
 }
 
 /// A copy ready to launch: its source was rechecked against current bounds

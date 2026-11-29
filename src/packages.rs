@@ -274,13 +274,13 @@ fn private_dir(path: &Path) -> io::Result<()> {
 /// Operator import. Git and file work run without the state lock; the index
 /// entry is checkpointed afterwards and its files removed if that save fails.
 pub(crate) fn import(shared: &Store, input: Import) -> io::Result<Manifest> {
-    import_at(&store()?, shared, input, crate::storage::save)
+    import_at(&store()?, shared, input, crate::storage::submit)
 }
 pub(crate) fn import_at(
     store: &Path,
     shared: &Store,
     input: Import,
-    save: impl FnOnce(&mut State) -> io::Result<()>,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> io::Result<Manifest> {
     let name = input.name.trim().to_owned();
     if !control_context::valid_id(&name) {
@@ -551,18 +551,28 @@ pub(crate) fn import_at(
         ],
         "tag the version",
     )?;
-    let mut state = shared.guard()?;
-    if state
-        .packages
-        .iter()
-        .any(|m| m.name == name && (m.version == version || m.commit == commit))
-    {
-        return Err(io::Error::other("The package changed during import; retry"));
-    }
-    state.packages.push(manifest.clone());
-    if save(&mut state).is_err() {
-        state.packages.pop();
-        drop(state);
+    // Admitted once the index entry is durable; its files go if storage refuses it.
+    let admitted = shared
+        .staged_with(
+            |state, stage| -> io::Result<bool> {
+                if state
+                    .packages
+                    .iter()
+                    .any(|m| m.name == name && (m.version == version || m.commit == commit))
+                {
+                    return Err(io::Error::other("The package changed during import; retry"));
+                }
+                state.packages.push(manifest.clone());
+                if stage.save(state).is_err() {
+                    state.packages.pop();
+                    return Ok(false);
+                }
+                Ok(true)
+            },
+            submit,
+        )?
+        .wait()??;
+    if !admitted {
         let _ = fs::remove_dir_all(&destination);
         let _ = git(
             &[

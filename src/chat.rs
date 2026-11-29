@@ -650,8 +650,8 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
         return Ok(Effects::none());
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Services) {
-        // Each stop saves at once, like the services page; the reply is checkpointed by the caller.
-        let reply = crate::services::command(state, id, option, crate::config::unix_seconds(), crate::storage::save)?;
+        // The caller saves the stops with the reply, behind its checkpoint.
+        let reply = crate::services::command(state, id, option, crate::config::unix_seconds(), |_| Ok(()))?;
         let session = state
             .chats
             .iter_mut()
@@ -1662,14 +1662,16 @@ pub(crate) fn fixed_tool(state: &mut State, name: &str, arguments: &Value) -> Re
                 Some(Value::String(service)) => Some(service.as_str()),
                 _ => return Err("Invalid service ID."),
             };
-            crate::services::operator::stop(state, id()?, arguments["team"] == true, service, crate::storage::save)
-                .map_err(|error| {
+            // The caller saves the stops behind its checkpoint (`tool_policy`: checkpointed).
+            crate::services::operator::stop(state, id()?, arguments["team"] == true, service, |_| Ok(())).map_err(
+                |error| {
                     if error.to_string().contains("No live service") {
                         "No live service with that ID in this chat."
                     } else {
                         "Could not stop the services. Check the services page."
                     }
-                })
+                },
+            )
         }
         "control.intel.brief" => crate::intel::tool(state, arguments),
         "control.chat.persona" => crate::personas::tool(state, name, arguments),
@@ -1818,6 +1820,9 @@ pub(crate) struct Checkpoint {
     notice: String,
     posts: usize,
     watches: Part<Vec<crate::rooms::Watch>>,
+    /// Shared, not copied: `/services stop` and `control.services.stop`
+    /// change services, which the caller saves with the reply.
+    services: Part<Vec<crate::services::Service>>,
     /// Only when the command may change bots (`changes_bots`): a clone of
     /// every bot's state is the costliest part of a capture.
     bots: Option<crate::bots::Bots>,
@@ -1852,6 +1857,7 @@ impl Checkpoint {
             notice: state.runtime.notice.clone(),
             posts: state.collective.posts.len(),
             watches: state.collective.room_watches.clone(),
+            services: state.services.clone(),
             bots: bots.then(|| (*state.bots).clone()),
             mailbox_origins: state
                 .runtime
@@ -1885,6 +1891,7 @@ impl Checkpoint {
             }
         }
         state.collective.room_watches = self.watches;
+        state.services = self.services;
         if let Some(bots) = self.bots {
             *state.bots = bots;
         }

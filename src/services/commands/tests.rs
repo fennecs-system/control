@@ -367,14 +367,14 @@ fn restart_never_replays_uncertain_execution_and_save_failure_rolls_back() {
     state.services[0].executions[0].status = Status::Running;
     let shared = crate::store::Store::new(state);
     let before = serde_json::to_vec(&*shared.guard().unwrap()).unwrap();
-    assert!(recover(&shared, |_| Err(fail("disk full"))).is_err());
+    assert!(recover(&shared, crate::store::scripted::refused).is_err());
     assert_eq!(serde_json::to_vec(&*shared.guard().unwrap()).unwrap(), before);
-    recover(&shared, |_| Ok(())).unwrap();
+    recover(&shared, crate::store::scripted::durable).unwrap();
     let restored: State = serde_json::from_slice(&serde_json::to_vec(&*shared.guard().unwrap()).unwrap()).unwrap();
     assert!(matches!(restored.services[0].resource.phase, Phase::Stopping { .. }));
     assert_eq!(restored.services[0].executions[0].status, Status::Interrupted);
     assert!(restored.services[0].executions[0].command.is_empty());
-    recover(&shared, |_| panic!("Recovery must not repeat")).unwrap();
+    recover(&shared, |_, _| panic!("Recovery must not repeat")).unwrap();
 }
 #[test]
 fn capture_drains_large_output_without_unbounded_retention() {
@@ -648,7 +648,7 @@ fn a_timed_out_probe_is_reaped_inside_a_service_that_keeps_running() {
     })
     .image(&image, &[]);
     for _ in 0..3 {
-        crate::services::drive(&shared, &engine, "node-a", time, |_| Ok(())).unwrap();
+        crate::services::drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
     }
     let service = shared.guard().unwrap().services[0].clone();
     let container = service.resource.phase.container().expect("running").as_str().to_owned();

@@ -20,7 +20,8 @@ pub(crate) fn probe(service: &Service, command: &str, owner: &str, timeout: Dura
     commands::probe(crate::engine::isolation(), service, command, owner, timeout)
 }
 use crate::runtime::RunStatus;
-use crate::store::Store;
+use crate::storage::Saving;
+use crate::store::{Staging, Store};
 use crate::{
     State,
     chat::Lineage,
@@ -1156,48 +1157,60 @@ fn apply(
     snapshot: &Service,
     event: Event,
     time: u64,
-    save: &impl Fn(&mut State) -> io::Result<()>,
+    submit: &impl Fn(&mut State, Staging) -> io::Result<Saving>,
 ) -> io::Result<Option<(Service, Effect)>> {
-    shared.write(|s| -> io::Result<_> {
-        let Some(index) = s.services.iter().position(|s| {
-            s.resource.id == snapshot.resource.id && s.resource.generation == snapshot.resource.generation
-        }) else {
-            return Ok(None);
-        };
-        if s.services[index].resource.phase != snapshot.resource.phase && !matches!(event, Event::Created(_)) {
-            return Ok(None);
-        }
-        let effect = transition(s, index, event, time, save)?;
-        Ok(effect.map(|effect| (s.services[index].binding_snapshot(), effect)))
-    })?
+    // The effect is returned, and so performed, only once the transition is durable.
+    shared
+        .staged_with(
+            |s, stage| -> io::Result<_> {
+                let Some(index) = s.services.iter().position(|s| {
+                    s.resource.id == snapshot.resource.id && s.resource.generation == snapshot.resource.generation
+                }) else {
+                    return Ok(None);
+                };
+                if s.services[index].resource.phase != snapshot.resource.phase && !matches!(event, Event::Created(_)) {
+                    return Ok(None);
+                }
+                let effect = transition(s, index, event, time, |s| stage.save(s))?;
+                Ok(effect.map(|effect| (s.services[index].binding_snapshot(), effect)))
+            },
+            submit,
+        )?
+        .wait()?
 }
 fn retain_output(
     shared: &Store,
     snapshot: &Service,
     output: String,
     exit_code: Option<i32>,
-    save: &impl Fn(&mut State) -> io::Result<()>,
+    submit: &impl Fn(&mut State, Staging) -> io::Result<Saving>,
 ) -> io::Result<()> {
-    shared.write(|state| -> io::Result<()> {
-        let Some(index) = state.services.iter().position(|s| s.resource == snapshot.resource) else {
-            return Err(fail("Service changed before retaining output"));
-        };
-        let previous = std::mem::replace(&mut state.services[index].output, output);
-        let previous_exit = std::mem::replace(&mut state.services[index].exit_code, exit_code);
-        if let Err(error) = save(state) {
-            state.services[index].output = previous;
-            state.services[index].exit_code = previous_exit;
-            return Err(error);
-        }
-        Ok(())
-    })?
+    // The container is removed only once its output is durable.
+    shared
+        .staged_with(
+            |state, stage| -> io::Result<()> {
+                let Some(index) = state.services.iter().position(|s| s.resource == snapshot.resource) else {
+                    return Err(fail("Service changed before retaining output"));
+                };
+                let previous = std::mem::replace(&mut state.services[index].output, output);
+                let previous_exit = std::mem::replace(&mut state.services[index].exit_code, exit_code);
+                if let Err(error) = stage.save(state) {
+                    state.services[index].output = previous;
+                    state.services[index].exit_code = previous_exit;
+                    return Err(error);
+                }
+                Ok(())
+            },
+            submit,
+        )?
+        .wait()?
 }
 fn drive(
     shared: &Store,
     isolation: &dyn Isolation,
     node: &str,
     time: u64,
-    save: impl Fn(&mut State) -> io::Result<()>,
+    submit: impl Fn(&mut State, Staging) -> io::Result<Saving>,
 ) -> io::Result<()> {
     let services = shared.read(|s| {
         s.services
@@ -1214,7 +1227,7 @@ fn drive(
     for service in services {
         let r = &service.resource;
         if r.owner.node.as_str() != node {
-            apply(shared, &service, Event::Fence(Fault::IdentityMismatch), time, &save)?;
+            apply(shared, &service, Event::Fence(Fault::IdentityMismatch), time, &submit)?;
             continue;
         }
         let event = if !matches!(r.phase, Phase::Stopping { .. }) && authorize(&service.actor, Action::Task).is_err() {
@@ -1222,12 +1235,12 @@ fn drive(
         } else {
             Event::Tick
         };
-        let Some((service, effect)) = apply(shared, &service, event, time, &save)? else {
+        let Some((service, effect)) = apply(shared, &service, event, time, &submit)? else {
             continue;
         };
         let result = (|| -> io::Result<()> {
             match effect {
-                Effect::Create => create(shared, isolation, &service, time, &save)?,
+                Effect::Create => create(shared, isolation, &service, time, &submit)?,
                 Effect::Inspect => {
                     let observation = service
                         .resource
@@ -1256,9 +1269,9 @@ fn drive(
                             _ => Event::Missing,
                         }
                     };
-                    if let Some((next, effect)) = apply(shared, &service, event, time, &save)? {
+                    if let Some((next, effect)) = apply(shared, &service, event, time, &submit)? {
                         match effect {
-                            Effect::Create => create(shared, isolation, &next, time, &save)?,
+                            Effect::Create => create(shared, isolation, &next, time, &submit)?,
                             Effect::Start => {
                                 if eligible(shared, &next, time)? {
                                     start_container(
@@ -1281,7 +1294,7 @@ fn drive(
                                     observation.and_then(|o| o.exit_code).filter(|_| {
                                         observation.is_some_and(|o| o.status == "exited" || o.status == "dead")
                                     }),
-                                    &save,
+                                    &submit,
                                 )?;
                                 remove_container(isolation, &binding)?;
                             }
@@ -1294,7 +1307,7 @@ fn drive(
             Ok(())
         })();
         if let Err(error) = result {
-            diagnose(shared, Some(&service.resource.id), &error, &save)?;
+            diagnose(shared, Some(&service.resource.id), &error, &submit)?;
         }
     }
     Ok(())
@@ -1308,16 +1321,16 @@ fn create(
     isolation: &dyn Isolation,
     service: &Service,
     time: u64,
-    save: &impl Fn(&mut State) -> io::Result<()>,
+    submit: &impl Fn(&mut State, Staging) -> io::Result<Saving>,
 ) -> io::Result<()> {
     if !eligible(shared, service, time)? {
         return Ok(());
     }
     match create_container(isolation, service) {
-        Ok(id) => apply(shared, service, Event::Created(id), time, save).map(drop),
+        Ok(id) => apply(shared, service, Event::Created(id), time, submit).map(drop),
         Err(error) => {
-            diagnose(shared, Some(&service.resource.id), &error, save)?;
-            apply(shared, service, Event::Stop(StopReason::Failed), time, save).map(drop)
+            diagnose(shared, Some(&service.resource.id), &error, submit)?;
+            apply(shared, service, Event::Stop(StopReason::Failed), time, submit).map(drop)
         }
     }
 }
@@ -1336,33 +1349,38 @@ fn diagnose(
     shared: &Store,
     id: Option<&ResourceId>,
     error: &io::Error,
-    save: &impl Fn(&mut State) -> io::Result<()>,
+    submit: &impl Fn(&mut State, Staging) -> io::Result<Saving>,
 ) -> io::Result<()> {
-    shared.write(|s| -> io::Result<()> {
-        let diagnostic = error.to_string().chars().take(256).collect::<String>();
-        let mut changed = false;
-        for service in &mut s.services {
-            if service.resource.phase.reserves_capacity()
-                && id.is_none_or(|id| id == &service.resource.id)
-                && service.diagnostic != diagnostic
-            {
-                service.diagnostic.clone_from(&diagnostic);
-                changed = true;
-            }
-        }
-        if changed {
-            save(s)?;
-        }
-        Ok(())
-    })?
+    shared
+        .staged_with(
+            |s, stage| -> io::Result<()> {
+                let diagnostic = error.to_string().chars().take(256).collect::<String>();
+                let mut changed = false;
+                for service in &mut s.services {
+                    if service.resource.phase.reserves_capacity()
+                        && id.is_none_or(|id| id == &service.resource.id)
+                        && service.diagnostic != diagnostic
+                    {
+                        service.diagnostic.clone_from(&diagnostic);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    stage.save(s)?;
+                }
+                Ok(())
+            },
+            submit,
+        )?
+        .wait()?
 }
 pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let Ok(node) = crate::config::node_id() else {
             return;
         };
-        while let Err(error) = commands::recover(&shared, crate::storage::save) {
-            let _ = diagnose(&shared, None, &error, &crate::storage::save);
+        while let Err(error) = commands::recover(&shared, crate::storage::submit) {
+            let _ = diagnose(&shared, None, &error, &crate::storage::submit);
             if crate::shutdown::pause(Duration::from_secs(2)) {
                 return;
             }
@@ -1373,13 +1391,19 @@ pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
             TICK,
             &crate::shutdown::token(),
             || {
-                if let Err(error) = drive(&shared, crate::engine::isolation(), &node, now(), crate::storage::save) {
-                    let _ = diagnose(&shared, None, &error, &crate::storage::save);
+                if let Err(error) = drive(
+                    &shared,
+                    crate::engine::isolation(),
+                    &node,
+                    now(),
+                    crate::storage::submit,
+                ) {
+                    let _ = diagnose(&shared, None, &error, &crate::storage::submit);
                 }
             },
             |executions: &mut Vec<_>| {
                 if let Err(error) = commands::dispatch(&shared, executions) {
-                    let _ = diagnose(&shared, None, &error, &crate::storage::save);
+                    let _ = diagnose(&shared, None, &error, &crate::storage::submit);
                 }
             },
             &mut executions,
