@@ -16,7 +16,7 @@ generic invariant that existing interfaces cannot express.
 
 | Crate | Responsibility |
 | --- | --- |
-| `control-context` | Pure lens selection and composition, captured context, shared command and tool-policy definitions (including the GitHub tools' arguments and `/github` grammar), attempt mailboxes and working notes. No mutable application state or resource permissions. |
+| `control-context` | Pure lens selection and composition, captured context, shared command and tool-policy definitions, the artifact pane's data (`artifact_view`) (including the GitHub tools' arguments and `/github` grammar), attempt mailboxes and working notes. No mutable application state or resource permissions. |
 | `control-http` | Typed HTTP response serialization and security headers. Routing, authorization and state stay in callers. |
 | `control-mcp` | MCP's JSON-RPC envelope: protocol-version negotiation, method routing, `initialize`, `tools/list` and `tools/call` handling, batches, and the reply, error and tool-result shapes. A `Tools` trait supplies one audience's list and runs its calls. No state, I/O, authorization or tools. |
 | `control-ai` | Provider record decoding into normalized activity, usage and final results, plus the bounded text-call contract. No credentials, networking, containers or UI. |

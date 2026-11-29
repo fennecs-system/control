@@ -1,15 +1,16 @@
 //! The Bots page graveyard: bots that were stopped and spawned agent chats
 //! whose work has ended, newest first. One pass over runs and chats per
-//! request projects every dead chat; only one page of rows is formatted.
-//! `GET /bots/graveyard` returns the next page as an HTML fragment for the
-//! client's scroll loader; without the client the same cursor is a link.
+//! request projects every dead chat, so a search covers the whole history;
+//! only one page of rows is formatted. `GET /bots/graveyard` returns the next
+//! page as an HTML fragment the client appends on Load more; without the
+//! client the same cursor is a link.
 use crate::runtime::RunStatus;
 use crate::{State, escape};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-/// Rows rendered per page, server-side and per scroll fetch.
-pub const PAGE: usize = 50;
+/// Rows rendered per page, server-side and per Load more.
+pub const PAGE: usize = 100;
 /// Longest accepted search text, in characters.
 pub const QUERY_CHARS: usize = 100;
 
@@ -141,22 +142,34 @@ pub fn dead<'a>(state: &'a State, search: &str) -> Vec<Grave<'a>> {
     graves
 }
 
-/// The rows after `query.older`, at most [`PAGE`], and the next page's cursor
-/// with the number of rows after this page.
-pub fn page<'g, 'a>(graves: &'g [Grave<'a>], query: &Query) -> (&'g [Grave<'a>], Option<(&'g str, usize)>) {
-    let start = query
-        .older
-        .as_deref()
-        .and_then(|id| graves.iter().position(|grave| grave.chat.id == id))
-        .map_or(0, |index| index + 1);
-    let end = start.saturating_add(PAGE).min(graves.len());
-    let rows = &graves[start..end];
-    (
-        rows,
-        (end < graves.len())
-            .then(|| rows.last().map(|grave| (grave.chat.id.as_str(), graves.len() - end)))
-            .flatten(),
-    )
+/// Where a page of graves starts. A cursor that no longer names a dead chat
+/// (it was revived, or never was one) is `Gone`.
+enum Start {
+    Newest,
+    After(usize),
+    Gone,
+}
+impl Start {
+    fn of(graves: &[Grave<'_>], older: Option<&str>) -> Self {
+        older.map_or(Self::Newest, |id| {
+            graves
+                .iter()
+                .position(|grave| grave.chat.id == id)
+                .map_or(Self::Gone, Self::After)
+        })
+    }
+}
+
+/// The rows after the row at `after`, at most [`PAGE`], and the next page's
+/// cursor with the number of rows after this page.
+fn page<'g, 'a>(graves: &'g [Grave<'a>], after: Option<usize>) -> (&'g [Grave<'a>], Option<(&'g str, usize)>) {
+    let range = crate::pagination::following(graves.len(), after, PAGE);
+    let rows = &graves[range.clone()];
+    let next = rows
+        .last()
+        .filter(|_| range.end < graves.len())
+        .map(|grave| (grave.chat.id.as_str(), graves.len() - range.end));
+    (rows, next)
 }
 
 fn link(base: &str, query: &[(&str, &str)]) -> String {
@@ -228,20 +241,29 @@ fn row(stone: &Stone) -> String {
 }
 
 /// The page's stones followed by the next-page slot, if any: the fragment the
-/// scroll loader swaps in for the previous slot. Stones reference the skull
+/// Load more click swaps in for the previous slot. Stones reference the skull
 /// symbol [`render`] defined, and the CSS stagger depends only on a stone's
 /// position in the list, so appended pages continue the layout.
 #[cfg(test)]
 pub fn rows(graves: &[Grave<'_>], query: &Query) -> String {
     Stones::of(graves, query).render()
 }
-/// One page of headstones and the next page's cursor, copied out of state so
-/// the rows can be rendered after the state lock is released.
+/// One page of headstones and what follows it, copied out of state so the
+/// rows can be rendered after the state lock is released.
 pub struct Stones {
     rows: Vec<Stone>,
-    /// The last row's chat and how many rows follow this page.
-    next: Option<(String, usize)>,
+    next: Next,
     search: String,
+}
+/// What ends a page of headstones.
+enum Next {
+    /// The last dead chat is on this page.
+    End,
+    /// A Load more slot: the last row's chat and how many rows follow it.
+    More { cursor: String, remaining: usize },
+    /// The load-more cursor is no longer in the graveyard, so appending from
+    /// the newest row would repeat stones: offer a reload instead.
+    Changed,
 }
 /// What one headstone shows.
 struct Stone {
@@ -254,8 +276,28 @@ struct Stone {
     stopped: Option<u64>,
 }
 impl Stones {
+    /// The page `query` selects for a full Bots page: a stale cursor shows the
+    /// newest rows.
     pub fn of(graves: &[Grave<'_>], query: &Query) -> Self {
-        let (rows, next) = page(graves, query);
+        match Start::of(graves, query.older.as_deref()) {
+            Start::After(index) => Self::after(graves, Some(index), &query.search),
+            Start::Newest | Start::Gone => Self::after(graves, None, &query.search),
+        }
+    }
+    /// The page a Load more click appends: a stale cursor appends no rows.
+    pub fn more(graves: &[Grave<'_>], query: &Query) -> Self {
+        match Start::of(graves, query.older.as_deref()) {
+            Start::Newest => Self::after(graves, None, &query.search),
+            Start::After(index) => Self::after(graves, Some(index), &query.search),
+            Start::Gone => Self {
+                rows: Vec::new(),
+                next: Next::Changed,
+                search: query.search.clone(),
+            },
+        }
+    }
+    fn after(graves: &[Grave<'_>], after: Option<usize>, search: &str) -> Self {
+        let (rows, next) = page(graves, after);
         Self {
             rows: rows
                 .iter()
@@ -268,8 +310,11 @@ impl Stones {
                     stopped: grave.stopped,
                 })
                 .collect(),
-            next: next.map(|(id, remaining)| (id.to_owned(), remaining)),
-            search: query.search.clone(),
+            next: next.map_or(Next::End, |(id, remaining)| Next::More {
+                cursor: id.to_owned(),
+                remaining,
+            }),
+            search: search.to_owned(),
         }
     }
     pub fn render(&self) -> String {
@@ -277,22 +322,30 @@ impl Stones {
         for stone in &self.rows {
             html.push_str(&row(stone));
         }
-        if let Some((next, remaining)) = &self.next {
-            let fetch = link("/bots/graveyard", &[("older", next), ("q", &self.search)]);
-            let page = link("/", &[("view", "agents"), ("older", next), ("q", &self.search)]);
-            html.push_str(&format!(
-                "<li class='graveyard-more' data-more='{}'><a href='{}#graveyard'>Show {} more ↓</a></li>",
-                escape(&fetch),
-                escape(&page),
-                PAGE.min(*remaining)
-            ));
+        let search = self.search.as_str();
+        match &self.next {
+            Next::End => {}
+            Next::More { cursor, remaining } => {
+                let fetch = link("/bots/graveyard", &[("older", cursor), ("q", search)]);
+                let page = link("/", &[("view", "agents"), ("older", cursor), ("q", search)]);
+                html.push_str(&format!(
+                    "<li class='graveyard-more' data-more='{}'><a href='{}#graveyard' title='{remaining} older'>Load {} more ↓</a></li>",
+                    escape(&fetch),
+                    escape(&page),
+                    PAGE.min(*remaining)
+                ));
+            }
+            Next::Changed => html.push_str(&format!(
+                "<li class='graveyard-more'><a href='{}#graveyard'>The graveyard changed · reload ↻</a></li>",
+                escape(&link("/", &[("view", "agents"), ("q", search)]))
+            )),
         }
         html
     }
 }
 
 /// The fennec fox skull's symbol id. [`render`] defines it once per page;
-/// every stone, including rows a scroll fetch adds later, reuses it.
+/// every stone, including rows a Load more click adds later, reuses it.
 const SKULL: &str = "fennec-skull";
 
 /// A stylised fennec fox skull, front view, in a 64-unit square, drawn only
@@ -357,9 +410,9 @@ impl Yard {
     }
 }
 
-/// `GET /bots/graveyard`: the scroll loader's next page, rows only.
+/// `GET /bots/graveyard`: the page a Load more click appends, rows only.
 pub(crate) const NEXT_PAGE: crate::Read<Query, Stones> = crate::Read {
-    view: |state, query| Stones::of(&dead(state, &query.search), &query),
+    view: |state, query| Stones::more(&dead(state, &query.search), &query),
     render: |stones| crate::Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",
