@@ -1431,5 +1431,8 @@ mod ui_previews;
 #[path = "main/tests/page_bytes.rs"]
 mod page_bytes;
 #[cfg(test)]
+#[path = "main/tests/snapshots.rs"]
+mod snapshots;
+#[cfg(test)]
 #[path = "main/tests/write_release.rs"]
 mod write_release;

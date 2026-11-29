@@ -82,14 +82,16 @@ the attempt families) still re-check the run and roll back their own saves.
 `src/worker_tools/tests/characterisation.rs` pins every tool's answer.
 
 **State handle** (`src/store.rs`). Every lock of `State` goes through
-`Store`. `read` and `write` run a closure under the lock; its result cannot
-borrow the state, and `read` cannot change it. Each returns `Unavailable` when
-a panic poisoned the lock, and the caller keeps its own answer (503, an error,
-a skipped tick). `guard` holds the lock across statements where a closure
+`Store`. `write` runs a closure under the lock; `read` runs its view on a
+published snapshot outside it (a clone sharing every `Part`, republished by the
+first read after a change, so a writer copies only the parts a reader still
+holds). Neither result can borrow the state, and `read` cannot change it. Each
+returns `Unavailable` when a panic poisoned the lock, and the caller keeps its
+own answer (503, an error, a skipped tick). `guard` holds the lock across statements where a closure
 cannot yet express the critical section: worker tool dispatch moves it into
 the handler, and a few drivers release it mid-branch or inside a loop. Only
-`store.rs` names the mutex (`tests/store_boundary.rs`), so a single writer or
-published snapshots would change that module alone.
+`store.rs` names the mutex (`tests/store_boundary.rs`), so a single writer would
+change that module alone.
 
 ## Alternate driver conformance
 

@@ -2,18 +2,29 @@
 //! here, so what sits behind the handle (today one mutex) can change in this
 //! module alone.
 //!
-//! `read` and `write` run a closure inside the critical section. The closure's
-//! result cannot borrow the state or hold the guard: its type is chosen before
-//! the borrow exists. `guard` holds the lock across statements a closure cannot
-//! yet wrap (dispatch moving it into a handler, a release mid-branch or inside
-//! a loop); each use is a candidate for a closure later.
+//! `write` runs a closure inside the critical section. `read` runs its view on
+//! a published snapshot instead, outside the lock: views never wait for one
+//! another or hold up a writer. Either closure's result cannot borrow the state
+//! or hold the guard: its type is chosen before the borrow exists.
+//!
+//! The snapshot is published lazily. Every writer drops it as it takes the
+//! lock, so a change copies only the parts a reader still holds (`Part`), and
+//! the first read after a change publishes the state again: a clone that
+//! shares every part, made under the lock (so it holds whole changes only),
+//! with the mark of the newest change it can contain. A request that wrote
+//! and then reads sees its write: its write dropped the older snapshot.
+//!
+//! `guard` holds the lock across statements a closure cannot yet wrap
+//! (dispatch moving it into a handler, a release mid-branch or inside a
+//! loop); each use is a candidate for a closure later.
 //!
 //! `commit` is the driver for changes that release the lock before waiting
 //! for the disk: lock, apply, stage, unlock, wait, then release the
 //! operation's effects with the writer's proof of durability. Others can see
 //! such a change before it is durable, so the store keeps the newest one's
-//! mark and `read_seen` hands it to replies, which wait on it (`Seen`)
-//! before they are written.
+//! mark, each snapshot keeps the mark as it was when it was published, and
+//! `read_seen` hands it to replies, which wait on it (`Seen`) before they are
+//! written.
 //!
 //! `staged` is the same driver for sites that save through a passed-in
 //! interpreter (`Save`), possibly several times: each save is staged under
@@ -22,7 +33,8 @@
 //!
 //! A panic while the lock is held poisons it. Every method then returns
 //! `Unavailable` and the caller keeps its own answer (503, an error, a skipped
-//! tick); `Store` never clears poison.
+//! tick); `Store` never clears poison. A view panics outside the lock and
+//! poisons nothing: it changed nothing.
 use crate::State;
 use crate::application::{
     effects::{Effects, Released},
@@ -41,9 +53,27 @@ pub(crate) struct Store(Arc<Shared>);
 struct Shared {
     state: Mutex<State>,
     /// The newest change `commit` let others see before it was durable. Set
-    /// and read only while `state` is held, so a reader's view and its mark
-    /// come from one critical section.
+    /// only while `state` is held, and copied into a snapshot under it, so a
+    /// snapshot and its mark come from one critical section.
     seen: Mutex<Option<Mark>>,
+    /// What reads see: the state as of the last change, or `None` from the
+    /// moment a writer takes `state` until the next read publishes it again.
+    /// Locked after `state` when both are held.
+    published: Mutex<Option<Snapshot>>,
+}
+
+/// An immutable copy of the state that shares its parts with the live one,
+/// and the mark of the newest change it can contain.
+#[derive(Clone)]
+struct Snapshot {
+    state: Arc<State>,
+    seen: Option<Mark>,
+}
+impl Snapshot {
+    /// What a reply built from this snapshot waits for.
+    fn seen(&self) -> Seen {
+        Seen::of(self.seen.as_ref())
+    }
 }
 
 /// The state lock was poisoned by a panic while it was held.
@@ -82,6 +112,10 @@ pub(crate) struct Staging(());
 #[must_use = "a reply that showed a change waits until it is durable"]
 pub(crate) struct Seen(Option<Mark>);
 impl Seen {
+    /// What waits for `mark`, unless it is durable already.
+    fn of(mark: Option<&Mark>) -> Self {
+        Self(mark.filter(|mark| !mark.durable()).cloned())
+    }
     /// Whether nothing was in flight.
     #[cfg(test)]
     pub(crate) fn is_clear(&self) -> bool {
@@ -127,14 +161,43 @@ impl Store {
         Self(Arc::new(Shared {
             state: Mutex::new(state),
             seen: Mutex::new(None),
+            published: Mutex::new(None),
         }))
     }
 
     // `lock` and `holding` are never inlined: profiles and the perf harness
     // find the wait for the state lock and the time it is held by these frames.
+    // Every writer takes the lock here, and drops the snapshot first thing:
+    // a part no reader still holds is then changed in place, not copied.
     #[inline(never)]
     fn lock(&self) -> Result<MutexGuard<'_, State>, Unavailable> {
-        self.0.state.lock().map_err(|_| Unavailable)
+        let state = self.0.state.lock().map_err(|_| Unavailable)?;
+        self.published().take();
+        Ok(state)
+    }
+
+    fn published(&self) -> MutexGuard<'_, Option<Snapshot>> {
+        self.0.published.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The published snapshot, publishing the state first if a change made
+    /// since dropped it. Waits for the lock only then, and holds it for a
+    /// clone that shares every part.
+    #[inline(never)]
+    fn snapshot(&self) -> Result<Snapshot, Unavailable> {
+        if self.is_unavailable() {
+            return Err(Unavailable);
+        }
+        if let Some(snapshot) = self.published().clone() {
+            return Ok(snapshot);
+        }
+        let state = self.0.state.lock().map_err(|_| Unavailable)?;
+        let mut published = self.published();
+        let snapshot = published.get_or_insert_with(|| Snapshot {
+            state: Arc::new(State::clone(&state)),
+            seen: self.0.seen.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+        });
+        Ok(snapshot.clone())
     }
 
     /// Run `work` with the state lock held.
@@ -148,18 +211,19 @@ impl Store {
     /// mark, which covers at least that (marks are set before the release
     /// and become durable in order).
     pub(crate) fn pending(&self) -> Seen {
-        let seen = self.0.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        Seen(seen.as_ref().filter(|mark| !mark.durable()).cloned())
+        Seen::of(self.0.seen.lock().unwrap_or_else(PoisonError::into_inner).as_ref())
     }
 
-    /// Run `view` with shared access and return what it copied out.
+    /// Run `view` on a snapshot, outside the lock, and return what it
+    /// copied out.
     pub(crate) fn read<T>(&self, view: impl FnOnce(&State) -> T) -> Result<T, Unavailable> {
-        self.holding(|state| view(state))
+        self.snapshot().map(|snapshot| view(&snapshot.state))
     }
 
-    /// `read`, with what a reply built from the copy waits for.
+    /// `read`, with what a reply built from the copy waits for: the newest
+    /// change the snapshot can contain.
     pub(crate) fn read_seen<T>(&self, view: impl FnOnce(&State) -> T) -> Result<(T, Seen), Unavailable> {
-        self.holding(|state| (view(state), self.pending()))
+        self.snapshot().map(|snapshot| (view(&snapshot.state), snapshot.seen()))
     }
 
     /// Run `change` with exclusive access and return its result.
@@ -291,7 +355,9 @@ impl Store {
     /// not hold it.
     #[cfg(test)]
     pub(crate) fn try_guard(&self) -> Option<Guard<'_>> {
-        self.0.state.try_lock().ok().map(Guard)
+        let state = self.0.state.try_lock().ok()?;
+        self.published().take();
+        Some(Guard(state))
     }
 
     /// The state, if this is the last handle, for tests that take it back.
