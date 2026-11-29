@@ -2,7 +2,6 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    net::TcpStream,
     path::Path,
     process::Command,
 };
@@ -69,9 +68,9 @@ impl Access {
             .filter_map(|c| c.trim().split_once('='))
             .any(|(name, value)| name == "control_operator" && equal(value, &self.session))
     }
-    pub fn gate(&self, stream: &mut TcpStream, method: &str, target: &str, header: &str) -> bool {
+    pub fn gate(&self, stream: &mut impl Write, method: &str, target: &str, header: &str) -> bool {
         if method == "GET" && target == "/health/build" {
-            let body = serde_json::to_string(&control::build_info::current()).expect("Build metadata is serializable");
+            let body = serde_json::to_string(&crate::build_info::current()).expect("Build metadata is serializable");
             let _ = control_http::respond(
                 stream,
                 "200 OK",
@@ -142,7 +141,7 @@ impl Access {
         true
     }
 }
-fn denied(stream: &mut TcpStream, reason: &str) {
+fn denied(stream: &mut impl Write, reason: &str) {
     let reason = if reason.is_empty() {
         String::new()
     } else {

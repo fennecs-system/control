@@ -1,11 +1,12 @@
 use super::*;
 use std::io::Read;
+use std::net::TcpStream;
 
 fn serve_bytes(path: &str) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut server, _) = listener.accept().unwrap();
-    serve(&mut server, path);
+    let _ = crate::server::socket::write(&mut server, &serve(path));
     drop(server);
     let mut response = Vec::new();
     client.read_to_end(&mut response).unwrap();

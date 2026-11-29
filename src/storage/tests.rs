@@ -142,8 +142,7 @@ fn unreconciled_legacy_save_stops_and_fences_state_in_a_separate_process() {
         state.is_unavailable(),
         "dispatch and request handlers must not reacquire state"
     );
-    let mut response = Vec::new();
-    crate::state_response(&mut response, &state, |_, _, _| panic!("fenced request executed"));
+    let response = crate::server::routes::state_reply(&state, |_, _, _| panic!("fenced request executed"));
     assert!(String::from_utf8(response).unwrap().contains("503 Service Unavailable"));
     assert_eq!(fs::read(directory.join("state.json")).unwrap(), *intended.borrow());
     // Restart can only load bytes after syncing that file and its directory;

@@ -146,8 +146,8 @@ effect; legacy drivers that still save under the lock release it with
 `Effects::after_held_save`, so no wake precedes a save.
 
 A change the driver released is visible before it is durable. The store
-keeps the newest such change's mark; `read_response` and `state_response`
-take it with their view (`Store::read_seen`, `write_seen`) and write their
+keeps the newest such change's mark; `read_reply` and `state_reply`
+take it with their view (`Store::read_seen`, `write_seen`) and finish their
 reply only once it is durable or storage is unavailable (then the change
 stays queued). With nothing in flight this costs an uncontended lock and one atomic load. Other routes
 (MCP tools that change state, bots, ports, services pages) are not gated

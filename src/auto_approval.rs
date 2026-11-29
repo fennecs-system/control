@@ -21,8 +21,8 @@
 //!
 //! Gathering facts (`ports::auto_approve`, `bots::auto_decide`) and applying
 //! a verdict stay in each domain; this module performs no I/O.
+use crate::permissions::{AutoApproval, KindMode, Mode};
 use crate::{State, identity::Actor};
-use control::permissions::{AutoApproval, KindMode, Mode};
 use serde::{Deserialize, Serialize};
 
 /// Automatic decisions kept for the Permissions page.

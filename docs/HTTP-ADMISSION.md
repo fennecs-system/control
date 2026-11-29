@@ -1,7 +1,7 @@
 # HTTP admission
 
 The main HTTP listener runs at most **32 handler threads** at once
-(`MAX_HANDLERS` in `src/http_admission.rs`), including long-lived routes. This is
+(`MAX_HANDLERS` in `src/server/socket.rs`), including long-lived routes. This is
 a transport bound, separate from model slots and agent scheduling. Live-update
 streams have their own limit of **16**, so streams alone never use more than half
 the handlers.
@@ -35,7 +35,7 @@ separately. Filling all 32 slots also rejects health checks and MCP requests;
 there is no priority lane. The limit lives entirely in the HTTP adapter and adds
 no persisted state.
 
-Tests: `src/http_admission/tests.rs` covers the socket behaviour.
+Tests: `src/server/socket/tests.rs` covers the socket behaviour.
 `tests/graceful_shutdown/http_admission.rs` runs an isolated process with live
 streams and slow requests, overload, recovery, cancellation while bytes are still
 arriving, a clean state save and no model work. Measurements are in

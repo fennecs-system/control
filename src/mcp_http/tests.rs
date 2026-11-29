@@ -3,9 +3,9 @@ use serde_json::json;
 
 /// Sends one request through the `/mcp` route: (handled, status line, body).
 fn send(shared: &Store, method: &str, header: &str, body: &[u8]) -> (bool, String, String) {
-    let mut response = Vec::new();
-    let handled = handle(&mut response, shared, method, "/mcp", header, body);
-    let response = String::from_utf8(response).unwrap();
+    let response = handle(shared, method, "/mcp", header, body);
+    let handled = response.is_some();
+    let response = String::from_utf8(response.unwrap_or_default()).unwrap();
     let status = response.lines().next().unwrap_or("").to_owned();
     let body = response
         .split_once("\r\n\r\n")
@@ -76,8 +76,7 @@ fn operator_mcp_http_framing_is_pinned() {
             "{method} {header}"
         );
     }
-    let mut other = Vec::new();
-    assert!(!handle(&mut other, &shared, "POST", "/mcp/x", "", b"{}") && other.is_empty());
+    assert!(handle(&shared, "POST", "/mcp/x", "", b"{}").is_none());
 }
 
 /// Toolbox calls are refused, not passed on, when they are unacknowledged
@@ -149,8 +148,7 @@ fn unlocked_tools_keep_their_own_checks() {
 #[test]
 fn refused_method_response_bytes_are_pinned() {
     let shared = crate::store::Store::new(State::default());
-    let mut out = Vec::new();
-    assert!(handle(&mut out, &shared, "GET", "/mcp", "", b""));
+    let out = handle(&shared, "GET", "/mcp", "", b"").expect("served");
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: text/plain\r\nContent-Length: 22\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; script-src 'none'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\nallow: POST\r\n\r\nUse MCP POST requests."
@@ -219,8 +217,7 @@ fn the_tool_list_needs_no_lock() {
     let shared = crate::store::Store::new(State::default());
     let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     let held = shared.guard().unwrap();
-    let mut out = Vec::new();
-    assert!(handle(&mut out, &shared, "POST", "/mcp", "", body));
+    let out = handle(&shared, "POST", "/mcp", "", body).expect("served");
     drop(held);
     assert!(String::from_utf8(out).unwrap().starts_with("HTTP/1.1 200 OK\r\n"));
     let _ = std::panic::catch_unwind(|| {

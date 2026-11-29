@@ -40,8 +40,12 @@ generic invariant that existing interfaces cannot express.
 | `control-codex`, `control-claude`, `control-grok`, `control-antigravity` | One agent backend each: its containers and launch arguments, decoder wiring, probe, text call, turn and `control ID login\|check`, and its `KeyDelivery` (its `control-inject` rule). Depend only on `control-agent`, `control-ai`, `control-inject`, `control-isolation`, `control-context` (and Codex on `control-effect`); only the root links them. |
 | `control-local` | The local endpoint backend (`Local`): its turn, the tool loop Control runs (`tool_loop`, with its step lens), bound only to `control-agent`'s `Host`, and the private-endpoint transport the host's own text calls on local endpoints also use. Also the loop's host-free decisions: worker tools as function tools, result text and host notes in the transcript, the token estimate and context reserve, the system prompt, adaptive thinking and per-call metering. Depends only on `control-agent`, `control-ai`, `control-comonad`, `control-context`, `control-isolation`; only the root links it. |
 
-The `control` library (`src/lib.rs`) keeps only build information and the
-operator's permission policy, which the server alone uses. Discord follows typed
+The `control` library (`src/lib.rs`) is the server: application state
+(`src/state.rs`), operations, the command line (`src/cli.rs`) and the HTTP
+server (`src/server/`). There `routes` turns a parsed request into a response
+value, and `socket` is the only module that reads or writes the HTTP server's
+sockets or starts its threads. `src/main.rs` only hands the command line to
+`control::run`. Discord follows typed
 delivery events from the outbox (`crates/delivery/src/lib.rs`) and reads no
 other application state except which inbound DMs were accepted. Authorization
 and DM binding are rechecked at delivery.

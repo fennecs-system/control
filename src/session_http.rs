@@ -240,21 +240,17 @@ const SAVE_FAILED: &str = "Could not save the chat. Try again.";
 /// already unavailable), nothing changed: the usual rejection, saying "not
 /// saved". Other `/dm/` routes fall through to `handle`.
 pub(crate) fn messages(
-    stream: &mut impl Write,
     store: &crate::Store,
     method: &str,
     path: &str,
     header: &str,
     requested_lens: Option<&str>,
     body: &[u8],
-) -> bool {
-    let Some(id) = path
+) -> Option<Vec<u8>> {
+    let id = path
         .strip_prefix("/dm/")
         .and_then(|route| route.strip_suffix("/messages"))
-        .filter(|id| method == "POST" && chat::valid_id(id))
-    else {
-        return false;
-    };
+        .filter(|id| method == "POST" && chat::valid_id(id))?;
     let fields = crate::fields(&String::from_utf8_lossy(body));
     let lens = |state: &State| crate::lens_ui::selected(&state.lens_library, header, requested_lens).to_owned();
     let committed = send_commit(
@@ -291,8 +287,7 @@ pub(crate) fn messages(
         }
         Err(_) => unavailable(),
     };
-    let _ = stream.write_all(&reply);
-    true
+    Some(reply)
 }
 /// A send as a transaction, with the stage and the wake passed in (tests
 /// script the disk). Success carries what its reply shows, encoded after
@@ -923,7 +918,7 @@ pub fn handle_with(
     let Some(route) = path.strip_prefix("/dm/") else {
         return false;
     };
-    // The server serves these before taking the lock (`crate::read_response`);
+    // The server serves these before taking the lock (`read_reply`);
     // a caller already holding the state, such as a test, gets the same bytes.
     if let Some(page) = ChatPage::of(method, path, header) {
         let _ = CHAT_PAGES.reply(state, page).write(stream);

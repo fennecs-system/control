@@ -433,9 +433,9 @@ fn source_git_output_is_bounded_by_time_and_size() {
 fn github_mcp_envelopes_are_pinned() {
     let shared = crate::store::Store::new(State::default());
     let send = |body: Value| {
-        let mut output = Vec::new();
-        let served = crate::mcp_http::handle(&mut output, &shared, "POST", "/mcp", "", body.to_string().as_bytes());
-        let text = String::from_utf8(output).unwrap();
+        let reply = crate::mcp_http::handle(&shared, "POST", "/mcp", "", body.to_string().as_bytes());
+        let served = reply.is_some();
+        let text = String::from_utf8(reply.unwrap_or_default()).unwrap();
         (
             served,
             text.split_once("\r\n\r\n")

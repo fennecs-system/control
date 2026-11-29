@@ -2,7 +2,13 @@
 //! moving their rendering out of the state lock cannot change a response.
 //! An intended page change regenerates the fixtures (see the panic message).
 use super::*;
-use std::io::Read;
+use crate::server::{routes::not_saved_yet, socket::handle};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    net::TcpStream,
+    sync::Arc,
+};
 
 const SESSION: &str = "page-bytes-operator-session";
 
@@ -435,7 +441,7 @@ fn request_tools_match_their_pinned_bytes() {
             &mut Http(&state),
             name,
             &serde_json::json!({"id":"c-100-0"}),
-            control::permissions::Approvals::default(),
+            crate::permissions::Approvals::default(),
         );
         format!("{text:?}\n")
     };

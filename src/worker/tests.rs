@@ -36,7 +36,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// The binary's tests link the library through the `test-isolation` feature, so
+/// Test builds enable the `test-isolation` feature (`Cargo.toml`), so
 /// with no `CONTROL_*_DIR` set every node directory is under the test root, and
 /// no helper ever resolves the operator's real configuration or state.
 #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use std::net::TcpStream;
 #[test]
 fn open_options_preserve_default_browser_and_reject_ambiguous_flags() {
     assert_eq!(open_mode(&[]).unwrap(), OpenMode::Browser);
@@ -36,8 +37,8 @@ fn public_build_probe_reports_the_compiled_binary_without_operator_state() {
     let (header, body) = response.split_once("\r\n\r\n").unwrap();
     assert!(header.starts_with("HTTP/1.1 200") && header.contains("application/json"));
     assert!(!response.contains(&access.session));
-    let build: control::build_info::BuildInfo = serde_json::from_str(body).unwrap();
-    assert_eq!(build, control::build_info::current());
+    let build: crate::build_info::BuildInfo = serde_json::from_str(body).unwrap();
+    assert_eq!(build, crate::build_info::current());
 }
 
 fn gate_response(access: &Access, target: &str, header: &str) -> (bool, String) {

@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     io::{BufRead, BufReader, Read},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 #[test]
@@ -14,7 +14,7 @@ fn stream_refreshes_on_connect_changes_and_cancels_without_another_poll() {
     let (source, stop) = (changes.clone(), cancel.clone());
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream_updates(&mut stream, &source, &stop).unwrap();
+        crate::server::socket::send(&mut stream, Feed::new(&source, stop)).unwrap();
     });
     let mut header = String::new();
     loop {

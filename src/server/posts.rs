@@ -5,10 +5,11 @@
 //! stays and is saved when storage recovers: the caller gets a 503 page that
 //! says it is not saved yet. If storage refused it before the release, it was
 //! never applied or was undone: a 500 page that says it was not saved. The
-//! other form posts still save under the lock (`state_response`).
+//! other form posts still save under the lock (`state_reply`).
 use super::*;
 use crate::application::{effects::Effects, runs::Tx};
 use crate::store::{Applied, Commit};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Post {
@@ -116,8 +117,8 @@ impl Before {
     }
 }
 
-/// Runs `post` through the store's driver and answers the browser.
-pub(super) fn respond(stream: &mut impl Write, store: &Store, post: Post, body: &[u8]) {
+/// Runs `post` through the store's driver: the answer for the browser.
+pub(super) fn respond(store: &Store, post: Post, body: &[u8]) -> Vec<u8> {
     let f = fields(&String::from_utf8_lossy(body));
     let location = post.location(&f);
     let committed = commit(store, post, &f, crate::storage::submit, crate::worker::wake);
@@ -153,7 +154,7 @@ pub(super) fn respond(stream: &mut impl Write, store: &Store, post: Post, body: 
         Ok(Commit::Refused(never, _)) => match never {},
         Err(_) => unavailable(&mut response),
     }
-    let _ = stream.write_all(&response);
+    response
 }
 
 /// The post as a transaction, with the stage and the wake passed in (tests

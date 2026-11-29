@@ -501,8 +501,7 @@ fn operator_http_serves_package_calls_and_leaves_other_mcp_requests_alone() {
     let shared = shared();
     // Other requests reach the operator MCP, which declines package tools.
     let operator = |method: &str, body: &[u8]| {
-        let mut output = Vec::new();
-        assert!(crate::mcp_http::handle(&mut output, &shared, method, "/mcp", "", body));
+        let output = crate::mcp_http::handle(&shared, method, "/mcp", "", body).expect("served");
         String::from_utf8(output).unwrap()
     };
     let other =
@@ -518,16 +517,8 @@ fn operator_http_serves_package_calls_and_leaves_other_mcp_requests_alone() {
         json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control.packages.search","arguments":{}}})
             .to_string();
     assert!(operator("POST", unacknowledged.as_bytes()).ends_with("A request ID is required."));
-    let mut output = Vec::new();
     let search = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"control.packages.search","arguments":{}}}).to_string();
-    assert!(crate::mcp_http::handle(
-        &mut output,
-        &shared,
-        "POST",
-        "/mcp",
-        "",
-        search.as_bytes()
-    ));
+    let output = crate::mcp_http::handle(&shared, "POST", "/mcp", "", search.as_bytes()).expect("served");
     let text = String::from_utf8(output).unwrap();
     assert!(text.starts_with("HTTP/1.1 200") && text.contains("\"id\":7") && text.contains("\"isError\":false"));
     // Import and revoke are hidden from the external-harness stdio bridge.

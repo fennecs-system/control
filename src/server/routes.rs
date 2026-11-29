@@ -1,0 +1,548 @@
+//! Request routing: a parsed request (and the store) in, a response out. No
+//! socket, thread or clock: the socket module reads the request, writes what
+//! these functions return and interprets [`Admission::Events`].
+use crate::{
+    State, access, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github, graveyard,
+    history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
+    pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
+    permissions_page, personas, ports, posts, projects, providers, public_page, rooms, runtime, services, session_http,
+    store::{self, Stage, Staged, Store},
+    stylesheet, tools_http, url_names, web_access, web_assets,
+};
+use std::io::Write;
+
+/// A request's head: its raw header text with the method and target taken
+/// from the request line.
+pub(crate) struct Request<'a> {
+    pub header: &'a str,
+    pub method: &'a str,
+    pub target: &'a str,
+}
+impl<'a> Request<'a> {
+    pub(crate) fn parse(header: &'a str) -> Self {
+        let mut request = header.lines().next().unwrap_or("").split_whitespace();
+        let method = request.next().unwrap_or("");
+        let target = request.next().unwrap_or("/");
+        Self { header, method, target }
+    }
+}
+
+/// What the socket does once a request's head is read.
+pub(crate) enum Admission {
+    /// Answer with these bytes; the body is never read.
+    Answer(Vec<u8>),
+    /// Stream live-update hints (`live_updates`) until the reader or the node
+    /// goes away.
+    Events,
+    /// Read a body of this many bytes, then [`respond`].
+    Body(usize),
+}
+
+/// A response as data, for the socket to write.
+pub(crate) enum Response {
+    /// Bytes built for this request.
+    Built(Vec<u8>),
+    /// A head built for this request and a static body, written as it is so
+    /// a large asset is never copied.
+    Static { head: String, body: &'static [u8] },
+}
+impl Response {
+    /// `body` under the head `control_http::respond` gives it; nothing when
+    /// the head is invalid, as `respond` writes nothing then.
+    pub(crate) fn of(status: &str, mime: &str, body: &'static [u8], extra: &str, policy: control_http::Policy) -> Self {
+        control_http::head(status, mime, body.len(), extra, policy)
+            .map_or_else(|_| Self::Built(Vec::new()), |head| Self::Static { head, body })
+    }
+}
+
+/// Checks a request's head before its body is read: the loopback host and
+/// origin, operator access, and the body's declared length.
+pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission {
+    let Request { header, method, target } = *request;
+    // This service is local-only until an authenticated remote access layer exists.
+    let host = header
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.trim())
+        .unwrap_or("");
+    let local_host = ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+        host == *name
+            || host
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(':') && rest[1..].parse::<u16>().is_ok())
+    });
+    let origin = header
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
+        .map(|(_, v)| v.trim());
+    let mut answer = Vec::new();
+    if !local_host || origin.is_some_and(|v| v != format!("http://{host}")) {
+        let _ = control_http::respond(
+            &mut answer,
+            "403 Forbidden",
+            "text/plain",
+            b"Forbidden",
+            "",
+            control_http::Policy::Page,
+        );
+        return Admission::Answer(answer);
+    }
+    if access.gate(&mut answer, method, target, header) {
+        return Admission::Answer(answer);
+    }
+    if method == "GET" && target == "/events" {
+        return Admission::Events;
+    }
+    let length = match body_length(header) {
+        Body::Length(length) => length,
+        Body::Chunked => {
+            let _ = control_http::respond(
+                &mut answer,
+                "411 Length Required",
+                "text/plain",
+                b"Send a fixed Content-Length.\r\n",
+                "",
+                control_http::Policy::Page,
+            );
+            return Admission::Answer(answer);
+        }
+        Body::Invalid => {
+            let _ = control_http::respond(
+                &mut answer,
+                "400 Bad Request",
+                "text/plain",
+                b"Invalid Content-Length.\r\n",
+                "",
+                control_http::Policy::Page,
+            );
+            return Admission::Answer(answer);
+        }
+    };
+    let limit = body_limit(target);
+    if length > limit {
+        let _ = control_http::respond(
+            &mut answer,
+            "413 Content Too Large",
+            "text/plain",
+            b"Request too large",
+            "",
+            control_http::Policy::Page,
+        );
+        return Admission::Answer(answer);
+    }
+    Admission::Body(length)
+}
+
+/// Limits follow the current path, so a legacy path redirected with its body
+/// (`/chat/ID/messages` → `/dm/ID/messages`) is admitted like its new name.
+pub(crate) fn body_limit(target: &str) -> usize {
+    let path = target.split('?').next().unwrap_or(target);
+    let renamed = url_names::renamed(path);
+    let path = renamed.as_deref().unwrap_or(path);
+    if ["/knowledge/save", "/save", "/dna/save"].contains(&path) {
+        512 * 1024
+    } else if ["/dms", "/mcp"].contains(&path)
+        || path
+            .strip_prefix("/dm/")
+            .and_then(|p| p.strip_suffix("/messages"))
+            .is_some_and(chat::valid_id)
+    {
+        control_context::limits::CHAT_REQUEST_BYTES
+    } else {
+        32768
+    }
+}
+pub(crate) enum Body {
+    Length(usize),
+    Invalid,
+    Chunked,
+}
+pub(crate) fn body_length(header: &str) -> Body {
+    let values = |name: &str| {
+        header
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+            .collect::<Vec<_>>()
+    };
+    if !values("transfer-encoding").is_empty() {
+        return Body::Chunked;
+    }
+    match values("content-length").as_slice() {
+        [] => Body::Length(0),
+        [first, rest @ ..] if rest.iter().all(|v| v == first) && first.bytes().all(|b| b.is_ascii_digit()) => {
+            first.parse().map_or(Body::Invalid, Body::Length)
+        }
+        _ => Body::Invalid,
+    }
+}
+
+/// What `store::Gated` does for a reply built as a value: before its first
+/// byte leaves, wait for the newest released change.
+fn gated(state: &Store, reply: Vec<u8>) -> Vec<u8> {
+    if !reply.is_empty() {
+        state.pending().wait();
+    }
+    reply
+}
+
+/// The response to an admitted request and its `body`.
+pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store) -> Response {
+    let Request { header, method, target } = *request;
+    let mut out = Vec::new();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if let Some((status, location)) = url_names::redirect(method, path, query) {
+        let _ = control_http::respond(
+            &mut out,
+            status,
+            "text/plain",
+            b"",
+            &format!("Location: {location}\r\n"),
+            control_http::Policy::Page,
+        );
+        return Response::Built(out);
+    }
+    // Routes below read state their own way: replies wait for released changes.
+    let mut gated_out = store::Gated::new(&mut out, state);
+    if compaction::http(&mut gated_out, state, method, path, query, body) {
+        return Response::Built(out);
+    }
+    if providers::live_http(&mut gated_out, state, method, path) {
+        return Response::Built(out);
+    }
+    if ports::http(&mut gated_out, state, method, path, body) {
+        return Response::Built(out);
+    }
+    if bots::http(&mut gated_out, state, method, path, body) {
+        return Response::Built(out);
+    }
+    if channel_settings::http(&mut gated_out, method, path, body) {
+        return Response::Built(out);
+    }
+    if permissions_page::http(&mut gated_out, method, path, body) {
+        return Response::Built(out);
+    }
+    if services::http(&mut gated_out, state, method, path, body) {
+        return Response::Built(out);
+    }
+    if web_access::http(&mut gated_out, state, method, path, body) {
+        return Response::Built(out);
+    }
+    if let Some(reply) = mcp_http::handle(state, method, path, header, body) {
+        return Response::Built(gated(state, reply));
+    }
+    if github::http(&mut gated_out, state, method, path, body) {
+        return Response::Built(out);
+    }
+    if projects::http(&mut gated_out, state, method, path, query, body) {
+        return Response::Built(out);
+    }
+    if tools_http::handle(&mut out, method, target, body) {
+        return Response::Built(out);
+    }
+    if browser_ui::handle(&mut out, method, target, body) {
+        return Response::Built(out);
+    }
+    if method == "GET" && path.starts_with("/tool-window/") {
+        return web_assets::serve(path);
+    }
+    let query = fields(query);
+    if method == "GET"
+        && let Some(stylesheet) = stylesheet(path)
+    {
+        return stylesheet;
+    }
+    if let Some(page) = session_http::ChatPage::of(method, path, header) {
+        return Response::Built(read_reply(state, &session_http::CHAT_PAGES, page));
+    }
+    if let Some(page) = session_http::FilePage::of(method, path, &query) {
+        return Response::Built(read_reply(state, &session_http::FILE_PAGES, page));
+    }
+    if let Some(page) = BotsPage::of(method, path, &query) {
+        return Response::Built(read_reply(state, &BOTS_PAGE, page));
+    }
+    if method == "GET" && path == "/dms" {
+        let lens = lens_ui::requested(header, query.get("lens").map(String::as_str)).to_owned();
+        let dms = session_http::Dms::of(&query, header, lens);
+        return Response::Built(read_reply(state, &session_http::DMS, dms));
+    }
+    if method == "GET" && path == history_view::PATH {
+        return Response::Built(read_reply(
+            state,
+            &history_view::HISTORY,
+            history_view::Filter::from(&query),
+        ));
+    }
+    if method == "GET" && path == "/bots/history/turns" {
+        return Response::Built(read_reply(
+            state,
+            &history_view::DM_TURNS,
+            history_view::Filter::from(&query),
+        ));
+    }
+    if method == "GET" && path == "/bots/graveyard" {
+        let page = graveyard::Query::from(&query);
+        return Response::Built(read_reply(state, &graveyard::NEXT_PAGE, page));
+    }
+    if let Some(page) = OperatorPage::of(method, path, &query, header) {
+        return Response::Built(read_reply(state, &OPERATOR_PAGES, page));
+    }
+    if method == "GET" && path == "/knowledge" {
+        return Response::Built(read_reply(state, &knowledge::PAGE, knowledge::Request::from(&query)));
+    }
+    if let Some(reply) = lens_library::http(state, method, path, body) {
+        return Response::Built(reply);
+    }
+    if let Some(post) = posts::Post::of(method, path) {
+        return Response::Built(posts::respond(state, post, body));
+    }
+    if let Some(reply) =
+        session_http::messages(state, method, path, header, query.get("lens").map(String::as_str), body)
+    {
+        return Response::Built(reply);
+    }
+    Response::Built(state_reply(state, |mut stream, state, stage| {
+        let lens = lens_ui::selected(&state.lens_library, header, query.get("lens").map(String::as_str));
+        if method == "POST" && path == "/lens" {
+            let f = fields(&String::from_utf8_lossy(body));
+            let selected = lens_ui::selected(&state.lens_library, "", f.get("lens").map(String::as_str));
+            let location = lens_ui::return_to(f.get("next").map(String::as_str).unwrap_or("/"));
+            let _ = control_http::respond(
+                stream,
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!("Location: {location}\r\n{}", lens_ui::cookie(selected)),
+                control_http::Policy::Page,
+            );
+            return;
+        }
+        if method == "POST" && path == "/providers" {
+            let f = fields(&String::from_utf8_lossy(body));
+            // Clearing a cooldown changes node state, saved like any run change.
+            let result = if f.get("action").is_some_and(|a| a == "account-clear") {
+                providers::clear_account(&mut state.runtime, &f)
+                    .and_then(|()| stage.save(state).map_err(|_| "Could not save the cleared account"))
+            } else {
+                providers::save_with(&mut state.runtime, &f, providers::save_settings)
+            };
+            let (status, extra, body) = match result {
+                Ok(()) => ("303 See Other", "Location: /?view=providers#saved\r\n", String::new()),
+                Err(message) => ("400 Bad Request", "", message.to_owned()),
+            };
+            let _ = control_http::respond(
+                stream,
+                status,
+                "text/plain; charset=utf-8",
+                body.as_bytes(),
+                extra,
+                control_http::Policy::Page,
+            );
+            return;
+        }
+        if personas::handle(&mut stream, state, &mut *stage, method, path, &query, body) {
+            return;
+        }
+        if lens_library::handle(&mut stream, state, method, path, &query) {
+            return;
+        }
+        if knowledge::handle(&mut stream, state, &mut *stage, method, path, &query, body) {
+            return;
+        }
+        if session_http::handle_with(&mut stream, state, &mut *stage, method, target, lens, header, body) {
+            return;
+        }
+        let mut policy = control_http::Policy::Page;
+        let (status, mime, body, extra) = if method == "POST" {
+            let f = fields(&String::from_utf8_lossy(body));
+            let cancellation = (path == "/cancel-run").then(|| {
+                runtime::RunStatusCheckpoint::capture(&state.runtime, |run| {
+                    f.get("id").is_some_and(|id| run.id() == id)
+                })
+            });
+            let cancel_chat = if path == "/cancel-run" {
+                state
+                    .runtime
+                    .runs
+                    .iter()
+                    .find(|run| f.get("id").is_some_and(|id| run.id() == id))
+                    .and_then(|run| run.chat_id.as_ref())
+                    .and_then(|id| state.chats.iter().position(|chat| &chat.id == id))
+                    .map(|index| (index, state.chats[index].revision))
+            } else {
+                None
+            };
+            let location = match path {
+                // POST /chat and /improve are handled by session_http.
+                "/cancel-run" => state.runtime.action(path, &f),
+                "/propose" | "/review" | "/request" | "/decide" => state.collective.action(path, &f),
+                "/room-claim-release" => {
+                    rooms::claims::operator_action(state, &f);
+                    "/?view=rooms"
+                }
+                _ => "/",
+            };
+            let thread_location = (path == "/room-claim-release")
+                .then(|| f.get("channel"))
+                .flatten()
+                .filter(|room| rooms::valid(room))
+                .map(|room| format!("/?view=rooms&channel={room}"));
+            let location = thread_location.as_deref().unwrap_or(location);
+            if let Some((index, _)) = cancel_chat {
+                state.chats[index].revision = state.chats[index].revision.saturating_add(1);
+            }
+            let persisted = if let Some(checkpoint) = cancellation {
+                checkpoint.save(state, |state| stage.save(state))
+            } else {
+                stage.save(state)
+            };
+            if persisted.is_err() {
+                if let Some((index, revision)) = cancel_chat {
+                    state.chats[index].revision = revision;
+                }
+                let body = error_page("Could not persist the local change.", location);
+                let _ = control_http::respond(
+                    stream,
+                    "500 Internal Server Error",
+                    "text/html; charset=utf-8",
+                    body.as_bytes(),
+                    "",
+                    control_http::Policy::Page,
+                );
+                return;
+            }
+            (
+                "303 See Other",
+                "text/plain",
+                String::new(),
+                format!("Location: {location}\r\n"),
+            )
+        } else if let Some(location) = (path == "/").then(|| legacy_session_location(state, &query)).flatten() {
+            (
+                "303 See Other",
+                "text/plain",
+                String::new(),
+                format!("Location: {location}\r\n"),
+            )
+        } else if path == "/" {
+            let page;
+            (page, policy) = public_page(state, &query, lens);
+            ("200 OK", "text/html; charset=utf-8", page, String::new())
+        } else {
+            ("404 Not Found", "text/plain", "Not found".into(), String::new())
+        };
+        let preference = if method == "GET" && query.contains_key("lens") {
+            lens_ui::cookie(lens)
+        } else {
+            String::new()
+        };
+        let _ = control_http::respond(
+            stream,
+            status,
+            mime,
+            body.as_bytes(),
+            &format!("{extra}{preference}"),
+            policy,
+        );
+    }))
+}
+
+// Change and stage the save while locked, then release state before waiting
+// for the disk and touching the socket. Slow disks and readers must never
+// prevent other clients or the supervisor from progressing. Routes that
+// change state run here; routes that only read it use `Read`.
+pub(crate) fn state_reply(state: &Store, respond: impl FnOnce(&mut Vec<u8>, &mut State, &mut Stage<'_>)) -> Vec<u8> {
+    let mut response = Vec::new();
+    // The reply goes out once its change is durable, and once any change
+    // another request let others see before it was durable is.
+    match state
+        .staged(|state, stage| respond(&mut response, state, stage))
+        .map(Staged::wait)
+    {
+        Ok(Ok(())) => {}
+        // Others may already see the change, so it stays and is saved when
+        // storage recovers; the reply built for it is withheld.
+        Ok(Err(unsaved)) => not_saved_yet(&mut response, &unsaved),
+        Err(_) => unavailable(&mut response),
+    }
+    response
+}
+/// A change applied and visible to others that storage failed to save after
+/// the release: it is saved once storage recovers.
+pub(crate) fn not_saved_yet(response: &mut Vec<u8>, unsaved: &control_journal::writer::Unsaved) {
+    response.clear();
+    let _ = control_http::respond(
+        response,
+        "503 Service Unavailable",
+        "text/plain; charset=utf-8",
+        unsaved.to_string().as_bytes(),
+        "",
+        control_http::Policy::Page,
+    );
+}
+pub(crate) fn unavailable(response: &mut Vec<u8>) {
+    let body = "State unavailable. Restart Control after checking.";
+    let _ = control_http::respond(
+        response,
+        "503 Service Unavailable",
+        "text/plain",
+        body.as_bytes(),
+        "",
+        control_http::Policy::Page,
+    );
+}
+/// A route that only reads state, in two steps: `view` copies what the page
+/// shows out of one critical section, and `render` builds the response after
+/// the lock is released. `render` gets nothing but that copy: the copy is
+/// `'static`, so it cannot borrow `State`, and a `fn` captures nothing that
+/// could reach the lock. `view` gets `&State`, so it cannot change state.
+pub(crate) struct Read<Q, V: 'static> {
+    pub view: fn(&State, Q) -> V,
+    pub render: fn(V) -> Reply,
+}
+/// A response that a read route built without the state lock.
+pub(crate) struct Reply {
+    pub status: &'static str,
+    pub mime: &'static str,
+    pub body: String,
+    pub extra: String,
+    pub policy: control_http::Policy,
+}
+impl Reply {
+    pub(crate) fn write(&self, output: &mut impl Write) -> std::io::Result<()> {
+        control_http::respond(
+            output,
+            self.status,
+            self.mime,
+            self.body.as_bytes(),
+            &self.extra,
+            self.policy,
+        )
+    }
+}
+impl<Q, V: 'static> Read<Q, V> {
+    /// The response for a caller that already holds the state.
+    pub(crate) fn reply(&self, state: &State, request: Q) -> Reply {
+        (self.render)((self.view)(state, request))
+    }
+}
+// Not inlined, so profiles can tell its wait for the state lock from rendering.
+#[inline(never)]
+pub(crate) fn read_reply<Q, V: 'static>(state: &Store, route: &Read<Q, V>, request: Q) -> Vec<u8> {
+    // The guard is dropped as soon as the view is copied.
+    let view = state.read_seen(|state| (route.view)(state, request));
+    let mut response = Vec::new();
+    match view {
+        Ok((view, seen)) => {
+            let _ = (route.render)(view).write(&mut response);
+            // Rendering first overlaps the wait for a change the view showed.
+            seen.wait();
+        }
+        Err(_) => unavailable(&mut response),
+    }
+    response
+}

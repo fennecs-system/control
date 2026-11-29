@@ -58,7 +58,7 @@ impl Decision {
 pub(crate) fn decision(backend: Backend) -> Decision {
     decide(
         backend.agent().key_delivery(),
-        control::permissions::read().require_proxied_keys,
+        crate::permissions::read().require_proxied_keys,
     )
 }
 

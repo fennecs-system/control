@@ -3,10 +3,10 @@
 //! loopback (the same `Hive` connection the TUI uses), so the server's own
 //! chat, lens, cancel and service functions do the work under its state lock.
 //! This module only checks inputs, gates operator decisions on the node's
-//! opt-ins (`control::permissions`) and formats bounded plain text. The same
+//! opt-ins (`crate::permissions`) and formats bounded plain text. The same
 //! tools, scoped to an agent's own task, back the opt-in `control_chat`
 //! worker tool (`AgentTools`). See docs/CHAT-MCP.md.
-use control::permissions::Approvals;
+use crate::permissions::Approvals;
 use control_client::{Hive, PortDecision};
 use serde_json::{Value, json};
 use std::io;
@@ -844,7 +844,7 @@ struct Chats<'a, R, C> {
 }
 impl<R: Remote, C: FnMut() -> io::Result<R>> control_mcp::Tools for Chats<'_, R, C> {
     fn list(&mut self) -> Vec<Value> {
-        definitions(false, control::permissions::read().mcp_approvals)
+        definitions(false, crate::permissions::read().mcp_approvals)
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
         let result = match self.connection.take().map_or_else(&mut *self.connect, Ok) {
@@ -853,7 +853,7 @@ impl<R: Remote, C: FnMut() -> io::Result<R>> control_mcp::Tools for Chats<'_, R,
                     &mut remote,
                     call.name,
                     call.arguments,
-                    control::permissions::read().mcp_approvals,
+                    crate::permissions::read().mcp_approvals,
                 );
                 // Keep the session unless the transport failed; reconnect next call.
                 if !result

@@ -1,9 +1,9 @@
 //! Manage → Permissions: the automation opt-ins in `permissions.json`
-//! (`control::permissions`), the automatic approval policy, what is running
+//! (`crate::permissions`), the automatic approval policy, what is running
 //! now with recent automatic decisions, and every request waiting on the
 //! operator. The decisions themselves stay in each DM, where the exact
 //! request is shown.
-use control::permissions::{self, AutoApproval, KindMode, Mode};
+use crate::permissions::{self, AutoApproval, KindMode, Mode};
 use control_client::operator;
 use std::io::Write;
 

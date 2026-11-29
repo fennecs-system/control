@@ -254,7 +254,7 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
             None,
         );
     }
-    let page = crate::public_render(&state, &crate::fields("view=agents"), "none");
+    let page = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
     assert!(page.contains("<section class='graveyard' id='graveyard'"));
     assert_eq!(
         page.matches("<li class='grave'").count(),
@@ -271,7 +271,7 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
         "newest first"
     );
     assert!(!page.contains("Job 2'"), "older rows wait for the next page");
-    let searched = crate::public_render(&state, &crate::fields("view=agents&q=job+5"), "none");
+    let searched = crate::pages::public_render(&state, &crate::fields("view=agents&q=job+5"), "none");
     assert!(searched.contains("value='job 5'"));
     assert_eq!(searched.matches("<li class='grave'").count(), 4, "Job 5 and Job 50–52");
     let cursor = dead(&state, "")[PAGE - 1].chat.id.clone();
@@ -308,7 +308,7 @@ fn headstones_form_a_grid_sharing_one_fennec_skull() {
             Some(Termination::TimedOut),
         );
     }
-    let page = crate::public_render(&state, &crate::fields("view=agents"), "none");
+    let page = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
     let html = render(&state, &Query::default());
     assert!(
         html.contains("<ol class='graveyard-grid'><li class='grave' data-reason='timeout'>"),
@@ -598,7 +598,7 @@ fn one_search_filters_live_trees_and_graves() {
     let other_live = grave(&mut state, "Water the garden", "completed", true, 4_000, None);
     crate::bots::command(&mut state, &other_live, "on every 10").unwrap();
 
-    let page = crate::public_render(&state, &crate::fields("view=agents"), "none");
+    let page = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
     assert_eq!(
         page.matches("role='search'").count(),
         1,
@@ -617,7 +617,7 @@ fn one_search_filters_live_trees_and_graves() {
         assert!(page.contains(&format!("/dm/{chat}'")), "unfiltered, every bot shows");
     }
 
-    let searched = crate::public_render(&state, &crate::fields("view=agents&q=TUNNEL"), "none");
+    let searched = crate::pages::public_render(&state, &crate::fields("view=agents&q=TUNNEL"), "none");
     assert!(searched.contains("value='TUNNEL'"));
     assert!(
         searched.contains(&format!("href='/dm/{tunnel_live}'"))
@@ -642,7 +642,7 @@ fn one_search_filters_live_trees_and_graves() {
     assert!(by_name.contains(&format!("href='/dm/{other_live}'")));
 
     // Empty states, per half of the scene.
-    let miss = crate::public_render(&state, &crate::fields("view=agents&q=zebra"), "none");
+    let miss = crate::pages::public_render(&state, &crate::fields("view=agents&q=zebra"), "none");
     assert!(miss.contains("No live bots match that search.") && miss.contains("No dead bots match that search."));
     assert!(miss.contains("href='/?view=agents'>Clear"));
     let only_live = crate::bots::page(
@@ -673,7 +673,7 @@ fn one_toolbar_row_holds_the_tabs_search_and_zoom_slot() {
     let mut state = State::default();
     let live = grave(&mut state, "Guard the tunnel mouth", "completed", true, 3_000, None);
     crate::bots::command(&mut state, &live, "on every 10").unwrap();
-    let page = crate::public_render(&state, &crate::fields("view=agents"), "none");
+    let page = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
     assert_eq!(page.matches("<div class='bots-toolbar'>").count(), 1);
     let toolbar = page.split("<div class='bots-toolbar'>").nth(1).unwrap();
     let toolbar = &toolbar[..toolbar
@@ -774,7 +774,7 @@ fn preview_pages() {
             termination,
         );
     }
-    let mut page = crate::public_render(&state, &crate::fields("view=agents"), "none");
+    let mut page = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
     for (link, css) in [
         (
             "<link rel=\"stylesheet\" href=\"/style.css\">",

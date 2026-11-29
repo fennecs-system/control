@@ -56,6 +56,14 @@ pub fn respond(
     extra: &str,
     policy: Policy,
 ) -> io::Result<()> {
+    let head = head(status, mime, body.len(), extra, policy)?;
+    output.write_all(head.as_bytes())?;
+    output.write_all(body)
+}
+
+/// The status line and headers [`respond`] writes before a body of `length`
+/// bytes, for a caller that sends the body itself.
+pub fn head(status: &str, mime: &str, length: usize, extra: &str, policy: Policy) -> io::Result<String> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid response headers");
     HeaderValue::from_str(status).map_err(|_| invalid())?;
     let status = StatusCode::from_bytes(status.split_ascii_whitespace().next().unwrap_or("").as_bytes())
@@ -81,7 +89,7 @@ pub fn respond(
         }
         headers.append(name, HeaderValue::from_str(value.trim()).map_err(|_| invalid())?);
     }
-    if matches!(status.as_u16(), 204 | 304) && !body.is_empty() {
+    if matches!(status.as_u16(), 204 | 304) && length != 0 {
         return Err(invalid());
     }
     let mut head = format!(
@@ -93,7 +101,7 @@ pub fn respond(
         head.push_str(&format!(
             "Content-Type: {}\r\nContent-Length: {}\r\n",
             mime.to_str().map_err(|_| invalid())?,
-            body.len()
+            length
         ));
     }
     head.push_str("Cache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n");
@@ -111,8 +119,7 @@ pub fn respond(
         ));
     }
     head.push_str("\r\n");
-    output.write_all(head.as_bytes())?;
-    output.write_all(body)
+    Ok(head)
 }
 
 #[cfg(test)]
