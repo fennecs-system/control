@@ -24,8 +24,10 @@ impl Policy {
             Self::Embedded => {
                 "default-src 'self'; script-src 'none'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
             }
+            // The DM page frames its own pages and, in the Preview drawer, a
+            // container preview at its `http://NAME.localhost:PORT` origin.
             Self::Chat => {
-                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'self' http://*.localhost:*; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
             }
             Self::Client => {
                 "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"

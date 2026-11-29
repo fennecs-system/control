@@ -3,6 +3,7 @@
 use crate::runtime::RunStatus;
 use crate::store::{Staged, Store};
 use crate::{State, usage::Attempt};
+use control_context::preview_view::{Address, Endpoint, State as View};
 use control_isolation::{
     Access, Exec, ExecSpec, Isolation, Limits, Logs, MountKind, Network, Observed, Pid1, RunSpec, Size, Stream,
     Streams, Target, Tmpfs, User,
@@ -289,7 +290,7 @@ fn start_with(
                 port: input.port,
                 command_hash: hash,
                 container_id: None,
-                url: Some(format!("http://{id}.localhost:{host_port}/")),
+                url: Some(origin(&id, host_port)),
                 status: PreviewStatus::Preparing,
                 stopped: Arc::default(),
             };
@@ -346,6 +347,12 @@ fn start_with(
         return Err(error);
     }
     Ok(json!({"id":preview.id,"url":preview.url}))
+}
+
+/// Preview `id`'s own browser origin: a host Control's operator pages never
+/// use, on the loopback port its proxy listens on.
+fn origin(id: &str, host_port: u16) -> String {
+    format!("http://{id}.localhost:{host_port}/")
 }
 
 /// What a preview start found under the lock: the same preview already
@@ -605,6 +612,30 @@ pub fn stop(shared: &Store, chat: &str, id: &str) -> io::Result<()> {
         })?
         .wait()?
 }
+/// Chat `chat`'s listed previews as plain data. A preview is framed only at
+/// the origin its start produced, re-read as [`Address`]; a running record
+/// whose saved URL is not exactly that origin is listed as unavailable.
+pub(crate) fn endpoints(previews: &[Preview], chat: &str) -> Vec<Endpoint> {
+    previews
+        .iter()
+        .filter(|p| p.chat == chat && p.status.is_retained())
+        .map(|p| Endpoint {
+            id: p.id.clone(),
+            port: p.port,
+            state: match &p.status {
+                PreviewStatus::Running => p
+                    .url
+                    .as_deref()
+                    .and_then(|url| Address::of(&p.id, url))
+                    .map_or(View::Unavailable, |address| View::Running { address }),
+                PreviewStatus::Preparing => View::Preparing,
+                PreviewStatus::Failed => View::Failed,
+                PreviewStatus::Unavailable | PreviewStatus::Stopped => View::Unavailable,
+                PreviewStatus::Unrecognised(_) => View::Unknown,
+            },
+        })
+        .collect()
+}
 pub fn links(previews: &[Preview], chat: &str) -> String {
     let mut html = String::new();
     for preview in previews.iter().filter(|p| p.chat == chat && p.status.is_retained()) {
@@ -624,5 +655,6 @@ pub fn links(previews: &[Preview], chat: &str) -> String {
     html
 }
 
+pub(crate) mod pane;
 #[cfg(test)]
 mod tests;

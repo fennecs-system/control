@@ -1,208 +1,108 @@
 //! The DM page's Artifacts drawer (`details[data-artifacts]`). Each time it
 //! opens it lists the chat's newest published files; choosing one shows it
 //! below: text as plain text, images through `<img>` (an SVG's scripts never
-//! run there), anything else as a download link. Every name and text is set
-//! as text, never parsed as markup. Without the client the drawer links to
-//! the artifacts page.
+//! run there), anything else as a download link. Without the client the
+//! drawer links to the artifacts page.
+use crate::drawer::{self, Drawer, Slots, read};
 use control_context::artifact_view::{File, Kind, Listing, Preview};
-use std::{cell::Cell, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use std::rc::Rc;
+use wasm_bindgen::JsValue;
 
-struct Pane {
-    document: web_sys::Document,
-    /// `/dm/{id}/artifacts`: the pane's reads are below it.
-    base: String,
-    files: web_sys::Element,
-    view: web_sys::Element,
-    /// Counts what the pane was asked to show, so a late answer for an
-    /// earlier choice is dropped.
-    shown: Cell<u32>,
-}
+const SLOTS: Slots = Slots {
+    base: "data-artifacts",
+    list: "[data-artifact-files]",
+    view: "[data-artifact-view]",
+};
 
 pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
-    let Some(drawer) = document.query_selector("details[data-artifacts]")? else {
-        return Ok(());
-    };
-    let (Some(base), Some(files), Some(view)) = (
-        drawer.get_attribute("data-artifacts"),
-        drawer.query_selector("[data-artifact-files]")?,
-        drawer.query_selector("[data-artifact-view]")?,
-    ) else {
-        return Ok(());
-    };
-    let pane = Rc::new(Pane {
-        document: document.clone(),
-        base,
-        files,
-        view,
-        shown: Cell::new(0),
-    });
-    let drawer: web_sys::HtmlDetailsElement = drawer.dyn_into()?;
-    let opened = drawer.clone();
-    let toggled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if opened.open() {
-            pane.list();
-        }
-    });
-    drawer.add_event_listener_with_callback("toggle", toggled.as_ref().unchecked_ref())?;
-    toggled.forget();
-    Ok(())
+    drawer::attach(document, &SLOTS, list)
 }
 
-impl Pane {
-    fn element(&self, name: &str, class: Option<&str>, text: Option<&str>) -> Option<web_sys::Element> {
-        let element = self.document.create_element(name).ok()?;
-        if let Some(class) = class {
-            element.set_attribute("class", class).ok()?;
-        }
-        element.set_text_content(text);
-        Some(element)
-    }
-    fn say(&self, parent: &web_sys::Element, text: &str) {
-        if let Some(line) = self.element("p", Some("muted"), Some(text)) {
-            let _ = parent.append_child(&line);
-        }
-    }
-    fn list(self: &Rc<Self>) {
-        let pane = self.clone();
-        read(&format!("{}/list", self.base), move |text| {
-            match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
-                Some(listing) => pane.show_files(listing),
-                None => {
-                    pane.files.set_text_content(None);
-                    pane.say(&pane.files, "Artifacts are unavailable.");
-                }
+fn list(drawer: &Rc<Drawer>) {
+    let drawer = drawer.clone();
+    read(&format!("{}/list", drawer.base), move |text| {
+        match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
+            Some(listing) => show_files(&drawer, listing),
+            None => {
+                drawer.list.set_text_content(None);
+                drawer.say(&drawer.list, "Artifacts are unavailable.");
             }
-        });
+        }
+    });
+}
+fn show_files(drawer: &Rc<Drawer>, listing: Listing) {
+    drawer.list.set_text_content(None);
+    let Some(artifact) = listing.artifact else {
+        drawer.say(&drawer.list, "No published files yet.");
+        return;
+    };
+    let artifact = Rc::<str>::from(artifact);
+    for file in listing.files {
+        let details = format!("{} · {}", size(file.bytes), when(file.changed_unix));
+        let (artifact, path) = (artifact.clone(), file.path.clone());
+        let file = Rc::new(file);
+        drawer.choice(&path, &details, move |drawer| show(drawer, &artifact, &file));
     }
-    fn show_files(self: &Rc<Self>, listing: Listing) {
-        self.files.set_text_content(None);
-        let Some(artifact) = listing.artifact else {
-            self.say(&self.files, "No published files yet.");
-            return;
-        };
-        let artifact = Rc::<str>::from(artifact);
-        for file in listing.files {
-            let Some(button) = self.element("button", None, None) else {
-                return;
-            };
-            let _ = button.set_attribute("type", "button");
-            let details = format!("{} · {}", size(file.bytes), when(file.changed_unix));
-            [
-                self.element("span", None, Some(&file.path)),
-                self.element("small", None, Some(&details)),
-            ]
-            .into_iter()
-            .flatten()
-            .for_each(|part| {
-                let _ = button.append_child(&part);
-            });
-            let (pane, chosen, artifact) = (self.clone(), button.clone(), artifact.clone());
-            let file = Rc::new(file);
-            let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-                if let Ok(current) = pane.files.query_selector_all("[aria-current]") {
-                    (0..current.length())
-                        .filter_map(|index| current.item(index))
-                        .filter_map(|node| node.dyn_into::<web_sys::Element>().ok())
-                        .for_each(|element| {
-                            let _ = element.remove_attribute("aria-current");
-                        });
+    drawer.view.set_text_content(None);
+}
+fn show(drawer: &Rc<Drawer>, artifact: &str, file: &File) {
+    let turn = drawer.begin(&file.path);
+    let query = format!(
+        "artifact={}&file={}",
+        String::from(js_sys::encode_uri_component(artifact)),
+        String::from(js_sys::encode_uri_component(&file.path))
+    );
+    let url = format!("{}/file?{query}", drawer.base);
+    match file.kind {
+        Kind::Image => {
+            if let Some(image) = drawer.element("img", None, None) {
+                let _ = image.set_attribute("src", &url);
+                let _ = image.set_attribute("alt", &file.path);
+                let _ = drawer.view.append_child(&image);
+            }
+            link(drawer, &url, "Download");
+        }
+        Kind::Binary => {
+            drawer.say(&drawer.view, "No preview for this kind of file.");
+            link(drawer, &url, "Download");
+        }
+        Kind::Text => {
+            let pane = drawer.clone();
+            read(&format!("{}/preview?{query}", drawer.base), move |text| {
+                if !pane.current(turn) {
+                    return;
                 }
-                let _ = chosen.set_attribute("aria-current", "true");
-                pane.show(&artifact, &file);
+                match text.and_then(|text| serde_json::from_str::<Preview>(&text).ok()) {
+                    Some(preview) => show_text(&pane, &preview, &url),
+                    None => pane.say(&pane.view, "This file is unavailable."),
+                }
             });
-            let _ = button.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref());
-            clicked.forget();
-            let _ = self.files.append_child(&button);
         }
-        self.view.set_text_content(None);
     }
-    fn show(self: &Rc<Self>, artifact: &str, file: &File) {
-        let turn = self.shown.get().wrapping_add(1);
-        self.shown.set(turn);
-        self.view.set_text_content(None);
-        if let Some(heading) = self.element("h3", None, Some(&file.path)) {
-            let _ = self.view.append_child(&heading);
-        }
-        let query = format!(
-            "artifact={}&file={}",
-            String::from(js_sys::encode_uri_component(artifact)),
-            String::from(js_sys::encode_uri_component(&file.path))
+}
+fn show_text(drawer: &Drawer, preview: &Preview, url: &str) {
+    if preview.clipped {
+        drawer.say(
+            &drawer.view,
+            &format!(
+                "Showing the first {} of {}.",
+                size(preview.text.len() as u64),
+                size(preview.bytes)
+            ),
         );
-        let url = format!("{}/file?{query}", self.base);
-        match file.kind {
-            Kind::Image => {
-                if let Some(image) = self.element("img", None, None) {
-                    let _ = image.set_attribute("src", &url);
-                    let _ = image.set_attribute("alt", &file.path);
-                    let _ = self.view.append_child(&image);
-                }
-                self.link(&url, "Download");
-            }
-            Kind::Binary => {
-                self.say(&self.view, "No preview for this kind of file.");
-                self.link(&url, "Download");
-            }
-            Kind::Text => {
-                let pane = self.clone();
-                read(&format!("{}/preview?{query}", self.base), move |text| {
-                    if pane.shown.get() != turn {
-                        return;
-                    }
-                    match text.and_then(|text| serde_json::from_str::<Preview>(&text).ok()) {
-                        Some(preview) => pane.show_text(&preview, &url),
-                        None => pane.say(&pane.view, "This file is unavailable."),
-                    }
-                });
-            }
-        }
+        link(drawer, url, "Download the whole file");
     }
-    fn show_text(&self, preview: &Preview, url: &str) {
-        if preview.clipped {
-            self.say(
-                &self.view,
-                &format!(
-                    "Showing the first {} of {}.",
-                    size(preview.text.len() as u64),
-                    size(preview.bytes)
-                ),
-            );
-            self.link(url, "Download the whole file");
-        }
-        if let Some(text) = self.element("pre", None, Some(&preview.text)) {
-            let _ = self.view.append_child(&text);
-        }
-    }
-    fn link(&self, url: &str, label: &str) {
-        if let Some(link) = self.element("a", None, Some(label)) {
-            let _ = link.set_attribute("href", url);
-            let _ = link.set_attribute("download", "");
-            let _ = self.view.append_child(&link);
-        }
+    if let Some(text) = drawer.element("pre", None, Some(&preview.text)) {
+        let _ = drawer.view.append_child(&text);
     }
 }
-
-/// GETs `url` and hands `done` the body of a 200 answer, or nothing.
-fn read(url: &str, done: impl FnOnce(Option<String>) + 'static) {
-    let Ok(request) = web_sys::XmlHttpRequest::new() else {
-        return done(None);
-    };
-    if request.open("GET", url).is_err() {
-        return done(None);
+fn link(drawer: &Drawer, url: &str, label: &str) {
+    if let Some(link) = drawer.element("a", None, Some(label)) {
+        let _ = link.set_attribute("href", url);
+        let _ = link.set_attribute("download", "");
+        let _ = drawer.view.append_child(&link);
     }
-    request.set_timeout(15_000);
-    let response = request.clone();
-    let finished = Closure::once_into_js(move |_: web_sys::Event| {
-        done(
-            (response.status().ok() == Some(200))
-                .then(|| response.response_text().ok().flatten())
-                .flatten(),
-        )
-    });
-    request.set_onloadend(Some(finished.unchecked_ref()));
-    let _ = request.send();
 }
-
 /// A file size in the largest whole unit, one decimal past bytes.
 fn size(bytes: u64) -> String {
     match bytes {

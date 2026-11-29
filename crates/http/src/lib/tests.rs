@@ -33,6 +33,21 @@ fn response_policy_and_binary_lengths_are_independent_of_routes() {
             header.contains("'wasm-unsafe-eval'"),
             matches!(policy, Policy::ToolWindow | Policy::Chat | Policy::Client)
         );
+        // Only the DM page may frame anything beyond Control's own origin,
+        // and only loopback preview origins over plain HTTP.
+        let directives = policy.csp().split("; ").collect::<Vec<_>>();
+        assert_eq!(
+            directives
+                .iter()
+                .filter(|d| d.starts_with("frame-src"))
+                .copied()
+                .collect::<Vec<_>>(),
+            if policy == Policy::Chat {
+                vec!["frame-src 'self' http://*.localhost:*"]
+            } else {
+                vec![]
+            }
+        );
         assert_eq!(
             header.contains("frame-ancestors 'none'"),
             matches!(
@@ -67,4 +82,14 @@ fn malformed_or_conflicting_headers_are_rejected_before_writing() {
     .unwrap();
     let header = String::from_utf8(bytes).unwrap();
     assert!(!header.contains("Content-Length:"));
+}
+#[test]
+fn the_dm_page_gains_preview_framing_and_nothing_else() {
+    assert_eq!(
+        Policy::Chat
+            .csp()
+            .replacen(" frame-src 'self' http://*.localhost:*;", "", 1),
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'",
+        "the policy before preview framing"
+    );
 }
