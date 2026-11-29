@@ -1730,3 +1730,31 @@ fn a_creation_waits_until_its_transition_is_durable() {
     }
     assert_eq!(engine.state().creates, 1);
 }
+
+/// A stop from a chat (`/services stop` or `control.services.stop`) is saved
+/// once, with the chat's change and behind its checkpoint: when that save is
+/// refused, the services are as they were, not stopped behind its back.
+#[test]
+fn chat_stops_are_saved_with_the_chat_and_undone_when_refused() {
+    let (mut s, run, chat, time) = fixture();
+    admit_fixture(&mut s, &run, time, |_| Ok(())).unwrap();
+    let before = s.services[0].resource.phase.clone();
+    for (name, arguments) in [
+        ("control.chat.send", json!({"id":chat,"message":"/services stop all"})),
+        ("control.services.stop", json!({"id":chat})),
+    ] {
+        let saves = Cell::new(0);
+        let refused = crate::session_http::change_with_save(&mut s, name, &arguments, |_: &mut State| {
+            saves.set(saves.get() + 1);
+            Err(fail("disk full"))
+        });
+        assert!(refused.is_err(), "{name}");
+        assert_eq!(saves.get(), 1, "only the caller saves: {name}");
+        assert_eq!(s.services[0].resource.phase, before, "{name}");
+    }
+    crate::session_http::change_with_save(&mut s, "control.services.stop", &json!({"id":chat}), |_: &mut State| {
+        Ok(())
+    })
+    .unwrap();
+    assert!(matches!(s.services[0].resource.phase, Phase::Stopped(_)));
+}
