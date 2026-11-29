@@ -4,12 +4,20 @@
 //! run there), anything else as a download link. Every name and text is set
 //! as text, never parsed as markup. Without the client the drawer links to
 //! the artifacts page.
+//!
+//! The drawer starts closed, so its toggle counts the newest output's files,
+//! and a turn that adds files while the DM is open opens it, as a new request
+//! opens Requests. The transcript names the newest output; the pane lists
+//! again only when that name changes.
 use control_context::artifact_view::{File, Kind, Listing, Preview};
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 struct Pane {
     document: web_sys::Document,
+    drawer: web_sys::HtmlDetailsElement,
+    /// The toggle's file count.
+    count: Option<web_sys::Element>,
     /// `/dm/{id}/artifacts`: the pane's reads are below it.
     base: String,
     files: web_sys::Element,
@@ -30,14 +38,21 @@ pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
     ) else {
         return Ok(());
     };
+    let count = drawer.query_selector(".artifact-count")?;
+    let drawer: web_sys::HtmlDetailsElement = drawer.dyn_into()?;
     let pane = Rc::new(Pane {
         document: document.clone(),
+        drawer: drawer.clone(),
+        count,
         base,
         files,
         view,
         shown: Cell::new(0),
     });
-    let drawer: web_sys::HtmlDetailsElement = drawer.dyn_into()?;
+    let changed = pane.clone();
+    let listed = Closure::<dyn FnMut()>::new(move || changed.list());
+    document.add_event_listener_with_callback(CHANGED, listed.as_ref().unchecked_ref())?;
+    listed.forget();
     let opened = drawer.clone();
     let toggled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         if opened.open() {
@@ -47,6 +62,35 @@ pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
     drawer.add_event_listener_with_callback("toggle", toggled.as_ref().unchecked_ref())?;
     toggled.forget();
     Ok(())
+}
+
+/// Asks the pane to list again: a transcript named a newer output.
+const CHANGED: &str = "control-artifacts-changed";
+/// Reads the newest output a transcript `body` names (`data-artifact`) and has
+/// the pane list again when it differs from the one last seen. A DM first seen
+/// without outputs counts as having none, so its first files open the pane.
+pub(crate) fn notice(document: &web_sys::Document, body: &web_sys::HtmlElement) {
+    if !body.class_list().contains("transcript") {
+        return;
+    }
+    let Ok(Some(drawer)) = document.query_selector("details[data-artifacts]") else {
+        return;
+    };
+    let newest = body.get_attribute("data-artifact").unwrap_or_default();
+    if drawer.get_attribute("data-listed").as_deref() == Some(newest.as_str()) {
+        return;
+    }
+    let _ = drawer.set_attribute("data-listed", &newest);
+    if newest.is_empty() {
+        let _ = drawer.set_attribute("data-count", "0");
+    } else if let Ok(event) = web_sys::Event::new(CHANGED) {
+        let _ = document.dispatch_event(&event);
+    }
+}
+/// Whether a listing of `current` files opens the drawer: only when files
+/// were added since a count the page already showed.
+fn opens(previous: Option<usize>, current: usize) -> bool {
+    previous.is_some_and(|previous| current > previous)
 }
 
 impl Pane {
@@ -77,6 +121,7 @@ impl Pane {
     }
     fn show_files(self: &Rc<Self>, listing: Listing) {
         self.files.set_text_content(None);
+        self.counted(listing.files.len());
         let Some(artifact) = listing.artifact else {
             self.say(&self.files, "No published files yet.");
             return;
@@ -116,6 +161,20 @@ impl Pane {
             let _ = self.files.append_child(&button);
         }
         self.view.set_text_content(None);
+    }
+    /// Shows `files` on the toggle and opens the drawer when files were added.
+    fn counted(&self, files: usize) {
+        let previous = self
+            .drawer
+            .get_attribute("data-count")
+            .and_then(|count| count.parse().ok());
+        let _ = self.drawer.set_attribute("data-count", &files.to_string());
+        if let Some(count) = &self.count {
+            count.set_text_content((files > 0).then(|| files.to_string()).as_deref());
+        }
+        if opens(previous, files) {
+            self.drawer.set_open(true);
+        }
     }
     fn show(self: &Rc<Self>, artifact: &str, file: &File) {
         let turn = self.shown.get().wrapping_add(1);
@@ -233,5 +292,13 @@ mod tests {
         assert_eq!(size(2 * 1_048_576), "2.0 MiB");
         assert_eq!(minute("2026-11-30T14:02:09.000Z"), "2026-11-30 14:02 UTC");
         assert_eq!(minute("bad"), "");
+    }
+    #[test]
+    fn only_added_files_open_the_drawer() {
+        assert!(!opens(None, 3), "a DM opened with files only shows the count");
+        assert!(opens(Some(0), 2), "a turn's first files open it");
+        assert!(opens(Some(2), 3));
+        assert!(!opens(Some(3), 3), "an edit to existing files does not");
+        assert!(!opens(Some(3), 1));
     }
 }

@@ -29,6 +29,8 @@ pub struct Transcript {
     events: String,
     /// The project panel when no message carries it.
     project: Option<String>,
+    /// The newest published output, for the artifact pane to notice.
+    output: Option<String>,
 }
 enum Entry {
     Note { label: String, note: String },
@@ -213,6 +215,7 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
         .collect();
     Ok(Transcript {
         id: id.to_owned(),
+        output: crate::artifacts::newest(state, session),
         panels: format!(
             "{}{}",
             crate::previews::links(&state.previews, id),
@@ -245,7 +248,11 @@ impl Transcript {
         let id = self.id.as_str();
         // The events are most of the page; reserve for them once.
         let mut html = String::with_capacity(self.events.len() + 512 * (self.entries.len() + 2));
-        html.push_str("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'></head><body class='transcript'>");
+        html.push_str("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'></head><body class='transcript'");
+        if let Some(output) = &self.output {
+            html.push_str(&format!(" data-artifact='{}'", escape(output)));
+        }
+        html.push('>');
         html.push_str(&self.panels);
         if let Some((room, state)) = &self.listener {
             html.push_str(&format!(
