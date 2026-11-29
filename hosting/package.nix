@@ -43,7 +43,7 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
   cargoBuildFlags = [ "--bins" ] ++ lib.optional (!withTerminal) "--no-default-features";
   cargoTestFlags = [ "--workspace" ] ++ lib.optional (!withTerminal) "--no-default-features";
-  nativeCheckInputs = [ pkgs.gitMinimal ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
+  nativeCheckInputs = [ pkgs.gitMinimal pkgs.curl ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
   preBuild = ''
     mkdir -p web/dist
     cp -r ${ui}/. web/dist/
