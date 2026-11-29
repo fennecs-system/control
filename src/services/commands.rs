@@ -1107,8 +1107,8 @@ fn update(
     change: impl FnOnce(&mut Execution),
     persist: bool,
 ) -> io::Result<()> {
-    let transitioned =
-        shared.write(|state| -> io::Result<bool> {
+    let apply =
+        |state: &mut State, save: &mut dyn FnMut(&mut State) -> io::Result<()>| -> io::Result<bool> {
             let Some(index) = state.services.iter().position(|s| {
                 s.resource.id == service.resource.id && s.resource.generation == service.resource.generation
             }) else {
@@ -1126,7 +1126,7 @@ fn update(
             let changed = previous_output != (execution.output.len(), execution.truncated, execution.status);
             let run = execution.run.clone();
             let transitioned = execution.status != previous_status;
-            if persist && let Err(error) = crate::storage::save(state) {
+            if persist && let Err(error) = save(state) {
                 if let Some(previous) = previous {
                     *state.services[index]
                         .executions
@@ -1143,7 +1143,16 @@ fn update(
                 }
             }
             Ok(transitioned)
-        })??;
+        };
+    // A persisted change is staged under the lock and waited for after it,
+    // so waiters learn of it once durable; streamed output is not saved.
+    let transitioned = if persist {
+        shared
+            .staged(|state, stage| apply(state, &mut |state| stage.save(state)))?
+            .wait()??
+    } else {
+        shared.write(|state| apply(state, &mut |_| Ok(())))??
+    };
     // A finished command may free a slot for queued work and has a result
     // for its waiters; a launch tells waiters it started.
     if transitioned {
@@ -1404,36 +1413,44 @@ fn execute(shared: Store, service: Service, execution: Execution) {
         true,
     );
 }
-pub(super) fn recover(shared: &Store, save: impl Fn(&mut State) -> io::Result<()>) -> io::Result<()> {
-    shared.write(|state| -> io::Result<()> {
-        for index in 0..state.services.len() {
-            if !state.services[index]
-                .executions
-                .iter()
-                .any(|e| e.status == Status::Running)
-            {
-                continue;
-            }
-            let old = state.services[index].clone();
-            for execution in &mut state.services[index].executions {
-                if execution.status == Status::Running {
-                    execution.status = Status::Interrupted;
-                    execution.command.clear();
-                    execution.diagnostic =
-                        "Control restarted before command completion; service stop requested, no replay".into();
+pub(super) fn recover(
+    shared: &Store,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> io::Result<()> {
+    shared
+        .staged_with(
+            |state, stage| -> io::Result<()> {
+                for index in 0..state.services.len() {
+                    if !state.services[index]
+                        .executions
+                        .iter()
+                        .any(|e| e.status == Status::Running)
+                    {
+                        continue;
+                    }
+                    let old = state.services[index].clone();
+                    for execution in &mut state.services[index].executions {
+                        if execution.status == Status::Running {
+                            execution.status = Status::Interrupted;
+                            execution.command.clear();
+                            execution.diagnostic =
+                                "Control restarted before command completion; service stop requested, no replay".into();
+                        }
+                    }
+                    let resource = &state.services[index].resource;
+                    let decision =
+                        decide(resource, resource.stamp(), Event::Stop(StopReason::Requested), now()).map_err(fail)?;
+                    state.services[index].resource.phase = decision.phase;
+                    if let Err(error) = stage.save(state) {
+                        state.services[index] = old;
+                        return Err(error);
+                    }
                 }
-            }
-            let resource = &state.services[index].resource;
-            let decision =
-                decide(resource, resource.stamp(), Event::Stop(StopReason::Requested), now()).map_err(fail)?;
-            state.services[index].resource.phase = decision.phase;
-            if let Err(error) = save(state) {
-                state.services[index] = old;
-                return Err(error);
-            }
-        }
-        Ok(())
-    })?
+                Ok(())
+            },
+            submit,
+        )?
+        .wait()?
 }
 /// Requests a running service can launch now, in admission order, in one
 /// pass. Admission bounds how many commands are active and admits nothing

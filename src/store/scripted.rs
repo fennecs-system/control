@@ -6,7 +6,7 @@ use crate::storage::Saving;
 use crate::store::Staging;
 use control_journal::writer::{Attempt, Fault, Log, Record, Sink, Verdict, Writer, retry_then_degrade};
 use std::sync::{
-    Arc, Mutex,
+    Arc, LazyLock, Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
@@ -67,13 +67,19 @@ pub(crate) fn quick(attempt: &Attempt) -> Verdict {
     }
 }
 /// Stages one line on `writer`, as `storage::submit` does on the node's.
-pub(crate) fn stage(writer: &Writer) -> impl FnMut(&mut State, Staging) -> std::io::Result<Saving> + '_ {
+pub(crate) fn stage(writer: &Writer) -> impl Fn(&mut State, Staging) -> std::io::Result<Saving> + Copy + '_ {
     move |_, _| {
         writer
             .submit(Some(Record::Line(b"{}".to_vec())))
             .map(Saving::staged)
             .map_err(|refused| std::io::Error::other(format!("{refused:?}")))
     }
+}
+/// Stages one line on a writer whose disk never fails, shared by the tests
+/// that only need their saves to become durable.
+pub(crate) fn durable(state: &mut State, staging: Staging) -> std::io::Result<Saving> {
+    static WRITER: LazyLock<Writer> = LazyLock::new(|| Writer::new(Disk::default(), quick));
+    stage(&WRITER)(state, staging)
 }
 /// Refuses before staging, as `storage::submit` does while storage is unavailable.
 pub(crate) fn refused(_: &mut State, _: Staging) -> std::io::Result<Saving> {

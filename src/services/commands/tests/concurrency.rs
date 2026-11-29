@@ -359,9 +359,9 @@ fn restart_interrupts_every_running_command_once_and_reads_legacy_records() {
     let restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     let shared = crate::store::Store::new(restored);
     let saves = std::cell::Cell::new(0);
-    recover(&shared, |_| {
+    recover(&shared, |state, staging| {
         saves.set(saves.get() + 1);
-        Ok(())
+        crate::store::scripted::durable(state, staging)
     })
     .unwrap();
     assert_eq!(saves.get(), 1, "one durable stop decision per service");
@@ -379,7 +379,7 @@ fn restart_interrupts_every_running_command_once_and_reads_legacy_records() {
     );
     assert!(launchable_ids(&state).contains(&ids[2]) && !matches!(state.services[0].resource.phase, Phase::Running(_)));
     drop(state);
-    recover(&shared, |_| panic!("Recovery must not repeat")).unwrap();
+    recover(&shared, |_, _| panic!("Recovery must not repeat")).unwrap();
     // A pre-concurrency record with one running command recovers the same way.
     let (mut legacy, run, node, service) = fixture();
     let only = submit(&mut legacy, &run, &node, &service, "only", "true").unwrap();
@@ -394,7 +394,7 @@ fn restart_interrupts_every_running_command_once_and_reads_legacy_records() {
         .unwrap()
         .remove("display_command");
     let shared = crate::store::Store::new(serde_json::from_value::<State>(json).unwrap());
-    recover(&shared, |_| Ok(())).unwrap();
+    recover(&shared, crate::store::scripted::durable).unwrap();
     assert_eq!(
         shared.guard().unwrap().services[0].executions[0].status,
         Status::Interrupted
