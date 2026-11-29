@@ -100,7 +100,7 @@ pub(crate) fn of(bots: &crate::bots::Bots, run: &crate::runtime::Run) -> Effecti
     Effective::builtin(id, approved)
 }
 /// The persona captured by `chat`'s latest run, if any.
-pub(crate) fn captured<'a>(runs: &'a [crate::runtime::Run], chat: &str) -> Option<&'a Captured> {
+pub(crate) fn captured<'a>(runs: &'a crate::runtime::Runs, chat: &str) -> Option<&'a Captured> {
     runs.iter()
         .rev()
         .find(|run| run.chat_id.as_deref() == Some(chat))
@@ -129,7 +129,7 @@ pub(crate) fn observer_offered(state: &State, chat: &str) -> Option<bool> {
 }
 /// The schedule `chat`'s persona asks for: the default `every_minutes` of a bot
 /// request for it.
-pub(crate) fn schedule(runs: &[crate::runtime::Run], chat: &str) -> Option<u64> {
+pub(crate) fn schedule(runs: &crate::runtime::Runs, chat: &str) -> Option<u64> {
     captured(runs, chat)?.behaviours.iter().find_map(|b| match b {
         Behaviour::Schedule { every_minutes } => Some(*every_minutes),
         _ => None,

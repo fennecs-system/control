@@ -16,7 +16,7 @@ fn hot_runs<S: serde::Serializer>(runs: &Runs, serializer: S) -> Result<S::Ok, S
         serializer.collect_seq(runs.iter())
     }
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Runtime {
     #[serde(skip)]

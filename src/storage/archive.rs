@@ -20,7 +20,7 @@
 //! commit. Blocks no committed save references are deleted at load, and blocks
 //! a merge replaced are deleted only after the merge's save commits.
 use crate::State;
-use crate::application::runs::{Record, Run};
+use crate::application::runs::{Record, Run, Runs};
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -296,7 +296,7 @@ pub(crate) fn load(directory: &Path, state: &mut State, archive: &Archive) -> io
     // Re-archived runs sit at later archive positions than their creation.
     archived.sort_by(|a, b| creation(a.id()).cmp(&creation(b.id())));
     let hot = std::mem::take(&mut state.runtime.runs);
-    state.runtime.runs = merge_by_creation(archived, hot.into_vec()).into();
+    state.runtime.runs = merge_by_creation(archived, hot);
     Ok(())
 }
 
@@ -305,16 +305,16 @@ fn creation(id: &str) -> (&str, u64) {
     let (time, counter) = id.split_once('-').unwrap_or((id, ""));
     (time, counter.parse().unwrap_or(0))
 }
-fn merge_by_creation(archived: Vec<Run>, hot: Vec<Run>) -> Vec<Run> {
-    let mut merged = Vec::with_capacity(archived.len() + hot.len());
-    let (mut archived, mut hot) = (archived.into_iter().peekable(), hot.into_iter().peekable());
-    loop {
+fn merge_by_creation(archived: Vec<Run>, hot: Runs) -> Runs {
+    let (mut archived, mut hot) = (archived.into_iter().peekable(), hot.into_runs().peekable());
+    std::iter::from_fn(|| {
         let take_archived = match (archived.peek(), hot.peek()) {
             (Some(a), Some(h)) => creation(a.id()) <= creation(h.id()),
             (Some(_), None) => true,
             (None, Some(_)) => false,
-            (None, None) => return merged,
+            (None, None) => return None,
         };
-        merged.extend(if take_archived { archived.next() } else { hot.next() });
-    }
+        if take_archived { archived.next() } else { hot.next() }
+    })
+    .collect()
 }

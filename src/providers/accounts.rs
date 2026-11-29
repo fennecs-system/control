@@ -131,7 +131,7 @@ pub(crate) fn now() -> UnixSeconds {
 
 /// Queued and running work captured on each account of `backend`: what a pool
 /// balances. Finished runs hold nothing.
-pub(crate) fn load(runs: &[crate::runtime::Run], backend: Backend) -> impl Fn(&AccountName) -> usize + '_ {
+pub(crate) fn load(runs: &crate::runtime::Runs, backend: Backend) -> impl Fn(&AccountName) -> usize + '_ {
     move |name| {
         runs.iter()
             .filter(|run| run.status.is_active() && run.target.backend == backend && run.target.account == *name)

@@ -322,11 +322,12 @@ pub(crate) fn start_at_edge(state: &mut State, chat: &str) -> Result<(), &'stati
     // A late link is a new callback source for the current agent too. Keep the
     // admission mailbox and durable session origin consistent, without
     // replacing its provider session or its already delivered receipts.
-    for run in state.runtime.runs.iter_mut() {
-        if run.chat_id.as_deref() == Some(chat)
-            && run.status == RunStatus::Running
-            && let Some(mailbox) = run.attempts.last_mut().and_then(|a| a.turn_mailbox.as_mut())
-        {
+    for run in state
+        .runtime
+        .runs
+        .edit_where(|run| run.chat_id.as_deref() == Some(chat) && run.status == RunStatus::Running)
+    {
+        if let Some(mailbox) = run.attempts.last_mut().and_then(|a| a.turn_mailbox.as_mut()) {
             mailbox
                 .baseline
                 .retain(|r| !matches!(r, control_context::turn_mailbox::Range::Room { room: id, .. } if id == room));

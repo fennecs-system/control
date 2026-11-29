@@ -41,7 +41,7 @@ pub(crate) struct Delivery {
 /// The host supplies an admitted origin, current grants and an explicit ID.
 /// Construct from captured settings without consulting provider configuration.
 pub(crate) fn queue(
-    runs: &[Run],
+    runs: &crate::application::runs::Runs,
     origin: &Run,
     target: usize,
     chat: &str,

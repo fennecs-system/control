@@ -1,7 +1,7 @@
 //! Approval eligibility and publication over borrowed records; no I/O or policy.
 //! The host admits candidates and checkpoints publication with request receipts.
 use super::conversations::{Message, Session};
-use super::runs::Run;
+use super::runs::{Run, Runs};
 use crate::runtime::RunStatus;
 use control_context::agent_policy::{MessageSpeaker, RunKind};
 use control_journal::snapshot::Part;
@@ -66,7 +66,7 @@ pub(crate) enum Eligibility {
 /// before it belongs to cancelled work and is only noted.
 /// Candidate indices are valid only under the caller's existing exclusive state
 /// ownership; they are not plans to retain across another writer or an await.
-pub(crate) fn decide(runs: &[Run], chat: &str, origins: &[&str], cancelled_through: Option<u64>) -> Eligibility {
+pub(crate) fn decide(runs: &Runs, chat: &str, origins: &[&str], cancelled_through: Option<u64>) -> Eligibility {
     // Scans test the inline status and kind before the chat id, whose text
     // lives on the heap: most retained runs are finished or host-queued.
     let in_chat = |run: &Run| run.chat_id.as_deref() == Some(chat);
@@ -77,7 +77,7 @@ pub(crate) fn decide(runs: &[Run], chat: &str, origins: &[&str], cancelled_throu
     let counts = |run: &Run| !run.absorbed_by().is_some_and(|active| origins.contains(&active));
     let latest = runs.iter().rposition(|run| in_chat(run) && counts(run));
     let steered = requested.is_some_and(|at| {
-        runs[at + 1..].iter().any(|run| {
+        runs.iter().skip(at + 1).any(|run| {
             run.kind.speaker() == MessageSpeaker::User
                 && run.kind != RunKind::DesignAnswer
                 && in_chat(run)

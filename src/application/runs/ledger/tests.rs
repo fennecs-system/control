@@ -59,3 +59,203 @@ fn the_indexed_prefix_and_the_scanned_tail_agree_through_rollbacks() {
     while runs.pop().is_some() {}
     expect(&runs, 0);
 }
+
+fn numbered(index: usize) -> Run {
+    crate::application::runs::Submission {
+        objective: "work".into(),
+        kind: control_context::agent_policy::RunKind::Task,
+        source: "test".into(),
+        actor: Actor::LocalOperator,
+        action: Action::Task,
+    }
+    .into_run(format!("run-{index}"), 1, Default::default())
+}
+/// Reads every way a caller can and compares with the list `model`.
+fn reads_as(runs: &Runs, model: &[usize]) {
+    let ids = |runs: Iter<'_>| runs.map(|run| run.id().as_str().to_owned()).collect::<Vec<_>>();
+    let named = |model: &[usize]| model.iter().map(|index| format!("run-{index}")).collect::<Vec<_>>();
+    assert_eq!(runs.len(), model.len());
+    assert_eq!(ids(runs.iter()), named(model));
+    assert_eq!(
+        runs.iter().rev().map(|run| run.id().as_str()).collect::<Vec<_>>(),
+        named(model).iter().rev().map(String::as_str).collect::<Vec<_>>()
+    );
+    let settled = runs.shelf.settled();
+    let edges = [
+        0,
+        1,
+        CHUNK - 1,
+        CHUNK,
+        CHUNK + 1,
+        2 * CHUNK + 3,
+        SEGMENT - 1,
+        SEGMENT,
+        SEGMENT + 1,
+        settled.saturating_sub(1),
+        settled,
+        settled + 1,
+        settled + CHUNK,
+        model.len().saturating_sub(1),
+        model.len(),
+    ];
+    for start in edges {
+        let wanted = named(model).get(start).cloned();
+        let is = |run: &Run| Some(run.id().as_str()) == wanted.as_deref();
+        assert_eq!(runs.iter().position(is), wanted.as_ref().map(|_| start));
+        assert_eq!(runs.iter().rposition(is), wanted.as_ref().map(|_| start));
+        assert_eq!(
+            runs.iter().find(|run| is(run)).map(|run| run.id().as_str().to_owned()),
+            wanted
+        );
+        assert_eq!(runs.iter().any(is), wanted.is_some());
+        assert_eq!(runs.iter().all(|run| !is(run)), wanted.is_none());
+        let mut rest = runs.iter();
+        if rest.any(is) {
+            assert_eq!(
+                rest.len(),
+                model.len() - start - 1,
+                "a search leaves the iterator after its find"
+            );
+        }
+        assert_eq!(
+            runs.iter().nth(start).map(|run| run.id().as_str().to_owned()),
+            named(model).get(start).cloned()
+        );
+        assert_eq!(runs.iter().skip(start).len(), model.len().saturating_sub(start));
+        for end in [start, start + 1, start + CHUNK, settled + 1, model.len()] {
+            assert_eq!(
+                runs.range(start..end).map(ids),
+                named(model).get(start..end).map(<[String]>::to_vec),
+                "{start}..{end} of {}",
+                model.len()
+            );
+        }
+    }
+    for (position, index) in model.iter().enumerate() {
+        assert_eq!(runs[position].id().as_str(), format!("run-{index}"));
+        assert_eq!(runs.position(&format!("run-{index}")), Some(position));
+    }
+    assert_eq!(runs.position("run-missing"), None);
+    assert!(runs.indexed <= runs.len() && runs.len() - runs.indexed <= TAIL);
+    // A hash two ids share is indexed once; lookups still find both.
+    assert!(runs.index.len() <= runs.indexed);
+    let shelf = &runs.shelf;
+    assert!(
+        shelf.segments.iter().all(|segment| segment.len() == SEGMENT),
+        "segments are full"
+    );
+    assert_eq!(
+        shelf.chunks.len(),
+        (runs.len() - settled).div_ceil(CHUNK),
+        "no empty chunk"
+    );
+    assert!(
+        shelf.chunks.iter().rev().skip(1).all(|chunk| chunk.len() == CHUNK),
+        "chunks are full but the last"
+    );
+    assert!(
+        runs.len() - settled < KEEP + SEGMENT,
+        "no more than a segment beyond KEEP stays recent"
+    );
+}
+
+#[test]
+fn generational_runs_read_and_reshape_as_the_list_they_replaced() {
+    let mut runs = Runs::default();
+    let mut model = Vec::new();
+    let total = KEEP + 2 * SEGMENT + 5;
+    for index in 0..total {
+        runs.push(numbered(index));
+        model.push(index);
+        if index % 499 == 0 || index < 2 * CHUNK + 2 || (KEEP + SEGMENT - 2..KEEP + SEGMENT + 2).contains(&index) {
+            reads_as(&runs, &model);
+        }
+    }
+    assert_eq!(
+        runs.shelf.segments.len(),
+        2,
+        "runs past the newest KEEP settled into segments"
+    );
+    reads_as(&runs, &model);
+    // Into the chunks, to the segment boundary, into a segment, and almost all.
+    for len in [
+        total - 3,
+        2 * SEGMENT + CHUNK + 1,
+        2 * SEGMENT,
+        SEGMENT + 7,
+        CHUNK - 1,
+        3,
+    ] {
+        runs.truncate(len);
+        model.truncate(len);
+        reads_as(&runs, &model);
+        runs.extend((10_000..10_000 + CHUNK + 2).map(numbered));
+        model.extend(10_000..10_000 + CHUNK + 2);
+        reads_as(&runs, &model);
+        runs.truncate(len);
+        model.truncate(len);
+    }
+    let loaded: Runs = (0..total).map(numbered).collect();
+    reads_as(&loaded, &(0..total).collect::<Vec<_>>());
+    let mut popping = loaded;
+    let mut model: Vec<usize> = (0..total).collect();
+    for _ in 0..KEEP + 3 {
+        popping.pop();
+        model.pop();
+    }
+    reads_as(&popping, &model);
+    while runs.pop().is_some() {}
+    reads_as(&runs, &[]);
+}
+
+#[test]
+fn a_copy_shares_every_block_and_an_edit_copies_only_the_block_it_touches() {
+    let total = KEEP + 2 * SEGMENT + 5;
+    let mut runs: Runs = (0..total).map(numbered).collect();
+    let copy = runs.clone();
+    let shared = |runs: &Runs, copy: &Runs| {
+        fn same<T: ?Sized>(a: &[Arc<T>], b: &[Arc<T>]) -> Vec<bool> {
+            a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(a, b)).collect()
+        }
+        (
+            same(&runs.shelf.segments, &copy.shelf.segments),
+            same(&runs.shelf.chunks, &copy.shelf.chunks),
+        )
+    };
+    let (segments, chunks) = shared(&runs, &copy);
+    assert!(segments.iter().chain(&chunks).all(|&same| same));
+    assert!(
+        Arc::ptr_eq(&runs.index.settled, &copy.index.settled),
+        "the settled index is shared too"
+    );
+    let recent = 2 * SEGMENT + 3 * CHUNK + 1;
+    runs[10].room_wake_used = true;
+    let picked = format!("run-{recent}");
+    runs.edit_where(|run| run.id().as_str() == picked)
+        .for_each(|run| run.room_wake_used = true);
+    let (segments, chunks) = shared(&runs, &copy);
+    assert_eq!(
+        segments,
+        [false, true],
+        "only the segment holding an edited run was copied"
+    );
+    let copied: Vec<usize> = chunks
+        .iter()
+        .enumerate()
+        .filter(|(_, same)| !**same)
+        .map(|(chunk, _)| chunk)
+        .collect();
+    assert_eq!(copied, [3], "only the chunk holding an edited run was copied");
+    assert!(
+        !copy[10].room_wake_used && !copy[recent].room_wake_used,
+        "the copy is unaffected"
+    );
+    assert!(runs[10].room_wake_used && runs[recent].room_wake_used);
+    // Settling moves chunks a copy still holds by copying them.
+    runs.extend((10_000..10_000 + SEGMENT).map(numbered));
+    assert_eq!(runs.shelf.segments.len(), 3);
+    reads_as(&copy, &(0..total).collect::<Vec<_>>());
+    let mut model: Vec<usize> = (0..total).collect();
+    model.extend(10_000..10_000 + SEGMENT);
+    reads_as(&runs, &model);
+}

@@ -251,11 +251,10 @@ fn a_lead_messaging_its_running_persistent_bot_member_queues_no_turns() {
             (Some(false), Some(true))
         );
     }
-    let delivered = &state.runtime.runs[before..];
+    let mut delivered = state.runtime.runs.range(before..).unwrap();
     assert_eq!(delivered.len(), 3);
     assert!(
         delivered
-            .iter()
             .all(|run| run.source == "agent-message" && run.status == RunStatus::Completed && run.attempts.is_empty()),
         "retained evidence for the running session and the next wake, not queued turns"
     );

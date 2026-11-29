@@ -200,56 +200,90 @@ impl<'a> At<'a> {
     }
 }
 
+/// The tree a value's last save built, kept until the value is next borrowed
+/// mutably. A [`Part`] holds one beside its shared value; a value that must
+/// stay inline (a record scanned side by side with others) holds one itself.
+#[derive(Clone, Default)]
+pub struct Encoding(OnceLock<Tree>);
+impl Encoding {
+    /// The encoding of a value read back from saved bytes.
+    pub fn restored(tree: Tree) -> Self {
+        Self(OnceLock::from(tree))
+    }
+    /// The tree the last save built, when the value is unchanged since.
+    pub fn saved(&self) -> Option<&Tree> {
+        self.0.get()
+    }
+    /// Forgets the tree: the value it encodes is about to change.
+    pub fn forget(&mut self) {
+        self.0.take();
+    }
+    fn tree<T: Serialize + ?Sized>(&self, value: &T) -> serde_json::Result<Tree> {
+        match self.0.get() {
+            Some(tree) => Ok(tree.clone()),
+            None => split(value).map(|tree| self.0.get_or_init(|| tree).clone()),
+        }
+    }
+    /// Serializes `value`, which this encodes: a split takes the tree (built
+    /// now and kept, if it was forgotten); anything else gets the value.
+    pub fn serialize<T: Serialize + ?Sized, S: Serializer>(&self, value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+        match offer(serializer, || self.tree(value)) {
+            Ok(offered) => offered,
+            Err(serializer) => value.serialize(serializer),
+        }
+    }
+}
+
 /// A value that keeps its encoded [`Tree`] until it is next borrowed mutably.
 /// It serializes as the value itself; only [`split`] asks for the tree.
+///
+/// The value is shared: a clone (such as a published snapshot of the state)
+/// costs a reference count, and `&mut` access copies the value only while a
+/// clone still shares it, so a change copies the parts it touches and no
+/// more.
 #[derive(Default)]
 pub struct Part<T> {
-    value: T,
-    tree: OnceLock<Tree>,
+    value: Arc<T>,
+    encoding: Encoding,
 }
 impl<T> Part<T> {
     /// A value whose encoding is already known, such as one read back from
     /// saved bytes.
     pub fn restored(value: T, tree: Tree) -> Self {
         Self {
-            value,
-            tree: OnceLock::from(tree),
+            value: Arc::new(value),
+            encoding: Encoding::restored(tree),
         }
     }
     /// The tree the last save built, when the value is unchanged since.
     pub fn saved(&self) -> Option<&Tree> {
-        self.tree.get()
+        self.encoding.saved()
     }
+}
+impl<T: Clone> Part<T> {
     /// Mutable access for an edit that leaves the saved form unchanged (such
     /// as filling in text the save writes elsewhere). Keeps the tree.
     pub fn unchanged_mut(&mut self) -> &mut T {
-        &mut self.value
+        Arc::make_mut(&mut self.value)
     }
     pub fn into_inner(self) -> T {
-        self.value
-    }
-}
-impl<T: Serialize> Part<T> {
-    fn tree(&self) -> serde_json::Result<Tree> {
-        match self.tree.get() {
-            Some(tree) => Ok(tree.clone()),
-            None => split(&self.value).map(|tree| self.tree.get_or_init(|| tree).clone()),
-        }
+        Arc::try_unwrap(self.value).unwrap_or_else(|shared| T::clone(&shared))
     }
 }
 impl<T> From<T> for Part<T> {
     fn from(value: T) -> Self {
         Self {
-            value,
-            tree: OnceLock::new(),
+            value: Arc::new(value),
+            encoding: Encoding::default(),
         }
     }
 }
-impl<T: Clone> Clone for Part<T> {
+/// Shares the value; neither side copies it until one of them changes it.
+impl<T> Clone for Part<T> {
     fn clone(&self) -> Self {
         Self {
-            value: self.value.clone(),
-            tree: self.tree.clone(),
+            value: Arc::clone(&self.value),
+            encoding: self.encoding.clone(),
         }
     }
 }
@@ -270,17 +304,17 @@ impl<T> std::ops::Deref for Part<T> {
         &self.value
     }
 }
-impl<T> std::ops::DerefMut for Part<T> {
+impl<T: Clone> std::ops::DerefMut for Part<T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.tree.take();
-        &mut self.value
+        self.encoding.forget();
+        Arc::make_mut(&mut self.value)
     }
 }
-impl<T: IntoIterator> IntoIterator for Part<T> {
+impl<T: IntoIterator + Clone> IntoIterator for Part<T> {
     type Item = T::Item;
     type IntoIter = T::IntoIter;
     fn into_iter(self) -> T::IntoIter {
-        self.value.into_iter()
+        self.into_inner().into_iter()
     }
 }
 impl<A, T: FromIterator<A>> FromIterator<A> for Part<T> {
@@ -295,10 +329,10 @@ where
     type Item = <&'a T as IntoIterator>::Item;
     type IntoIter = <&'a T as IntoIterator>::IntoIter;
     fn into_iter(self) -> Self::IntoIter {
-        (&self.value).into_iter()
+        (&*self.value).into_iter()
     }
 }
-impl<'a, T> IntoIterator for &'a mut Part<T>
+impl<'a, T: Clone> IntoIterator for &'a mut Part<T>
 where
     &'a mut T: IntoIterator,
 {
@@ -310,10 +344,7 @@ where
 }
 impl<T: Serialize> Serialize for Part<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match offer(serializer, || self.tree()) {
-            Ok(offered) => offered,
-            Err(serializer) => self.value.serialize(serializer),
-        }
+        self.encoding.serialize(&*self.value, serializer)
     }
 }
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Part<T> {

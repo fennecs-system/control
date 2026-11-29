@@ -31,7 +31,7 @@ mod parts;
 use parts::At;
 #[cfg(debug_assertions)]
 pub use parts::fresh;
-pub use parts::{Part, Tree, offer, split, split_each_save};
+pub use parts::{Encoding, Part, Tree, offer, split, split_each_save};
 
 /// Containers smaller than this are rewritten whole when they change; larger
 /// ones are diffed member by member.

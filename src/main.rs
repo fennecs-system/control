@@ -113,8 +113,9 @@ use std::{
 
 /// Each field is a `Part` (`runtime` holds its runs as parts): a save encodes
 /// and diffs only the fields, room posts, agent notes and runs borrowed
-/// mutably since the last one.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+/// mutably since the last one. A clone shares every part: it is what reads see
+/// (`Store::read`), and a later change copies only what it touches.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct State {
     ports: Part<Vec<ports::Port>>,
@@ -1429,6 +1430,9 @@ mod ui_previews;
 #[cfg(test)]
 #[path = "main/tests/page_bytes.rs"]
 mod page_bytes;
+#[cfg(test)]
+#[path = "main/tests/snapshots.rs"]
+mod snapshots;
 #[cfg(test)]
 #[path = "main/tests/write_release.rs"]
 mod write_release;

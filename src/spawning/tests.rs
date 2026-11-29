@@ -50,8 +50,11 @@ fn configured_override_is_captured_for_the_batch_and_bad_override_creates_nothin
     task.model = Some("claude:reviewer".into());
     request(&mut state, &id, "parent-attempt", "choice", task.clone(), |_| Ok(())).unwrap();
     assert!(
-        state.runtime.runs[1..]
-            .iter()
+        state
+            .runtime
+            .runs
+            .range(1..)
+            .unwrap()
             .all(|run| run.target.backend == Backend::Claude && run.target.model.as_deref() == Some("reviewer"))
     );
     assert!(
@@ -86,7 +89,7 @@ fn batch_is_nonblocking_isolated_deduplicated_and_available_after_restore() {
     assert!(!delegation::pausing(&s.runtime.runs[0]));
     assert_eq!(s.runtime.runs.len(), 4);
     assert_eq!(s.chats.len(), 4);
-    for child in &s.runtime.runs[1..] {
+    for child in s.runtime.runs.range(1..).unwrap() {
         assert_eq!(child.status, RunStatus::Queued);
         assert_eq!(child.target.model.as_deref(), Some("captured-model"));
         assert_eq!(child.target.backend, Backend::Codex);
@@ -185,7 +188,13 @@ fn child_budget_authority_and_cancellation_are_shared_with_delegation() {
     assert!(delegation::budget(&s, &s.runtime.runs[0], Role::Worker).is_err());
     assert!(request(&mut s, &id, "parent-attempt", "another", input(1), |_| Ok(())).is_err());
     crate::lifecycle::request_cancel(&mut s.runtime, &id, &Actor::LocalOperator).unwrap();
-    assert!(s.runtime.runs[1..].iter().all(|run| run.status == RunStatus::Cancelled));
+    assert!(
+        s.runtime
+            .runs
+            .range(1..)
+            .unwrap()
+            .all(|run| run.status == RunStatus::Cancelled)
+    );
     let (mut s, id) = active();
     s.runtime.runs[0].action = Action::Improve;
     s.runtime.runs[0].attempts[0].parent_artifact = None;
@@ -222,7 +231,7 @@ fn fifty_agents_reserve_once_and_materialize_gradually_after_restart() {
     reconcile(&mut s, |_| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 42);
     assert_eq!(s.runtime.runs[0].spawns[0].pending(), 9);
-    for child in &s.runtime.runs[32..] {
+    for child in s.runtime.runs.range(32..).unwrap() {
         assert_eq!(child.target.model.as_deref(), Some("captured-model"));
         let chat = s.chats.iter().find(|c| Some(&c.id) == child.chat_id.as_ref()).unwrap();
         assert_eq!(chat.workspace.as_deref(), Some("immutable-baseline"));
@@ -287,8 +296,10 @@ fn later_originating_turn_pages_and_cancels_backlog_atomically() {
     .unwrap();
     assert!(s.runtime.runs[0].spawns[0].cancelled);
     assert!(
-        s.runtime.runs[1..32]
-            .iter()
+        s.runtime
+            .runs
+            .range(1..32)
+            .unwrap()
             .all(|run| run.status == RunStatus::Cancelled)
     );
     reconcile(&mut s, |_| panic!("Cancelled backlog cannot spawn")).unwrap();
@@ -414,7 +425,13 @@ fn batch_cancel_follows_retained_continuations_and_fences_their_backlog() {
     manage(&mut s, &id, "control_agent_spawn_cancel", &args, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs[2].status, RunStatus::Cancelling);
     assert!(s.runtime.runs[2].spawns[0].cancelled);
-    assert!(s.runtime.runs[3..].iter().all(|run| run.status == RunStatus::Cancelled));
+    assert!(
+        s.runtime
+            .runs
+            .range(3..)
+            .unwrap()
+            .all(|run| run.status == RunStatus::Cancelled)
+    );
     reconcile(&mut s, |_: &mut State| panic!("Descendant backlog must remain fenced")).unwrap();
 }
 #[test]

@@ -308,7 +308,7 @@ fn browser_fixture(long_messages_only: bool) {
     let (ports, _, port_chat) = crate::ports::tests::pending_fixture();
     initial.services.extend(ports.services);
     initial.ports.extend(ports.ports);
-    initial.runtime.runs.extend(ports.runtime.into_inner().runs.into_vec());
+    initial.runtime.runs.extend(ports.runtime.into_inner().runs.into_runs());
     initial.chats.extend(ports.chats);
     // Retained asynchronous service output uses a different path from
     // provider Activity events. Exercise both through the real WASM poller.
