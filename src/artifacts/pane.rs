@@ -182,7 +182,9 @@ impl Located {
         let published = outputs?.check(crate::identity::authorize)?;
         let chosen = || Chosen::of(&ids(&published), request.artifact.as_deref(), request.file.as_deref());
         match request.route {
-            Route::List => json(&listing(&published, manifest).map_err(|_| "Published artifact unavailable or invalid")?),
+            Route::List => {
+                json(&listing(&published, manifest).map_err(|_| "Published artifact unavailable or invalid")?)
+            }
             Route::Preview => json(&chosen()?.text(PREVIEW_BYTES)?),
             Route::File => {
                 let chosen = chosen()?;

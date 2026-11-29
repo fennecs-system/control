@@ -160,16 +160,26 @@ fn only_files_the_chat_itself_published_can_be_named() {
         file_url(chat, output, "./data.txt"),
         file_url(chat, "../outside", "data.txt"),
         format!("/dm/{chat}/artifacts/file?artifact={output}"),
-        format!("/dm/{chat}/artifacts/preview?artifact={}&file=secret.txt", seeded.foreign),
+        format!(
+            "/dm/{chat}/artifacts/preview?artifact={}&file=secret.txt",
+            seeded.foreign
+        ),
         format!("/dm/{chat}/artifacts/preview?artifact={output}&file=..%2F..%2Fetc%2Fpasswd"),
         "/dm/c-missing/artifacts/list".to_owned(),
     ];
     for target in &refused {
         let answer = get(&state, target);
-        assert!(answer.status().starts_with("HTTP/1.1 404"), "{target}: {}", answer.status());
+        assert!(
+            answer.status().starts_with("HTTP/1.1 404"),
+            "{target}: {}",
+            answer.status()
+        );
         assert!(!String::from_utf8_lossy(&answer.body).contains("another chat's file"));
     }
-    assert_eq!(get(&state, &file_url(chat, output, "src/main.rs")).body, b"fn main() {}\n");
+    assert_eq!(
+        get(&state, &file_url(chat, output, "src/main.rs")).body,
+        b"fn main() {}\n"
+    );
     // A published file swapped for a symlink to identical bytes elsewhere.
     let published = root.join(output).join("files/data.txt");
     fs::remove_file(&published).unwrap();
@@ -204,7 +214,10 @@ fn files_carry_an_allowed_type_and_markup_never_runs_in_controls_origin() {
     let seeded = seeded(&[
         ("page.html", b"<script>parent.alert(1)</script>"),
         ("app.js", b"fetch('/mcp')"),
-        ("logo.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"),
+        (
+            "logo.svg",
+            b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+        ),
         ("shot.PNG", png),
         ("photo.jpeg", b"\xff\xd8\xff\xe0\0"),
         ("archive.bin", b"\0\x01\x02"),
@@ -313,9 +326,9 @@ fn each_file_is_dated_by_the_turn_that_last_changed_it() {
         ("empty", vec![]),
         ("three", vec![entry("a.txt", 'a', true), entry("b.txt", 'c', true)]),
     ]);
-    let published = [("one", 10), ("two", 20), ("three", 30), ("empty", 40)]
-        .map(|(id, unix)| Published { id: id.into(), unix });
-    let listing = listing(&published, |id| {
+    let published =
+        [("one", 10), ("two", 20), ("three", 30), ("empty", 40)].map(|(id, unix)| Published { id: id.into(), unix });
+    let newest = listing(&published, |id| {
         Ok(Manifest {
             id: id.into(),
             files: manifests[id].clone(),
@@ -323,8 +336,12 @@ fn each_file_is_dated_by_the_turn_that_last_changed_it() {
         })
     })
     .unwrap();
-    assert_eq!(listing.artifact.as_deref(), Some("three"), "an empty checkpoint is not shown");
-    let dates = listing
+    assert_eq!(
+        newest.artifact.as_deref(),
+        Some("three"),
+        "an empty checkpoint is not shown"
+    );
+    let dates = newest
         .files
         .iter()
         .map(|file| (file.path.as_str(), file.changed_unix))
@@ -352,4 +369,34 @@ fn formats_follow_the_extension_only_for_images() {
     }
     assert_eq!(filename("dir/re\"port 1.md"), "re_port_1.md");
     assert_eq!(filename("..."), "artifact");
+}
+
+/// Seeds a scratch node for checking the pane against a running server:
+/// `CONTROL_STATE_DIR=/abs/scratch cargo test --lib artifacts::pane::tests::seed -- --ignored`,
+/// then run `control serve` with the same directory and open the printed DM.
+#[test]
+#[ignore = "writes a DM with published files into CONTROL_STATE_DIR for a live check"]
+fn seed() {
+    assert!(std::env::var_os("CONTROL_STATE_DIR").is_some(), "set CONTROL_STATE_DIR");
+    let png = [
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1,
+        8, 2, 0, 0, 0, 0x90, 0x77, 0x53, 0xde, 0, 0, 0, 0x0c, b'I', b'D', b'A', b'T', 0x08, 0xd7, 0x63, 0x68, 0x58,
+        0xff, 0x1f, 0, 0x04, 0x7f, 0x02, 0x7e, 0x48, 0xa2, 0x2e, 0x5a, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42,
+        0x60, 0x82,
+    ];
+    let long = (0..20_000).map(|n| format!("line {n}\n")).collect::<String>();
+    let mut seeded = seeded(&[
+        ("README.md", b"# Castle plan\n\n- keep <walls> & towers\n"),
+        ("src/main.rs", b"fn main() { println!(\"castle\"); }\n"),
+        ("page.html", b"<script>alert('never runs')</script><h1>Hi</h1>"),
+        ("logo.svg", b"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><script>alert(1)</script><rect width='40' height='40' fill='#b5a0ff'/></svg>"),
+        ("dot.png", &png),
+        ("data.bin", b"\0\x01\x02\x03"),
+        ("long.log", long.as_bytes()),
+    ]);
+    for run in [0, 1] {
+        seeded.state.runtime.runs[run].status = crate::runtime::RunStatus::Completed;
+    }
+    crate::storage::save(&mut seeded.state).unwrap();
+    println!("chat={} output={}", seeded.chat, seeded.output);
 }

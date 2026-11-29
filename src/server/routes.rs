@@ -2,8 +2,8 @@
 //! socket, thread or clock: the socket module reads the request, writes what
 //! these functions return and interprets [`Admission::Events`].
 use crate::{
-    State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github, graveyard,
-    history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
+    State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
+    graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
     permissions_page, personas, ports, posts, projects, providers, public_page, rooms, runtime, services, session_http,
     store::{self, Stage, Staged, Store},

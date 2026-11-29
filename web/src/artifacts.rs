@@ -193,9 +193,11 @@ fn read(url: &str, done: impl FnOnce(Option<String>) + 'static) {
     request.set_timeout(15_000);
     let response = request.clone();
     let finished = Closure::once_into_js(move |_: web_sys::Event| {
-        done((response.status().ok() == Some(200))
-            .then(|| response.response_text().ok().flatten())
-            .flatten())
+        done(
+            (response.status().ok() == Some(200))
+                .then(|| response.response_text().ok().flatten())
+                .flatten(),
+        )
     });
     request.set_onloadend(Some(finished.unchecked_ref()));
     let _ = request.send();

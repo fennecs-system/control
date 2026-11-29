@@ -71,7 +71,9 @@ fn hex(digest: ring::digest::Digest) -> String {
 }
 pub(crate) fn safe_read(root: &Path, relative: &str, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    safe_open(root, relative, limit)?.take(limit + 1).read_to_end(&mut bytes)?;
+    safe_open(root, relative, limit)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(io::Error::other("Artifact exceeds the file limit"));
     }
@@ -670,7 +672,9 @@ pub fn tool(state: &crate::State, name: &str, args: &serde_json::Value) -> Resul
 /// One published file's text, read from disk.
 fn preview(ids: &[&str], artifact: Option<&str>, path: Option<&str>) -> Result<serde_json::Value, &'static str> {
     let preview = Chosen::of(ids, artifact, path)?.text(256 * 1024)?;
-    Ok(serde_json::json!({"artifact":preview.artifact,"path":preview.path,"text":preview.text,"truncated":preview.clipped}))
+    Ok(
+        serde_json::json!({"artifact":preview.artifact,"path":preview.path,"text":preview.text,"truncated":preview.clipped}),
+    )
 }
 /// One file of one of a chat's published outputs. Only [`Chosen::of`] makes
 /// one, after finding the output among the chat's and the path in its
