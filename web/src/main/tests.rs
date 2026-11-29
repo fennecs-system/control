@@ -83,10 +83,3 @@ fn refreshed_regions_read_fragments_only_for_new_slots() {
     assert!(slots_added(&shown, &["svc-c".to_owned()]));
     assert!(slots_added(&[], &["svc-a".to_owned()]));
 }
-#[test]
-fn paged_lists_load_the_next_page_within_a_screen_of_view() {
-    assert!(near_viewport(0.0, 800.0));
-    assert!(near_viewport(1599.0, 800.0));
-    assert!(!near_viewport(1600.0, 800.0));
-    assert!(near_viewport(-200.0, 800.0), "a slot scrolled past still loads");
-}

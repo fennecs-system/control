@@ -16,6 +16,14 @@ pub fn sized(total: usize, older: Option<usize>, newer: Option<usize>, size: usi
     };
     if range.is_empty() { 0..size.min(total) } else { range }
 }
+/// The `size` items strictly after `older`, for lists that append the next
+/// page instead of replacing the current one: past the end the window is
+/// empty, never a jump back to the newest page, so appended pages cannot
+/// repeat rows.
+pub fn following(total: usize, older: Option<usize>, size: usize) -> std::ops::Range<usize> {
+    let start = older.map_or(0, |index| index.saturating_add(1).min(total));
+    start..start.saturating_add(size).min(total)
+}
 pub fn controls(base: &str, newer: Option<&str>, older: Option<&str>) -> String {
     let mut html = String::new();
     for (direction, label, id) in [("newer", "← Newer", newer), ("older", "Older →", older)] {
