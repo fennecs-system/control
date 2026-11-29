@@ -36,16 +36,16 @@ fn list(drawer: &Rc<Drawer>) {
     });
 }
 fn show(drawer: &Rc<Drawer>, endpoint: &Endpoint) {
-    drawer.begin(&endpoint.id);
+    let turn = drawer.begin(&endpoint.id);
     match &endpoint.state {
-        State::Running { address } => frame(drawer, &endpoint.id, address),
+        State::Running { address } => frame(drawer, turn, &endpoint.id, address),
         other => drawer.say(
             &drawer.view,
             &format!("This preview is {}; there is nothing to show.", other.label()),
         ),
     }
 }
-fn frame(drawer: &Drawer, id: &str, address: &Address) {
+fn frame(drawer: &Rc<Drawer>, turn: u32, id: &str, address: &Address) {
     let (Some(tools), Some(frame)) = (
         drawer.element("div", Some("preview-tools"), None),
         drawer.element("iframe", None, None),
@@ -76,8 +76,46 @@ fn frame(drawer: &Drawer, id: &str, address: &Address) {
         clicked.forget();
         let _ = tools.append_child(&reload);
     }
+    blocked(drawer, turn, &frame, address);
     let _ = drawer.view.append_child(&tools);
     let _ = drawer.view.append_child(&frame);
+}
+/// The page's policy lists the previews that ran when it loaded. If it
+/// blocks this frame, the preview started later: say so and offer a reload
+/// instead of a blank frame.
+fn blocked(drawer: &Rc<Drawer>, turn: u32, frame: &web_sys::Element, address: &Address) {
+    let (pane, frame, origin) = (drawer.clone(), frame.clone(), address.origin().to_owned());
+    let violated = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        let Ok(event) = event.dyn_into::<web_sys::SecurityPolicyViolationEvent>() else {
+            return;
+        };
+        if !pane.current(turn)
+            || !event.effective_directive().starts_with("frame-src")
+            || !event.blocked_uri().starts_with(&origin)
+        {
+            return;
+        }
+        frame.remove();
+        pane.say(
+            &pane.view,
+            "This preview started after the page loaded. Reload the page to show it here.",
+        );
+        if let Some(reload) = pane.element("button", None, Some("Reload page")) {
+            let _ = reload.set_attribute("type", "button");
+            let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(|_| {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.location().reload();
+                }
+            });
+            let _ = reload.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref());
+            clicked.forget();
+            let _ = pane.view.append_child(&reload);
+        }
+    });
+    let _ = drawer
+        .document
+        .add_event_listener_with_callback("securitypolicyviolation", violated.as_ref().unchecked_ref());
+    violated.forget();
 }
 /// Everything but the address: the sandbox, no referrer, and a title.
 fn frame_attributes(id: &str) -> [(&'static str, String); 3] {

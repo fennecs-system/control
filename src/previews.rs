@@ -636,6 +636,18 @@ pub(crate) fn endpoints(previews: &[Preview], chat: &str) -> Vec<Endpoint> {
         })
         .collect()
 }
+/// The DM page's policy for chat `chat`: besides its own panes it may frame
+/// exactly the origins of this chat's running previews as listed now. A
+/// preview that starts later is framed once the page reloads.
+pub(crate) fn dm_policy(previews: &[Preview], chat: &str) -> control_http::Policy {
+    let listed = endpoints(previews, chat);
+    control_http::Policy::Dm(control_http::Frames::new(listed.iter().filter_map(
+        |endpoint| match &endpoint.state {
+            View::Running { address } => Some(address.origin()),
+            View::Preparing | View::Failed | View::Unavailable | View::Unknown => None,
+        },
+    )))
+}
 pub fn links(previews: &[Preview], chat: &str) -> String {
     let mut html = String::new();
     for preview in previews.iter().filter(|p| p.chat == chat && p.status.is_retained()) {

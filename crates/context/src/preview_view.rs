@@ -67,6 +67,10 @@ impl Address {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// The address without its path: what a page's `frame-src` names.
+    pub fn origin(&self) -> &str {
+        self.0.strip_suffix('/').unwrap_or(&self.0)
+    }
     fn label(&self) -> &str {
         parts(&self.0).map_or("", |(label, _)| label)
     }

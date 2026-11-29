@@ -140,20 +140,34 @@ fn a_started_preview_has_an_origin_apart_from_controls_that_the_drawer_accepts()
     }
 }
 
+/// The `frame-src` directive of the page at `target`, if it has one.
+fn frame_src(state: &Store, target: &str) -> Option<String> {
+    let page = get(state, target);
+    assert_eq!(page.status(), "HTTP/1.1 200 OK", "{target}");
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(!policy.contains('*'), "no wildcard on {target}: {policy}");
+    assert!(!policy.contains("child-src"), "{target}");
+    policy
+        .split("; ")
+        .find(|d| d.starts_with("frame-src"))
+        .map(str::to_owned)
+}
+
 #[test]
-fn the_dm_page_offers_the_drawer_and_may_frame_only_preview_origins() {
+fn a_dm_page_frames_exactly_its_running_previews_origins() {
     let seeded = seeded();
     let state = Store::new(seeded.state);
-    let page = get(&state, &format!("/dm/{}", seeded.chat));
-    assert_eq!(page.status(), "HTTP/1.1 200 OK");
-    let policy = page.header("content-security-policy").unwrap();
+    // Of this chat's previews only `live` runs at its own origin; the
+    // forged and borrowed records and the other chat's preview are absent.
     assert_eq!(
-        policy
-            .split("; ")
-            .filter(|d| d.starts_with("frame-src") || d.starts_with("child-src"))
-            .collect::<Vec<_>>(),
-        ["frame-src 'self' http://*.localhost:*"]
+        frame_src(&state, &format!("/dm/{}", seeded.chat)).as_deref(),
+        Some("frame-src 'self' http://control-live-preview.localhost:41001")
     );
+    assert_eq!(
+        frame_src(&state, &format!("/dm/{}", seeded.other)).as_deref(),
+        Some("frame-src 'self' http://control-theirs-preview.localhost:41006")
+    );
+    let page = get(&state, &format!("/dm/{}", seeded.chat));
     let html = String::from_utf8(page.body).unwrap();
     assert!(html.contains(&format!(
         "<details class='chat-previews' name='chat-drawer' data-previews='/dm/{}/previews'>",
@@ -162,4 +176,50 @@ fn the_dm_page_offers_the_drawer_and_may_frame_only_preview_origins() {
     // The page itself never frames a preview; only the client does, from
     // the listing.
     assert!(!html.contains("localhost:41001"));
+}
+
+#[test]
+fn a_dm_page_without_a_running_preview_frames_only_its_own_panes() {
+    let mut seeded = seeded();
+    // Stop `live`, the only one running at its own origin.
+    seeded.state.previews.iter_mut().for_each(|preview| {
+        if preview.id == "control-live-preview" {
+            preview.status = PreviewStatus::Stopped;
+        }
+    });
+    let state = Store::new(seeded.state);
+    // 'self' is its transcript and Requests panes (`/dm/{id}/transcript`,
+    // `/dm/{id}/requests`); no other origin.
+    assert_eq!(
+        frame_src(&state, &format!("/dm/{}", seeded.chat)).as_deref(),
+        Some("frame-src 'self'")
+    );
+}
+
+#[test]
+fn pages_other_than_a_dm_page_may_frame_no_preview() {
+    let seeded = seeded();
+    let state = Store::new(seeded.state);
+    // The DMs landing shares the DM page's client but frames nothing.
+    assert_eq!(frame_src(&state, "/dms?new=1").as_deref(), Some("frame-src 'none'"));
+    for target in [
+        format!("/dm/{}/transcript", seeded.chat),
+        format!("/dm/{}/requests", seeded.chat),
+        format!("/dm/{}/artifacts", seeded.chat),
+        "/dna".to_owned(),
+        "/knowledge".to_owned(),
+        format!("/dm/{}/memory", seeded.chat),
+        "/?view=nodes".to_owned(),
+    ] {
+        let page = get(&state, &target);
+        let policy = page.header("content-security-policy").unwrap_or_default();
+        assert!(
+            !policy.contains("localhost") && !policy.contains('*'),
+            "{target}: {policy}"
+        );
+        assert!(
+            frame_src(&state, &target).is_none_or(|frames| frames == "frame-src 'none'"),
+            "{target}"
+        );
+    }
 }

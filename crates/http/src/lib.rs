@@ -1,12 +1,19 @@
 //! Response serialization only. Routing, authorization and state remain in callers.
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use std::io::{self, Write};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Policy {
     Page,
     Embedded,
+    /// A chat page that runs the client but frames nothing (the DMs landing).
     Chat,
+    /// A DM page: the client, its own panes (`/dm/{id}/transcript`,
+    /// `/requests`) and exactly the preview origins in [`Frames`].
+    Dm(Frames),
     /// A top-level page that runs the Rust/WASM client; never framed.
     Client,
     Restricted,
@@ -16,18 +23,16 @@ pub enum Policy {
     ToolWindow,
 }
 impl Policy {
-    pub fn csp(self) -> &'static str {
-        match self {
+    pub fn csp(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Page => {
                 "default-src 'self'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
             }
             Self::Embedded => {
                 "default-src 'self'; script-src 'none'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
             }
-            // The DM page frames its own pages and, in the Preview drawer, a
-            // container preview at its `http://NAME.localhost:PORT` origin.
             Self::Chat => {
-                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'self' http://*.localhost:*; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'none'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
             }
             Self::Client => {
                 "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -43,8 +48,38 @@ impl Policy {
             Self::ToolWindow => {
                 "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
             }
-        }
+            Self::Dm(frames) => {
+                return Cow::Owned(format!(
+                    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'self'{}; form-action 'self'; frame-ancestors 'self'; base-uri 'none'",
+                    frames.0.iter().map(|origin| format!(" {origin}")).collect::<String>()
+                ));
+            }
+        })
     }
+}
+
+/// The exact origins a DM page may frame besides its own: each one
+/// `http://HOST:PORT`, so a policy never holds a wildcard, a keyword or a
+/// separator from the data it was built from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frames(Vec<String>);
+impl Frames {
+    /// `origins` that have that shape; anything else is left out.
+    pub fn new<'a>(origins: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(origins.into_iter().filter(|o| exact(o)).map(str::to_owned).collect())
+    }
+}
+fn exact(origin: &str) -> bool {
+    origin
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(host, port)| {
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+                && port.parse::<u16>().is_ok_and(|n| n != 0 && n.to_string() == port)
+        })
 }
 
 /// Compatibility boundary for existing route handlers. Protocol types validate

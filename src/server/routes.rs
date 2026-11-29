@@ -528,7 +528,7 @@ impl<B: AsRef<[u8]>> Reply<B> {
             self.mime,
             self.body.as_ref(),
             &self.extra,
-            self.policy,
+            self.policy.clone(),
         )
     }
 }

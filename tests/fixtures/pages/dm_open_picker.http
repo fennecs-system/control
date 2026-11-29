@@ -5,7 +5,7 @@ Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
 Referrer-Policy: same-origin
-Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'self' http://*.localhost:*; form-action 'self'; frame-ancestors 'self'; base-uri 'none'
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'
 set-cookie: control_recent_chat=c-100-1; Path=/; HttpOnly; SameSite=Strict
 
 <!doctype html>
