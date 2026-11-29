@@ -712,7 +712,8 @@ struct NotifyInput {
 }
 
 fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, name: &str, args: &Value) -> io::Result<Value> {
-    host.0.write(|state| {
+    // A notice is answered once it is durable.
+    host.0.staged(|state, stage| {
         let run = state
             .runtime
             .runs
@@ -775,7 +776,7 @@ fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, name: &str, args: &Va
                 let previous = state.bots.notices.clone();
                 let notice =
                     notify(state, &chat, input.team.as_deref(), &input.text, &id, now()).map_err(io::Error::other)?;
-                if let Err(error) = crate::storage::save(state) {
+                if let Err(error) = stage.save(state) {
                     state.bots.notices = previous;
                     return Err(error);
                 }
@@ -786,6 +787,7 @@ fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, name: &str, args: &Va
             _ => Err(io::Error::other("Unknown intel tool")),
         }
     })?
+    .wait()?
 }
 
 #[cfg(test)]
