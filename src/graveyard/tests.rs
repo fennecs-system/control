@@ -189,7 +189,7 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
     let query = Query::from(&crate::fields("view=agents&q=TUNNEL+survey"));
     assert_eq!(query.search, "TUNNEL survey");
     let found = dead(&state, &query.search);
-    assert_eq!(found.len(), 11, "search matches objectives case-insensitively");
+    assert_eq!(found.len(), (PAGE * 2 + 7).div_ceil(10), "search matches objectives case-insensitively");
     let name = crate::callsigns::name(&state.chats, &chats[3]).unwrap().into_owned();
     let by_name = dead(&state, &name.to_uppercase());
     assert!(ids(&by_name).contains(&chats[3]), "and names");
@@ -199,7 +199,7 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
             .all(|grave| grave.name.to_lowercase().contains(&name.to_lowercase()))
     );
     let html = render(&state, &query);
-    assert!(html.contains("11 dead matches for “TUNNEL survey”"));
+    assert!(html.contains(&format!("{} dead matches for “TUNNEL survey”", found.len())));
     let page = crate::bots::page(&state, &query);
     assert!(
         page.contains("value='TUNNEL survey'") && page.contains("href='/?view=agents'>Clear"),
@@ -274,7 +274,7 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
     assert!(!page.contains("Job 2'"), "older rows wait for the next page");
     let searched = crate::pages::public_render(&state, &crate::fields("view=agents&q=job+5"), "none");
     assert!(searched.contains("value='job 5'"));
-    assert_eq!(searched.matches("<li class='grave'").count(), 4, "Job 5 and Job 50–52");
+    assert_eq!(searched.matches("<li class='grave'").count(), 11, "Job 5 and Job 50–59");
     let cursor = dead(&state, "")[PAGE - 1].chat.id.clone();
     let mut response = Vec::new();
     assert!(crate::session_http::handle(
@@ -441,15 +441,21 @@ fn headstones_form_a_grid_sharing_one_fennec_skull() {
         PAGE + 4
     )));
     assert!(stone.contains("<span class='grave-reason'>timeout</span>"));
+    // The newest stone stopped PAGE + 4 minutes into 1971.
+    let stopped = 86_400 * 365 + (PAGE as u64 + 4) * 60;
     assert!(
-        stone.contains("<time class='grave-when' datetime='31539240' title='1971-01-01 00:54 UTC'>1971-01-01</time>"),
+        stone.contains(&format!(
+            "<time class='grave-when' datetime='{stopped}' title='1971-01-01 {:02}:{:02} UTC'>1971-01-01</time>",
+            (PAGE + 4) / 60,
+            (PAGE + 4) % 60
+        )),
         "a short date; the time is a tooltip"
     );
     assert!(stone.ends_with(&format!(
         "<a class='grave-revive' href='/dm/{newest}' title='{REVIVE}'>revive ↗</a>"
     )));
     assert!(stone.len() < 600, "a stone stays light: {} bytes", stone.len());
-    // Scroll fetches append stones that reuse the page's symbol.
+    // Load more appends stones that reuse the page's symbol.
     let cursor = dead(&state, "")[PAGE - 1].chat.id.clone();
     let more = rows(
         &dead(&state, ""),
