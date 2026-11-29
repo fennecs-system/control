@@ -246,6 +246,10 @@ pub(crate) fn persisting<R>(f: impl FnOnce() -> R) -> R {
 /// written: the cache is valid by construction, with no dirty flags to
 /// forget. Every serialization other than a save's split sees the value.
 #[derive(Default)]
+// Runs sit side by side in the ledger and many passes read one field of
+// each. At 712 bytes that stride measured 10-15% slower to walk on Apple
+// silicon than 720; a 16-byte alignment rounds a run up to 720.
+#[repr(align(16))]
 pub(crate) struct Cached<T> {
     value: Part<T>,
     /// Saved in an archive block (`storage::archive`) and unchanged since: the
@@ -369,7 +373,7 @@ struct Text<'a> {
     objective: Cow<'a, str>,
     result: Cow<'a, str>,
     context: Cow<'a, Option<control_context::Resolved>>,
-    continuation: Cow<'a, Option<crate::design::Continuation>>,
+    continuation: Cow<'a, Option<Box<crate::design::Continuation>>>,
 }
 /// Fills journal-backed run text back in after loading. Only in-memory text
 /// changes, never the saved form, so archived runs stay archived.
@@ -433,7 +437,7 @@ pub(crate) fn archive_run(run: &mut crate::runtime::Run) -> io::Result<Archived>
         objective: &'a str,
         result: &'a str,
         context: &'a Option<control_context::Resolved>,
-        continuation: &'a Option<crate::design::Continuation>,
+        continuation: &'a Option<Box<crate::design::Continuation>>,
         turn_mailbox: &'a Option<Box<control_context::turn_mailbox::Mailbox>>,
     }
     let index = run.attempts.len().saturating_sub(1);

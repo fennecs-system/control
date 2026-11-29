@@ -34,10 +34,12 @@ pub(crate) struct WakeRef<'a> {
     pub scanned: usize,
 }
 
+/// The kind is tested first: one byte that rules out most retained runs before
+/// the wider fields on other cache lines are read.
 pub(crate) fn normal_task(run: &Run) -> bool {
-    run.persona.is_none()
+    matches!(run.kind, RunKind::Chat | RunKind::SelfImprovement | RunKind::Steering)
+        && run.persona.is_none()
         && run.continuation.is_none()
-        && matches!(run.kind, RunKind::Chat | RunKind::SelfImprovement | RunKind::Steering)
         && run.source != "room-notification"
 }
 
