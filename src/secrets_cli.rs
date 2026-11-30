@@ -1,126 +1,127 @@
-//! `control secrets`: a thin adapter over `control-secrets`. It parses
+//! `control secrets`: a thin adapter over `control_secrets::Store`. It parses
 //! arguments, reads values from stdin or a no-echo prompt (never argv), and
 //! prints names and metadata. No subcommand prints a value.
 use std::io::{self, BufRead, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::Path;
 
-use control_secrets::{Error, FsDir, KeyFile, KeySource, RootKey, Secret, SecretName, UnixSeconds, xwing};
+use control_secrets::{Error, Expect, HardwareFactor, Paths, Secret, SecretName, Store, UnixSeconds};
 
-const USAGE: &str = "control secrets init --recovery-out PATH | add NAME [--replace] | list | remove NAME | rekey\n\
-init: create the vault, its root key and an offline recovery key at PATH (move it off this machine)\n\
+const USAGE: &str = "control secrets init --recovery-out PATH [--secure-enclave] | add NAME [--replace] | list | remove NAME | rekey [--secure-enclave] | recover --recovery-key PATH [--secure-enclave]\n\
+init: create the vault, its key file and an offline recovery key at PATH (move it off this machine); with --secure-enclave the key file also needs this Mac's Secure Enclave and a touch\n\
 add: read the value from stdin, or a hidden prompt on a terminal; --replace writes a new generation\n\
 list: names and metadata only\n\
 remove: forget a secret\n\
-rekey: new root key; every secret resealed; the old key opens nothing";
+rekey: a new key file; every secret resealed; the old key opens nothing (a Secure Enclave factor is kept)\n\
+recover: when the key file or its Mac is lost, move the vault to a new key file using the recovery key";
 
-/// Where the vault and its key live.
-pub struct Paths {
-    pub vault: PathBuf,
-    pub key: PathBuf,
-}
-
-impl Paths {
-    /// The vault in the node configuration, the key in node state: two
-    /// places, so a copy of the configuration alone opens nothing.
-    pub fn node() -> io::Result<Self> {
-        let vault = crate::config::directory().map_err(io::Error::other)?.join("secrets");
-        let key = crate::config::state_directory()
-            .map_err(io::Error::other)?
-            .join("secrets.key");
-        Ok(Self { vault, key })
-    }
+/// The vault in the node configuration, its key and anchor in node state:
+/// a copy or restore of the configuration alone neither opens nor rolls it back.
+fn node_paths() -> io::Result<Paths> {
+    let vault = crate::config::directory().map_err(io::Error::other)?.join("secrets");
+    let state = crate::config::state_directory().map_err(io::Error::other)?;
+    Ok(Paths {
+        vault,
+        key: state.join("secrets.key"),
+        anchor: state.join("secrets.anchor"),
+    })
 }
 
 pub fn command(args: &[String]) -> io::Result<()> {
     disable_core_dumps();
     let stdin = io::stdin();
     let terminal = stdin.is_terminal();
-    run(args, &Paths::node()?, &mut stdin.lock(), terminal, &mut io::stdout())
+    #[cfg(target_os = "macos")]
+    let enclave = control_secrets::enclave::SecureEnclave::default();
+    #[cfg(target_os = "macos")]
+    let factor: Option<&dyn HardwareFactor> = Some(&enclave);
+    #[cfg(not(target_os = "macos"))]
+    let factor: Option<&dyn HardwareFactor> = None;
+    run(
+        args,
+        node_paths()?,
+        factor,
+        &mut stdin.lock(),
+        terminal,
+        &mut io::stdout(),
+    )
 }
 
-/// Runs one subcommand with its input and output passed in, so tests drive it.
+/// Runs one subcommand with its paths, the hardware factor this machine can
+/// offer, input and output passed in, so tests drive it.
 pub fn run(
     args: &[String],
-    paths: &Paths,
+    paths: Paths,
+    factor: Option<&dyn HardwareFactor>,
     input: &mut dyn BufRead,
     terminal: bool,
     out: &mut dyn Write,
 ) -> io::Result<()> {
     let now = UnixSeconds(crate::config::unix_seconds());
     let mut rng = control_secrets::system_rng();
-    let key = KeyFile::new(paths.key.clone());
     let arg = |index: usize| args.get(index).map(String::as_str);
-    match (arg(0), arg(1), arg(2), arg(3)) {
-        (Some("init"), Some("--recovery-out"), Some(recovery_path), None) => {
-            let recovery_file = KeyFile::new(PathBuf::from(recovery_path));
-            let (root, recovery) = (RootKey::generate(&mut rng), RootKey::generate(&mut rng));
-            recovery_file.create(&recovery).map_err(fail)?;
-            key.create(&root).map_err(fail)?;
-            let dir = FsDir::private(&paths.vault).map_err(fail)?;
-            xwing::create_vault(dir, &root, xwing::Identity::derive(&recovery).recipient()).map_err(fail)?;
+    // Enrol the factor only when asked; offering it to unlock is harmless.
+    let enrol = |flag: Option<&str>| match flag {
+        None => Ok(None),
+        Some("--secure-enclave") => factor
+            .map(Some)
+            .ok_or_else(|| io::Error::other("this machine has no Secure Enclave")),
+        Some(_) => Err(io::Error::other(USAGE)),
+    };
+    match (arg(0), arg(1), arg(2), arg(3), arg(4)) {
+        (Some("init"), Some("--recovery-out"), Some(recovery), flag, None) => {
+            Store::init(paths.clone(), Path::new(recovery), enrol(flag)?, &mut rng).map_err(fail)?;
             writeln!(
                 out,
-                "Vault created in {}\nRoot key: {}\nRecovery key: {} (move it off this machine; it opens every secret)",
+                "Vault created in {}\nKey file: {}\nRecovery key: {recovery} (move it off this machine; it opens every secret)",
                 paths.vault.display(),
                 paths.key.display(),
-                recovery_path
             )
         }
-        (Some("add"), Some(name), replace, None) if replace.is_none() || replace == Some("--replace") => {
+        (Some("add"), Some(name), replace, None, None) if replace.is_none() || replace == Some("--replace") => {
             let name = SecretName::try_from(name).map_err(fail)?;
-            let mut vault = open(paths, &key)?;
+            let store = Store::unlock(paths, factor).map_err(fail)?;
             let value = read_value(input, terminal)?;
-            let entry = vault
-                .add(name.clone(), &value, replace.is_some(), now, &mut rng)
-                .map_err(fail)?;
+            let expect = if replace.is_some() { Expect::Any } else { Expect::Absent };
+            let entry = store.put(name.clone(), &value, expect, now, &mut rng).map_err(fail)?;
             writeln!(out, "Sealed {name} (generation {})", entry.generation.0)
         }
-        (Some("list"), None, None, None) => open(paths, &key)?.list().try_for_each(|(name, entry)| {
-            writeln!(
-                out,
-                "{name}\tgeneration {}\tcreated {}\tupdated {}",
-                entry.generation.0, entry.created.0, entry.updated.0
-            )
-        }),
-        (Some("remove"), Some(name), None, None) => {
+        (Some("list"), None, None, None, None) => Store::unlock(paths, factor)
+            .and_then(|store| store.list())
+            .map_err(fail)?
+            .iter()
+            .try_for_each(|(name, entry)| {
+                writeln!(
+                    out,
+                    "{name}\tgeneration {}\tcreated {}\tupdated {}",
+                    entry.generation.0, entry.created.0, entry.updated.0
+                )
+            }),
+        (Some("remove"), Some(name), None, None, None) => {
             let name = SecretName::try_from(name).map_err(fail)?;
-            open(paths, &key)?.remove(&name).map_err(fail)?;
+            Store::unlock(paths, factor)
+                .and_then(|store| store.remove(&name))
+                .map_err(fail)?;
             writeln!(out, "Removed {name}")
         }
-        (Some("rekey"), None, None, None) => {
-            let vault = open(paths, &key)?;
-            let next = RootKey::generate(&mut rng);
-            let staged = key.stage(&next).map_err(|error| match error {
-                Error::AlreadyInitialized => io::Error::other(format!(
-                    "{}.next exists: an earlier rekey was interrupted. If the vault opens with it, move it over the key file; otherwise remove it.",
-                    paths.key.display()
-                )),
-                other => fail(other),
-            })?;
-            // The new key replaces the old exactly when the new index commits;
-            // a failure before that leaves the old key and vault as they were.
-            let mut staged = Some(staged);
-            let result = xwing::rekey_vault(vault, &next, now, &mut rng, || {
-                staged.take().map_or(Ok(()), control_secrets::Staged::commit)
-            });
-            if let Err(error) = result {
-                if let Some(staged) = staged {
-                    staged.abandon().map_err(fail)?;
-                }
-                return Err(fail(error));
-            }
+        (Some("rekey"), flag, None, None, None) => {
+            let store = Store::unlock(paths, factor).map_err(fail)?;
+            let keep = store.factor().is_some().then_some(factor).flatten();
+            let next = enrol(flag)?.or(keep);
+            store.rekey(next, now, &mut rng).map_err(fail)?;
             writeln!(
                 out,
-                "Rekeyed: every secret resealed; the previous root key opens nothing"
+                "Rekeyed: every secret resealed; the previous key file opens nothing"
+            )
+        }
+        (Some("recover"), Some("--recovery-key"), Some(recovery), flag, None) => {
+            Store::recover(paths, Path::new(recovery), enrol(flag)?, now, &mut rng).map_err(fail)?;
+            writeln!(
+                out,
+                "Recovered: a new key file opens the vault; the lost one opens nothing"
             )
         }
         _ => Err(io::Error::other(USAGE)),
     }
-}
-
-fn open(paths: &Paths, key: &KeyFile) -> io::Result<control_secrets::Vault<xwing::XWing, FsDir>> {
-    let dir = FsDir::existing(&paths.vault).map_err(fail)?;
-    xwing::open_vault(dir, &key.unlock().map_err(fail)?).map_err(fail)
 }
 
 fn fail(error: Error) -> io::Error {
@@ -208,6 +209,7 @@ fn disable_core_dumps() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const CANARY: &str = "CANARY-5500-0000-0000-0004";
 
@@ -222,7 +224,7 @@ mod tests {
     fn call(paths: &Paths, args: &[&str], input: &str) -> Result<String, String> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let mut out = Vec::new();
-        run(&args, paths, &mut input.as_bytes(), false, &mut out)
+        run(&args, paths.clone(), None, &mut input.as_bytes(), false, &mut out)
             .map(|()| String::from_utf8(out).unwrap())
             .map_err(|error| error.to_string())
     }
@@ -231,13 +233,16 @@ mod tests {
     fn the_command_line_never_shows_a_value() {
         let root = std::env::temp_dir().join(format!("control-secrets-cli-{}", std::process::id()));
         let scratch = Scratch(root.clone());
-        std::fs::create_dir_all(&scratch.0).unwrap();
         let paths = Paths {
             vault: root.join("config/secrets"),
-            key: root.join("root.key"),
+            key: root.join("state/secrets.key"),
+            anchor: root.join("state/secrets.anchor"),
         };
+        std::fs::create_dir_all(&scratch.0).unwrap();
         let recovery = root.join("recovery.key");
-        let mut transcript = vec![call(&paths, &["init", "--recovery-out", recovery.to_str().unwrap()], "").unwrap()];
+        let recovery = recovery.to_str().unwrap();
+        let mut transcript = vec![call(&paths, &["init", "--recovery-out", recovery], "").unwrap()];
+        transcript.push(call(&paths, &["init", "--recovery-out", recovery], "").unwrap_err());
         transcript.push(call(&paths, &["add", "visa"], &format!("{CANARY}\n")).unwrap());
         transcript.push(call(&paths, &["add", "visa"], CANARY).unwrap_err());
         transcript.push(call(&paths, &["add", "visa", "--replace"], CANARY).unwrap());
@@ -247,9 +252,16 @@ mod tests {
         transcript.push(call(&paths, &["rekey"], "").unwrap());
         transcript.push(call(&paths, &["add", "x", CANARY], "").unwrap_err());
         transcript.push(call(&paths, &["show", "visa"], "").unwrap_err());
+        transcript.push(call(&paths, &["rekey", "--secure-enclave"], "").unwrap_err());
+        std::fs::remove_file(&paths.key).unwrap();
+        transcript.push(call(&paths, &["list"], "").unwrap_err());
+        transcript.push(call(&paths, &["recover", "--recovery-key", recovery], "").unwrap());
+        assert!(call(&paths, &["list"], "").unwrap().starts_with("visa\tgeneration 4\t"));
         transcript.push(call(&paths, &["remove", "visa"], "").unwrap());
         assert_eq!(call(&paths, &["list"], "").unwrap(), "");
         assert!(transcript.iter().all(|line| !line.contains(CANARY)), "{transcript:?}");
-        assert!(!paths.key.with_extension("key.next").exists());
+        let mut next = paths.key.clone().into_os_string();
+        next.push(".next");
+        assert!(!PathBuf::from(next).exists());
     }
 }

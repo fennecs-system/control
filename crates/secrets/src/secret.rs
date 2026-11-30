@@ -9,7 +9,9 @@ use crate::Error;
 pub const VALUE_LIMIT: usize = 64 * 1024;
 
 /// A secret value: zeroed on drop, locked in memory where the OS allows, and
-/// deliberately without `Clone`, `Debug`, `Display` or `Serialize`.
+/// deliberately without `Clone`, `Debug`, `Display`, `Serialize`, `AsRef`,
+/// `Deref` or conversions to strings, so it reaches a log, a page, MCP output
+/// or a container spec only through an explicit [`Secret::expose`].
 ///
 /// ```compile_fail
 /// fn needs<T: Clone>() {}
@@ -25,6 +27,18 @@ pub const VALUE_LIMIT: usize = 64 * 1024;
 /// ```
 /// ```compile_fail
 /// fn needs<T: serde::Serialize>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+/// ```compile_fail
+/// fn needs<T: AsRef<[u8]>>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+/// ```compile_fail
+/// fn needs<T: std::ops::Deref>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+/// ```compile_fail
+/// fn needs<T: Into<String>>() {}
 /// needs::<control_secrets::Secret>();
 /// ```
 pub struct Secret(Locked);
@@ -65,6 +79,22 @@ impl Secret {
             return Err(Error::Empty);
         }
         Ok(Self(locked))
+    }
+
+    /// Moves `source` into a locked buffer and zeroes `source`, for a value
+    /// that arrives in memory (a rotated OAuth token from a response body).
+    pub fn take(source: &mut [u8]) -> Result<Self, Error> {
+        if source.is_empty() {
+            return Err(Error::Empty);
+        }
+        if source.len() > VALUE_LIMIT {
+            source.zeroize();
+            return Err(Error::TooLarge);
+        }
+        let mut secret = Self::with_capacity(source.len());
+        secret.buffer().extend_from_slice(source);
+        source.zeroize();
+        Ok(secret)
     }
 
     /// The value. Callers use it within a scope and never store or log it.
