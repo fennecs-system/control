@@ -236,6 +236,31 @@ fn injected_engine_races_failures_and_exact_id_termination() {
     assert!(stop_named_with(&uncertain, &a, name).is_err());
 }
 
+#[test]
+fn stopping_an_attempt_leaves_its_preview_serving() {
+    use crate::engine::fake::{Call, Fake, Reply};
+    use control_isolation::Listed;
+    let mut attempt = Attempt::new();
+    attempt.workspace_id = Some("gen-1".into());
+    attempt.node_id = Some("node".into());
+    attempt.project = Some("p-approved".into());
+    let touched = std::sync::Mutex::new(Vec::new());
+    // The turn's container is already gone (--rm); its preview still runs.
+    let engine = Fake(|call: Call| match call {
+        Call::List(..) => Ok(Reply::Listed(vec![Listed {
+            id: ContainerId::from("b".repeat(64)),
+            name: "control-gen-1-preview".into(),
+            labels: Default::default(),
+        }])),
+        other => {
+            touched.lock().unwrap().push(other);
+            Err(std::io::Error::other("gone"))
+        }
+    });
+    assert_eq!(stop_attempt(&engine, &attempt), Ok(()));
+    assert_eq!(touched.into_inner().unwrap(), Vec::<Call>::new());
+}
+
 fn owner(generation: &str, active: bool, jobs: &[&str]) -> Owner {
     let mut attempt = Attempt::new();
     attempt.workspace_id = Some(generation.into());

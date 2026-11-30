@@ -6,8 +6,8 @@ use crate::{State, usage::Attempt};
 use control_context::preview_view::{Address, Endpoint, State as View};
 use control_effect::spawn::{Spawner, Start};
 use control_isolation::{
-    Access, Exec, ExecSpec, Isolation, Limits, Logs, MountKind, Network, Observed, Pid1, RunSpec, Size, Stream,
-    Streams, Target, Tmpfs, User,
+    Access, Exec, ExecSpec, Isolation, Limits, Listed, Logs, MountKind, Network, Observed, Pid1, RunSpec, Select, Size,
+    States, Stream, Streams, Target, Tmpfs, User,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -345,7 +345,12 @@ fn start_with(
         return Err(error);
     }
     result?;
-    let serve = match proxy(preview.clone(), listener) {
+    let serve = match proxy(
+        preview.clone(),
+        listener,
+        crate::engine::isolation(),
+        retiring(shared.clone()),
+    ) {
         Ok(serve) => serve,
         Err(error) => {
             fence_launch(shared, &preview);
@@ -436,7 +441,109 @@ fn fence_launch(shared: &Store, preview: &Preview) {
     });
     let _ = fenced.map(Staged::wait);
 }
-fn forward(spawner: &Spawner, mut stream: TcpStream, preview: &Preview) -> io::Result<()> {
+/// The preview's container, as inspected after its upstream sent nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Backing {
+    /// Its recorded container still runs: the server inside is not answering.
+    Serving,
+    /// Its recorded container no longer runs (removed, exited or replaced).
+    Gone,
+    /// The engine could not say.
+    Unknown,
+}
+/// What a proxy does about a connection its upstream did not answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effect {
+    /// Answer 502 saying why, rather than dropping the connection.
+    Reply(Backing),
+    /// Mark the record unavailable and stop listening.
+    Retire,
+}
+fn settle(backing: Backing) -> Vec<Effect> {
+    match backing {
+        Backing::Serving | Backing::Unknown => vec![Effect::Reply(backing)],
+        Backing::Gone => vec![Effect::Reply(backing), Effect::Retire],
+    }
+}
+/// Reads an inspection of `preview`'s name; `listed` is asked only when the
+/// inspection failed, to tell an absent container from an unreachable engine.
+fn backing(
+    preview: &Preview,
+    inspected: io::Result<Vec<Observed>>,
+    listed: impl FnOnce() -> io::Result<Vec<Listed>>,
+) -> Backing {
+    match inspected.as_deref() {
+        Ok([observed]) if observed.running && Some(observed.id.as_str()) == preview.container_id.as_deref() => {
+            Backing::Serving
+        }
+        Ok([_]) => Backing::Gone,
+        Ok(_) => Backing::Unknown,
+        Err(_) => match listed() {
+            Ok(listed) if listed.iter().all(|c| c.name != preview.id) => Backing::Gone,
+            Ok(_) | Err(_) => Backing::Unknown,
+        },
+    }
+}
+fn gateway(backing: Backing) -> String {
+    let body = match backing {
+        Backing::Serving => "The preview's server is not answering on its port.",
+        Backing::Gone => "This preview's container has stopped. Start the preview again from its chat.",
+        Backing::Unknown => "The preview's container could not be reached.",
+    };
+    format!(
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+/// Inspects the container behind a connection that got no answer, replies
+/// 502 and returns what is left for the proxy to do.
+fn unanswered(isolation: &dyn Isolation, stream: &mut TcpStream, preview: &Preview) -> Vec<Effect> {
+    let found = backing(preview, isolation.inspect(&[Target::Name(&preview.id)]), || {
+        isolation.list(States::All, &Select::Any)
+    });
+    settle(found)
+        .into_iter()
+        .filter(|effect| match effect {
+            Effect::Reply(backing) => {
+                let _ = stream.write_all(gateway(*backing).as_bytes());
+                false
+            }
+            Effect::Retire => true,
+        })
+        .collect()
+}
+/// Marks `gone`'s record unavailable and stops its proxy, if the record still
+/// names the same running container. Returns whether it changed.
+fn retire(previews: &mut [Preview], gone: &Preview) -> bool {
+    previews
+        .iter_mut()
+        .find(|p| p.id == gone.id && p.status == PreviewStatus::Running && p.container_id == gone.container_id)
+        .map(|record| {
+            record.status = PreviewStatus::Unavailable;
+            record.stopped.store(true, Ordering::Relaxed);
+        })
+        .is_some()
+}
+/// [`retire`] applied to the saved state, telling the chat's pages.
+fn retiring(shared: Store) -> impl Fn(&Preview) + Send + Sync + 'static {
+    move |gone| {
+        let saved = shared.staged(|state, stage| {
+            if retire(&mut state.previews, gone) {
+                for chat in state.chats.iter_mut().filter(|c| c.id == gone.chat) {
+                    chat.revision = chat.revision.saturating_add(1);
+                }
+                let _ = stage.save(state);
+            }
+        });
+        let _ = saved.map(Staged::wait);
+    }
+}
+fn forward(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    mut stream: TcpStream,
+    preview: &Preview,
+) -> io::Result<Vec<Effect>> {
     // macOS inherits the listener's nonblocking flag on accepted sockets.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -451,13 +558,13 @@ fn forward(spawner: &Spawner, mut stream: TcpStream, preview: &Preview) -> io::R
         let mut bytes = [0; 4096];
         let length = stream.read(&mut bytes)?;
         if length == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         header.extend_from_slice(&bytes[..length]);
     };
     if !allowed_header(&header[..end], preview.url.as_deref().unwrap_or("")) {
         stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-        return Ok(());
+        return Ok(Vec::new());
     }
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -472,16 +579,18 @@ fn forward(spawner: &Spawner, mut stream: TcpStream, preview: &Preview) -> io::R
         argv: vec!["/tmp/control-port-forward".into(), preview.port.to_string()],
         ..ExecSpec::default()
     };
-    let mut child =
-        crate::engine::isolation().exec(&forwarder, Streams::new(Stream::Piped, Stream::Piped, Stream::Null))?;
+    let Ok(mut child) = isolation.exec(&forwarder, Streams::new(Stream::Piped, Stream::Piped, Stream::Null)) else {
+        return Ok(unanswered(isolation, &mut stream, preview));
+    };
     let mut input = child.stdin.take().ok_or_else(|| fail("Missing proxy input"))?;
-    input.write_all(&header)?;
     let mut output = child.stdout.take().ok_or_else(|| fail("Missing proxy output"))?;
     let child = Arc::new(Mutex::new(child));
     let writing = child.clone();
-    let _ = spawner.alongside(
+    let (_, effects) = spawner.alongside(
         move || {
-            let result = io::copy(&mut reader, &mut input);
+            let result = input
+                .write_all(&header)
+                .and_then(|()| io::copy(&mut reader, &mut input));
             drop(input);
             if result.is_err()
                 && let Ok(mut child) = writing.lock()
@@ -490,14 +599,19 @@ fn forward(spawner: &Spawner, mut stream: TcpStream, preview: &Preview) -> io::R
             }
         },
         || {
-            let _ = io::copy(&mut output, &mut stream);
+            // Nothing came back: say why instead of dropping the connection.
+            let effects = match io::copy(&mut output, &mut stream) {
+                Ok(0) => unanswered(isolation, &mut stream, preview),
+                Ok(_) | Err(_) => Vec::new(),
+            };
             let _ = stream.shutdown(Shutdown::Both);
+            effects
         },
     );
     let mut child = child.lock().map_err(|_| fail("Proxy process unavailable"))?;
     let _ = child.kill();
     let _ = child.wait();
-    Ok(())
+    Ok(effects)
 }
 fn allowed_header(header: &[u8], url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
@@ -533,9 +647,16 @@ fn allowed_header(header: &[u8], url: &str) -> bool {
     hosts == 1
 }
 /// The preview's proxy, as a service to start: it accepts until shutdown or
-/// the preview stops, each connection as its own job.
-fn proxy(preview: Preview, listener: TcpListener) -> io::Result<Start> {
+/// the preview stops, each connection as its own job. A connection that finds
+/// the container gone retires the preview, which closes the listener.
+fn proxy(
+    preview: Preview,
+    listener: TcpListener,
+    isolation: &'static dyn Isolation,
+    retire: impl Fn(&Preview) + Send + Sync + 'static,
+) -> io::Result<Start> {
     listener.set_nonblocking(true)?;
+    let retire = Arc::new(retire);
     Ok(Start::service_spawning(
         Some("control-preview-proxy".into()),
         move |spawner| {
@@ -550,9 +671,14 @@ fn proxy(preview: Preview, listener: TcpListener) -> io::Result<Start> {
                         let count = connections.clone();
                         let target = preview.clone();
                         let forwarding = spawner.clone();
+                        let retire = retire.clone();
                         spawner
                             .run(Start::job(None, move || {
-                                let _ = forward(&forwarding, stream, &target);
+                                let effects = forward(&forwarding, isolation, stream, &target).unwrap_or_default();
+                                if effects.contains(&Effect::Retire) {
+                                    target.stopped.store(true, Ordering::Relaxed);
+                                    retire(&target);
+                                }
                                 count.fetch_sub(1, Ordering::Relaxed);
                             }))
                             .expect("failed to spawn thread");
@@ -566,14 +692,14 @@ fn proxy(preview: Preview, listener: TcpListener) -> io::Result<Start> {
         },
     ))
 }
-pub fn restore(shared: Store, spawner: &Spawner) {
+pub fn restore(shared: Store, spawner: &Spawner, isolation: &'static dyn Isolation) {
     let records = shared.read(|s| s.previews.clone()).unwrap_or_default();
+    let unavailable = retiring(shared.clone());
     for preview in records.into_iter().filter(|p| p.status == PreviewStatus::Running) {
         if crate::shutdown::requested() {
             break;
         }
         let result = (|| {
-            let isolation = crate::engine::isolation();
             verify(isolation, &preview.id, &preview.attempt)?;
             let observed = isolation.inspect(&[Target::Name(&preview.id)])?;
             if observed.first().map(|o| o.id.as_str()) != preview.container_id.as_deref() {
@@ -585,19 +711,10 @@ pub fn restore(shared: Store, spawner: &Spawner) {
                 return Err(fail("Invalid preview origin"));
             }
             let listener = TcpListener::bind(("127.0.0.1", url.port().ok_or_else(|| fail("Missing preview port"))?))?;
-            proxy(preview.clone(), listener).and_then(|serve| spawner.run(serve))
+            proxy(preview.clone(), listener, isolation, retiring(shared.clone())).and_then(|serve| spawner.run(serve))
         })();
         if result.is_err() {
-            let unavailable = shared.staged(|state, stage| {
-                if let Some(record) = state.previews.iter_mut().find(|p| {
-                    p.id == preview.id && p.status == PreviewStatus::Running && p.container_id == preview.container_id
-                }) {
-                    record.status = PreviewStatus::Unavailable;
-                    record.stopped.store(true, Ordering::Relaxed);
-                }
-                let _ = stage.save(state);
-            });
-            let _ = unavailable.map(Staged::wait);
+            unavailable(&preview);
         }
     }
 }

@@ -125,7 +125,9 @@ Previews outlive the agent turn. On restart, Control checks the saved container
 identity and mount policy before rebinding the same local port; a busy port or
 changed container makes the preview unavailable rather than adopting or
 overwriting anything. Stop previews from their chat. Container logs are bounded
-and kept until the preview stops.
+and kept until the preview stops. If the container stops by other means, the next request
+gets a 502 page saying so, the preview is listed unavailable and its port is
+released.
 
 For non-HTTP protocols, use [scoped TCP ports](PORTS.md).
 
