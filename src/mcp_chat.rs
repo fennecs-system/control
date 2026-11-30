@@ -389,6 +389,7 @@ fn chat_read(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
         "pending_ports",
         "pending_bots",
         "pending_knowledge",
+        "pending_grants",
     ]
     .iter()
     .map(|k| {

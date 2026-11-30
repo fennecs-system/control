@@ -31,8 +31,21 @@ fn from_url_or_id(text: &str, kind: &str) -> Option<String> {
 macro_rules! file_ids {
     ($($name:ident: $kind:literal, $what:literal;)*) => {$(
         #[doc = concat!("A Google ", $what, ", from its URL or id.")]
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        /// Stored as its id, checked again when read back.
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
+        impl TryFrom<String> for $name {
+            type Error = Invalid;
+            fn try_from(text: String) -> Result<Self, Invalid> {
+                Self::try_from(text.as_str())
+            }
+        }
+        impl From<$name> for String {
+            fn from(id: $name) -> String {
+                id.0
+            }
+        }
         impl TryFrom<&str> for $name {
             type Error = Invalid;
             fn try_from(text: &str) -> Result<Self, Invalid> {
@@ -54,7 +67,8 @@ file_ids! {
 }
 
 /// What the operator allowlists: one document or one spreadsheet.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileId {
     Document(DocumentId),
     Spreadsheet(SpreadsheetId),
