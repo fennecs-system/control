@@ -135,10 +135,7 @@ fn only_the_started_sign_in_completes_and_only_once() {
         Some(CallbackError::MissingState)
     );
 
-    let received = pending
-        .complete(&good, NOW)
-        .ok()
-        .expect("the started sign-in completes");
+    let received = pending.complete(&good, NOW).expect("the started sign-in completes");
     assert!(pending.is_empty());
     // A replayed callback finds nothing.
     assert_eq!(pending.complete(&good, NOW).err(), Some(CallbackError::NoSignIn));
@@ -161,7 +158,8 @@ fn only_the_started_sign_in_completes_and_only_once() {
 
 #[test]
 fn a_matching_state_is_still_refused_on_the_wrong_path_late_or_declined() {
-    let cases: [(&str, &[(&str, &str)], UnixSeconds, CallbackError); 4] = [
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], UnixSeconds, CallbackError);
+    let cases: [Case<'_>; 4] = [
         ("/elsewhere", &[("code", CODE)], NOW, CallbackError::WrongPath),
         (
             "/google/callback",
@@ -229,7 +227,6 @@ fn the_exchange_yields_the_refresh_token_and_granted_scopes() {
         pending.begin(sign_in, NOW);
         pending
             .complete(&callback("/google/callback", &[("state", &state), ("code", CODE)]), NOW)
-            .ok()
             .unwrap()
     };
     let signed_in = received()
@@ -243,7 +240,6 @@ fn the_exchange_yields_the_refresh_token_and_granted_scopes() {
             ),
             NOW,
         )
-        .ok()
         .unwrap();
     assert_eq!(signed_in.refresh.expose(), REFRESH);
     // The operator unticked Sheets.
@@ -405,7 +401,6 @@ fn secrets_never_appear_in_debug_or_errors() {
     pending.begin(sign_in, NOW);
     let received = pending
         .complete(&callback("/google/callback", &[("state", &state), ("code", CODE)]), NOW)
-        .ok()
         .unwrap();
     let exchange = received.exchange_request(Some(&ClientSecret::new(SECRET.into())));
     let refresh = refresh_request(
