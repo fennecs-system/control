@@ -139,3 +139,20 @@ complexity hotspots and clone candidates against the base revision. It is adviso
 do not make it a size/complexity merge gate. Changes to its standalone Rust tool
 should run its locked tests and strict Clippy with
 `--manifest-path tools/code-metrics/Cargo.toml`, plus a real snapshot comparison.
+
+## Coupling ratchet
+
+`tests/coupling_ratchet.rs` counts the coupling that is still being removed from
+core logic, in non-test source: functions taking the whole `State` or `Store`,
+thread spawns outside the spawner, `thread::sleep`, mutable global statics, ambient
+clock calls, `fs`/`Command` use outside the I/O edge modules, `engine::isolation()`
+calls, HTML outside the page modules, `Backend::<provider>` branches outside the
+backend module and HTTP handlers that write their own reply. Each count has a
+ceiling in the `CEILINGS` table at the top of the file, and the test fails when a
+count differs from it. The matching is textual, so the counts are proxies; the
+`what` text of each metric says what it matches.
+
+If a count rises, remove the new coupling: pass the capability in, or return data
+or effects for the edge to run. Do not raise the ceiling. If a count falls, the test
+prints the new number; paste it into `CEILINGS` in the same pull request, so the
+coupling cannot come back.
