@@ -1,25 +1,26 @@
 //! Bounded blocking HTTP transport: the only module that reads or writes the
-//! server's sockets or starts its threads. It decides nothing about a request;
+//! server's sockets or starts their handlers. It decides nothing about a request;
 //! `routes` does, from the bytes read here.
 use super::routes::{self, Admission, Request, Response};
 use crate::{access::Access, live_updates, shutdown, store::Store};
+use control_effect::spawn::{Kind, Spawner, Task};
 use std::{
     io::{self, Read as _, Write},
     net::{TcpListener, TcpStream},
     sync::Arc,
-    thread::{Builder, JoinHandle},
 };
 
 /// Includes long-lived routes; live-update streams have their own limit of 16.
 pub(crate) const MAX_HANDLERS: usize = 32;
 
 pub(crate) struct Requests {
-    tasks: Vec<JoinHandle<()>>,
+    spawner: Spawner,
+    tasks: Vec<Task<()>>,
     failed: bool,
     overload: Vec<u8>,
 }
 impl Requests {
-    pub fn new() -> Self {
+    pub fn new(spawner: Spawner) -> Self {
         let mut overload = Vec::new();
         control_http::respond(
             &mut overload,
@@ -31,6 +32,7 @@ impl Requests {
         )
         .expect("static overload response");
         Self {
+            spawner,
             tasks: Vec::with_capacity(MAX_HANDLERS),
             failed: false,
             overload,
@@ -62,7 +64,10 @@ impl Requests {
         // Accepted sockets can inherit nonblocking mode on BSD hosts.
         stream.set_nonblocking(false)?;
         let _ = stream.set_nodelay(true);
-        self.tasks.push(spawn(Some("control-http"), move || handle(stream))?);
+        self.tasks.push(
+            self.spawner
+                .spawn(Kind::Job, Some("control-http".into()), move || handle(stream))?,
+        );
         Ok(true)
     }
 
@@ -80,28 +85,6 @@ impl Requests {
     }
 }
 
-/// The server's one way to start a thread. Without a name it is
-/// `std::thread::spawn`'s builder.
-pub(crate) fn spawn<T: Send + 'static>(
-    name: Option<&str>,
-    task: impl FnOnce() -> T + Send + 'static,
-) -> io::Result<JoinHandle<T>> {
-    name.map_or_else(Builder::new, |name| Builder::new().name(name.to_owned()))
-        .spawn(task)
-}
-
-/// Runs `beside` on a scoped thread while `here` runs on the caller, and
-/// returns both results: two independent steps that may borrow the caller's
-/// values. `None` when `beside`'s thread could not start or panicked; `here`
-/// has run either way.
-pub(crate) fn alongside<A: Send, B>(beside: impl FnOnce() -> A + Send, here: impl FnOnce() -> B) -> (Option<A>, B) {
-    std::thread::scope(|scope| {
-        let thread = Builder::new().spawn_scoped(scope, beside);
-        let here = here();
-        (thread.ok().and_then(|thread| thread.join().ok()), here)
-    })
-}
-
 pub(crate) fn bind(addr: &str) -> io::Result<TcpListener> {
     TcpListener::bind(addr).map_err(|error| {
         if error.kind() == io::ErrorKind::AddrInUse {
@@ -116,14 +99,15 @@ pub(crate) fn bind(addr: &str) -> io::Result<TcpListener> {
 
 /// Blocking accept removes the 50 ms admission poll. Cancellation wakes it
 /// through the same loopback listener, without doing socket I/O in a signal handler.
-pub(crate) fn wake_on_shutdown(listener: &TcpListener) -> io::Result<JoinHandle<()>> {
+pub(crate) fn wake_on_shutdown(spawner: &Spawner, listener: &TcpListener) -> io::Result<Task<()>> {
     let wake_address = listener.local_addr()?;
     let accept_cancel = shutdown::token();
-    Ok(spawn(None, move || {
-        accept_cancel.wait(None);
-        let _ = TcpStream::connect_timeout(&wake_address, std::time::Duration::from_secs(1));
-    })
-    .expect("failed to spawn thread"))
+    Ok(spawner
+        .spawn(Kind::Service, None, move || {
+            accept_cancel.wait(None);
+            let _ = TcpStream::connect_timeout(&wake_address, std::time::Duration::from_secs(1));
+        })
+        .expect("failed to spawn thread"))
 }
 
 /// Accepts connections until shutdown is requested, each handled on a thread

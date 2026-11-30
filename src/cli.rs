@@ -7,11 +7,13 @@ use control_discord::bridge as discord_bridge;
 
 /// Runs the command `args` names (`std::env::args`, program name first).
 pub fn run(args: &[String]) -> std::io::Result<()> {
+    // The one execution model: every concurrent start below runs on it.
+    let spawner = control_effect::spawn::Spawner::new(std::sync::Arc::new(control_effect::threads::Threads));
     if args.get(1).is_some_and(|s| s == "accounts") {
         return providers::accounts::command(&args[2..]);
     }
     if args.get(1).is_some_and(|s| s == "models") {
-        return model_calls::command(&args[2..]);
+        return model_calls::command(&spawner, &args[2..]);
     }
     // `control codex|claude|grok|antigravity login|check [--account NAME]`.
     let backend_command = [
@@ -134,7 +136,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
     if args.get(1).is_some_and(|s| s == "--check-worker") {
         storage::initialize()?;
-        return worker::check();
+        return worker::check(&spawner);
     }
     if args.get(1).is_some_and(|a| a == "--discord-channel") {
         return Err(std::io::Error::other(
@@ -158,5 +160,5 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     if args.get(1).is_some_and(|s| s != "serve") {
         return Err(std::io::Error::other("Unknown command. Use control --help."));
     }
-    server::serve(&addr)
+    server::serve(&spawner, &addr)
 }

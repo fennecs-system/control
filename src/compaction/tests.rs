@@ -632,3 +632,27 @@ fn memory_and_compact_are_answered_in_the_dm_and_kept_out_of_history() {
             .starts_with("Memory Tree on")
     );
 }
+
+#[test]
+fn tick_returns_the_summary_job_and_a_refused_start_records_why() {
+    use control_effect::spawn::{Inline, Kind, Spawner};
+    let (state, job) = fixture();
+    let shared = crate::store::Store::new(state);
+    let start = tick(&shared).expect("a due chat yields a summary job");
+    assert_eq!((start.kind(), start.name()), (Kind::Job, Some("control-compactor")));
+    assert!(shared.read(|s| s.runtime.compaction.pending.is_some()).unwrap());
+    // Pending work is not offered twice.
+    assert!(tick(&shared).is_none());
+    let refusing = std::sync::Arc::new(Inline::refusing());
+    assert!(Spawner::new(refusing.clone()).run(start).is_err());
+    assert_eq!(refusing.started(), [(Kind::Job, Some("control-compactor".into()))]);
+    shared
+        .read(|s| {
+            assert!(s.runtime.compaction.pending.is_none());
+            assert_eq!(
+                s.runtime.compaction.errors.get(&job.chat).map(String::as_str),
+                Some("Could not start summary worker")
+            );
+        })
+        .unwrap();
+}

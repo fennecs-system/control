@@ -24,8 +24,9 @@ pub enum Policy {
     /// An agent-written file rendered in the Artifacts drawer. The `sandbox`
     /// directive gives it an opaque origin (no cookies, storage or DOM of
     /// Control, no top navigation, popups or forms) even when opened outside
-    /// the frame. Its own files load only from [`Within`]; other subresources
-    /// only over https; it can connect only to https hosts, never to Control.
+    /// the frame. Its own files load and fetch only from [`Within`], readable
+    /// cross-origin without credentials (see [`head`]); other subresources and
+    /// connections only over https, never to the rest of Control.
     Artifact(Within),
 }
 impl Policy {
@@ -57,7 +58,7 @@ impl Policy {
             Self::Artifact(within) => {
                 let w = &within.0;
                 return Cow::Owned(format!(
-                    "sandbox allow-scripts; default-src 'none'; script-src {w} 'unsafe-inline' https:; style-src {w} 'unsafe-inline' https:; img-src {w} data: blob: https:; font-src {w} data: https:; media-src {w} data: blob: https:; connect-src https:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+                    "sandbox allow-scripts; default-src 'none'; script-src {w} 'unsafe-inline' https:; style-src {w} 'unsafe-inline' https:; img-src {w} data: blob: https:; font-src {w} data: https:; media-src {w} data: blob: https:; connect-src {w} https:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
                 ));
             }
             Self::Dm(frames) => {
@@ -158,6 +159,7 @@ pub fn head(status: &str, mime: &str, length: usize, extra: &str, policy: Policy
             "x-content-type-options",
         ]
         .contains(&name.as_str())
+            || name.as_str().starts_with("access-control-")
         {
             return Err(invalid());
         }
@@ -185,6 +187,13 @@ pub fn head(status: &str, mime: &str, length: usize, extra: &str, policy: Policy
     } else {
         "Referrer-Policy: same-origin\r\n"
     });
+    // An artifact's own files are readable to its opaque origin (`Origin:
+    // null`) and nowhere else: no other answer carries a CORS header (extras
+    // may not add one), and without `Allow-Credentials` no credentialed read
+    // succeeds. No `Allow-Methods` or `Allow-Headers`: only simple GETs.
+    if let Policy::Artifact(_) = policy {
+        head.push_str("Access-Control-Allow-Origin: null\r\n");
+    }
     head.push_str(&format!("Content-Security-Policy: {}\r\n", policy.csp()));
     for (name, value) in &headers {
         head.push_str(&format!(

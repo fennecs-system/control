@@ -269,6 +269,7 @@ fn attempt_in(
     let shared = crate::store::Store::new(state);
     let outcome = execute(
         engine,
+        &inline_spawner(),
         &generation,
         &objective,
         &actor,
@@ -788,6 +789,7 @@ fn an_unready_engine_blocks_before_any_container_or_workspace() {
     let generation = attempt.workspace_id.clone().unwrap();
     let outcome = execute(
         &engine,
+        &inline_spawner(),
         &generation,
         &run.objective,
         &run.actor,

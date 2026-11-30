@@ -10,6 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn threads() -> Spawner {
+    Spawner::new(Arc::new(control_effect::threads::Threads))
+}
+
 fn connection() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -19,7 +23,7 @@ fn connection() -> (TcpStream, TcpStream) {
 
 #[test]
 fn silent_clients_are_bounded_before_spawn_and_capacity_recovers() {
-    let mut requests = Requests::new();
+    let mut requests = Requests::new(threads());
     let active = Arc::new(AtomicUsize::new(0));
     let mut clients = Vec::new();
     let (started, arrivals) = mpsc::channel();
@@ -81,7 +85,7 @@ fn silent_clients_are_bounded_before_spawn_and_capacity_recovers() {
 
 #[test]
 fn completed_and_panicked_handlers_release_slots_but_panics_remain_visible() {
-    let mut requests = Requests::new();
+    let mut requests = Requests::new(threads());
     let (_client, server) = connection();
     requests
         .dispatch(server, |_| panic!("synthetic handler failure"))
@@ -108,7 +112,7 @@ fn completed_and_panicked_handlers_release_slots_but_panics_remain_visible() {
 
 #[test]
 fn long_lived_streams_count_toward_capacity_and_join_waits_for_cancellation() {
-    let mut requests = Requests::new();
+    let mut requests = Requests::new(threads());
     let cancel = control_effect::sync::CancelToken::new();
     let (client, server) = connection();
     let stop = cancel.clone();
@@ -138,7 +142,7 @@ fn long_lived_streams_count_toward_capacity_and_join_waits_for_cancellation() {
 
 #[test]
 fn overload_does_not_wait_for_a_nonreading_peer() {
-    let mut requests = Requests::new();
+    let mut requests = Requests::new(threads());
     let cancel = control_effect::sync::CancelToken::new();
     let mut clients = Vec::new();
     for _ in 0..MAX_HANDLERS {
@@ -172,4 +176,31 @@ fn overload_does_not_wait_for_a_nonreading_peer() {
     assert!(start.elapsed() < Duration::from_secs(1));
     cancel.cancel();
     requests.join().unwrap();
+}
+
+#[test]
+fn admission_starts_a_named_handler_job_and_reports_a_refused_start() {
+    use control_effect::spawn::{Inline, Kind};
+    let inline = Arc::new(Inline::default());
+    let mut requests = Requests::new(Spawner::new(inline.clone()));
+    let (_client, server) = connection();
+    let handled = Arc::new(AtomicUsize::new(0));
+    let seen = handled.clone();
+    assert!(
+        requests
+            .dispatch(server, move |_| {
+                seen.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap()
+    );
+    // The scripted spawner ran the handler before `dispatch` returned.
+    assert_eq!(handled.load(Ordering::SeqCst), 1);
+    assert!(requests.tasks[0].is_finished());
+    assert_eq!(inline.started(), [(Kind::Job, Some("control-http".into()))]);
+    assert!(requests.join().is_ok());
+
+    let mut refused = Requests::new(Spawner::new(Arc::new(Inline::refusing())));
+    let (_client, server) = connection();
+    assert!(refused.dispatch(server, |_| panic!("refused handler ran")).is_err());
+    assert!(refused.tasks.is_empty());
 }
