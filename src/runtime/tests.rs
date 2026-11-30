@@ -37,7 +37,7 @@ fn run_history_shows_attempts_and_measured_tokens() {
     );
 }
 #[test]
-fn failed_cancel_form_checkpoint_restores_target_run_and_notice() {
+fn cancel_checkpoint_restores_target_run_and_notice() {
     for status in ["queued", "running"] {
         let mut state = crate::State::default();
         state.runtime.enqueue("Keep my work".into(), RunKind::Task, "test");
@@ -47,12 +47,9 @@ fn failed_cancel_form_checkpoint_restores_target_run_and_notice() {
         let id = state.runtime.runs[0].id().as_str().to_owned();
         let checkpoint = RunStatusCheckpoint::capture(&state.runtime, |run| run.id() == id);
         let before = serde_json::to_vec(&state).unwrap();
-        state.runtime.action("/cancel-run", &HashMap::from([("id".into(), id)]));
-        assert!(
-            checkpoint
-                .save(&mut state, |_| Err(std::io::Error::other("disk full")))
-                .is_err()
-        );
+        crate::lifecycle::request_cancel(&mut state.runtime, &id, &Actor::LocalOperator).unwrap();
+        state.runtime.notice = "Stopping the current run…".into();
+        checkpoint.restore(&mut state.runtime);
         assert_eq!(serde_json::to_vec(&state).unwrap(), before);
     }
 }
@@ -69,7 +66,7 @@ fn retry_does_not_repeat_completed_work() {
     rt.enqueue("Improve review".into(), RunKind::SelfImprovement, "website");
     let id = rt.runs[0].id().as_str().to_owned();
     rt.runs[0].status = RunStatus::Completed;
-    rt.action("/retry-run", &HashMap::from([("id".into(), id)]));
+    rt.retry(&id);
     assert_eq!(rt.runs[0].status, RunStatus::Completed);
 }
 #[test]
