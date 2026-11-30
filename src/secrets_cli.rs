@@ -3,20 +3,31 @@
 //! prints names and metadata. No subcommand prints a value.
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
-use control_secrets::{Error, Expect, HardwareFactor, Paths, Secret, SecretName, Store, UnixSeconds};
+use control_secrets::{
+    Error, Expect, HardwareFactor, Keys, Paths, Secret, SecretName, Session, Store, Tier, UnixSeconds,
+};
 
-const USAGE: &str = "control secrets init --recovery-out PATH [--secure-enclave] | add NAME [--replace] | list | remove NAME | rekey [--secure-enclave] | recover --recovery-key PATH [--secure-enclave]\n\
-init: create the vault, its key file and an offline recovery key at PATH (move it off this machine); with --secure-enclave the key file also needs this Mac's Secure Enclave and a touch\n\
-add: read the value from stdin, or a hidden prompt on a terminal; --replace writes a new generation\n\
-list: names and metadata only\n\
+const USAGE: &str = "control secrets init --recovery-out PATH [--secure-enclave] | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey [--secure-enclave] | recover --recovery-key PATH [--secure-enclave]\n\
+TIER is how a secret may be used, chosen when it is added:\n\
+  everyday: low-threat keys (dev API keys); the server holds them open while it runs\n\
+  standard: OAuth refresh tokens, production keys; with a hardware factor each unlock is a touch, lasting until the auto-lock\n\
+  guarded: payment cards; a touch for every single use; a node without a hardware factor cannot use them at all\n\
+init: create the vault, its key file and an offline recovery key at PATH (move it off this machine); with --secure-enclave the standard and guarded tiers also need this Mac's Secure Enclave and a touch\n\
+add: read the value from stdin, or a hidden prompt on a terminal; --replace writes a new generation at the same tier\n\
+list: names, tiers and metadata only\n\
 remove: forget a secret\n\
+retier: move a secret to another tier; needs the unlocks of both tiers\n\
 rekey: a new key file; every secret resealed; the old key opens nothing (a Secure Enclave factor is kept)\n\
 recover: when the key file or its Mac is lost, move the vault to a new key file using the recovery key";
 
+/// A command-line unlock lasts for the command; the process ends with it.
+const COMMAND_LEASE: Duration = Duration::from_secs(60);
+
 /// The vault in the node configuration, its key and anchor in node state:
 /// a copy or restore of the configuration alone neither opens nor rolls it back.
-fn node_paths() -> io::Result<Paths> {
+pub(crate) fn node_paths() -> io::Result<Paths> {
     let vault = crate::config::directory().map_err(io::Error::other)?.join("secrets");
     let state = crate::config::state_directory().map_err(io::Error::other)?;
     Ok(Paths {
@@ -26,13 +37,15 @@ fn node_paths() -> io::Result<Paths> {
     })
 }
 
-/// Runs `use_factor` with the hardware factor this machine can offer.
-fn with_factor<T>(use_factor: impl FnOnce(Option<&dyn HardwareFactor>) -> T) -> T {
+/// Runs `use_factor` with the hardware factor this machine can offer. Only
+/// operator actions (this command, the Unlock control) call it: holding the
+/// factor is what allows a prompt.
+pub(crate) fn with_factor<T>(use_factor: impl FnOnce(Option<&dyn HardwareFactor>) -> T) -> T {
     #[cfg(target_os = "macos")]
     let enclave = control_secrets::enclave::SecureEnclave::new(Box::new(|job| {
-        // The vault is reached through `Vault::node` from integrations and
-        // tools, where no spawner is passed in, so this edge builds the thread
-        // runtime for the Touch ID wait until the vault is passed in instead.
+        // Operator actions reach the factor from the command line and from a
+        // page handler, where no spawner is passed in, so this edge builds the
+        // thread runtime for the Touch ID wait.
         let spawner = control_effect::spawn::Spawner::new(std::sync::Arc::new(control_effect::threads::Threads));
         spawner.run(control_effect::spawn::Start::job(None, job))
     }));
@@ -43,19 +56,47 @@ fn with_factor<T>(use_factor: impl FnOnce(Option<&dyn HardwareFactor>) -> T) -> 
     use_factor(factor)
 }
 
-/// The node's vault, unlocked as this command unlocks it, for the server's
-/// integrations.
-pub(crate) fn node_store() -> io::Result<Store> {
-    let paths = node_paths()?;
-    with_factor(|factor| Store::unlock(paths, factor)).map_err(fail)
-}
-
 pub fn command(args: &[String]) -> io::Result<()> {
     disable_core_dumps();
     let stdin = io::stdin();
     let terminal = stdin.is_terminal();
     let paths = node_paths()?;
     with_factor(|factor| run(args, paths, factor, &mut stdin.lock(), terminal, &mut io::stdout()))
+}
+
+fn tier(flag: Option<&str>, value: Option<&str>) -> io::Result<Tier> {
+    match flag {
+        Some("--tier") => Tier::try_from(value.unwrap_or_default()).map_err(fail),
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
+/// The unlocks an operation over `tiers` needs: a session if standard is
+/// among them, a presence confirmation if guarded is.
+fn keys<'s>(
+    store: &Store,
+    tiers: &[Tier],
+    factor: Option<&dyn HardwareFactor>,
+    session: &'s mut Option<Session>,
+    now: UnixSeconds,
+) -> io::Result<Keys<'s>> {
+    if tiers.contains(&Tier::Standard) {
+        *session = Some(store.unlock_standard(factor, now, COMMAND_LEASE).map_err(fail)?);
+    }
+    let session: &'s Option<Session> = session;
+    let guarded = tiers
+        .contains(&Tier::Guarded)
+        .then(|| {
+            factor
+                .ok_or(Error::NoPresenceFactor)
+                .and_then(|factor| store.presence(factor))
+        })
+        .transpose()
+        .map_err(fail)?;
+    Ok(Keys {
+        standard: session.as_ref(),
+        guarded,
+    })
 }
 
 /// Runs one subcommand with its paths, the hardware factor this machine can
@@ -79,8 +120,8 @@ pub fn run(
             .ok_or_else(|| io::Error::other("this machine has no Secure Enclave")),
         Some(_) => Err(io::Error::other(USAGE)),
     };
-    match (arg(0), arg(1), arg(2), arg(3), arg(4)) {
-        (Some("init"), Some("--recovery-out"), Some(recovery), flag, None) => {
+    match (arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)) {
+        (Some("init"), Some("--recovery-out"), Some(recovery), flag, None, None) => {
             Store::init(paths.clone(), Path::new(recovery), enrol(flag)?, &mut rng).map_err(fail)?;
             writeln!(
                 out,
@@ -89,48 +130,85 @@ pub fn run(
                 paths.key.display(),
             )
         }
-        (Some("add"), Some(name), replace, None, None) if replace.is_none() || replace == Some("--replace") => {
+        (Some("add"), Some(name), flag, value, replace, None) if replace.is_none() || replace == Some("--replace") => {
             let name = SecretName::try_from(name).map_err(fail)?;
             if name.as_str() == crate::google_connect::REFRESH_TOKEN {
                 return Err(io::Error::other(
                     "Control writes google-refresh-token itself when you connect Google; it cannot be added by hand.",
                 ));
             }
-            let store = Store::unlock(paths, factor).map_err(fail)?;
+            let tier = tier(flag, value)?;
+            let store = Store::unlock(paths).map_err(fail)?;
             let value = read_value(input, terminal)?;
             let expect = if replace.is_some() { Expect::Any } else { Expect::Absent };
-            let entry = store.put(name.clone(), &value, expect, now, &mut rng).map_err(fail)?;
-            writeln!(out, "Sealed {name} (generation {})", entry.generation.0)
+            let entry = store
+                .put(name.clone(), tier, &value, expect, now, &mut rng)
+                .map_err(fail)?;
+            writeln!(out, "Sealed {name} ({tier}, generation {})", entry.generation.0)?;
+            if tier == Tier::Guarded && !store.has_guarded().map_err(fail)? {
+                writeln!(
+                    out,
+                    "This node has no hardware presence factor, so it cannot use guarded secrets: {name} opens only with the recovery key."
+                )?;
+            }
+            Ok(())
         }
-        (Some("list"), None, None, None, None) => Store::unlock(paths, factor)
+        (Some("list"), None, None, None, None, None) => Store::unlock(paths)
             .and_then(|store| store.list())
             .map_err(fail)?
             .iter()
             .try_for_each(|(name, entry)| {
                 writeln!(
                     out,
-                    "{name}\tgeneration {}\tcreated {}\tupdated {}",
-                    entry.generation.0, entry.created.0, entry.updated.0
+                    "{name}\t{}\tgeneration {}\tcreated {}\tupdated {}",
+                    entry.tier, entry.generation.0, entry.created.0, entry.updated.0
                 )
             }),
-        (Some("remove"), Some(name), None, None, None) => {
+        (Some("remove"), Some(name), None, None, None, None) => {
             let name = SecretName::try_from(name).map_err(fail)?;
-            Store::unlock(paths, factor)
+            Store::unlock(paths)
                 .and_then(|store| store.remove(&name))
                 .map_err(fail)?;
             writeln!(out, "Removed {name}")
         }
-        (Some("rekey"), flag, None, None, None) => {
-            let store = Store::unlock(paths, factor).map_err(fail)?;
-            let keep = store.factor().is_some().then_some(factor).flatten();
+        (Some("retier"), Some(name), flag, value, None, None) => {
+            let name = SecretName::try_from(name).map_err(fail)?;
+            let to = tier(flag, value)?;
+            let store = Store::unlock(paths).map_err(fail)?;
+            let from = store
+                .list()
+                .map_err(fail)?
+                .into_iter()
+                .find(|(listed, _)| *listed == name)
+                .map(|(_, entry)| entry.tier)
+                .ok_or_else(|| fail(Error::Missing(name.clone())))?;
+            let mut session = None;
+            let keys = keys(&store, &[from, to], factor, &mut session, now)?;
+            store.retier(&name, to, keys, now, &mut rng).map_err(fail)?;
+            writeln!(out, "Moved {name} from {from} to {to}")
+        }
+        (Some("rekey"), flag, None, None, None, None) => {
+            let store = Store::unlock(paths).map_err(fail)?;
+            let keep = store.has_factor().then_some(factor).flatten();
             let next = enrol(flag)?.or(keep);
-            store.rekey(next, now, &mut rng).map_err(fail)?;
+            // Unlock only the tiers that hold something to reseal; guarded
+            // secrets on a node without a guarded key need nothing.
+            let stored: Vec<Tier> = store
+                .list()
+                .map_err(fail)?
+                .into_iter()
+                .map(|(_, entry)| entry.tier)
+                .filter(|tier| *tier != Tier::Guarded || store.has_guarded().unwrap_or(false))
+                .collect();
+            let mut session = None;
+            let keys = keys(&store, &stored, factor, &mut session, now)?;
+            store.rekey(next, keys, now, &mut rng).map_err(fail)?;
             writeln!(
                 out,
                 "Rekeyed: every secret resealed; the previous key file opens nothing"
             )
         }
-        (Some("recover"), Some("--recovery-key"), Some(recovery), flag, None) => {
+        (Some("recover"), Some("--recovery-key"), Some(recovery), flag, None, None) => {
             Store::recover(paths, Path::new(recovery), enrol(flag)?, now, &mut rng).map_err(fail)?;
             writeln!(
                 out,
@@ -260,12 +338,28 @@ mod tests {
         let recovery = recovery.to_str().unwrap();
         let mut transcript = vec![call(&paths, &["init", "--recovery-out", recovery], "").unwrap()];
         transcript.push(call(&paths, &["init", "--recovery-out", recovery], "").unwrap_err());
-        transcript.push(call(&paths, &["add", "visa"], &format!("{CANARY}\n")).unwrap());
-        transcript.push(call(&paths, &["add", "visa"], CANARY).unwrap_err());
-        transcript.push(call(&paths, &["add", "visa", "--replace"], CANARY).unwrap());
+        // A tier must be named; there is no default.
+        let untiered = call(&paths, &["add", "visa"], CANARY).unwrap_err();
+        assert!(untiered.contains("--tier TIER"), "{untiered}");
+        transcript.push(untiered);
+        transcript.push(call(&paths, &["add", "visa", "--tier", "secret"], CANARY).unwrap_err());
+        transcript.push(call(&paths, &["add", "visa-cvv", "--tier", "guarded"], CANARY).unwrap_err());
+        let guarded = call(&paths, &["add", "visa", "--tier", "guarded"], &format!("{CANARY}\n")).unwrap();
+        assert!(guarded.contains("opens only with the recovery key"), "{guarded}");
+        transcript.push(guarded);
+        transcript.push(call(&paths, &["add", "visa", "--tier", "guarded"], CANARY).unwrap_err());
+        let changed = call(&paths, &["add", "visa", "--tier", "everyday", "--replace"], CANARY).unwrap_err();
+        assert!(changed.contains("retier"), "{changed}");
+        transcript.push(changed);
+        transcript.push(call(&paths, &["add", "visa", "--tier", "guarded", "--replace"], CANARY).unwrap());
+        transcript.push(call(&paths, &["add", "token", "--tier", "standard"], CANARY).unwrap());
         let listing = call(&paths, &["list"], "").unwrap();
-        assert!(listing.starts_with("visa\tgeneration 2\t"), "{listing}");
+        assert!(listing.contains("visa\tguarded\tgeneration 2\t"), "{listing}");
+        assert!(listing.contains("token\tstandard\tgeneration 1\t"), "{listing}");
         transcript.push(listing);
+        // Without a presence factor nothing can read a guarded secret, not even to retier it.
+        transcript.push(call(&paths, &["retier", "visa", "--tier", "everyday"], "").unwrap_err());
+        transcript.push(call(&paths, &["retier", "token", "--tier", "everyday"], "").unwrap());
         transcript.push(call(&paths, &["rekey"], "").unwrap());
         transcript.push(call(&paths, &["add", "x", CANARY], "").unwrap_err());
         transcript.push(call(&paths, &["show", "visa"], "").unwrap_err());
@@ -273,8 +367,11 @@ mod tests {
         std::fs::remove_file(&paths.key).unwrap();
         transcript.push(call(&paths, &["list"], "").unwrap_err());
         transcript.push(call(&paths, &["recover", "--recovery-key", recovery], "").unwrap());
-        assert!(call(&paths, &["list"], "").unwrap().starts_with("visa\tgeneration 4\t"));
+        let listing = call(&paths, &["list"], "").unwrap();
+        assert!(listing.contains("visa\tguarded\tgeneration 3\t"), "{listing}");
+        assert!(listing.contains("token\teveryday\tgeneration 4\t"), "{listing}");
         transcript.push(call(&paths, &["remove", "visa"], "").unwrap());
+        transcript.push(call(&paths, &["remove", "token"], "").unwrap());
         assert_eq!(call(&paths, &["list"], "").unwrap(), "");
         assert!(transcript.iter().all(|line| !line.contains(CANARY)), "{transcript:?}");
         let mut next = paths.key.clone().into_os_string();

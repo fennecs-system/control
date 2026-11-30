@@ -434,14 +434,29 @@ pub(crate) struct GoogleView {
     pub client_id: Option<String>,
     /// `None` when the secrets vault is not set up or cannot be opened.
     pub connected: Option<bool>,
+    /// Whether the standard tier (the refresh token, the client secret) is open.
+    pub standing: crate::node_secrets::Standing,
     pub note: &'static str,
 }
-/// Accounts → Google: the client id, then Connect Google.
+/// Accounts → Google: the client id, the vault's standard tier, then Connect Google.
 pub(crate) fn google(view: &GoogleView) -> String {
+    use crate::node_secrets::Standing;
     let status = match view.connected {
         Some(true) => "Connected. Agents reach only the documents you allow per chat.",
         Some(false) => "Not connected.",
         None => "The secrets vault is not set up. Run control secrets init, then add google-client-secret.",
+    };
+    let vault = match view.standing {
+        Standing::Unavailable => String::new(),
+        Standing::PerUse => {
+            "<p class='muted'>Standard secrets are read from the key file at each use (no hardware factor).</p>".into()
+        }
+        Standing::Locked => "<p>Standard secrets are locked. Google tools wait until you unlock; unlocking asks for Touch ID on this Mac.</p><form method='post' action='/google/unlock'><button>Unlock</button></form>".into(),
+        Standing::Unlocked { seconds_left } => format!(
+            "<p>Standard secrets are unlocked: they lock again in {} min {} s.</p>",
+            seconds_left / 60,
+            seconds_left % 60
+        ),
     };
     let client = view.client_id.as_deref().map(escape).unwrap_or_default();
     let connect = if view.client_id.is_some() && view.connected.is_some() {
@@ -457,7 +472,7 @@ pub(crate) fn google(view: &GoogleView) -> String {
     shell(
         "providers",
         &format!(
-            "<h2>Google Docs and Sheets</h2>{note}<p>{status}</p><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md). Its secret goes in the vault: <code>control secrets add google-client-secret</code>.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{connect}"
+            "<h2>Google Docs and Sheets</h2>{note}<p>{status}</p>{vault}<p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md). Its secret goes in the vault: <code>control secrets add google-client-secret --tier standard</code>.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{connect}"
         ),
     )
 }

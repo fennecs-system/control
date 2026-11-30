@@ -416,13 +416,13 @@ static GOOGLE: External<crate::google_tools::Plan> = External {
     },
     run: |plan, shared, _| match plan {
         crate::google_tools::Plan::Run(authorized) => {
-            let vault = crate::google_connect::Vault::node();
+            let now = control_google::UnixSeconds(crate::config::unix_seconds());
+            let vault = crate::google_connect::Vault::new(shared.integrations().secrets(), now);
             let tokens = crate::google_tools::Tokens {
                 connection: shared.integrations().google(),
                 transport: &crate::google_connect::Https,
                 vault: &vault,
             };
-            let now = control_google::UnixSeconds(crate::config::unix_seconds());
             crate::google_tools::run(&authorized, &crate::google_connect::Https, &tokens, now)
         }
         crate::google_tools::Plan::Ask { chat, access } => {

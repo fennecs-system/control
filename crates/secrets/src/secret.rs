@@ -178,6 +178,12 @@ impl Drop for RootKey {
 
 /// A secret's name: 1 to 64 of `a-z`, `0-9`, `-`, starting with a letter or
 /// digit, so it is always a safe file-name stem and never a path.
+///
+/// A name that says it holds a card security code (a `-`-separated word
+/// `cvc`, `cvv`, `cvc2`, `cvv2`, `cid`, `csc`, or `security-code`) is
+/// refused: issuers and card networks require that the code is not kept
+/// after authorization, so the vault has no way to hold one by name. A
+/// value cannot be checked; a card's code must never be put in its value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SecretName(String);
 
@@ -185,6 +191,14 @@ impl SecretName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Words that name a card security code.
+const SECURITY_CODE: [&str; 6] = ["cvc", "cvv", "cvc2", "cvv2", "cid", "csc"];
+
+fn names_security_code(name: &str) -> bool {
+    let words: Vec<&str> = name.split('-').collect();
+    words.iter().any(|word| SECURITY_CODE.contains(word)) || words.windows(2).any(|pair| pair == ["security", "code"])
 }
 
 impl TryFrom<&str> for SecretName {
@@ -196,6 +210,9 @@ impl TryFrom<&str> for SecretName {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if valid && names_security_code(name) {
+            return Err(Error::SecurityCode);
+        }
         valid.then(|| Self(name.to_owned())).ok_or(Error::BadName)
     }
 }
@@ -233,5 +250,32 @@ mod tests {
         for bad in ["", "-x", "../x", "a/b", "A", "a.b", "a b", &"x".repeat(65)] {
             assert!(SecretName::try_from(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_card_security_code_cannot_be_named() {
+        for code in [
+            "cvc",
+            "visa-cvv",
+            "amex-cid",
+            "card-cvv2",
+            "visa-security-code",
+            "csc-2031",
+        ] {
+            assert_eq!(SecretName::try_from(code), Err(Error::SecurityCode), "{code}");
+        }
+        for fine in ["visa", "cvcx", "security", "code", "client-id", "accid"] {
+            assert!(SecretName::try_from(fine).is_ok(), "{fine}");
+        }
+    }
+
+    /// Dropping a key zeroes its bytes in place.
+    #[test]
+    fn a_dropped_root_key_is_zeroed() {
+        let mut key = std::mem::ManuallyDrop::new(RootKey([0x5a; 32]));
+        // SAFETY: dropped once, then only its plain bytes are read; the
+        // ManuallyDrop keeps the storage alive and `[u8; 32]` has no invalid values.
+        unsafe { std::mem::ManuallyDrop::drop(&mut key) };
+        assert_eq!(key.0, [0; 32]);
     }
 }

@@ -2,17 +2,21 @@
 //! one keeps for the life of the process. Never persisted and never under
 //! the state lock. The server owns one value; the edge that dispatches a
 //! call hands the integration it needs to the code that uses it.
+use crate::node_secrets::NodeSecrets;
 use crate::toolbox::search::Searcher;
 
 pub(crate) struct Integrations {
     search: Searcher,
     google: crate::google_connect::Connection,
+    secrets: NodeSecrets,
 }
 impl Integrations {
     pub(crate) fn new() -> Self {
+        let secrets = NodeSecrets::node();
         Self {
             search: Searcher::default(),
-            google: crate::google_connect::Connection::detected(),
+            google: crate::google_connect::Connection::detected(&secrets),
+            secrets,
         }
     }
     /// Web search's limits and answer cache.
@@ -22,6 +26,10 @@ impl Integrations {
     /// Google sign-ins the operator has open.
     pub(crate) fn google(&self) -> &crate::google_connect::Connection {
         &self.google
+    }
+    /// The node's secrets vault as this process holds it.
+    pub(crate) fn secrets(&self) -> &NodeSecrets {
+        &self.secrets
     }
     /// What is connected, for the tools a turn lists.
     pub(crate) fn connected(&self) -> control_context::Connected {

@@ -32,8 +32,10 @@ impl AccessToken {
 pub enum TokenError {
     /// Google is not set up on this node.
     NotConnected,
-    /// Set up, but no token could be had now (Google unreachable, vault locked).
+    /// Set up, but no token could be had now (Google unreachable).
     Unavailable,
+    /// The vault holding the sign-in is locked until the operator unlocks it.
+    Locked,
     /// Google refused the stored sign-in: it expired or was revoked.
     Revoked,
 }
@@ -78,6 +80,9 @@ impl fmt::Display for Error {
             Self::Token(TokenError::Unavailable) => {
                 f.write_str("Google is connected but no access token is available now. Retry later.")
             }
+            Self::Token(TokenError::Locked) => f.write_str(
+                "Google is connected but the operator's secrets vault is locked. Ask the operator to unlock it on the Google page.",
+            ),
             Self::Token(TokenError::Revoked) => {
                 f.write_str("Google sign-in expired or was revoked. Ask the operator to connect Google again.")
             }

@@ -40,6 +40,7 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
         ("GET", "/google"),
         ("POST", "/google/connect"),
         ("POST", "/google/client"),
+        ("POST", "/google/unlock"),
         ("GET", "/"),
     ] {
         assert!(!admitted(method, target, ""), "{method} {target} needs the cookie");
@@ -57,8 +58,8 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
 }
 
 /// The callback route itself: what an unstarted, forged or replayed sign-in gets.
-fn callback(connection: &Connection, target: &str) -> String {
-    match http(connection, "GET", target, b"") {
+fn callback(integrations: &crate::integrations::Integrations, target: &str) -> String {
+    match http(integrations, "GET", target, b"") {
         Some(Response::Built(bytes)) => String::from_utf8(bytes).unwrap(),
         _ => panic!("the callback route answers with a built page"),
     }
@@ -66,9 +67,10 @@ fn callback(connection: &Connection, target: &str) -> String {
 
 #[test]
 fn the_callback_route_completes_nothing_it_did_not_start() {
-    let connection = Connection::default();
+    let integrations = crate::integrations::Integrations::new();
+    let connection = integrations.google();
     // Nothing started.
-    let page = callback(&connection, "/google/callback?state=anything&code=c");
+    let page = callback(&integrations, "/google/callback?state=anything&code=c");
     assert!(page.starts_with("HTTP/1.1 400"), "{page}");
     assert!(page.contains("not started here or was already used"));
     // Started, but the callback is forged or has no state.
@@ -79,7 +81,7 @@ fn the_callback_route_completes_nothing_it_did_not_start() {
         UnixSeconds(crate::config::unix_seconds()),
     );
     for target in ["/google/callback?state=forged&code=c", "/google/callback?code=c"] {
-        let page = callback(&connection, target);
+        let page = callback(&integrations, target);
         assert!(page.starts_with("HTTP/1.1 400"), "{target}: {page}");
         assert!(page.contains("not started here or was already used"), "{target}");
     }
@@ -87,8 +89,8 @@ fn the_callback_route_completes_nothing_it_did_not_start() {
     // cannot store a token (no vault), and a replay finds nothing.
     let state = state_of(&url);
     let replay = format!("/google/callback?state={state}&error=access_denied");
-    assert!(callback(&connection, &replay).contains("Google access was not granted"));
-    assert!(callback(&connection, &replay).contains("not started here or was already used"));
+    assert!(callback(&integrations, &replay).contains("Google access was not granted"));
+    assert!(callback(&integrations, &replay).contains("not started here or was already used"));
 }
 
 /// Answers the token endpoint from a script, recording what it was sent.
@@ -268,34 +270,31 @@ fn a_rotation_never_overwrites_a_newer_refresh_token() {
     let store = control_secrets::Store::init(paths(&root), &root.join("recovery.key"), None, &mut rng).unwrap();
     let name = control_secrets::SecretName::try_from(REFRESH_TOKEN).unwrap();
     let now = control_secrets::UnixSeconds(1);
-    store
-        .put(
-            name.clone(),
-            &secret("1//first"),
-            control_secrets::Expect::Absent,
-            now,
-            &mut rng,
-        )
-        .unwrap();
-    let unlocked = root.clone();
-    let vault = Vault::with(move || {
-        control_secrets::Store::unlock(paths(&unlocked), None).map_err(|e| io::Error::other(e.to_string()))
-    });
+    let put = |value: &str, expect| {
+        store
+            .put(
+                name.clone(),
+                Tier::Standard,
+                &secret(value),
+                expect,
+                now,
+                &mut control_secrets::system_rng(),
+            )
+            .unwrap()
+    };
+    put("1//first", control_secrets::Expect::Absent);
+    let secrets = NodeSecrets::at(Some(paths(&root)), Duration::from_secs(900));
+    let vault = Vault::new(&secrets, UnixSeconds(1));
     assert_eq!(vault.connected(), Some(true));
     assert_eq!(vault.refresh_token().unwrap().expose(), "1//first");
     // Another writer rotates first.
-    store
-        .put(
-            name.clone(),
-            &secret("1//theirs"),
-            control_secrets::Expect::Any,
-            now,
-            &mut rng,
-        )
-        .unwrap();
+    put("1//theirs", control_secrets::Expect::Any);
     let stored = || {
+        let session = store.unlock_standard(None, now, Duration::ZERO).unwrap();
         store
-            .with_secret(&name, |s| String::from_utf8(s.expose().to_vec()).unwrap())
+            .with_secret(&name, Unlock::Standard(&session), now, |s| {
+                String::from_utf8(s.expose().to_vec()).unwrap()
+            })
             .unwrap()
             .0
     };
@@ -309,11 +308,7 @@ fn a_rotation_never_overwrites_a_newer_refresh_token() {
         .unwrap();
     assert_eq!(stored(), "1//next");
     // A sign-in (nothing read first) replaces whatever is there.
-    let fresh = Vault::with({
-        let root = root.clone();
-        move || control_secrets::Store::unlock(paths(&root), None).map_err(|e| io::Error::other(e.to_string()))
-    });
-    fresh
+    Vault::new(&secrets, UnixSeconds(1))
         .replace_refresh_token(&RefreshToken::new("1//signed-in".into()))
         .unwrap();
     assert_eq!(stored(), "1//signed-in");
