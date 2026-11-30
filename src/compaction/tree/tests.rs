@@ -61,6 +61,7 @@ fn synthetic(state: &mut State, n: usize, covered: usize) -> String {
                 }),
             },
             created_unix: 1_763_380_000,
+            compression: score::Compression::of(4000, &"s".repeat(600)),
         })
         .collect();
     state.runtime.compaction.views.insert(
@@ -686,8 +687,11 @@ fn civil_time_is_utc() {
 #[test]
 fn compression_scores_reward_terse_facts_and_count_lost_ones() {
     // Padded prose carries less information per character than a fact list.
-    assert!(entropy("aaaaaaaaaaaaaaaa") < 0.01);
-    assert!(entropy("chest19,71,-47 opened; beds5; wall110/110") > entropy("the the the the the the the the"));
+    assert!(score::Compression::of(1, "aaaaaaaaaaaaaaaa").bits_per_char < 0.01);
+    assert!(
+        score::Compression::of(1, "chest19,71,-47 opened; beds5; wall110/110").bits_per_char
+            > score::Compression::of(1, "the the the the the the the the").bits_per_char
+    );
     // Hard tokens: digits, paths and IDs, with trailing punctuation trimmed.
     let found = facts("Placed bed at x14,71,-48. See /workspace/castle/evidence/bed.json and svc_5011; done.");
     assert!(
