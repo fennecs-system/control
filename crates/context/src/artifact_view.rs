@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// UTF-8 without NUL bytes: source, markdown, HTML and the like, shown as
+    /// UTF-8 without NUL bytes: source, markdown, CSS and the like, shown as
     /// plain text.
     Text,
     /// PNG, JPEG, GIF, WebP or SVG, shown as an image, never as markup.
     Image,
+    /// HTML, rendered only in a sandboxed opaque origin (see
+    /// [`Listing::render`]), or shown as text.
+    Page,
     /// Anything else: offered as a download.
     Binary,
 }
@@ -23,6 +26,9 @@ pub enum Kind {
 pub struct Listing {
     /// The output's id; none before the chat published a file.
     pub artifact: Option<String>,
+    /// Where that output's files render, sandboxed: the file's path is
+    /// appended, so a page's relative links resolve to its neighbours.
+    pub render: Option<String>,
     pub files: Vec<File>,
 }
 
@@ -49,3 +55,9 @@ pub struct Preview {
     /// Whether `text` stops before the end of the file.
     pub clipped: bool,
 }
+
+/// The `sandbox` of the frame a [`Kind::Page`] renders in: scripts run, in an
+/// opaque origin (no `allow-same-origin`), with no forms, popups, modals or
+/// top navigation. The server's response policy repeats it, so the page is
+/// sandboxed even when opened outside the frame.
+pub const SANDBOX: &str = "allow-scripts";
