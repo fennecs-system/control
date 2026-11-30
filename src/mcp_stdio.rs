@@ -104,7 +104,7 @@ fn capture(root: &Path, args: &Value) -> io::Result<Value> {
 }
 fn hive(connection: &mut Option<Hive>) -> io::Result<&mut Hive> {
     if connection.is_none() {
-        *connection = Some(Hive::connect(&format!("http://{}", crate::config::server_addr()))?);
+        *connection = Some(Hive::connect_configured()?);
     }
     Ok(connection.as_mut().unwrap())
 }
