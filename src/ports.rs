@@ -25,6 +25,7 @@ use crate::{
     tool_registry::AttemptRef,
 };
 use control_core::resources::{ContainerId, Generation, NodeId, Phase, ResourceId};
+use control_effect::spawn::{Kind, Spawner, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -1603,97 +1604,100 @@ fn stop_record(shared: &Store, id: &ResourceId) {
     });
     let _ = stopped.map(Staged::wait);
 }
-pub fn supervise(shared: Store) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let Ok(node) = crate::config::node_id().and_then(|s| NodeId::try_from(s).map_err(|_| "Invalid node ID")) else {
-            return;
-        };
-        let mut active: HashMap<ResourceId, Active> = HashMap::new();
-        let mut proxies = proxy::Proxies::default();
-        let changes = crate::storage::changes().clone();
-        let shutdown = crate::shutdown::token();
-        while !crate::shutdown::requested() {
-            // Saves made during this pass, including its own, cause one more pass.
-            let seen = changes.generation();
-            let (mut start, mut stop, mut proxied) = (Vec::new(), Vec::new(), Vec::new());
-            // Starts and stops follow only durable state: the pass waits for
-            // its own save and for any change others let it see before it
-            // was durable.
-            match shared
-                .staged(|state, stage| {
-                    let _ = decisions::advance(state, |state| stage.save(state));
-                    let time = now();
-                    for port in state.ports.iter().filter(|p| p.status != Status::Stopped) {
-                        match intent(PortAuthority::of(state), port, &node, time) {
-                            Intent::Serve => {
-                                let key = proxy::Key::of(port);
-                                if port.direction == Direction::Egress
-                                    && port.target.is_some()
-                                    && !proxied.contains(&key)
-                                {
-                                    proxied.push(key);
+pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
+    spawner
+        .spawn(Kind::Service, None, move || {
+            let Ok(node) = crate::config::node_id().and_then(|s| NodeId::try_from(s).map_err(|_| "Invalid node ID"))
+            else {
+                return;
+            };
+            let mut active: HashMap<ResourceId, Active> = HashMap::new();
+            let mut proxies = proxy::Proxies::default();
+            let changes = crate::storage::changes().clone();
+            let shutdown = crate::shutdown::token();
+            while !crate::shutdown::requested() {
+                // Saves made during this pass, including its own, cause one more pass.
+                let seen = changes.generation();
+                let (mut start, mut stop, mut proxied) = (Vec::new(), Vec::new(), Vec::new());
+                // Starts and stops follow only durable state: the pass waits for
+                // its own save and for any change others let it see before it
+                // was durable.
+                match shared
+                    .staged(|state, stage| {
+                        let _ = decisions::advance(state, |state| stage.save(state));
+                        let time = now();
+                        for port in state.ports.iter().filter(|p| p.status != Status::Stopped) {
+                            match intent(PortAuthority::of(state), port, &node, time) {
+                                Intent::Serve => {
+                                    let key = proxy::Key::of(port);
+                                    if port.direction == Direction::Egress
+                                        && port.target.is_some()
+                                        && !proxied.contains(&key)
+                                    {
+                                        proxied.push(key);
+                                    }
+                                    if active.get(&port.id).is_none_or(|a| a.handle.is_finished()) {
+                                        start.push(port.clone());
+                                    }
                                 }
-                                if active.get(&port.id).is_none_or(|a| a.handle.is_finished()) {
-                                    start.push(port.clone());
-                                }
+                                decision => stop.push((port.id.clone(), decision == Intent::Stop)),
                             }
-                            decision => stop.push((port.id.clone(), decision == Intent::Stop)),
                         }
-                    }
-                })
-                .map(Staged::wait)
-            {
-                Err(_) => break,
-                // Storage is unavailable: act on nothing until it takes writes.
-                Ok(Err(_)) => {
-                    let _ = changes.wait_newer(seen, Some(Instant::now() + Duration::from_secs(1)), &shutdown);
-                    continue;
-                }
-                Ok(Ok(())) => {}
-            }
-            for (id, record) in stop {
-                if let Some(a) = active.remove(&id) {
-                    a.cancel.store(true, Ordering::Release);
-                    let _ = a.handle.join();
-                }
-                if record {
-                    stop_record(&shared, &id);
-                }
-            }
-            for port in start {
-                if let Some(a) = active.remove(&port.id) {
-                    let _ = a.handle.join();
-                }
+                    })
+                    .map(Staged::wait)
                 {
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    let signal = cancel.clone();
-                    let state = shared.clone();
-                    let id = port.id.clone();
-                    let handle = thread::spawn(move || {
-                        let copy = port.clone();
-                        let result = match port.direction {
-                            Direction::Ingress => ingress(state.clone(), port, signal),
-                            Direction::Egress => egress(state.clone(), port, signal),
-                        };
-                        if let Err(error) = result {
-                            receipt(&state, &copy, false, &error.to_string());
-                            thread::sleep(Duration::from_secs(1));
-                        }
-                    });
-                    active.insert(id, Active { cancel, handle });
+                    Err(_) => break,
+                    // Storage is unavailable: act on nothing until it takes writes.
+                    Ok(Err(_)) => {
+                        let _ = changes.wait_newer(seen, Some(Instant::now() + Duration::from_secs(1)), &shutdown);
+                        continue;
+                    }
+                    Ok(Ok(())) => {}
                 }
+                for (id, record) in stop {
+                    if let Some(a) = active.remove(&id) {
+                        a.cancel.store(true, Ordering::Release);
+                        let _ = a.handle.join();
+                    }
+                    if record {
+                        stop_record(&shared, &id);
+                    }
+                }
+                for port in start {
+                    if let Some(a) = active.remove(&port.id) {
+                        let _ = a.handle.join();
+                    }
+                    {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let signal = cancel.clone();
+                        let state = shared.clone();
+                        let id = port.id.clone();
+                        let handle = thread::spawn(move || {
+                            let copy = port.clone();
+                            let result = match port.direction {
+                                Direction::Ingress => ingress(state.clone(), port, signal),
+                                Direction::Egress => egress(state.clone(), port, signal),
+                            };
+                            if let Err(error) = result {
+                                receipt(&state, &copy, false, &error.to_string());
+                                thread::sleep(Duration::from_secs(1));
+                            }
+                        });
+                        active.insert(id, Active { cancel, handle });
+                    }
+                }
+                proxies.sync(&shared, &proxied);
+                // Approvals, revocations and service changes are saved and wake this
+                // loop at once; the bound covers time-based expiry and relay restarts.
+                let _ = changes.wait_newer(seen, Some(Instant::now() + Duration::from_secs(1)), &shutdown);
             }
-            proxies.sync(&shared, &proxied);
-            // Approvals, revocations and service changes are saved and wake this
-            // loop at once; the bound covers time-based expiry and relay restarts.
-            let _ = changes.wait_newer(seen, Some(Instant::now() + Duration::from_secs(1)), &shutdown);
-        }
-        proxies.stop();
-        for (_, a) in active {
-            a.cancel.store(true, Ordering::Release);
-            let _ = a.handle.join();
-        }
-    })
+            proxies.stop();
+            for (_, a) in active {
+                a.cancel.store(true, Ordering::Release);
+                let _ = a.handle.join();
+            }
+        })
+        .expect("failed to spawn thread")
 }
 
 #[cfg(test)]

@@ -822,70 +822,12 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
     if !text.trim().starts_with('/') && crate::design::waiting(state, id).is_some() {
         return crate::design::answer_queued(state, id, None, text, source, tx).map_err(Into::into);
     }
-    if let Some(target) = commands::tail(text.trim(), Kind::Cancel) {
-        let session = state.chats.iter().find(|s| s.id == id).ok_or("Chat not found.")?;
-        let actor = session.actor.clone();
-        let target = target.trim();
-        if target == "all" {
-            let chats = Lineage::of(&state.chats)
-                .subtree([id])
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let runs = state
-                .runtime
-                .runs
-                .iter()
-                .filter(|run| run.chat_id.as_ref().is_some_and(|chat| chats.contains(chat)))
-                .filter(|run| run.status.is_proceeding())
-                .filter(|run| actor == crate::identity::Actor::LocalOperator || run.actor == actor)
-                .map(|run| run.id().as_str().to_owned())
-                .collect::<Vec<_>>();
-            for run in &runs {
-                crate::lifecycle::request_cancel(&mut state.runtime, run, &actor)?;
-            }
-            mark_cancelled(state, &chats);
-            cancel_goal(state, id);
-            let bots = crate::bots::stop_all(state, &chats);
-            let session = state.chats.iter_mut().find(|s| s.id == id).unwrap();
-            session.messages.push(Message { speaker: Default::default(),
-                text: text.trim().into(), run_id: None,
-                reply: format!("Cancelled {} run(s) and stopped {bots} bot(s) across {} chat(s). Services keep running; /services lists them and /services stop all stops them.", runs.len(), chats.len()),
-            });
-            session.revision = session.revision.saturating_add(1);
-            return Ok(Effects::none());
-        }
-        let run = state
-            .runtime
-            .runs
-            .iter()
-            .filter(|run| run.chat_id.as_deref() == Some(id))
-            .filter(|run| run.status.is_active())
-            .filter(|run| target.is_empty() || run.id() == target)
-            .min_by_key(|run| (run.status == RunStatus::Queued, run.queue_order))
-            .ok_or("No matching pending run in this chat.")?;
-        let run_id = run.id().as_str().to_owned();
-        crate::lifecycle::request_cancel(&mut state.runtime, &run_id, &actor)?;
-        mark_cancelled(state, &[id.to_owned()]);
-        cancel_goal(state, id);
-        let stopping = state
-            .runtime
-            .runs
-            .get(&run_id)
-            .is_some_and(|run| run.status == RunStatus::Cancelling);
-        let session = state.chats.iter_mut().find(|s| s.id == id).unwrap();
-        session.messages.push(Message {
-            speaker: Default::default(),
-            text: text.trim().into(),
-            run_id: None,
-            reply: if stopping {
-                "Stopping the current run…"
-            } else {
-                "Pending run cancelled."
-            }
-            .into(),
-        });
-        session.revision = session.revision.saturating_add(1);
+    if let Some(argument) = commands::tail(text.trim(), Kind::Cancel) {
+        let scope = crate::application::cancel::Scope::parse(argument);
+        cancel(
+            state,
+            crate::application::cancel::Cancel::Chat { chat: id.into(), scope },
+        )?;
         return Ok(Effects::none());
     }
     if let Some(question) = commands::tail(text.trim(), Kind::Btw) {
@@ -1865,26 +1807,43 @@ pub(crate) fn send_applied(state: &mut State, arguments: &Value, tx: Tx) -> Resu
     })
 }
 
-/// The given chats and every chat spawned from them, at any depth.
-/// Records an operator cancellation: every run that exists now, and any request
-/// it made, belongs to cancelled work in these chats.
-fn mark_cancelled(state: &mut State, chats: &[String]) {
-    let through = state.runtime.runs.iter().map(|run| run.queue_order).max().unwrap_or(0);
-    for session in state.chats.iter_mut().filter(|session| chats.contains(&session.id)) {
-        session.cancelled_through = Some(through);
+/// Applies one cancel (`application::cancel`), whichever interface asked:
+/// stops the planned runs and bots, marks the chats so decisions on their
+/// earlier requests never resume the work, stops the chat's goal and records
+/// the command with its reply. Returns the reply. A refusal part-way leaves
+/// changes the caller's checkpoint restores.
+pub(crate) fn cancel(state: &mut State, cancel: crate::application::cancel::Cancel) -> Result<String, &'static str> {
+    let plan = crate::application::cancel::plan(cancel, &state.runtime.runs, &state.chats, |chat| {
+        crate::bots::defined(state, chat)
+    })?;
+    for run in &plan.runs {
+        crate::lifecycle::request_cancel(&mut state.runtime, run, &plan.actor)?;
     }
-}
-/// `/cancel` in a chat stops its goal, so no continuation follows the cancelled
-/// work. The chat is the command's target, which its checkpoint restores.
-fn cancel_goal(state: &mut State, id: &str) {
-    if let Some(goal) = state
+    for session in state
         .chats
         .iter_mut()
-        .find(|session| session.id == id)
-        .and_then(|session| session.goal.as_deref_mut())
+        .filter(|session| plan.marked.contains(&session.id))
     {
-        goal.cancel();
+        session.cancelled_through = Some(plan.through);
     }
+    crate::bots::stop_all(state, &plan.bots);
+    let reply = plan.reply.to_string();
+    if let Some(record) = plan.record {
+        if let Some(session) = state.chats.iter_mut().find(|session| session.id == record.chat) {
+            if let Some(goal) = session.goal.as_deref_mut() {
+                goal.cancel();
+            }
+            session.messages.push(Message {
+                speaker: Default::default(),
+                text: record.command,
+                run_id: None,
+                reply: reply.clone(),
+            });
+            session.revision = session.revision.saturating_add(1);
+        }
+        touch(state, &record.chat);
+    }
+    Ok(reply)
 }
 /// The operator cancelled `run`'s chat after `run` was queued.
 pub(crate) fn cancelled_after(state: &State, run: &crate::runtime::Run) -> bool {

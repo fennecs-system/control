@@ -501,9 +501,7 @@ fn attempt_activity_and_context_trimming_survive_serialization_and_escape_html()
     });
     state.runtime.runs[0].status = RunStatus::Failed;
     let mut stored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    stored
-        .runtime
-        .action("/retry-run", &std::collections::HashMap::from([("id".into(), run_id)]));
+    stored.runtime.retry(&run_id);
     assert_eq!(stored.runtime.runs[0].attempts.len(), 1);
     assert_eq!(stored.runtime.runs[0].status, RunStatus::Queued);
     let html = transcript(&stored, &id).unwrap().render();

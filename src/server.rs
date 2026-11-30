@@ -4,9 +4,10 @@ pub(crate) mod routes;
 pub(crate) mod socket;
 
 use crate::{access, config, model_calls, ports, previews, projects, scores, services, shutdown, storage, worker};
+use control_effect::spawn::{Kind, Spawner};
 use std::sync::Arc;
 
-pub(crate) fn serve(addr: &str) -> std::io::Result<()> {
+pub(crate) fn serve(spawner: &Spawner, addr: &str) -> std::io::Result<()> {
     let listener = socket::bind(addr)?;
     storage::initialize()?;
     let _state_lock = storage::lock()?;
@@ -20,20 +21,21 @@ pub(crate) fn serve(addr: &str) -> std::io::Result<()> {
         eprintln!("Could not remove interrupted folder imports: {error}");
     }
     let state = crate::Store::new(loaded);
-    shutdown::install()?;
-    let accept_wake = socket::wake_on_shutdown(&listener)?;
+    shutdown::install(spawner)?;
+    let accept_wake = socket::wake_on_shutdown(spawner, &listener)?;
     let preview_state = state.clone();
-    let preview_restore =
-        socket::spawn(None, move || previews::restore(preview_state)).expect("failed to spawn thread");
-    let workers = worker::start(state.clone());
-    let services = services::supervise(state.clone());
-    let ports = ports::supervise(state.clone());
-    let scores = scores::supervise(state.clone());
+    let preview_restore = spawner
+        .spawn(Kind::Job, None, move || previews::restore(preview_state))
+        .expect("failed to spawn thread");
+    let workers = worker::start(state.clone(), spawner);
+    let services = services::supervise(state.clone(), spawner);
+    let ports = ports::supervise(state.clone(), spawner);
+    let scores = scores::supervise(state.clone(), spawner);
     println!(
         "control · {} · run control open in another terminal to sign in",
         config::server_url()
     );
-    let mut requests = socket::Requests::new();
+    let mut requests = socket::Requests::new(spawner.clone());
     let listener_error = socket::accept(listener, &state, &access, &mut requests);
     let _ = accept_wake.join();
     eprintln!("Control is stopping; waiting for owned workers and saving state.");

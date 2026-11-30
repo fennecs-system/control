@@ -1,6 +1,6 @@
 //! The operator's form posts that apply under the state lock and are saved
-//! after it is released (`Store::commit`): `/task`, `/retry-run`, `/room` and
-//! `/spawn`. The caller is redirected only once its change is durable. If
+//! after it is released (`Store::commit`): `/task`, `/retry-run`, `/cancel-run`,
+//! `/room` and `/spawn`. The caller is redirected only once its change is durable. If
 //! storage fails after the release, others may already see the change, so it
 //! stays and is saved when storage recovers: the caller gets a 503 page that
 //! says it is not saved yet. If storage refused it before the release, it was
@@ -15,6 +15,8 @@ use std::collections::HashMap;
 pub(super) enum Post {
     Task,
     Retry,
+    /// A run row's Cancel button: the chat `/cancel` operation (`chat::cancel`).
+    Cancel,
     Room,
     Spawn,
 }
@@ -23,6 +25,7 @@ impl Post {
         match (method, path) {
             ("POST", "/task") => Some(Self::Task),
             ("POST", "/retry-run") => Some(Self::Retry),
+            ("POST", "/cancel-run") => Some(Self::Cancel),
             ("POST", "/room") => Some(Self::Room),
             ("POST", "/spawn") => Some(Self::Spawn),
             _ => None,
@@ -31,7 +34,7 @@ impl Post {
     /// Where the browser goes afterwards; it does not depend on the change.
     fn location(self, f: &HashMap<String, String>) -> String {
         match self {
-            Self::Task | Self::Retry => history_view::AFTER_ACTION.to_owned(),
+            Self::Task | Self::Retry | Self::Cancel => history_view::AFTER_ACTION.to_owned(),
             Self::Room => f.get("channel").filter(|room| rooms::valid(room)).map_or_else(
                 || "/?view=rooms".to_owned(),
                 |room| format!("/?view=rooms&channel={room}"),
@@ -45,7 +48,14 @@ impl Post {
         match self {
             Self::Task => state.runtime.post_task(f, tx),
             Self::Retry => {
-                let _ = state.runtime.action("/retry-run", f);
+                state.runtime.notice.clear();
+                state.runtime.retry(run(f));
+                Effects::none()
+            }
+            // The web shows the reply, or why nothing was cancelled, as its notice.
+            Self::Cancel => {
+                state.runtime.notice = chat::cancel(state, crate::application::cancel::Cancel::Run(run(f).into()))
+                    .unwrap_or_else(str::to_owned);
                 Effects::none()
             }
             Self::Room => {
@@ -68,6 +78,10 @@ impl Post {
         }
     }
 }
+/// The run a retry or cancel form names.
+fn run(f: &HashMap<String, String>) -> &str {
+    f.get("id").map_or("", |id| id.trim())
+}
 
 /// What a post may change, to undo it while the lock is still held.
 struct Before {
@@ -75,6 +89,9 @@ struct Before {
     notice: String,
     /// The retried run's status, queue position and result.
     retried: Option<(String, runtime::RunStatus, u64, String)>,
+    /// What a cancel may change: the run's chat (its transcript, goal,
+    /// cancellation mark and runs) and the run with its persona children.
+    cancelled: Option<(chat::Checkpoint, runtime::RunStatusCheckpoint)>,
     posts: usize,
     room_notice: String,
     agents: usize,
@@ -85,9 +102,8 @@ impl Before {
             runs: state.runtime.runs.len(),
             notice: state.runtime.notice.clone(),
             retried: (post == Post::Retry)
-                .then(|| f.get("id").map(|id| id.trim()))
+                .then(|| state.runtime.runs.get(run(f)))
                 .flatten()
-                .and_then(|id| state.runtime.runs.get(id))
                 .map(|run| {
                     (
                         run.id().as_str().to_owned(),
@@ -96,12 +112,24 @@ impl Before {
                         run.result.to_string(),
                     )
                 }),
+            cancelled: (post == Post::Cancel).then(|| {
+                let id = run(f);
+                let chat = state.runtime.runs.get(id).and_then(|run| run.chat_id.as_deref());
+                (
+                    chat::Checkpoint::capture(state, &chat.into_iter().collect()),
+                    runtime::RunStatusCheckpoint::capture(&state.runtime, |run| run.id() == id),
+                )
+            }),
             posts: state.collective.posts.len(),
             room_notice: (*state.collective.notice).clone(),
             agents: state.agents.len(),
         }
     }
     fn restore(self, state: &mut State) {
+        if let Some((chat, runs)) = self.cancelled {
+            chat.restore(state);
+            runs.restore(&mut state.runtime);
+        }
         state.runtime.runs.truncate(self.runs);
         if let Some((id, status, order, result)) = self.retried
             && let Some(run) = state.runtime.runs.get_mut(&id)

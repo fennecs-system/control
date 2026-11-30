@@ -14,7 +14,7 @@ fn cpu() -> f64 {
 }
 
 /// Polls cancellation like a provider worker, then commits through the real path.
-fn execute(_: &dyn control_isolation::Isolation, state: Store, task: Task) {
+fn execute(_: &dyn control_isolation::Isolation, _: &Spawner, state: Store, task: Task) {
     while !crate::lifecycle::cancelled(Some((&state, &task.0))) {
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -110,7 +110,7 @@ fn live_cancel_all_profile() {
     storage::save(&mut initial).unwrap();
     let bytes = fs::metadata(crate::config::state("state.json").unwrap()).unwrap().len();
     let state = crate::store::Store::new(initial);
-    let threads = start_with(state.clone(), crate::engine::isolation(), execute);
+    let threads = start_with(state.clone(), crate::engine::isolation(), execute, &thread_spawner());
     let active = |s: &State| s.runtime.runs.iter().filter(|r| r.status.occupies_slot()).count();
     let started = Instant::now();
     while active(&state.guard().unwrap()) < 7 {
