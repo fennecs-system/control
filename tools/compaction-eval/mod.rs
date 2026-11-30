@@ -104,7 +104,7 @@ fn evaluate(
     }
     Ok(results)
 }
-pub(crate) fn command(ids: &[String]) -> io::Result<()> {
+pub(crate) fn command(spawner: &control_effect::spawn::Spawner, ids: &[String]) -> io::Result<()> {
     if ids.is_empty() || ids.len() > 8 {
         return Err(io::Error::other(
             "Use control models compare MODEL_ID [MODEL_ID ...], at most eight",
@@ -127,7 +127,9 @@ pub(crate) fn command(ids: &[String]) -> io::Result<()> {
     let results = models
         .into_iter()
         .map(|model| {
-            let outcome = evaluate(model, &fixture, crate::model_calls::call);
+            let outcome = evaluate(model, &fixture, |model, system, input| {
+                crate::model_calls::call(spawner, model, system, input)
+            });
             serde_json::json!({"model":model.id,"revision":model.revision,"limits":model.limits,
             "scores":outcome.as_ref().ok(),"error":outcome.err().map(|e|e.to_string())})
         })

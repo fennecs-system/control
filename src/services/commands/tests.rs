@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::threads;
 use std::process::Command;
 #[test]
 fn live_command_evidence_reaches_parent_and_terminal_clients_without_reordering() {
@@ -383,7 +384,7 @@ fn capture_drains_large_output_without_unbounded_retention() {
         "-c",
         "printf 'early\\n'; head -c 100000 /dev/zero | tr '\\0' x; printf '\\nlate\\n'; exit 7",
     ]);
-    let result = capture(started(command), Duration::from_secs(5), || false, |_| {}).unwrap();
+    let result = capture(&threads(), started(command), Duration::from_secs(5), || false, |_| {}).unwrap();
     assert_eq!(result.exit_code, Some(7));
     assert!(result.output.truncated);
     // Head and tail are each bounded; together with the marker they fit the budget.
@@ -403,7 +404,14 @@ fn capture_drains_large_output_without_unbounded_retention() {
     let mut command = Command::new("sh");
     command.args(["-c", "exec sleep 10"]);
     let start = Instant::now();
-    let result = capture(started(command), Duration::from_millis(50), || false, |_| {}).unwrap();
+    let result = capture(
+        &threads(),
+        started(command),
+        Duration::from_millis(50),
+        || false,
+        |_| {},
+    )
+    .unwrap();
     assert!(result.timed_out);
     assert!(start.elapsed() < Duration::from_secs(2));
 }
@@ -486,6 +494,7 @@ fn shutdown_interrupts_capture_without_spinning_or_waiting_for_the_deadline() {
     let samples = std::sync::atomic::AtomicUsize::new(0);
     let start = Instant::now();
     let result = capture_with(
+        &threads(),
         started(command),
         Duration::from_secs(20),
         || false,
@@ -502,6 +511,7 @@ fn shutdown_interrupts_capture_without_spinning_or_waiting_for_the_deadline() {
     let mut command = Command::new("sh");
     command.args(["-c", "exit 3"]);
     let result = capture_with(
+        &threads(),
         started(command),
         Duration::from_secs(5),
         || false,
@@ -520,6 +530,7 @@ fn capture_publishes_output_before_command_exit() {
     command.args(["-c", "printf 'early output\\n'; sleep 1; printf 'final output\\n'"]);
     let samples = Mutex::new(Vec::new());
     let result = capture(
+        &threads(),
         started(command),
         Duration::from_secs(5),
         || false,
@@ -648,11 +659,27 @@ fn a_timed_out_probe_is_reaped_inside_a_service_that_keeps_running() {
     })
     .image(&image, &[]);
     for _ in 0..3 {
-        crate::services::drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        crate::services::drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
     }
     let service = shared.guard().unwrap().services[0].clone();
     let container = service.resource.phase.container().expect("running").as_str().to_owned();
-    let output = probe(&engine, &service, "sleep 60", "owner-a", Duration::from_millis(200)).unwrap();
+    let output = probe(
+        &threads(),
+        &engine,
+        &service,
+        "sleep 60",
+        "owner-a",
+        Duration::from_millis(200),
+    )
+    .unwrap();
     assert!(output.timed_out);
     let calls = engine.calls();
     let execs: Vec<_> = calls

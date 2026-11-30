@@ -3,6 +3,7 @@
 //! Read only on demand, by `control models stats NAME` or while Manage → Models
 //! is open; nothing polls in the background and nothing is stored.
 use super::{Endpoint, Target, transport};
+use control_effect::spawn::Spawner;
 use serde::Serialize;
 use serde_json::Value;
 use std::{io, time::Duration};
@@ -246,31 +247,27 @@ pub fn line(stats: &Stats) -> String {
 
 /// Live lines for every configured private endpoint, read in parallel, as
 /// escaped HTML fragments keyed by model name (the page's `data-live` slots).
-pub fn live(endpoints: &[Endpoint]) -> serde_json::Map<String, Value> {
-    std::thread::scope(|scope| {
-        let reads = endpoints
-            .iter()
-            .filter(|e| e.cli.is_none())
-            .map(|endpoint| (endpoint.id.clone(), scope.spawn(|| read(endpoint))))
-            .collect::<Vec<_>>();
-        reads
-            .into_iter()
-            .map(|(id, read)| {
-                let text = match read.join() {
-                    Ok(Ok(stats)) => line(&stats),
-                    Ok(Err(error)) => error.to_string(),
-                    Err(_) => "statistics unavailable".into(),
-                };
-                (
-                    id,
-                    Value::String(format!(
-                        "<span class='model-stats-line'>{}</span>",
-                        crate::escape(&text)
-                    )),
-                )
-            })
-            .collect()
-    })
+pub fn live(spawner: &Spawner, endpoints: &[Endpoint]) -> serde_json::Map<String, Value> {
+    let private = endpoints.iter().filter(|e| e.cli.is_none()).collect::<Vec<_>>();
+    let reads = spawner.parallel(private.iter().map(|&endpoint| move || read(endpoint)));
+    private
+        .into_iter()
+        .zip(reads)
+        .map(|(endpoint, read)| {
+            let text = match read {
+                Ok(Ok(stats)) => line(&stats),
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "statistics unavailable".into(),
+            };
+            (
+                endpoint.id.clone(),
+                Value::String(format!(
+                    "<span class='model-stats-line'>{}</span>",
+                    crate::escape(&text)
+                )),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

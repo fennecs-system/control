@@ -605,7 +605,14 @@ fn endpoint_row(page: &Page, model: &crate::model_calls::Endpoint) -> String {
 /// server-statistics line per local endpoint, read outside the state lock.
 /// Nothing polls when no page is open. `/providers/accounts` gives
 /// `control accounts list` and `control BACKEND check` each cooling account's note.
-pub fn live_http(stream: &mut impl std::io::Write, state: &crate::store::Store, method: &str, path: &str) -> bool {
+/// `spawner` reads the endpoints' statistics in parallel.
+pub fn live_http(
+    stream: &mut impl std::io::Write,
+    state: &crate::store::Store,
+    spawner: &control_effect::spawn::Spawner,
+    method: &str,
+    path: &str,
+) -> bool {
     let accounts = match path {
         "/providers/live" => false,
         "/providers/accounts" => true,
@@ -621,7 +628,7 @@ pub fn live_http(stream: &mut impl std::io::Write, state: &crate::store::Store, 
     let body = match view {
         Ok(Some(Ok(notes))) => Ok(notes),
         Ok(Some(Err(endpoints))) => {
-            Ok(serde_json::Value::Object(crate::model_calls::stats::live(&endpoints)).to_string())
+            Ok(serde_json::Value::Object(crate::model_calls::stats::live(spawner, &endpoints)).to_string())
         }
         Err(_) if method == "GET" => Err("State unavailable"),
         Ok(None) | Err(_) => Err("Use GET"),

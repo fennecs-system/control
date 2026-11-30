@@ -100,9 +100,9 @@ impl Endpoint {
         reqwest::Url::parse(&format!("http://{host}:{}/", self.port))
             .map_err(|error| io::Error::other(error.to_string()))
     }
-    fn pin(&self, allow_loopback: bool) -> io::Result<SocketAddr> {
+    fn pin(&self, spawner: &Spawner, allow_loopback: bool) -> io::Result<SocketAddr> {
         let url = self.url()?;
-        let answers = crate::web_access::resolve(&url)?;
+        let answers = crate::web_access::resolve(spawner, &url)?;
         validate_destination(self, &answers, allow_loopback)
     }
 }
@@ -499,7 +499,12 @@ fn admit(
     }
     Ok(value)
 }
-pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) -> io::Result<Value> {
+pub(crate) fn execute(
+    shared: &Store,
+    spawner: &Spawner,
+    attempt: &AttemptRef<'_>,
+    call: PortCall,
+) -> io::Result<Value> {
     let (run, generation) = (attempt.run, attempt.generation);
     let node = NodeId::try_from(crate::config::node_id().map_err(io::Error::other)?)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -525,7 +530,7 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: PortCall) 
                 |service, container| {
                     crate::services::port_binding(crate::engine::isolation(), service, container).map(|_| ())
                 },
-                |endpoint, loopback| endpoint.pin(loopback),
+                |endpoint, loopback| endpoint.pin(spawner, loopback),
             )
             .unwrap_or(value));
         }
@@ -860,14 +865,16 @@ impl Open {
         )
     }
 }
-pub fn http(stream: &mut impl Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
-    http_with_save(stream, shared, method, path, body, crate::storage::submit)
+/// `spawner` bounds the DNS lookup that pins an approved target.
+pub fn http(stream: &mut impl Write, shared: &Store, spawner: &Spawner, method: &str, path: &str, body: &[u8]) -> bool {
+    http_with_save(stream, shared, spawner, method, path, body, crate::storage::submit)
 }
 /// `http`, staging each decision's save by `submit` (tests script the disk);
 /// the reply leaves once the decision is durable.
 pub(crate) fn http_with_save(
     stream: &mut impl Write,
     shared: &Store,
+    spawner: &Spawner,
     method: &str,
     path: &str,
     body: &[u8],
@@ -936,7 +943,11 @@ pub(crate) fn http_with_save(
                 let allow_loopback = fields.get("loopback").is_some_and(|v| v == "yes");
                 let pinned = match peer {
                     Some(peer) => Some(peer),
-                    None => request.target.as_ref().map(|e| e.pin(allow_loopback)).transpose()?,
+                    None => request
+                        .target
+                        .as_ref()
+                        .map(|e| e.pin(spawner, allow_loopback))
+                        .transpose()?,
                 };
                 let seconds = fields
                     .get("seconds")

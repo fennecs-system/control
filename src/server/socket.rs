@@ -226,6 +226,7 @@ pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>, s
         &data[header_end..header_end + length],
         &state,
         &access,
+        spawner,
         &mut effects,
     );
     let _ = write(&mut stream, &response);

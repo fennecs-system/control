@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::threads;
 use std::{
     io::{BufRead, Write},
     net::TcpStream,
@@ -107,7 +108,7 @@ fn a_local_server_receives_one_bounded_text_request() {
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"keep the original constraint"}}],"usage":{"prompt_tokens":20,"completion_tokens":6}}"#,
         );
     });
-    let output = call(&e, "Summarize evidence", "Original constraint").unwrap();
+    let output = call(&threads(), &e, "Summarize evidence", "Original constraint").unwrap();
     assert_eq!(output.tokens.unwrap().output_tokens, 6);
     server.join().unwrap();
 }
@@ -128,7 +129,7 @@ fn generation_reports_usage_provenance_and_the_narrowed_output_limit() {
         )
         .unwrap();
     });
-    let generation = generate(&e, tool::SYSTEM, "Say ready", Some(64), &|| false).unwrap();
+    let generation = generate(&threads(), &e, tool::SYSTEM, "Say ready", Some(64), &|| false).unwrap();
     server.join().unwrap();
     let report = tool::report(&e, &generation);
     assert_eq!(report["text"], "ready");
@@ -151,7 +152,7 @@ fn missing_usage_stays_unknown_rather_than_zero() {
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}"#,
         )
     });
-    let generation = generate(&e, "s", "i", None, &|| false).unwrap();
+    let generation = generate(&threads(), &e, "s", "i", None, &|| false).unwrap();
     server.join().unwrap();
     let report = tool::report(&e, &generation);
     assert!(report["usage"].is_null());
@@ -163,11 +164,11 @@ fn oversized_input_is_refused_before_any_connection() {
     let mut e = endpoint();
     // Nothing listens here; a connection attempt would report unavailability instead.
     e.url = "http://127.0.0.1:9/v1".into();
-    let error = generate(&e, "s", &"x".repeat(28001), None, &|| false)
+    let error = generate(&threads(), &e, "s", &"x".repeat(28001), None, &|| false)
         .unwrap_err()
         .to_string();
     assert!(error.contains("context budget"), "{error}");
-    assert!(generate(&e, "s", "i", Some(0), &|| false).is_err());
+    assert!(generate(&threads(), &e, "s", "i", Some(0), &|| false).is_err());
 }
 #[test]
 fn malformed_truncated_and_tool_bearing_replies_fail_visibly() {
@@ -196,7 +197,9 @@ fn malformed_truncated_and_tool_bearing_replies_fail_visibly() {
         ("503 Service Unavailable", "", "HTTP 503"),
     ] {
         let (e, server) = serve(move |stream, _| reply(stream, status, body));
-        let error = generate(&e, "s", "i", None, &|| false).unwrap_err().to_string();
+        let error = generate(&threads(), &e, "s", "i", None, &|| false)
+            .unwrap_err()
+            .to_string();
         server.join().unwrap();
         assert!(error.contains(expected), "{status} {body}: {error}");
     }
@@ -210,7 +213,9 @@ fn oversized_response_bodies_are_rejected() {
             transport::BODY_BYTES + 1
         );
     });
-    let error = generate(&e, "s", "i", None, &|| false).unwrap_err().to_string();
+    let error = generate(&threads(), &e, "s", "i", None, &|| false)
+        .unwrap_err()
+        .to_string();
     server.join().unwrap();
     assert!(error.contains("size limit"), "{error}");
 }
@@ -227,7 +232,10 @@ fn cancellation_closes_the_connection_so_the_server_can_stop() {
         }
     });
     let started = Instant::now();
-    let error = generate(&e, "s", "i", None, &|| started.elapsed() > Duration::from_millis(300)).unwrap_err();
+    let error = generate(&threads(), &e, "s", "i", None, &|| {
+        started.elapsed() > Duration::from_millis(300)
+    })
+    .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert!(started.elapsed() < Duration::from_secs(5));
     server.join().unwrap();
@@ -236,7 +244,9 @@ fn cancellation_closes_the_connection_so_the_server_can_stop() {
     let mut idle = endpoint();
     idle.url = "http://127.0.0.1:9/v1".into();
     assert_eq!(
-        generate(&idle, "s", "i", None, &|| true).unwrap_err().kind(),
+        generate(&threads(), &idle, "s", "i", None, &|| true)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::Interrupted
     );
 }
@@ -247,7 +257,7 @@ fn a_silent_endpoint_hits_the_declared_timeout() {
         drop(stream);
     });
     e.timeout_seconds = 1;
-    let error = generate(&e, "s", "i", None, &|| false).unwrap_err();
+    let error = generate(&threads(), &e, "s", "i", None, &|| false).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     server.join().unwrap();
 }
@@ -265,12 +275,14 @@ fn the_tool_selects_only_private_endpoints_and_serializes_calls() {
     let error = tool::select(&[endpoint(), second], None).unwrap_err().to_string();
     assert!(error.contains("local-qwen") && error.contains("other"), "{error}");
     assert!(tool::select(&[cli], None).is_err());
-    assert!(tool::call(&serde_json::json!({"prompt":"x","tools":[]}), &|| false).is_err());
-    assert!(tool::call(&serde_json::json!({"prompt":"  "}), &|| false).is_err());
+    assert!(tool::call(&threads(), &serde_json::json!({"prompt":"x","tools":[]}), &|| false).is_err());
+    assert!(tool::call(&threads(), &serde_json::json!({"prompt":"  "}), &|| false).is_err());
     // Only this test uses the guarded entry point, so holding the guard is deterministic.
     let _busy = tool::BUSY.lock().unwrap();
     let mut idle = endpoint();
     idle.url = "http://127.0.0.1:9/v1".into();
-    let error = tool::run(&idle, "s", "i", None, &|| false).unwrap_err().to_string();
+    let error = tool::run(&threads(), &idle, "s", "i", None, &|| false)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("already running"), "{error}");
 }

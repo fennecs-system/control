@@ -3,6 +3,7 @@
 //! its diagnostics, and a wall-clock deadline after which the named container
 //! is force-removed. The caller owns the container's specification and the
 //! meaning of the output.
+use control_effect::spawn::Spawner;
 use control_isolation::{Isolation, RunSpec, Stream, Streams};
 use std::{
     io::{self, Read, Write},
@@ -37,10 +38,11 @@ pub(crate) struct Finished {
     pub(crate) elapsed: Duration,
 }
 
-/// Runs `spec` through `isolation`.
-pub(crate) fn run(isolation: &dyn Isolation, spec: Spec) -> io::Result<Finished> {
+/// Runs `spec` through `isolation`; `spawner` runs the pipe readers.
+pub(crate) fn run(spawner: &Spawner, isolation: &dyn Isolation, spec: Spec) -> io::Result<Finished> {
     let run = spec.run.clone();
     run_with(
+        spawner,
         |streams| isolation.spawn(&run, streams),
         spec,
         || {
@@ -51,6 +53,7 @@ pub(crate) fn run(isolation: &dyn Isolation, spec: Spec) -> io::Result<Finished>
 /// The runner behind [`run`], with the start and the deadline's removal
 /// supplied so tests can drive it without an engine.
 fn run_with(
+    spawner: &Spawner,
     spawn: impl FnOnce(Streams) -> io::Result<Child>,
     spec: Spec,
     remove: impl FnOnce(),
@@ -64,32 +67,45 @@ fn run_with(
     let mut child =
         spawn(Streams::new(Stream::Piped, Stream::Piped, stderr)).map_err(|_| io::Error::other(spec.unavailable))?;
     let stdout = child.stdout.take().unwrap();
-    let out = std::thread::spawn(move || head(stdout, spec.stdout_bytes));
-    let err = match (child.stderr.take(), spec.stderr_bytes) {
-        (Some(stderr), Some(limit)) => Some(std::thread::spawn(move || tail(stderr, limit))),
-        _ => None,
-    };
-    let mut stdin = child.stdin.take().unwrap();
-    let input = spec.input;
-    // A program that exits early closes the pipe; that is reported by its status.
-    let feed = std::thread::spawn(move || stdin.write_all(&input).is_ok());
-    let status = wait(&mut child, start, spec.deadline);
-    let elapsed = start.elapsed();
-    if status.is_none() {
-        remove();
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let delivered = feed.join().unwrap_or(false);
-    let (stdout, stdout_truncated) = out
-        .join()
-        .map_err(|_| io::Error::other("Tool container output reader failed"))??;
-    let stderr = match err {
-        Some(err) => err
-            .join()
-            .map_err(|_| io::Error::other("Tool container diagnostics reader failed"))??,
-        None => Vec::new(),
-    };
+    let diagnostics = child.stderr.take().zip(spec.stderr_bytes);
+    let stdin = child.stdin.take().unwrap();
+    let (input, limit, deadline) = (spec.input, spec.stdout_bytes, spec.deadline);
+    // Output, diagnostics and input each move on their own, so the child never
+    // blocks on a full pipe, while the caller waits for it.
+    let (read, (fed, (status, elapsed))) = spawner.alongside(
+        move || {
+            spawner.alongside(
+                move || diagnostics.map(|(stderr, limit)| tail(stderr, limit)),
+                move || head(stdout, limit),
+            )
+        },
+        || {
+            spawner.alongside(
+                // A program that exits early closes the pipe; that is reported by its status.
+                move || {
+                    let mut stdin = stdin;
+                    stdin.write_all(&input).is_ok()
+                },
+                || {
+                    let status = wait(&mut child, start, deadline);
+                    let elapsed = start.elapsed();
+                    if status.is_none() {
+                        remove();
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    (status, elapsed)
+                },
+            )
+        },
+    );
+    let delivered = fed.unwrap_or(false);
+    let (diagnostics, output) = read.map_err(|_| io::Error::other("Tool container output reader failed"))?;
+    let (stdout, stdout_truncated) = output?;
+    let stderr = diagnostics
+        .map_err(|_| io::Error::other("Tool container diagnostics reader failed"))?
+        .transpose()?
+        .unwrap_or_default();
     Ok(Finished {
         status,
         delivered,

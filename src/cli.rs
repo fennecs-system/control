@@ -60,7 +60,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         return federation::run(&args[2..]);
     }
     if args.get(1).is_some_and(|s| s == "mcp") {
-        return mcp_stdio::run(&args[2..]);
+        return mcp_stdio::run(&spawner, &args[2..]);
     }
     if args.get(1).is_some_and(|s| s == "browser") {
         return mcp_stdio::browser_cli(&args[2..]);

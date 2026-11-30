@@ -58,7 +58,13 @@ fn worker_cannot_approve_destinations_and_bad_capture_fails_before_docker() {
     run.status = RunStatus::Running;
     let id = run.id().as_str().to_owned();
     let shared = crate::store::Store::new(state);
-    let error = worker(&shared, &id, &json!({"url":"https://example.invalid/"})).unwrap_err();
+    let error = worker(
+        &shared,
+        &crate::test_support::threads(),
+        &id,
+        &json!({"url":"https://example.invalid/"}),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("Origin not approved"));
     assert!(shared.guard().unwrap().web_grants.is_empty());
     for args in [

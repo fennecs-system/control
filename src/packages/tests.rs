@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
 use std::process::Command;
 
 struct Temp(PathBuf);
@@ -362,7 +363,7 @@ fn workers_discover_only_captured_packages_and_read_them_as_evidence() {
     let host = crate::tool_registry::LocalHost(&shared);
     let call = |run: &str, name: &str, args: Value| {
         let cx = AttemptCall {
-            spawner: &crate::test_support::threads(),
+            spawner: &threads(),
             attempt: crate::tool_registry::AttemptRef {
                 run,
                 generation: "g",
@@ -502,7 +503,7 @@ fn operator_http_serves_package_calls_and_leaves_other_mcp_requests_alone() {
     let shared = shared();
     // Other requests reach the operator MCP, which declines package tools.
     let operator = |method: &str, body: &[u8]| {
-        let output = crate::mcp_http::handle(&shared, method, "/mcp", "", body).expect("served");
+        let output = crate::mcp_http::handle(&shared, &threads(), method, "/mcp", "", body).expect("served");
         String::from_utf8(output).unwrap()
     };
     let other =
@@ -519,7 +520,7 @@ fn operator_http_serves_package_calls_and_leaves_other_mcp_requests_alone() {
             .to_string();
     assert!(operator("POST", unacknowledged.as_bytes()).ends_with("A request ID is required."));
     let search = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"control.packages.search","arguments":{}}}).to_string();
-    let output = crate::mcp_http::handle(&shared, "POST", "/mcp", "", search.as_bytes()).expect("served");
+    let output = crate::mcp_http::handle(&shared, &threads(), "POST", "/mcp", "", search.as_bytes()).expect("served");
     let text = String::from_utf8(output).unwrap();
     assert!(text.starts_with("HTTP/1.1 200") && text.contains("\"id\":7") && text.contains("\"isError\":false"));
     // Import and revoke are hidden from the external-harness stdio bridge.

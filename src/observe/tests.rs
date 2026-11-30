@@ -47,7 +47,7 @@ fn declare(shared: &Store, run: &str, args: Value, probe: Prober) -> Value {
 }
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
-fn ticking(_: &Service, command: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
+fn ticking(_: &Spawner, _: &Service, command: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
     let tick = TICKS.fetch_add(1, Ordering::SeqCst);
     Ok(ProbeOutput {
         text: format!("{command} -> hp=20 tick={tick}"),
@@ -86,11 +86,11 @@ impl Latch {
 }
 /// Each test has its own latch; tests run in parallel.
 static TURN_LATCH: Latch = Latch::new();
-fn slow_turn(_: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
+fn slow_turn(_: &Spawner, _: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
     TURN_LATCH.probe()
 }
 static STEP_LATCH: Latch = Latch::new();
-fn slow_step(_: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
+fn slow_step(_: &Spawner, _: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
     STEP_LATCH.probe()
 }
 /// Runs `call` on another thread; a call that waited for a latched probe would
@@ -112,21 +112,21 @@ fn refreshed(shared: &Store) {
     }
     panic!("the background refresh never finished");
 }
-fn timing_out(_: &Service, _: &str, _: &str, timeout: Duration) -> io::Result<ProbeOutput> {
+fn timing_out(_: &Spawner, _: &Service, _: &str, _: &str, timeout: Duration) -> io::Result<ProbeOutput> {
     Ok(ProbeOutput {
         text: "partial".into(),
         exit_code: None,
         timed_out: !timeout.is_zero(),
     })
 }
-fn huge(_: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
+fn huge(_: &Spawner, _: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
     Ok(ProbeOutput {
         text: "é".repeat(5_000),
         exit_code: Some(0),
         timed_out: false,
     })
 }
-fn broken(_: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
+fn broken(_: &Spawner, _: &Service, _: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
     Err(io::Error::other("Service is no longer running"))
 }
 
@@ -231,7 +231,7 @@ fn a_slow_refresh_never_blocks_a_turn_and_falls_back_to_the_last_value_with_its_
             "the refresh continues in the background"
         );
     }
-    let again = text(&shared, &run, Duration::ZERO, |_, _, _, _| {
+    let again = text(&shared, &run, Duration::ZERO, |_, _, _, _, _| {
         panic!("a refresh in flight is not started twice")
     });
     assert!(again.contains("look -> hp=20"), "{again}");
@@ -305,7 +305,7 @@ fn values_are_capped_to_max_bytes_on_a_character_boundary() {
     );
 }
 
-fn failing(_: &Service, command: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
+fn failing(_: &Spawner, _: &Service, command: &str, _: &str, _: Duration) -> io::Result<ProbeOutput> {
     Ok(ProbeOutput {
         text: "partial state".into(),
         exit_code: (command == "exit-3").then_some(3),
@@ -330,7 +330,7 @@ fn a_failed_command_keeps_its_output_with_the_exit_status() {
     }
     // A service that is gone is not probed.
     shared.guard().unwrap().services.clear();
-    let block = append_with(&threads(), &shared, &run, "turn".into(), |_, _, _, _| {
+    let block = append_with(&threads(), &shared, &run, "turn".into(), |_, _, _, _, _| {
         panic!("a missing service is not probed")
     });
     assert!(block.contains("service unavailable to this chat"), "{block}");
@@ -484,8 +484,9 @@ fn a_watch_source_attaches_its_newest_notification_without_running_anything() {
     let (shared, chat, run) = fixture();
     watch(&shared, &chat);
     declare(&shared, &run, json!({"watch_id":"w-1"}), broken);
-    let never =
-        |_: &Service, _: &str, _: &str, _: Duration| -> io::Result<ProbeOutput> { panic!("a watch runs nothing") };
+    let never = |_: &Spawner, _: &Service, _: &str, _: &str, _: Duration| -> io::Result<ProbeOutput> {
+        panic!("a watch runs nothing")
+    };
     assert!(
         for_result_with(&threads(), &shared, &run, never)
             .unwrap()
@@ -706,7 +707,7 @@ fn declarations_are_visible_clearable_and_checked() {
         &attempt(&run),
         input(json!({"service_id":"svc-game","command":"inventory"})),
         crate::store::scripted::stage(&writer),
-        |_, _, _, _| panic!("probed before the declaration is durable"),
+        |_, _, _, _, _| panic!("probed before the declaration is durable"),
     )
     .unwrap_err();
     assert!(error.to_string().contains("not saved yet"), "{error}");

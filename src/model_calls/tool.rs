@@ -74,7 +74,8 @@ pub(crate) fn select<'a>(models: &'a [Endpoint], id: Option<&str>) -> io::Result
     }
 }
 
-pub fn call(args: &Value, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
+/// `spawner` runs a CLI adapter's pipe readers.
+pub fn call(spawner: &control_effect::spawn::Spawner, args: &Value, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     let input: Input = serde_json::from_value(args.clone())
         .map_err(|_| io::Error::other("Expected prompt with optional model, system and max_output_tokens"))?;
     if input.prompt.trim().is_empty() || input.system.as_ref().is_some_and(|s| s.len() > SYSTEM_BYTES) {
@@ -86,6 +87,7 @@ pub fn call(args: &Value, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     crate::providers::load_settings(&mut runtime)?;
     let endpoint = select(&runtime.compaction.models, input.model.as_deref())?;
     run(
+        spawner,
         endpoint,
         input.system.as_deref().unwrap_or(SYSTEM),
         &input.prompt,
@@ -94,6 +96,7 @@ pub fn call(args: &Value, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     )
 }
 pub(crate) fn run(
+    spawner: &control_effect::spawn::Spawner,
     endpoint: &Endpoint,
     system: &str,
     prompt: &str,
@@ -103,7 +106,7 @@ pub(crate) fn run(
     let _guard = BUSY
         .try_lock()
         .map_err(|_| io::Error::other("A local model call is already running; retry after it finishes"))?;
-    let generation = generate(endpoint, system, prompt, output_tokens, cancel)?;
+    let generation = generate(spawner, endpoint, system, prompt, output_tokens, cancel)?;
     Ok(report(endpoint, &generation))
 }
 
@@ -124,9 +127,14 @@ const BENCH: [&str; 3] = [
     "Summarize in two sentences: a binary summary tree keeps recent turns verbatim and merges older ranges pairwise.",
 ];
 /// Sequential end-to-end calls through the same adapter; memory is the server's to report.
-pub(crate) fn bench(endpoint: &Endpoint, runs: usize, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
+pub(crate) fn bench(
+    spawner: &control_effect::spawn::Spawner,
+    endpoint: &Endpoint,
+    runs: usize,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<Value> {
     let results = (0..runs).map(|run| {
-        let generation = generate(endpoint, SYSTEM, BENCH[run % BENCH.len()], Some(256), cancel)?;
+        let generation = generate(spawner, endpoint, SYSTEM, BENCH[run % BENCH.len()], Some(256), cancel)?;
         Ok(json!({"run":run+1,"elapsed_ms":generation.elapsed.as_millis() as u64,"usage":generation.response.tokens,
             "output_tokens_per_second":generation.response.tokens.map(|t|((t.output_tokens as f64/generation.elapsed.as_secs_f64())*100.0).round()/100.0),
             "provenance":endpoint.provenance(&generation.served)}))

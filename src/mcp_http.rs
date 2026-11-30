@@ -19,7 +19,14 @@ fn protocol_version(header: &str) -> Option<&str> {
         .map(|(_, value)| value.trim())
 }
 /// The response to a request for `/mcp`; `None` for any other path.
-pub(crate) fn handle(shared: &Store, method: &str, path: &str, header: &str, body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn handle(
+    shared: &Store,
+    spawner: &control_effect::spawn::Spawner,
+    method: &str,
+    path: &str,
+    header: &str,
+    body: &[u8],
+) -> Option<Vec<u8>> {
     if path != "/mcp" {
         return None;
     }
@@ -28,7 +35,7 @@ pub(crate) fn handle(shared: &Store, method: &str, path: &str, header: &str, bod
     let version = protocol_version(header);
     if method == "POST"
         && let Some(request) = &request
-        && let Some((reply, policy)) = unlocked(shared, version, request)
+        && let Some((reply, policy)) = unlocked(shared, spawner, version, request)
     {
         let _ = match reply {
             Ok(reply) => control_http::respond(
@@ -81,7 +88,12 @@ type Reply = Result<Value, &'static str>;
 /// intercepts used to run. `None` leaves the request to the operator MCP.
 /// Each keeps its own checks: GitHub answers unacknowledged requests itself,
 /// packages leave them to the operator MCP, and the toolbox refuses them.
-fn unlocked(shared: &Store, version: Option<&str>, request: &Value) -> Option<(Reply, Policy)> {
+fn unlocked(
+    shared: &Store,
+    spawner: &control_effect::spawn::Spawner,
+    version: Option<&str>,
+    request: &Value,
+) -> Option<(Reply, Policy)> {
     let call = control_mcp::call(request)?;
     let id = control_mcp::id(request);
     let acknowledged = control_mcp::is_v2(request) && !control_mcp::is_notification(request);
@@ -100,7 +112,7 @@ fn unlocked(shared: &Store, version: Option<&str>, request: &Value) -> Option<(R
             if !acknowledged || version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Embedded)
             } else {
-                let result = crate::toolbox::call(shared.integrations(), name, call.arguments);
+                let result = crate::toolbox::call(shared.integrations(), spawner, name, call.arguments);
                 (
                     Ok(control_mcp::reply(id, crate::toolbox::result(result))),
                     Policy::Embedded,

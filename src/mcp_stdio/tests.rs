@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::threads;
 #[test]
 #[ignore = "requires the local pinned Nix browser image and generated HTML fixture; no model calls"]
 fn live_browser_capture_returns_an_image_artifact() {
@@ -7,6 +8,7 @@ fn live_browser_capture_returns_an_image_artifact() {
         &mut None,
         &root,
         &crate::integrations::Integrations::new(),
+        &threads(),
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.browser.capture","arguments":{"input":".control/browser-preview/chat.html","width":390,"height":844}}}),
     );
     assert_eq!(result["result"]["isError"], false, "Browser MCP failed");
@@ -26,6 +28,7 @@ fn bridge_rejects_state_changes_without_contacting_hive() {
         &mut None,
         Path::new("."),
         &crate::integrations::Integrations::new(),
+        &threads(),
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.chat.send","arguments":{"id":"anything","message":"/improve change source"}}}),
     );
     assert_eq!(result["result"]["isError"], true);
@@ -71,6 +74,7 @@ fn bridge_envelopes_are_pinned() {
                 &mut None,
                 Path::new("."),
                 &crate::integrations::Integrations::new(),
+                &threads(),
                 &request
             ),
             expected,

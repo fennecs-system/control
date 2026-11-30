@@ -926,27 +926,30 @@ struct ResultOutput {
     timed_out: bool,
 }
 fn capture(
+    spawner: &Spawner,
     start: impl FnOnce(Streams) -> io::Result<Child>,
     timeout: Duration,
     cancel: impl Fn() -> bool,
     progress: impl Fn(&Output),
 ) -> io::Result<ResultOutput> {
-    capture_with(start, timeout, cancel, progress, &crate::shutdown::token())
+    capture_with(spawner, start, timeout, cancel, progress, &crate::shutdown::token())
 }
 /// Shutdown cancellation interrupts the command like a failed `cancel` check.
 fn capture_with(
+    spawner: &Spawner,
     start: impl FnOnce(Streams) -> io::Result<Child>,
     timeout: Duration,
     cancel: impl Fn() -> bool,
     progress: impl Fn(&Output),
     shutdown: &CancelToken,
 ) -> io::Result<ResultOutput> {
-    capture_fed(start, timeout, cancel, progress, shutdown, None)
+    capture_fed(spawner, start, timeout, cancel, progress, shutdown, None)
 }
 /// Writes a command's stdin on its own thread; dropping the pipe ends input.
 /// Killing the command breaks the pipe, so the writer cannot outlive it.
 pub(super) type Feed = Box<dyn FnOnce(std::process::ChildStdin) + Send>;
 fn capture_fed(
+    spawner: &Spawner,
     start: impl FnOnce(Streams) -> io::Result<Child>,
     timeout: Duration,
     cancel: impl Fn() -> bool,
@@ -962,17 +965,14 @@ fn capture_fed(
         Stream::Piped,
         Stream::Null,
     ))?;
-    let writer = match (feed, child.stdin.take()) {
-        (Some(feed), Some(stdin)) => Some(std::thread::spawn(move || feed(stdin))),
-        _ => None,
-    };
+    let writer = feed.zip(child.stdin.take());
     let mut stdout = child
         .stdout
         .take()
         .ok_or_else(|| fail("Missing service command output"))?;
     let output = Arc::new(Mutex::new(Output::default()));
     let reader_output = output.clone();
-    let reader = std::thread::spawn(move || {
+    let reader = move || {
         let mut chunk = [0u8; 4096];
         loop {
             match stdout.read(&mut chunk) {
@@ -984,45 +984,47 @@ fn capture_fed(
                 }
             }
         }
-    });
-    let deadline = Instant::now() + timeout;
-    let watched = match crate::child::watch(child) {
-        Ok(watched) => watched,
-        Err(error) => {
-            let _ = reader.join();
-            if let Some(writer) = writer {
-                let _ = writer.join();
+    };
+    // The caller waits for the command while its output (and input) move.
+    let waiting = || -> io::Result<_> {
+        let deadline = Instant::now() + timeout;
+        let watched = crate::child::watch(child)?;
+        let mut interrupted = false;
+        let mut timed_out = false;
+        let exited = |result: Recv<io::Result<std::process::ExitStatus>>| match result {
+            Recv::Item(status) => Some(status),
+            Recv::Closed => Some(Err(fail("Service command waiter stopped"))),
+            Recv::Cancelled | Recv::Elapsed => None,
+        };
+        let status = loop {
+            let tick = (Instant::now() + Duration::from_millis(250)).min(deadline);
+            if let Some(status) = exited(watched.wait(Some(tick), shutdown)) {
+                break status;
             }
-            return Err(error);
-        }
+            if shutdown.is_cancelled() || cancel() || Instant::now() >= deadline {
+                timed_out = Instant::now() >= deadline;
+                interrupted = !timed_out;
+                watched.kill();
+                break exited(watched.wait(None, &CancelToken::new()))
+                    .unwrap_or_else(|| Err(fail("Service command did not exit")));
+            }
+            if let Ok(output) = output.lock() {
+                progress(&output);
+            }
+        };
+        Ok((status, interrupted, timed_out))
     };
-    let mut interrupted = false;
-    let mut timed_out = false;
-    let exited = |result: Recv<io::Result<std::process::ExitStatus>>| match result {
-        Recv::Item(status) => Some(status),
-        Recv::Closed => Some(Err(fail("Service command waiter stopped"))),
-        Recv::Cancelled | Recv::Elapsed => None,
+    // A reader or writer that panicked only loses output, as before.
+    let waited = match writer {
+        Some((feed, stdin)) => {
+            spawner
+                .alongside(move || feed(stdin), || spawner.alongside(reader, waiting))
+                .1
+                .1
+        }
+        None => spawner.alongside(reader, waiting).1,
     };
-    let status = loop {
-        let tick = (Instant::now() + Duration::from_millis(250)).min(deadline);
-        if let Some(status) = exited(watched.wait(Some(tick), shutdown)) {
-            break status;
-        }
-        if shutdown.is_cancelled() || cancel() || Instant::now() >= deadline {
-            timed_out = Instant::now() >= deadline;
-            interrupted = !timed_out;
-            watched.kill();
-            break exited(watched.wait(None, &CancelToken::new()))
-                .unwrap_or_else(|| Err(fail("Service command did not exit")));
-        }
-        if let Ok(output) = output.lock() {
-            progress(&output);
-        }
-    };
-    let _ = reader.join();
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
+    let (status, interrupted, timed_out) = waited?;
     let status = status?;
     let output = Arc::try_unwrap(output)
         .map_err(|_| fail("Output reader did not finish"))?
@@ -1055,6 +1057,7 @@ impl ProbeOutput {
 /// marker derived from `owner`, which should be unique to concurrent probes.
 /// Queries the engine: call without the state lock.
 pub(crate) fn probe(
+    spawner: &Spawner,
     isolation: &dyn Isolation,
     service: &Service,
     command: &str,
@@ -1070,9 +1073,15 @@ pub(crate) fn probe(
         control_isolation::Input::Closed,
         &launch(command),
     );
-    let result = capture(|streams| isolation.exec(&run, streams), timeout, || false, |_| {})?;
+    let result = capture(
+        spawner,
+        |streams| isolation.exec(&run, streams),
+        timeout,
+        || false,
+        |_| {},
+    )?;
     if result.timed_out || result.interrupted || result.exit_code.is_none() {
-        reap(isolation, service, &marker);
+        reap(spawner, isolation, service, &marker);
     }
     Ok(ProbeOutput {
         text: result.output.text(),
@@ -1089,8 +1098,9 @@ pub(crate) fn probe_target(services: &[Service], id: &str, usable: impl Fn(&Serv
         .find(|service| service.resource.id.as_str() == id && usable(service))
         .map(Service::binding_snapshot)
 }
-pub(super) fn logs(isolation: &dyn Isolation, id: &ContainerId) -> io::Result<String> {
+pub(super) fn logs(spawner: &Spawner, isolation: &dyn Isolation, id: &ContainerId) -> io::Result<String> {
     let result = capture(
+        spawner,
         |_| isolation.logs(&id.as_str().into(), 80),
         Duration::from_secs(5),
         || false,
@@ -1217,7 +1227,7 @@ fn in_service(
         argv: ["bash", "-c", script].map(str::to_owned).to_vec(),
     }
 }
-fn reap(isolation: &dyn Isolation, service: &Service, execution: &str) -> bool {
+fn reap(spawner: &Spawner, isolation: &dyn Isolation, service: &Service, execution: &str) -> bool {
     let Some(id) = service.resource.phase.container() else {
         return false;
     };
@@ -1228,6 +1238,7 @@ fn reap(isolation: &dyn Isolation, service: &Service, execution: &str) -> bool {
         ..ExecSpec::default()
     };
     capture(
+        spawner,
         |streams| isolation.exec(&command, streams),
         Duration::from_secs(10),
         || false,
@@ -1235,7 +1246,7 @@ fn reap(isolation: &dyn Isolation, service: &Service, execution: &str) -> bool {
     )
     .is_ok_and(|r| r.exit_code == Some(0) && !r.timed_out)
 }
-fn execute(shared: Store, service: Service, execution: Execution) {
+fn execute(spawner: &Spawner, shared: Store, service: Service, execution: Execution) {
     let isolation = crate::engine::isolation();
     // A copy reads its requesting attempt's live workspace. A source that is
     // gone, unsafe or over its bounds fails before anything enters the service.
@@ -1308,6 +1319,7 @@ fn execute(shared: Store, service: Service, execution: Execution) {
         let checked = std::cell::Cell::new(Instant::now());
         let authorized = std::cell::Cell::new(true);
         capture_fed(
+            spawner,
             |streams| isolation.exec(&command, streams),
             Duration::from_secs(
                 execution
@@ -1348,7 +1360,7 @@ fn execute(shared: Store, service: Service, execution: Execution) {
         .is_ok_and(|r| !r.interrupted && !r.timed_out && r.exit_code.is_some());
     // A command that outlived its client is stopped inside the service; only an
     // unverifiable stop falls back to stopping the whole service.
-    let reaped = unfinished && result.is_ok() && reap(isolation, &service, &execution.id);
+    let reaped = unfinished && result.is_ok() && reap(spawner, isolation, &service, &execution.id);
     let uncertain = unfinished && !reaped;
     // Stop intent is durable before releasing an uncertain remote writer. Killing
     // a Docker client alone does not prove the command inside the service exited.
@@ -1539,8 +1551,9 @@ pub(super) fn dispatch(spawner: &Spawner, shared: &Store, threads: &mut Vec<Task
         let worker = shared.clone();
         let snapshot = service.clone();
         let request = execution.clone();
+        let runner = spawner.clone();
         match spawner.spawn(Kind::Job, Some("control-service-command".into()), move || {
-            execute(worker, snapshot, request)
+            execute(&runner, worker, snapshot, request)
         }) {
             Ok(thread) => threads.push(thread),
             Err(error) => {

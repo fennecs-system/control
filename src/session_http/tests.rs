@@ -414,13 +414,21 @@ fn browser_fixture(long_messages_only: bool) {
                         crate::store::scripted::quick,
                     );
                     let stage = crate::store::scripted::stage(&writer);
-                    crate::ports::http_with_save(&mut stream, &served, &method, &path, &body, |state, staging| {
-                        if fail_save {
-                            Err(std::io::Error::other("fixture port save failed"))
-                        } else {
-                            stage(state, staging)
-                        }
-                    });
+                    crate::ports::http_with_save(
+                        &mut stream,
+                        &served,
+                        &crate::test_support::threads(),
+                        &method,
+                        &path,
+                        &body,
+                        |state, staging| {
+                            if fail_save {
+                                Err(std::io::Error::other("fixture port save failed"))
+                            } else {
+                                stage(state, staging)
+                            }
+                        },
+                    );
                 });
             } else if path.contains("/transcript") && fail.load(Ordering::Relaxed) {
                 let _ = stream

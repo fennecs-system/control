@@ -507,7 +507,7 @@ pub fn tick(state: &Store) -> Option<Start> {
     let state = state.clone();
     let recovery = state.clone();
     let chat = job.chat.clone();
-    let start = Start::job(Some("control-compactor".into()), move || {
+    let start = Start::job_spawning(Some("control-compactor".into()), move |spawner| {
         let mut job = job;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::config::state("summaries")
@@ -524,7 +524,7 @@ pub fn tick(state: &Store) -> Option<Start> {
                             }
                             Ok(())
                         })??;
-                        crate::model_calls::call(model, system, input)
+                        crate::model_calls::call(spawner, model, system, input)
                     })
                 })
         }))

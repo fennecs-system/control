@@ -3,16 +3,25 @@
 //! containers whose identity was verified first.
 use super::*;
 use crate::store::Store;
+use control_effect::spawn::{Spawner, Start};
 use std::{collections::HashSet, time::Instant};
 
 const RECENT_STOPPED: usize = 5;
 const PROCESSES: usize = 20;
 const BUDGET: Duration = Duration::from_secs(3);
 
-pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
+/// `spawner` starts the engine reads the live view waits on within its budget.
+pub fn http(
+    stream: &mut impl std::io::Write,
+    shared: &Store,
+    spawner: &Spawner,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> bool {
     if path == "/tools/services/live" {
         let body = if method == "GET" {
-            live(shared)
+            live(shared, spawner)
         } else {
             Err(fail("Use GET"))
         };
@@ -417,9 +426,9 @@ fn fragment(state: &State, nearby: &[String]) -> String {
         .unwrap_or_default()
 }
 /// Live usage per service ID as HTML fragments, read outside the state lock.
-fn live(shared: &Store) -> io::Result<String> {
+fn live(shared: &Store, spawner: &Spawner) -> io::Result<String> {
     let services = shared.read(listed)?;
-    let fragments = observe(&services)
+    let fragments = observe(spawner, &services)
         .iter()
         .map(|(id, live)| (id.clone(), Value::String(usage(live))))
         .collect::<serde_json::Map<_, _>>();
@@ -436,7 +445,7 @@ fn snapshot(service: &Service) -> Service {
 /// Verified running containers only. Inventory, then stats and process listings
 /// in parallel, share one budget; failed or late engine reads leave a card
 /// without live data.
-fn observe(services: &[Service]) -> HashMap<String, Live> {
+fn observe(spawner: &Spawner, services: &[Service]) -> HashMap<String, Live> {
     let Ok(node) = crate::config::node_id() else {
         return HashMap::new();
     };
@@ -450,7 +459,7 @@ fn observe(services: &[Service]) -> HashMap<String, Live> {
     let deadline = Instant::now() + BUDGET;
     let isolation = crate::engine::isolation();
     let job: Job<io::Result<HashMap<String, Inspection>>> = Box::new(move || inventory(isolation, &node));
-    let Some(Ok(inventory)) = gather(vec![(String::new(), job)], deadline).remove("") else {
+    let Some(Ok(inventory)) = gather(spawner, vec![(String::new(), job)], deadline).remove("") else {
         return HashMap::new();
     };
     let verified = running
@@ -493,7 +502,7 @@ fn observe(services: &[Service]) -> HashMap<String, Live> {
             }),
         ));
     }
-    let mut reads = gather(jobs, deadline);
+    let mut reads = gather(spawner, jobs, deadline);
     let mut stats = match reads.remove("") {
         Some(Read::Stats(stats)) => stats,
         _ => HashMap::new(),
@@ -517,16 +526,17 @@ fn observe(services: &[Service]) -> HashMap<String, Live> {
 }
 
 type Job<T> = Box<dyn FnOnce() -> T + Send>;
-/// Runs every job on its own thread and keeps the results that arrive before the
-/// deadline. Late jobs finish in the background within their own engine timeout.
-fn gather<T: Send + 'static>(jobs: Vec<(String, Job<T>)>, deadline: Instant) -> HashMap<String, T> {
+/// Starts every job and keeps the results that arrive before the deadline.
+/// Late jobs finish in the background within their own engine timeout; a job
+/// the spawner refuses is dropped and its key stays missing.
+fn gather<T: Send + 'static>(spawner: &Spawner, jobs: Vec<(String, Job<T>)>, deadline: Instant) -> HashMap<String, T> {
     let (sender, results) = std::sync::mpsc::channel();
-    for (key, job) in jobs {
+    spawner.run_all(jobs.into_iter().map(|(key, job)| {
         let sender = sender.clone();
-        std::thread::spawn(move || {
+        Start::job(None, move || {
             let _ = sender.send((key, job()));
-        });
-    }
+        })
+    }));
     drop(sender);
     let mut collected = HashMap::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {

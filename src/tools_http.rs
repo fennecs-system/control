@@ -5,6 +5,7 @@ use std::io::Write;
 pub fn handle(
     stream: &mut impl Write,
     integrations: &crate::integrations::Integrations,
+    spawner: &control_effect::spawn::Spawner,
     method: &str,
     target: &str,
     body: &[u8],
@@ -53,6 +54,7 @@ pub fn handle(
         };
         match toolbox::call(
             integrations,
+            spawner,
             if is_rust {
                 "control.rust.run"
             } else {

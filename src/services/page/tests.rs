@@ -97,13 +97,27 @@ fn gather_keeps_results_that_arrive_before_the_deadline() {
         ("also-fast".into(), Box::new(|| 3)),
     ];
     let started = Instant::now();
-    let results = gather(jobs, Instant::now() + Duration::from_millis(300));
+    let threads = crate::test_support::threads();
+    let results = gather(&threads, jobs, Instant::now() + Duration::from_millis(300));
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(
         (results.get("fast"), results.get("also-fast"), results.get("slow")),
         (Some(&1), Some(&3), None)
     );
-    assert!(gather::<u32>(Vec::new(), Instant::now() + Duration::from_secs(5)).is_empty());
+    assert!(gather::<u32>(&threads, Vec::new(), Instant::now() + Duration::from_secs(5)).is_empty());
+}
+
+#[test]
+fn gather_starts_each_job_and_leaves_a_refused_one_missing() {
+    use control_effect::spawn::{Inline, Kind};
+    let jobs = || -> Vec<(String, Job<u32>)> { vec![("a".into(), Box::new(|| 1)), ("b".into(), Box::new(|| 2))] };
+    let inline = std::sync::Arc::new(Inline::default());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let results = gather(&Spawner::new(inline.clone()), jobs(), deadline);
+    assert_eq!((results.get("a"), results.get("b")), (Some(&1), Some(&2)));
+    assert_eq!(inline.started(), vec![(Kind::Job, None), (Kind::Job, None)]);
+    let refusing = Spawner::new(std::sync::Arc::new(Inline::refusing()));
+    assert!(gather(&refusing, jobs(), deadline).is_empty());
 }
 
 #[test]

@@ -199,7 +199,7 @@ fn live_port_controls_have_equal_buttons_and_themed_checkbox() {
             if let Some(stylesheet) = crate::stylesheet(path) {
                 let _ = crate::server::socket::write(&mut stream, &stylesheet);
             } else if path == "/tools/ports" {
-                http(&mut stream, &state, "GET", path, &[]);
+                http(&mut stream, &state, &crate::test_support::threads(), "GET", path, &[]);
             } else {
                 let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
             }

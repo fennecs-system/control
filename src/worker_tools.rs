@@ -222,12 +222,12 @@ fn dispatch_raw_at(
     let (result, starts) = match (Opening::of(&method), method) {
         (Some(opening), _) => alone(opening.result(|| deferred::listed(caller.facts()))),
         (None, control_mcp::Method::ToolsCall) => {
-            let call = kinds::Call::of(envelope, workspace, now);
+            let call = kinds::Call::of(envelope, workspace, now, spawner);
             let entry = table::lookup(call.name);
             match fence(&state, &caller, &call, entry) {
                 Ok(()) => entry
                     .handler
-                    .answer(state, shared, &caller, &call, spawner, crate::storage::submit),
+                    .answer(state, shared, &caller, &call, crate::storage::submit),
                 Err(refusal) => alone(control_mcp::failure(refusal)),
             }
         }
