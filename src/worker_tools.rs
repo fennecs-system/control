@@ -197,12 +197,10 @@ fn dispatch_raw_at(
         Ok(caller) => caller,
         Err(message) => return error(message),
     };
-    let result = match control_mcp::method(request) {
-        control_mcp::Method::Initialize => control_mcp::initialize(control_mcp::LATEST, "control-worker", "0.1"),
-        control_mcp::Method::Ping => json!({}),
-        // The role's core schemas; the rest are in the prompt's deferred index.
-        control_mcp::Method::ToolsList => control_mcp::tools(deferred::listed(caller.facts())),
-        control_mcp::Method::ToolsCall => {
+    let method = control_mcp::method(request);
+    let result = match (Opening::of(&method), method) {
+        (Some(opening), _) => opening.result(|| deferred::listed(caller.facts())),
+        (None, control_mcp::Method::ToolsCall) => {
             let call = kinds::Call::of(envelope, workspace, now);
             let entry = table::lookup(call.name);
             match fence(&state, &caller, &call, entry) {
@@ -212,11 +210,70 @@ fn dispatch_raw_at(
                 Err(refusal) => control_mcp::failure(refusal),
             }
         }
-        control_mcp::Method::Other(_) => {
+        (None, _) => {
             return control_mcp::error(id, control_mcp::METHOD_NOT_FOUND, "Unsupported worker method");
         }
     };
     control_mcp::reply(id, result)
+}
+/// The requests a provider sends before its first tool call. Their answers
+/// depend only on the session's admission facts, never on live run state.
+#[derive(Clone, Copy)]
+enum Opening {
+    Initialize,
+    Ping,
+    ToolsList,
+}
+impl Opening {
+    fn of(method: &control_mcp::Method<'_>) -> Option<Self> {
+        match method {
+            control_mcp::Method::Initialize => Some(Self::Initialize),
+            control_mcp::Method::Ping => Some(Self::Ping),
+            control_mcp::Method::ToolsList => Some(Self::ToolsList),
+            control_mcp::Method::ToolsCall | control_mcp::Method::Other(_) => None,
+        }
+    }
+    /// `listed` is the role's core schemas; the rest are in the prompt's deferred index.
+    fn result(self, listed: impl FnOnce() -> Vec<Value>) -> Value {
+        match self {
+            Self::Initialize => control_mcp::initialize(control_mcp::LATEST, "control-worker", "0.1"),
+            Self::Ping => json!({}),
+            Self::ToolsList => control_mcp::tools(listed()),
+        }
+    }
+}
+/// A CLI session's opening answers, from its admission facts captured once
+/// at launch. The provider emits nothing until its MCP handshake completes,
+/// so these never wait for the state lock. Admission at the first tool call
+/// is unchanged; and as there, settings changed after admission affect the
+/// next admission, not this session.
+pub(crate) struct Session {
+    listed: Vec<Value>,
+}
+impl Session {
+    /// The session of `run`'s current attempt whose mailbox is in
+    /// `workspace`, if a request from it would be admitted now.
+    pub(crate) fn capture(state: &State, run: &str, workspace: &Path) -> Option<Self> {
+        authority::admitted(state, run, Some(workspace))
+            .ok()
+            .map(|(_, facts)| Self {
+                listed: deferred::listed(&facts),
+            })
+    }
+    /// The reply to one opening request or notification; `None` for any
+    /// request that needs the run's live state.
+    fn answer(&self, envelope: &Value) -> Option<Value> {
+        let envelope = direct(envelope).ok()?;
+        let request = &envelope["request"];
+        if control_mcp::is_notification(request) {
+            return Some(Value::Null);
+        }
+        if control_mcp::request_fault(request).is_some() {
+            return None;
+        }
+        Opening::of(&control_mcp::method(request))
+            .map(|opening| control_mcp::reply(control_mcp::id(request), opening.result(|| self.listed.clone())))
+    }
 }
 /// The run-level checks before a tool's handler, in order: a staged handoff,
 /// a managed session's room cursor, then the entry's fence (standing, the
@@ -341,11 +398,17 @@ fn attach_observation(result: &mut Value, block: String) {
         content.push(json!({"type":"text","text":block}));
     }
 }
-pub fn pump_at(state: &Store, run: &str, mailbox: &Path, workspace: &Path, managed: bool) {
+pub fn pump_at(state: &Store, run: &str, mailbox: &Path, workspace: &Path, managed: bool, session: Option<&Session>) {
     let Ok(envelope) = rooms::take_request(mailbox) else {
         return;
     };
     let response = answer(&envelope, |envelope| {
+        if let Some(reply) = session
+            .filter(|_| !crate::shutdown::requested())
+            .and_then(|session| session.answer(envelope))
+        {
+            return reply;
+        }
         let mut response = if managed {
             rpc_at(state, run, envelope, Some(workspace))
         } else {

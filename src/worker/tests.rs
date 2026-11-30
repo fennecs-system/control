@@ -1892,6 +1892,7 @@ fn untrusted_jobs_are_rejected_before_container_or_credential_access() {
         Action::Improve,
         &mut crate::usage::Attempt::new(),
         None,
+        Engine::Unchecked,
     );
     assert!(matches!(result, Err((control_agent::Status::Blocked, _))));
     assert!(engine.calls().is_empty(), "no container request was made");
