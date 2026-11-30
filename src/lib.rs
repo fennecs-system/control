@@ -54,6 +54,7 @@ mod goal;
 mod graph_search;
 mod graveyard;
 mod guidance;
+mod integrations;
 mod intel;
 mod knowledge;
 mod knowledge_tools;

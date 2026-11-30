@@ -4,12 +4,11 @@ use control_search::{Attempt, Cache, CacheSettings, Clip, Count, Hit, Limits, Mi
 use serde_json::{Value, json};
 use std::{
     io::{self, Read},
-    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 pub const NAME: &str = "control.web.search";
-static SEARCHER: LazyLock<Searcher> = LazyLock::new(|| Searcher::new(Settings::default(), CacheSettings::default()));
 
 pub fn definition() -> Value {
     json!({
@@ -60,25 +59,30 @@ impl TryFrom<&Value> for Request {
 }
 
 /// A search by the operator or a bridge, outside any attempt.
-pub fn call(args: &Value) -> io::Result<Value> {
-    SEARCHER.search(None, args, fetch)
+pub fn call(searcher: &Searcher, args: &Value) -> io::Result<Value> {
+    searcher.search(None, args, fetch)
 }
 /// A search by a worker, charged to its attempt (`run`).
-pub fn worker(run: &str, args: &Value) -> io::Result<Value> {
-    SEARCHER.search(Some(&Attempt(run.to_owned())), args, fetch)
+pub fn worker(searcher: &Searcher, run: &str, args: &Value) -> io::Result<Value> {
+    searcher.search(Some(&Attempt(run.to_owned())), args, fetch)
 }
 
 /// The node's search accounting, its answer cache and the clock both are
 /// read with. Decisions are made by `control-search` under the lock; the
 /// request is sent after it is released, so a slow provider never holds
 /// other searches up. The cache lives only in this process's memory.
-pub(super) struct Searcher {
+pub(crate) struct Searcher {
     books: Mutex<Books>,
     epoch: Instant,
 }
 struct Books {
     limits: Limits,
     cache: Cache,
+}
+impl Default for Searcher {
+    fn default() -> Self {
+        Self::new(Settings::default(), CacheSettings::default())
+    }
 }
 impl Searcher {
     pub(super) fn new(settings: Settings, cache: CacheSettings) -> Self {

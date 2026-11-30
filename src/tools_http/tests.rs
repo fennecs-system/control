@@ -9,7 +9,13 @@ fn refused_method_response_bytes_are_pinned() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut server, _) = listener.accept().unwrap();
-    assert!(handle(&mut server, "PUT", "/tools/search", b""));
+    assert!(handle(
+        &mut server,
+        &crate::integrations::Integrations::new(),
+        "PUT",
+        "/tools/search",
+        b""
+    ));
     drop(server);
     let mut response = String::new();
     client.read_to_string(&mut response).unwrap();
