@@ -54,6 +54,12 @@ impl Response {
         control_http::head(status, mime, body.len(), extra, policy)
             .map_or_else(|_| Self::Built(Vec::new()), |head| Self::Static { head, body })
     }
+    /// A whole response built for this request.
+    pub(crate) fn built(status: &str, mime: &str, body: &[u8], extra: &str, policy: control_http::Policy) -> Self {
+        let mut out = Vec::new();
+        let _ = control_http::respond(&mut out, status, mime, body, extra, policy);
+        Self::Built(out)
+    }
 }
 
 /// Checks a request's head before its body is read: the loopback host and
@@ -257,6 +263,9 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
     }
     if tools_http::handle(&mut out, state.integrations(), method, target, body) {
         return Response::Built(out);
+    }
+    if let Some(response) = crate::google_connect::http(state.integrations().google(), method, target, body) {
+        return response;
     }
     if browser_ui::handle(&mut out, method, target, body) {
         return Response::Built(out);
