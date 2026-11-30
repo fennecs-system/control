@@ -95,6 +95,7 @@ fn an_api_key_account_is_located_by_its_kind_and_reported_from_metadata() {
             cap: None,
             enabled: true,
             label: None,
+            agents: Default::default(),
         })
         .unwrap();
     let account = super::account(&store, Backend::Claude, &keyed);
@@ -132,6 +133,7 @@ fn an_api_key_account_is_located_by_its_kind_and_reported_from_metadata() {
             cap: None,
             enabled: true,
             label: None,
+            agents: Default::default(),
         })
         .unwrap();
     let account = super::account(&gemini, Backend::Antigravity, &keyed);
@@ -205,6 +207,7 @@ fn a_located_login_carries_the_policy_and_a_key_is_never_writable() {
             cap: None,
             enabled: true,
             label: None,
+            agents: Default::default(),
         })
         .unwrap();
     crate::config::write_in(&directory, "xai-api-key", b"k").unwrap();
@@ -223,6 +226,7 @@ fn a_sign_in_failure_names_the_command_for_its_account() {
         cap: None,
         enabled: true,
         label: None,
+        agents: Default::default(),
     };
     let store = Store::default()
         .add(entry("work", AccountKind::Subscription))

@@ -797,3 +797,40 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
     );
     assert!(page.contains("codex login (on the host)"), "{page}");
 }
+
+#[test]
+fn the_operator_opens_an_api_key_to_agents_by_command_and_sees_it_on_the_page() {
+    use super::accounts::Command;
+    use crate::accounts::AgentUse;
+    let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let key = crate::accounts::AccountName::try_from("key").unwrap();
+    let codex = crate::backend::Backend::Codex;
+    assert_eq!(
+        Command::try_from(&args("agents codex key on")[..]),
+        Ok(Command::Agents(codex, key.clone(), AgentUse::Agents))
+    );
+    assert_eq!(
+        Command::try_from(&args("agents codex key off")[..]),
+        Ok(Command::Agents(codex, key.clone(), AgentUse::OperatorOnly))
+    );
+    assert!(Command::try_from(&args("agents codex key maybe")[..]).is_err());
+    let added = |line: &str| match Command::try_from(&args(line)[..]) {
+        Ok(Command::Add(entry)) => entry,
+        other => panic!("{other:?}"),
+    };
+    // Off unless the operator says so when adding.
+    let closed = added("add codex key --kind api-key");
+    assert_eq!(closed.agents, AgentUse::OperatorOnly);
+    assert_eq!(
+        added("add codex key --kind api-key --agents-may-use").agents,
+        AgentUse::Agents
+    );
+    let mut runtime = crate::runtime::Runtime {
+        accounts: crate::accounts::Store::default().add(closed).unwrap(),
+        ..Default::default()
+    };
+    assert!(render(&runtime).contains("Enabled · operator only"));
+    runtime.accounts = runtime.accounts.set_agents(codex, &key, AgentUse::Agents).unwrap();
+    let page = render(&runtime);
+    assert!(page.contains("Enabled · agents may use"), "{page}");
+}

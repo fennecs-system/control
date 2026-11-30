@@ -73,6 +73,13 @@ impl Target {
             self.to_string()
         })
     }
+    /// An agent running on this target, as the account policy sees it.
+    pub(crate) fn agent(&self) -> crate::accounts::Chooser<'_, crate::backend::Backend> {
+        crate::accounts::Chooser::Agent {
+            backend: self.backend,
+            on: &self.account,
+        }
+    }
     /// The choice a child chat keeps for its later turns: this backend, model
     /// and account. The implicit account is kept as the default choice, so
     /// nodes without accounts save exactly what they saved before.
@@ -542,7 +549,7 @@ impl Checked {
                         (false, _) => "Disabled".to_owned(),
                         (true, Some(cooling)) => cooling,
                         (true, None) => "Enabled".to_owned(),
-                    },
+                    } + &accounts::agent_use(account).map(|using| format!(" · {using}")).unwrap_or_default(),
                     crate::escape(&crate::logins::sign_in_command(account))
                 )
             })

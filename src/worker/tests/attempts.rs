@@ -236,6 +236,7 @@ fn attempt_in(
                 cap: None,
                 enabled: true,
                 label: None,
+                agents: Default::default(),
             })
             .unwrap();
     }
@@ -982,8 +983,14 @@ fn a_usage_limit_cools_its_account_and_a_pool_picks_another() {
         "{:?}",
         crate::providers::accounts::Holds::of(runtime).held(&next)
     );
-    let pool = crate::providers::selection::choose(runtime, Backend::Codex, "codex+*:gpt-6.1-sol").unwrap();
-    let picked = crate::providers::selection::admit(runtime, &pool).unwrap();
+    let pool = crate::providers::selection::choose(
+        runtime,
+        crate::accounts::Chooser::Operator,
+        Backend::Codex,
+        "codex+*:gpt-6.1-sol",
+    )
+    .unwrap();
+    let picked = crate::providers::selection::admit(runtime, crate::accounts::Chooser::Operator, &pool).unwrap();
     assert!(picked.account.is_implicit(), "{picked:?}");
     crate::providers::accounts::clear(runtime, Backend::Codex, &name);
     assert_eq!(crate::providers::accounts::Holds::of(runtime).hold(&next), None);

@@ -971,7 +971,7 @@ fn send_inner(
         let target = state.chats[index]
             .model
             .as_ref()
-            .map(|model| crate::providers::selection::admit(&state.runtime, model))
+            .map(|model| crate::providers::selection::admit(&state.runtime, crate::accounts::Chooser::Operator, model))
             .transpose()?;
         let submission = Submission {
             objective: objective.into(),
