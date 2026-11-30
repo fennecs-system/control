@@ -1,4 +1,5 @@
 use super::*;
+use crate::accounts::Chooser;
 use crate::runtime::RunStatus;
 fn captured(backend: Backend, model: &str) -> Target {
     Target {
@@ -17,22 +18,46 @@ fn explicit_choices_are_configured_and_omission_preserves_captured_models() {
         ],
         ..Default::default()
     };
-    let inherited = resolve(&runtime, &captured(Backend::Claude, "old-captured-model"), None).unwrap();
+    let inherited = resolve(
+        &runtime,
+        &captured(Backend::Claude, "old-captured-model"),
+        Chooser::Operator,
+        None,
+    )
+    .unwrap();
     assert_eq!(inherited.model.as_deref(), Some("old-captured-model"));
     assert_eq!(inherited.backend, Backend::Claude);
     assert_eq!(
-        resolve(&runtime, &captured(Backend::Codex, "old"), Some("claude:reviewer"))
-            .unwrap()
-            .backend,
+        resolve(
+            &runtime,
+            &captured(Backend::Codex, "old"),
+            Chooser::Operator,
+            Some("claude:reviewer")
+        )
+        .unwrap()
+        .backend,
         Backend::Claude
     );
     assert_eq!(
-        resolve(&runtime, &captured(Backend::Claude, "old"), Some("shared"))
-            .unwrap()
-            .backend,
+        resolve(
+            &runtime,
+            &captured(Backend::Claude, "old"),
+            Chooser::Operator,
+            Some("shared")
+        )
+        .unwrap()
+        .backend,
         Backend::Claude
     );
-    assert!(resolve(&runtime, &captured(Backend::Codex, "old"), Some("unknown")).is_err());
+    assert!(
+        resolve(
+            &runtime,
+            &captured(Backend::Codex, "old"),
+            Chooser::Operator,
+            Some("unknown")
+        )
+        .is_err()
+    );
 }
 #[test]
 fn chat_selection_is_durable_does_not_wake_models_and_preserves_active_turns() {
@@ -76,12 +101,25 @@ fn local_endpoint_models_are_listed_as_text_only_and_refused_for_agent_turns() {
     assert!(!listed.iter().any(|m| m.model == "cli-summary"));
     for selector in ["local:local-qwen", "local-qwen"] {
         assert_eq!(
-            resolve(&state.runtime, &captured(Backend::Codex, "old"), Some(selector)),
+            resolve(
+                &state.runtime,
+                &captured(Backend::Codex, "old"),
+                Chooser::Operator,
+                Some(selector)
+            ),
             Err(SelectionError::TextOnly),
             "{selector}"
         );
     }
-    assert!(resolve(&state.runtime, &captured(Backend::Codex, "old"), Some("local:missing")).is_err());
+    assert!(
+        resolve(
+            &state.runtime,
+            &captured(Backend::Codex, "old"),
+            Chooser::Operator,
+            Some("local:missing")
+        )
+        .is_err()
+    );
     let chat = crate::chat::create(&mut state);
     crate::chat::send(&mut state, &chat, "/model", "test").unwrap();
     assert!(crate::chat::send(&mut state, &chat, "/model local:local-qwen", "test").is_err());
@@ -98,6 +136,7 @@ fn local_endpoint_models_are_listed_as_text_only_and_refused_for_agent_turns() {
         resolve(
             &state.runtime,
             &captured(Backend::Codex, "old"),
+            Chooser::Operator,
             Some("local:local-qwen")
         ),
         Ok(captured(Backend::Local, "local-qwen"))
@@ -282,13 +321,13 @@ fn accounts_are_checked_when_chosen_and_captured_when_admitted() {
     let inherited = captured(Backend::Codex, "gpt");
     let second = AccountName::try_from("second").unwrap();
     // No account typed: the default account, exactly as before.
-    let plain = resolve(&runtime, &inherited, Some("codex:gpt")).unwrap();
+    let plain = resolve(&runtime, &inherited, Chooser::Operator, Some("codex:gpt")).unwrap();
     assert_eq!(plain, captured(Backend::Codex, "gpt"));
     assert_eq!(plain.to_string(), "codex:gpt");
-    let chosen = choose(&runtime, Backend::Codex, "codex+second:gpt").unwrap();
+    let chosen = choose(&runtime, Chooser::Operator, Backend::Codex, "codex+second:gpt").unwrap();
     assert_eq!(chosen.account, AccountChoice::Named(second.clone()));
     assert_eq!(chosen.to_string(), "codex+second:gpt");
-    let target = admit(&runtime, &chosen).unwrap();
+    let target = admit(&runtime, Chooser::Operator, &chosen).unwrap();
     assert_eq!(target.account, second);
     assert_eq!(target.to_string(), "codex+second:gpt");
     // Missing, disabled and foreign accounts are refused, listing what exists.
@@ -302,36 +341,41 @@ fn accounts_are_checked_when_chosen_and_captured_when_admitted() {
             "Account codex+off is disabled. Accounts of codex: default, second, off.",
         ),
     ] {
-        assert_eq!(choose(&runtime, Backend::Codex, text).unwrap_err().to_string(), why);
+        assert_eq!(
+            choose(&runtime, Chooser::Operator, Backend::Codex, text)
+                .unwrap_err()
+                .to_string(),
+            why
+        );
     }
     runtime.models.push(Model::captured(Backend::Claude, "opus".into()));
     assert_eq!(
-        choose(&runtime, Backend::Codex, "claude+second:opus")
+        choose(&runtime, Chooser::Operator, Backend::Codex, "claude+second:opus")
             .unwrap_err()
             .to_string(),
         "claude has no account second. Accounts of claude: default."
     );
     // A node address parses but never runs here yet.
-    let remote = choose(&runtime, Backend::Codex, "codex:gpt@fen:example.org").unwrap_err();
+    let remote = choose(&runtime, Chooser::Operator, Backend::Codex, "codex:gpt@fen:example.org").unwrap_err();
     assert_eq!(
         remote.to_string(),
         "Running on another node (@fen:example.org) is not available yet; omit the @ address to run on this node."
     );
     // A pool stays a pool until admission, then takes the least-loaded account.
-    let pool = choose(&runtime, Backend::Codex, "codex+*:gpt").unwrap();
+    let pool = choose(&runtime, Chooser::Operator, Backend::Codex, "codex+*:gpt").unwrap();
     assert_eq!(
         (pool.account.clone(), pool.to_string()),
         (AccountChoice::Pool, "codex+*:gpt".into())
     );
-    assert!(admit(&runtime, &pool).unwrap().account.is_implicit());
+    assert!(admit(&runtime, Chooser::Operator, &pool).unwrap().account.is_implicit());
     runtime.enqueue("busy".into(), crate::runtime::RunKind::Chat, "test");
-    assert_eq!(admit(&runtime, &pool).unwrap().account, second);
+    assert_eq!(admit(&runtime, Chooser::Operator, &pool).unwrap().account, second);
     // Omission inherits the captured account, even a pooled one.
     let pinned = Target {
         account: second.clone(),
         ..inherited.clone()
     };
-    assert_eq!(resolve(&runtime, &pinned, None).unwrap(), pinned);
+    assert_eq!(resolve(&runtime, &pinned, Chooser::Operator, None).unwrap(), pinned);
     // A later change of default never re-points captured work.
     runtime.accounts = accounts(&TWO_CODEX.replacen('{', r#"{"defaults":{"codex":"second"},"#, 1));
     assert_eq!(runtime.runs[0].target.account, AccountName::implicit());
@@ -443,4 +487,39 @@ fn an_account_at_its_cap_holds_its_next_turn_and_says_why() {
     let other = crate::chat::create(&mut state);
     crate::chat::send(&mut state, &other, "Build", "test").unwrap();
     assert_eq!(crate::scheduler::next_in(&state), Some(2));
+}
+
+#[test]
+fn the_operator_chooses_an_api_key_and_agents_inherit_it_but_never_reach_another() {
+    let mut state = crate::State::default();
+    state.runtime.accounts = accounts(
+        r#"{"accounts":[{"backend":"codex","name":"metered","kind":"api_key"},
+        {"backend":"codex","name":"other","kind":"api_key"}]}"#,
+    );
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "/model codex+metered:gpt-6.1-sol", "test").unwrap();
+    crate::chat::send(&mut state, &chat, "Build", "test").unwrap();
+    let operator = state.runtime.runs[0].target.clone();
+    assert_eq!(operator.account.as_str(), "metered", "the operator's choice runs");
+    // Its agents keep working from it, with or without naming it.
+    for selection in [None, Some("codex+metered:gpt-6.1-sol")] {
+        let child = resolve(&state.runtime, &operator, operator.agent(), selection).unwrap();
+        assert_eq!(child.account.as_str(), "metered", "{selection:?}");
+    }
+    // Never onto another key; a subscription stays open.
+    let refused = resolve(
+        &state.runtime,
+        &operator,
+        operator.agent(),
+        Some("codex+other:gpt-6.1-sol"),
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("codex+other is an API key"), "{refused}");
+    let subscription = resolve(
+        &state.runtime,
+        &operator,
+        operator.agent(),
+        Some("codex+default:gpt-6.1-sol"),
+    );
+    assert!(subscription.unwrap().account.is_implicit());
 }
