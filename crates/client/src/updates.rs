@@ -1,6 +1,9 @@
 //! Cancellable, coalesced loopback update hints, independent of terminal code.
 use super::Hive;
-use control_effect::sync::{CancelToken, Changes, Newer};
+use control_effect::{
+    spawn::{Kind, Spawner, Task},
+    sync::{CancelToken, Changes, Newer},
+};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, SocketAddr, TcpStream},
@@ -8,7 +11,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -17,11 +19,12 @@ pub struct Updates {
     connected: Arc<AtomicBool>,
     cancel: CancelToken,
     socket: Arc<Mutex<Option<TcpStream>>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<Task<()>>,
     seen: u64,
 }
 impl Hive {
-    pub fn updates(&self) -> io::Result<Updates> {
+    /// `spawner` starts the stream's reader, a service until the updates drop.
+    pub fn updates(&self, spawner: &Spawner) -> io::Result<Updates> {
         // The stream is raw HTTP over TCP so Drop can shut its socket down;
         // a TLS stream needs a cancellable TLS transport, which this crate
         // does not have yet.
@@ -39,16 +42,14 @@ impl Hive {
         let cancel = CancelToken::new();
         let socket = Arc::new(Mutex::new(None));
         let (signal, online, stop, connection) = (changed.clone(), connected.clone(), cancel.clone(), socket.clone());
-        let thread = std::thread::Builder::new()
-            .name("control-updates".into())
-            .spawn(move || {
-                while !stop.is_cancelled() {
-                    let _ = receive(address, &request, &connection, &stop, &online, &signal);
-                    online.store(false, Ordering::Release);
-                    connection.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    stop.wait(Some(Instant::now() + Duration::from_secs(1)));
-                }
-            })?;
+        let thread = spawner.spawn(Kind::Service, Some("control-updates".into()), move || {
+            while !stop.is_cancelled() {
+                let _ = receive(address, &request, &connection, &stop, &online, &signal);
+                online.store(false, Ordering::Release);
+                connection.lock().unwrap_or_else(|e| e.into_inner()).take();
+                stop.wait(Some(Instant::now() + Duration::from_secs(1)));
+            }
+        })?;
         Ok(Updates {
             changed,
             connected,

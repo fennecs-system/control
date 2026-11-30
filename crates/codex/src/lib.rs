@@ -6,7 +6,10 @@ use control_agent::{
     Outcome, Runs, SANDBOX_PROBE_WAIT, Stop, TextCall, Turn, Turns, WORKER_IMAGE, cli::handoff_grace_over,
     mailbox_wake::MailboxWake,
 };
-use control_effect::sync::Recv;
+use control_effect::{
+    spawn::{Kind, Spawner, Start, Task},
+    sync::Recv,
+};
 use control_isolation::{Access, Input, Isolation, Limits, Network, Proc, RunSpec, Size, Stream, Streams, Tmpfs, User};
 use std::{
     fs,
@@ -388,8 +391,9 @@ pub fn sandbox_probe(
     let mut child = isolation
         .spawn(&spec, Streams::new(Stream::Null, Stream::Null, Stream::Piped))
         .map_err(|_| "Cannot start sandbox verification.")?;
-    let stderr = tail_reader(child.stderr.take());
-    let child = control_agent::child::watch(child).map_err(|_| "Cannot observe sandbox verification.")?;
+    let stderr = tail_reader(node.spawner(), child.stderr.take());
+    let child =
+        control_agent::child::watch(node.spawner(), child).map_err(|_| "Cannot observe sandbox verification.")?;
     let outcome = child.wait(Some(Instant::now() + SANDBOX_PROBE_WAIT), &node.stop_token());
     if !matches!(outcome, Recv::Item(Ok(_))) {
         if !matches!(outcome, Recv::Item(_)) {
@@ -428,12 +432,16 @@ pub fn probe_nonce() -> Result<String, &'static str> {
         .map_err(|_| "Cannot prepare sandbox verification.")?;
     Ok(nonce.iter().map(|b| format!("{b:02x}")).collect())
 }
-/// The last bytes a probe wrote to stderr, delivered once the stream closes.
-pub fn tail_reader(stream: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+/// The last bytes a probe wrote to stderr, delivered once the stream closes;
+/// a reader the spawner refuses closes the channel instead.
+pub fn tail_reader(
+    spawner: &Spawner,
+    stream: Option<impl Read + Send + 'static>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
     const KEEP: usize = 4096;
     let (sender, receiver) = std::sync::mpsc::channel();
     if let Some(mut stream) = stream {
-        std::thread::spawn(move || {
+        let _ = spawner.run(Start::job(None, move || {
             let (mut kept, mut chunk) = (Vec::new(), [0u8; 4096]);
             while let Ok(length @ 1..) = stream.read(&mut chunk) {
                 kept.extend_from_slice(&chunk[..length]);
@@ -442,7 +450,7 @@ pub fn tail_reader(stream: Option<impl Read + Send + 'static>) -> std::sync::mps
                 }
             }
             let _ = sender.send(kept);
-        });
+        }));
     }
     receiver
 }
@@ -503,14 +511,19 @@ pub fn sandbox_verdict(
 pub fn diagnose(bytes: &[u8]) -> Failure {
     failure(control_agent::classify(bytes))
 }
+/// A reader job beside a child process.
+fn started<T: Send + 'static>(spawner: &Spawner, job: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+    spawner.spawn(Kind::Job, None, job).expect("failed to spawn thread")
+}
 fn failure(cause: Option<Cause>) -> Failure {
     cause
         .map(|cause| Failure::Provider { agent: "Codex", cause })
         .unwrap_or(Failure::Unclassified(UNKNOWN_FAILURE))
 }
 
-fn capture_diagnostics(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Option<Cause>> {
-    std::thread::spawn(move || {
+/// Like `thread::spawn`, a start the spawner refuses panics.
+fn capture_diagnostics(spawner: &Spawner, mut reader: impl Read + Send + 'static) -> Task<Option<Cause>> {
+    started(spawner, move || {
         let mut captured = Vec::new();
         let mut chunk = [0; 4096];
         while let Ok(length) = reader.read(&mut chunk) {
@@ -731,12 +744,13 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
     let Ok(mut child) = isolation.spawn(&spec, Streams::new(Stream::Piped, Stream::Piped, Stream::Piped)) else {
         return failed("Could not start the container worker.").into();
     };
-    let diagnostics = capture_diagnostics(child.stderr.take().unwrap());
+    let spawner = host.node().spawner().clone();
+    let diagnostics = capture_diagnostics(&spawner, child.stderr.take().unwrap());
     let stdout = child.stdout.take().unwrap();
     let events = host.events();
     let acted = Arc::new(AtomicU64::new(0));
     let acting = Arc::clone(&acted);
-    let accounting = std::thread::spawn(move || {
+    let accounting = started(&spawner, move || {
         capture_codex(stdout, |event| {
             if matches!(event.kind.as_str(), "command_execution" | "file_change") {
                 acting.fetch_add(1, Ordering::Relaxed);

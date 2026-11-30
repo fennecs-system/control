@@ -108,6 +108,7 @@ fn child(directory: &Path, crash: Crash, released: bool) {
         drop(writer);
         let files = Files::new(directory, Some(FileJournal::open(&directory.join(LOG)).unwrap()));
         let writer = Writer::new(
+            &crate::test_support::threads(),
             Dying {
                 files,
                 crash,

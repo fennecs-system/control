@@ -1124,7 +1124,7 @@ fn dm_file_pages_match_their_pinned_bytes() {
 fn a_change_not_saved_yet_answers_a_pinned_503() {
     use crate::store::scripted::{Disk, quick};
     use control_journal::writer::{Record, Writer};
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let unsaved = writer
         .submit(Some(Record::Line(b"{}".to_vec())))
         .unwrap()

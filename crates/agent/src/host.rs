@@ -1,6 +1,6 @@
 //! What a backend may ask of the host, as small traits over typed values. The
 //! host implements them over its own state; a backend never sees that state.
-use control_effect::sync::CancelToken;
+use control_effect::{spawn::Spawner, sync::CancelToken};
 use control_isolation::Isolation;
 use std::{io, path::Path, path::PathBuf, sync::Arc, time::Duration};
 
@@ -96,6 +96,8 @@ pub trait Node: Sync {
     /// Control is stopping: start nothing, stop what runs.
     fn stopping(&self) -> bool;
     fn stop_token(&self) -> CancelToken;
+    /// Runs the readers beside the node's child processes.
+    fn spawner(&self) -> &Spawner;
     /// Runs `command` in the host's credential-free offline shell container
     /// over `workspace`; a command stopped at `deadline` fails with
     /// [`io::ErrorKind::TimedOut`].

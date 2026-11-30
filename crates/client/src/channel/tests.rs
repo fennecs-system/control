@@ -57,6 +57,7 @@ fn channel() -> Channel {
     Channel {
         name: "fake".into(),
         hive: None,
+        spawner: Spawner::new(std::sync::Arc::new(control_effect::threads::Threads)),
         refreshed: None,
         revisions: Value::Null,
         reopened: false,

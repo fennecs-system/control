@@ -587,14 +587,14 @@ fn clean_up_and_stop_act_only_once_durable() {
 
     assert!(clean_up_with(&shared, None, refused, removal).is_err());
     assert_eq!(records(), 2, "a refused clean-up forgets nothing");
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = clean_up_with(&shared, None, stage(&writer), removal);
     assert!(kept.unwrap_err().to_string().contains("not saved yet"));
     assert_eq!(records(), 1, "others may have seen it, so it stays forgotten");
 
     assert!(request_stop(&shared, &live, refused).is_err());
     assert_eq!(phase(), admitted, "a refused stop asks nothing of the supervisor");
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = request_stop(&shared, &live, stage(&writer));
     assert!(kept.unwrap_err().to_string().contains("not saved yet"));
     assert_ne!(phase(), admitted, "kept, saved once storage recovers");

@@ -581,7 +581,7 @@ static WORKSPACE_RUN: External<WorkspaceCommand> = External {
 /// a retry after an ambiguous acknowledgement never repeats the effect. The
 /// fsync runs without the state lock (this mailbox is served serially), and
 /// the run is re-fenced before anything executes.
-fn workspace_run(command: WorkspaceCommand, shared: &Shared, _: &Call<'_>) -> Value {
+fn workspace_run(command: WorkspaceCommand, shared: &Shared, call: &Call<'_>) -> Value {
     if crate::host_shell::claim(&command.workspace, &command.nonce).is_err() {
         return failure(
             "Workspace command already admitted or intent could not be saved; inspect the attempt before retrying",
@@ -610,6 +610,7 @@ fn workspace_run(command: WorkspaceCommand, shared: &Shared, _: &Call<'_>) -> Va
         Ok(None) => {}
     }
     let result = crate::host_shell::shell_scoped(
+        call.spawner,
         crate::engine::isolation(),
         &command.image,
         &command.container,

@@ -80,6 +80,7 @@ printf '%s\n' "$out"
     let workspace = crate::test_support::scratch("control-profile-qa");
     std::fs::create_dir(&workspace).unwrap();
     let actual = crate::host_shell::shell_scoped(
+        &crate::test_support::threads(),
         crate::engine::isolation(),
         &image,
         &crate::test_support::unique("control-profile-qa"),

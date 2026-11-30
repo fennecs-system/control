@@ -685,6 +685,7 @@ fn a_staged_spawn_wakes_the_dispatcher_only_once_its_children_are_durable() {
     let (entered, entered_rx) = std::sync::mpsc::channel();
     let (open, open_rx) = std::sync::mpsc::channel();
     let writer = Writer::new(
+        &crate::test_support::threads(),
         Disk {
             gate: Some((entered, open_rx)),
             ..Disk::default()
@@ -708,7 +709,7 @@ fn a_staged_spawn_wakes_the_dispatcher_only_once_its_children_are_durable() {
     assert!(woke.load(Ordering::SeqCst));
     assert_eq!(runs(&store), 3);
 
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = store
         .staged_with(spawn("later"), stage(&writer))
         .unwrap()

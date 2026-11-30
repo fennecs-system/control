@@ -475,7 +475,7 @@ impl Bridge {
         );
         Ok(())
     }
-    fn connect() -> Result<Self, &'static str> {
+    fn connect(spawner: &control_effect::spawn::Spawner) -> Result<Self, &'static str> {
         let token = credential()?;
         let mut auth =
             HeaderValue::from_str(&format!("Bot {token}")).map_err(|_| "Invalid Discord credential format.")?;
@@ -510,7 +510,7 @@ impl Bridge {
             bot_id,
             bot_name: user["username"].as_str().unwrap_or("Control").into(),
             state: Default::default(),
-            channel: std::cell::RefCell::new(Channel::open(CHANNEL)),
+            channel: std::cell::RefCell::new(Channel::open(CHANNEL, spawner)),
             tag: components::tag(),
         })
     }
@@ -992,7 +992,7 @@ impl Outbound {
         Ok(())
     }
 }
-fn run(check_only: bool) -> Result<(), &'static str> {
+fn run(spawner: &control_effect::spawn::Spawner, check_only: bool) -> Result<(), &'static str> {
     Policy::load()?;
     fs::create_dir_all(config::state("discord-inbox")?).map_err(|_| "Could not create bridge inbox.")?;
     #[cfg(unix)]
@@ -1001,7 +1001,7 @@ fn run(check_only: bool) -> Result<(), &'static str> {
         fs::set_permissions(config::state_directory()?, fs::Permissions::from_mode(0o700))
             .map_err(|_| "Could not restrict local bridge storage.")?;
     }
-    let bridge = Bridge::connect()?;
+    let bridge = Bridge::connect(spawner)?;
     let mut routes = bridge.routes(&[])?;
     if routes.is_empty() {
         return Err("No accessible bound Discord DM recipients.");
@@ -1022,7 +1022,7 @@ fn run(check_only: bool) -> Result<(), &'static str> {
         undelivered: load_json(config::state("discord-undelivered.json")?),
         ..Default::default()
     };
-    let presses = gateway::spawn(bridge.token.clone(), bridge.tag.clone());
+    let presses = gateway::spawn(spawner, bridge.token.clone(), bridge.tag.clone());
     let mut refresh = now();
     loop {
         if now().saturating_sub(refresh) >= 60 {
@@ -1076,9 +1076,10 @@ fn run(check_only: bool) -> Result<(), &'static str> {
         }
     }
 }
-pub fn command(args: &[String]) {
+/// `spawner` starts the gateway service.
+pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) {
     if args.iter().any(|a| a == "--audit-server-permissions") {
-        if let Err(m) = Bridge::connect().and_then(|bridge| bridge.audit_permissions()) {
+        if let Err(m) = Bridge::connect(spawner).and_then(|bridge| bridge.audit_permissions()) {
             eprintln!("{m}");
             std::process::exit(1);
         }
@@ -1089,7 +1090,7 @@ pub fn command(args: &[String]) {
         std::process::exit(1);
     }
     if args.iter().any(|a| a == "--diagnose") {
-        if let Err(m) = Bridge::connect().and_then(|bridge| bridge.diagnose()) {
+        if let Err(m) = Bridge::connect(spawner).and_then(|bridge| bridge.diagnose()) {
             eprintln!("{m}");
             std::process::exit(1);
         }
@@ -1122,7 +1123,7 @@ pub fn command(args: &[String]) {
         );
         return;
     }
-    if let Err(message) = run(check) {
+    if let Err(message) = run(spawner, check) {
         eprintln!("{message}");
         std::process::exit(1);
     }

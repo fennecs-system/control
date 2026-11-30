@@ -410,6 +410,7 @@ fn browser_fixture(long_messages_only: bool) {
                     // is slow, including one recoverable persistence error.
                     std::thread::sleep(Duration::from_millis(1800));
                     let writer = control_journal::writer::Writer::new(
+                        &crate::test_support::threads(),
                         crate::store::scripted::Disk::default(),
                         crate::store::scripted::quick,
                     );

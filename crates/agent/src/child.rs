@@ -1,7 +1,10 @@
 //! Wait for a child process without polling, and kill it without risking a
 //! reused PID: the waiter observes exit with `WNOWAIT`, marks the child exited
 //! while it is still an unreaped zombie, and only then reaps it.
-use control_effect::sync::{CancelToken, Receiver, Recv, channel};
+use control_effect::{
+    spawn::{Spawner, Start},
+    sync::{CancelToken, Receiver, Recv, channel},
+};
 use std::{
     io,
     process::{Child, ExitStatus},
@@ -17,12 +20,10 @@ pub struct Watched {
 
 type Task = Box<dyn FnOnce() + Send>;
 
-pub fn watch(child: Child) -> io::Result<Watched> {
+/// `spawner` starts the waiter.
+pub fn watch(spawner: &Spawner, child: Child) -> io::Result<Watched> {
     watch_with(child, observe_exit, |task| {
-        std::thread::Builder::new()
-            .name("control-child".into())
-            .spawn(task)
-            .map(drop)
+        spawner.run(Start::job(Some("control-child".into()), task))
     })
 }
 

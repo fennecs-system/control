@@ -699,8 +699,11 @@ fn declarations_are_visible_clearable_and_checked() {
     assert!(declare(&shared, &run, json!({}), ticking)["observation"].is_object());
     // One the disk loses after the lock is released stays declared (others
     // may have seen it) and is answered "not saved yet", without a probe.
-    let writer =
-        control_journal::writer::Writer::new(crate::store::scripted::Disk::failing(3), crate::store::scripted::quick);
+    let writer = control_journal::writer::Writer::new(
+        &crate::test_support::threads(),
+        crate::store::scripted::Disk::failing(3),
+        crate::store::scripted::quick,
+    );
     let error = set_with(
         &threads(),
         &shared,

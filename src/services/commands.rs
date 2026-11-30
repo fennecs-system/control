@@ -988,7 +988,7 @@ fn capture_fed(
     // The caller waits for the command while its output (and input) move.
     let waiting = || -> io::Result<_> {
         let deadline = Instant::now() + timeout;
-        let watched = crate::child::watch(child)?;
+        let watched = crate::child::watch(spawner, child)?;
         let mut interrupted = false;
         let mut timed_out = false;
         let exited = |result: Recv<io::Result<std::process::ExitStatus>>| match result {

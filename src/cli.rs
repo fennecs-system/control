@@ -28,7 +28,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     .into_iter()
     .find(|(backend, _)| args.get(1).is_some_and(|s| s == backend.id()));
     if let Some((backend, command)) = backend_command {
-        return logins::command(backend, &args[2..], command);
+        return logins::command(&spawner, backend, &args[2..], command);
     }
     if args.get(1).is_some_and(|s| s == "--version") {
         if args.get(2).is_some_and(|s| s == "--json") {
@@ -50,10 +50,10 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         return crate::secrets_cli::command(&args[2..]);
     }
     if args.get(1).is_some_and(|s| s == "doctor") {
-        return doctor::run();
+        return doctor::run(&spawner);
     }
     if args.get(1).is_some_and(|s| s == "discord") {
-        discord_bridge::command(&args[1..]);
+        discord_bridge::command(&spawner, &args[1..]);
         return Ok(());
     }
     if args.get(1).is_some_and(|s| s == "federation") {
@@ -102,7 +102,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
     if args.get(1).is_some_and(|s| s == "tui") {
         #[cfg(feature = "tui")]
-        return control_tui::terminal::run();
+        return control_tui::terminal::run(&spawner);
         #[cfg(not(feature = "tui"))]
         return Err(std::io::Error::other(
             "This server build excludes the terminal UI; use a Control build with the tui feature.",

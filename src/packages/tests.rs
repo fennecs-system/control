@@ -268,8 +268,11 @@ fn import_rejects_unsafe_trees_and_rolls_back_a_failed_save() {
     // yet" and kept with its files: others may already have seen it.
     fs::write(repo.join("client/gateway.cjs"), "module.exports = { light: true };\n").unwrap();
     commit(&repo, "second");
-    let writer =
-        control_journal::writer::Writer::new(crate::store::scripted::Disk::failing(3), crate::store::scripted::quick);
+    let writer = control_journal::writer::Writer::new(
+        &crate::test_support::threads(),
+        crate::store::scripted::Disk::failing(3),
+        crate::store::scripted::quick,
+    );
     let error = import_at(&store, &shared, request(&repo), crate::store::scripted::stage(&writer)).unwrap_err();
     assert!(error.to_string().contains("not saved yet"), "{error}");
     assert_eq!(shared.read(|state| state.packages.len()).unwrap(), 2);

@@ -306,6 +306,7 @@ pub(crate) fn report(
 /// the backend gets that account's directory and login and never its name.
 /// A named account must be in accounts.json first (`control accounts add`).
 pub(crate) fn command(
+    spawner: &control_effect::spawn::Spawner,
     backend: Backend,
     args: &[String],
     run: fn(control_agent::Command<'_>) -> io::Result<()>,
@@ -336,9 +337,10 @@ pub(crate) fn command(
             .for_each(|line| println!("{line}"));
     }
     let directory = directory(backend, &name)?;
+    let node = crate::agent_host::ThisNode(spawner);
     let backend_command = |key| control_agent::Command {
         args: &args,
-        node: &crate::agent_host::NODE,
+        node: &node,
         isolation: crate::engine::isolation(),
         image: backend.image(),
         directory: directory.clone(),

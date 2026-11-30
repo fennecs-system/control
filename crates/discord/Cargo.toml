@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+control-effect = { path = "../effect" }
 control-client = { path = "../client" }
 control-delivery = { path = "../delivery" }
 control-diff = { path = "../diff" }

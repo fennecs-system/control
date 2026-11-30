@@ -120,7 +120,7 @@ fn live_offline_workspace_isolated_and_persistent_across_processes() {
     let root = crate::test_support::scratch("control-claude-offline");
     fs::create_dir_all(&root).unwrap();
     control_agent::cli::probe(
-        &crate::agent_host::NODE,
+        &crate::agent_host::ThisNode(&crate::test_support::threads()),
         crate::engine::isolation(),
         &image,
         "fixture-node",

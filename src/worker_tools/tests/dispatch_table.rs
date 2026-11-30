@@ -139,7 +139,7 @@ fn a_write_handler_rolls_back_when_its_checkpoint_fails() {
         .0;
     assert_eq!(refused, control_mcp::failure("Could not save project request"));
     assert_eq!(serde_json::to_value(&*shared.guard().unwrap()).unwrap(), before);
-    let writer = Writer::new(Disk::default(), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
     let state = shared.guard().unwrap();
     let caller = authority::admit(&state, &run, None).unwrap();
     let accepted = entry.handler.answer(state, &shared, &caller, &call, stage(&writer)).0;
@@ -165,6 +165,7 @@ fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
     let (entered, entered_rx) = std::sync::mpsc::channel();
     let (open, open_rx) = std::sync::mpsc::channel();
     let writer = Writer::new(
+        &crate::test_support::threads(),
         Disk {
             gate: Some((entered, open_rx)),
             ..Disk::default()
@@ -186,7 +187,7 @@ fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
         open.send(()).unwrap();
         assert_eq!(answering.join().unwrap()["isError"], false);
     });
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let envelope = json!({"nonce":"1-2","request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_project_request","arguments":{"path":"/tmp/control-later-project"}}}});
     let spawner = threads();
     let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now(), &spawner);

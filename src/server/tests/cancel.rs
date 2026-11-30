@@ -104,7 +104,7 @@ fn effects(state: &State) -> Value {
 /// Runs `request` on a store holding `state`, saving to a scripted disk.
 fn on_store(state: State, request: impl FnOnce(&Store, &Writer)) -> State {
     let store = Store::new(state);
-    let writer = Writer::new(Disk::default(), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
     request(&store, &writer);
     store.read(Clone::clone).unwrap()
 }
