@@ -6,6 +6,7 @@ use crate::{
     conversation::{Compactor, Conversation, Item, Window},
 };
 use control_comonad::{Block, cut};
+use control_effect::spawn::Start;
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, io, sync::Arc};
@@ -484,7 +485,8 @@ fn node_checksum(node: &Node) -> String {
 
 /// At most one background text call per node. Existing dispatcher hints initiate
 /// work; completion wakes dispatch, never an agent or a steering-chat message.
-pub fn tick(state: &Store) {
+/// Returns the summary job for the dispatcher to start.
+pub fn tick(state: &Store) -> Option<Start> {
     let job = state.write(|s| {
         let job = prepare(s)?;
         s.runtime.compaction.pending = Some((
@@ -500,71 +502,69 @@ pub fn tick(state: &Store) {
         Some(job)
     });
     let Ok(Some(job)) = job else {
-        return;
+        return None;
     };
     let state = state.clone();
     let recovery = state.clone();
     let chat = job.chat.clone();
-    let spawned = std::thread::Builder::new()
-        .name("control-compactor".into())
-        .spawn(move || {
-            let mut job = job;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::config::state("summaries")
-                    .map_err(io::Error::other)
-                    .and_then(|dir| {
-                        private_directory(&dir)?;
-                        job.entries = source::Records::capture(job.entries.len(), &dir, |start, count| {
-                            state.read(|s| source_page(s, &job, start, count))?
-                        })?;
-                        execute(&job, &dir, |model, system, input| {
-                            state.read(|s| {
-                                if !allowed(s, &job) {
-                                    return Err(io::Error::other("Compaction no longer authorized or enabled"));
-                                }
-                                Ok(())
-                            })??;
-                            crate::model_calls::call(model, system, input)
-                        })
-                    })
-            }))
-            .unwrap_or_else(|_| Err(io::Error::other("Summary worker stopped unexpectedly")));
-            let _ = state.write(|s| {
-                let valid = allowed(s, &job);
-                let result = result.and_then(|view| {
-                    if s.chats
-                        .iter()
-                        .find(|c| c.id == job.chat)
-                        .is_some_and(|c| sources_match(&Conversation::of(s, c), &view.source_hash, view.count))
-                    {
-                        Ok(view)
-                    } else {
-                        Err(io::Error::other("Summary sources changed before publication"))
-                    }
-                });
-                s.runtime.compaction.pending = None;
-                if valid {
-                    match result {
-                        Ok(view) => {
-                            let memory = &mut s.runtime.compaction;
-                            if memory.views.len() >= MAX_VIEWS
-                                && !memory.views.contains_key(&job.chat)
-                                && let Some(old) = memory.views.keys().next().cloned()
-                            {
-                                memory.views.remove(&old);
+    let start = Start::job(Some("control-compactor".into()), move || {
+        let mut job = job;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::config::state("summaries")
+                .map_err(io::Error::other)
+                .and_then(|dir| {
+                    private_directory(&dir)?;
+                    job.entries = source::Records::capture(job.entries.len(), &dir, |start, count| {
+                        state.read(|s| source_page(s, &job, start, count))?
+                    })?;
+                    execute(&job, &dir, |model, system, input| {
+                        state.read(|s| {
+                            if !allowed(s, &job) {
+                                return Err(io::Error::other("Compaction no longer authorized or enabled"));
                             }
-                            memory.errors.remove(&job.chat);
-                            memory.views.insert(job.chat, view);
-                        }
-                        Err(error) => {
-                            s.runtime.compaction.errors.insert(job.chat, error.to_string());
-                        }
-                    }
+                            Ok(())
+                        })??;
+                        crate::model_calls::call(model, system, input)
+                    })
+                })
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("Summary worker stopped unexpectedly")));
+        let _ = state.write(|s| {
+            let valid = allowed(s, &job);
+            let result = result.and_then(|view| {
+                if s.chats
+                    .iter()
+                    .find(|c| c.id == job.chat)
+                    .is_some_and(|c| sources_match(&Conversation::of(s, c), &view.source_hash, view.count))
+                {
+                    Ok(view)
+                } else {
+                    Err(io::Error::other("Summary sources changed before publication"))
                 }
             });
-            crate::worker::wake();
+            s.runtime.compaction.pending = None;
+            if valid {
+                match result {
+                    Ok(view) => {
+                        let memory = &mut s.runtime.compaction;
+                        if memory.views.len() >= MAX_VIEWS
+                            && !memory.views.contains_key(&job.chat)
+                            && let Some(old) = memory.views.keys().next().cloned()
+                        {
+                            memory.views.remove(&old);
+                        }
+                        memory.errors.remove(&job.chat);
+                        memory.views.insert(job.chat, view);
+                    }
+                    Err(error) => {
+                        s.runtime.compaction.errors.insert(job.chat, error.to_string());
+                    }
+                }
+            }
         });
-    if spawned.is_err() {
+        crate::worker::wake();
+    });
+    Some(start.or_else(move |_| {
         let _ = recovery.write(|s| {
             s.runtime.compaction.pending = None;
             s.runtime
@@ -572,7 +572,7 @@ pub fn tick(state: &Store) {
                 .errors
                 .insert(chat, "Could not start summary worker".into());
         });
-    }
+    }))
 }
 
 fn allowed(state: &State, job: &Job) -> bool {

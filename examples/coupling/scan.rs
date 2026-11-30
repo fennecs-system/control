@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 /// The edge interpreter that owns the whole state.
 const STORE: [&str; 2] = ["src/store.rs", "src/store/"];
-/// The one designated thread spawner.
-const SPAWNER: &str = "src/server/socket.rs";
+/// The one thread-backed runtime.
+const SPAWNER: &str = "crates/effect/src/threads.rs";
 /// Edge modules that may touch the filesystem and run processes directly.
 const IO_EDGES: [&str; 6] = [
     "src/storage.rs",
@@ -88,7 +88,7 @@ pub const METRICS: [Metric; 16] = [
     },
     Metric {
         name: "thread_spawn",
-        what: "`thread::spawn`/`Builder`/`scope` outside src/server/socket.rs; go through the spawner",
+        what: "`thread::spawn`/`Builder`/`scope` outside crates/effect/src/threads.rs; return a `Start` effect",
         count: |source| {
             if source.path == SPAWNER {
                 0

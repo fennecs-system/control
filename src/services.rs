@@ -31,6 +31,7 @@ use crate::{
 #[cfg(test)]
 pub(crate) use commands::enqueue_test as enqueue_test_command;
 use control_core::resources::*;
+use control_effect::spawn::{Kind, Spawner, Task};
 use control_isolation::{
     Access, Exec, ExecSpec, Isolation, Limits, Logs, Mount, Network, RunSpec, Select, Size, Source, States, Stream,
     Streams, Target, Tmpfs, User,
@@ -1374,44 +1375,46 @@ fn diagnose(
         )?
         .wait()?
 }
-pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let Ok(node) = crate::config::node_id() else {
-            return;
-        };
-        while let Err(error) = commands::recover(&shared, crate::storage::submit) {
-            let _ = diagnose(&shared, None, &error, &crate::storage::submit);
-            if crate::shutdown::pause(Duration::from_secs(2)) {
+pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
+    spawner
+        .spawn(Kind::Service, None, move || {
+            let Ok(node) = crate::config::node_id() else {
                 return;
+            };
+            while let Err(error) = commands::recover(&shared, crate::storage::submit) {
+                let _ = diagnose(&shared, None, &error, &crate::storage::submit);
+                if crate::shutdown::pause(Duration::from_secs(2)) {
+                    return;
+                }
             }
-        }
-        let mut executions = Vec::new();
-        serve(
-            commands::changes(),
-            TICK,
-            &crate::shutdown::token(),
-            || {
-                if let Err(error) = drive(
-                    &shared,
-                    crate::engine::isolation(),
-                    &node,
-                    now(),
-                    crate::storage::submit,
-                ) {
-                    let _ = diagnose(&shared, None, &error, &crate::storage::submit);
-                }
-            },
-            |executions: &mut Vec<_>| {
-                if let Err(error) = commands::dispatch(&shared, executions) {
-                    let _ = diagnose(&shared, None, &error, &crate::storage::submit);
-                }
-            },
-            &mut executions,
-        );
-        for execution in executions {
-            let _ = execution.join();
-        }
-    })
+            let mut executions = Vec::new();
+            serve(
+                commands::changes(),
+                TICK,
+                &crate::shutdown::token(),
+                || {
+                    if let Err(error) = drive(
+                        &shared,
+                        crate::engine::isolation(),
+                        &node,
+                        now(),
+                        crate::storage::submit,
+                    ) {
+                        let _ = diagnose(&shared, None, &error, &crate::storage::submit);
+                    }
+                },
+                |executions: &mut Vec<_>| {
+                    if let Err(error) = commands::dispatch(&shared, executions) {
+                        let _ = diagnose(&shared, None, &error, &crate::storage::submit);
+                    }
+                },
+                &mut executions,
+            );
+            for execution in executions {
+                let _ = execution.join();
+            }
+        })
+        .expect("failed to spawn thread")
 }
 /// Engine reconciliation period; also the dispatch fallback if a wake is lost.
 const TICK: Duration = Duration::from_secs(2);

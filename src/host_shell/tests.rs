@@ -21,7 +21,10 @@ fn live_shutdown_stops_offline_workspace_command() {
     if let Ok(root) = std::env::var(CHILD) {
         let root = Path::new(&root);
         let name = std::env::var("CONTROL_QA_SHELL_SIGNAL_NAME").unwrap();
-        crate::shutdown::install().unwrap();
+        crate::shutdown::install(&control_effect::spawn::Spawner::new(std::sync::Arc::new(
+            control_effect::threads::Threads,
+        )))
+        .unwrap();
         let result = shell(
             &Backend::Claude.image().unwrap(),
             &name,
