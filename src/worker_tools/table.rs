@@ -116,9 +116,13 @@ fn table() -> HashMap<&'static str, Entry> {
     let knowledge = [
         "control.knowledge.search",
         "control.knowledge.read",
+        "control.knowledge.lookup",
+        "control.knowledge.list",
+        "control.knowledge.proposals",
         "control.knowledge.propose",
         "control_knowledge_search",
         "control_knowledge_read",
+        "control_knowledge_lookup",
         "control_knowledge_propose",
     ]
     .map(|name| (name, entry(Fence::Design, Handler::Write(knowledge))));

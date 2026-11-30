@@ -50,6 +50,12 @@ Read tools have `readOnlyHint: true`.
 | `control_design_ask` | write | The same decision tool Control's agents use: `question`, 2–4 `options`, optional zero-based `recommended`, plus an optional chat `id`. Returns the question ID. See [Asking the operator](#asking-the-operator). |
 | `control_design_withdraw` | write | Withdraws a pending question this caller asked: `question_id`, optional `reason` (up to 200 characters). See [Asking the operator](#asking-the-operator). |
 | `chat_decide` | write, opt-in | Decides a listed request, for the kinds enabled in Manage → Permissions. Only listed when at least one kind is enabled. |
+| `knowledge_list` | read | Lists knowledge notes as `type/name` paths with title, description, revision, last save and link counts, in pages (`offset`, `limit` up to 200), plus pending note proposals. `type` filters. |
+| `knowledge_read` | read | Reads a note by `name` or `id`, or an admitted claim: properties and Markdown body, 4,000 characters per call (`offset` continues). |
+| `knowledge_search` | read | Ranked full-text search over note titles, descriptions, bodies and admitted claims; every word must appear. At most 10 results with snippets. |
+| `knowledge_lookup` | read | A note by exact name (`name`, `name.md`, `type/name`) with its `[[links]]` (unresolved ones marked), backlinks and pending proposals. |
+| `knowledge_proposals` | read | This caller's proposals, newest first, with the operator's decision. |
+| `knowledge_propose` | write | Proposes a new note, or an update with `base_revision` (refused when stale): `name`, `body`, optional `description` and `type` (user, feedback, project, reference), `reason`, optional operator `chat` (default: the Decisions DM). See [Knowledge](#knowledge). |
 
 A typical run:
 
@@ -62,6 +68,19 @@ A typical run:
 A chat holds one pending folder request at a time. Without folder approvals,
 `chat_open` takes one path, and the operator approves it before the next. With
 folder approvals enabled, `chat_open` requests and approves each path in turn.
+
+## Knowledge
+
+The knowledge tools read and propose Control's notes (Knowledge in the web UI)
+through the operator endpoint's `control.knowledge.*` tools, the same functions
+workers reach as `control_knowledge_*`. A note's `description` and `type` are
+its front matter; `[[name]]` links connect notes. `knowledge_propose` only
+records a pending proposal: it appears in Knowledge → Review and as a request in
+the chosen DM (the Decisions DM by default), so the TUI, Discord and
+`chat_requests` show it like a question. Nothing is written until the operator
+accepts it there, or through `chat_decide` when Manage → Permissions enables
+knowledge decisions. Accepting an update whose note changed since the proposal is
+refused. `knowledge_proposals` shows each decision.
 
 ## How it works
 

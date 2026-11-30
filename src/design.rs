@@ -418,6 +418,15 @@ pub fn desk(state: &State) -> Option<&str> {
         })
         .map(|c| c.id.as_str())
 }
+/// The desk DM's id, created on first use.
+pub(crate) fn open_desk(state: &mut State) -> Result<String, &'static str> {
+    if let Some(id) = desk(state) {
+        return Ok(id.to_owned());
+    }
+    let id = chat::create(state);
+    chat::rename(state, &id, DESK)?;
+    Ok(id)
+}
 /// Records a question for the operator from the chat MCP caller, in `chat` or
 /// else the desk DM (created once). It is an ordinary waiting design question,
 /// so every request list and notification shows it, but no run resumes from it
@@ -468,14 +477,7 @@ pub(crate) fn ask_operator_for(
             }
             id.to_owned()
         }
-        None => match desk(state) {
-            Some(id) => id.to_owned(),
-            None => {
-                let id = chat::create(state);
-                chat::rename(state, &id, DESK)?;
-                id
-            }
-        },
+        None => open_desk(state)?,
     };
     let stamp = crate::ids::stamp();
     let run_id = format!("{stamp:x}-{}", state.runtime.runs.len());

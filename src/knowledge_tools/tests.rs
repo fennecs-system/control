@@ -153,9 +153,9 @@ fn proposal_checkpoint_retries_provenance_and_operator_admission() {
     let fields = [("id".into(), "0".into()), ("decision".into(), "accepted".into())]
         .into_iter()
         .collect();
-    assert!(review_action(&mut state, "/review", &fields, |_| Err(io::Error::other("full"))).is_err());
+    assert!(review_action(&mut state, "/review", &fields, 0, |_| Err(io::Error::other("full"))).is_err());
     assert_eq!(state.collective.proposals[0].status, ProposalStatus::Pending);
-    review_action(&mut state, "/review", &fields, |_| Ok(())).unwrap();
+    review_action(&mut state, "/review", &fields, 0, |_| Ok(())).unwrap();
     let serialized = serde_json::to_vec(&state).unwrap();
     let restored: State = serde_json::from_slice(&serialized).unwrap();
     let accepted = read(
@@ -243,19 +243,22 @@ fn validation_bounds_and_authority_fail_closed() {
     assert!(state.collective.proposals.is_empty());
 }
 #[test]
-fn local_proposals_require_operator_chat_and_are_retry_safe() {
+fn local_proposals_name_an_operator_chat_or_the_decisions_dm_and_are_retry_safe() {
     let (mut state, _) = fixture();
     let chat = state.chats[0].id.clone();
     let mut args = input();
-    assert!(local(&mut state, "control.knowledge.propose", &args, |_| Ok(())).is_err());
+    // Without a chat the proposal waits in the operator's Decisions DM.
+    let desk = local(&mut state, "control.knowledge.propose", &args, |_| Ok(())).unwrap();
+    assert_eq!(desk["chat"].as_str(), crate::design::desk(&state));
+    args["claim"] = json!("Another useful fact");
     args["chat"] = json!(chat);
     local(&mut state, "control.knowledge.propose", &args, |_| Ok(())).unwrap();
     local(&mut state, "control.knowledge.propose", &args, |_| {
         panic!("Duplicate persistence")
     })
     .unwrap();
-    assert_eq!(state.collective.proposals.len(), 1);
-    state.chats[0].actor = Actor::Unknown;
+    assert_eq!(state.collective.proposals.len(), 2);
+    state.chats.iter_mut().find(|c| c.id == chat).unwrap().actor = Actor::Unknown;
     assert!(local(&mut state, "control.knowledge.propose", &args, |_| Ok(())).is_err());
 }
 #[test]
@@ -449,4 +452,140 @@ fn a_proposal_is_an_operator_request_decided_only_through_review() {
     );
     assert!(review(&mut state, "id=0&decision=accepted").starts_with("HTTP/1.1 409"));
     assert_eq!(state.collective.proposals[0].status, ProposalStatus::Rejected);
+}
+fn note(name: &str, body: &str) -> Value {
+    json!({"note":{"name":name,"body":body,"description":"What it holds","type":"project"},"reason":"Keep it in Control"})
+}
+fn accept(state: &mut State, id: &str, save: impl FnOnce(&mut State) -> io::Result<()>) -> Result<(), &'static str> {
+    let fields = [
+        ("id".into(), id.trim_start_matches("claim:").into()),
+        ("decision".into(), "accepted".into()),
+    ]
+    .into_iter()
+    .collect();
+    review_action(state, "/review", &fields, 1_700_000_000, save)
+}
+fn call(state: &mut State, name: &str, args: Value) -> Result<Value, &'static str> {
+    local(state, name, &args, |_| Ok(()))
+}
+#[test]
+fn a_note_proposal_writes_nothing_until_the_operator_accepts_it() {
+    let (mut state, _) = fixture();
+    let before = serde_json::to_string(&*state.documents).unwrap();
+    let proposed = call(
+        &mut state,
+        "control.knowledge.propose",
+        note("merge-workflow", "Run checks, then [[Selected]] and [[later-note]]."),
+    )
+    .unwrap();
+    assert_eq!(proposed["status"], "pending");
+    let id = proposed["id"].as_str().unwrap().to_owned();
+    // Pending: no document, not readable, not searchable, but listed as the caller's.
+    assert_eq!(serde_json::to_string(&*state.documents).unwrap(), before);
+    assert!(call(&mut state, "control.knowledge.read", json!({"name":"merge-workflow"})).is_err());
+    assert!(call(&mut state, "control.knowledge.read", json!({"id":id})).is_err());
+    let searched = call(&mut state, "control.knowledge.search", json!({"query":"checks"})).unwrap();
+    assert!(searched["results"].as_array().unwrap().is_empty(), "{searched}");
+    let mine = call(&mut state, "control.knowledge.proposals", json!({})).unwrap();
+    assert_eq!(mine["proposals"][0]["id"], id.as_str());
+    assert_eq!(mine["proposals"][0]["status"], "pending");
+    assert_eq!(mine["proposals"][0]["kind"], "note");
+    let looked = call(&mut state, "control.knowledge.lookup", json!({"name":"merge-workflow"})).unwrap();
+    assert!(
+        looked["found"].is_null() && looked["pending_proposals"][0] == id.as_str(),
+        "{looked}"
+    );
+    // Shown to the operator as a request in the Decisions DM, with the note.
+    let desk = crate::design::desk(&state).unwrap().to_owned();
+    let pending = pending_json(
+        &state.collective.proposals,
+        crate::chat::Lineage::of(&state.chats),
+        &desk,
+    );
+    assert!(pending[0]["note_body"].as_str().unwrap().contains("[[later-note]]"));
+    assert!(pending_panel(&pending).contains("Proposed note"));
+
+    // A failed checkpoint leaves both the proposal and the documents as they were.
+    assert!(accept(&mut state, &id, |_| Err(io::Error::other("full"))).is_err());
+    assert_eq!(serde_json::to_string(&*state.documents).unwrap(), before);
+    assert_eq!(state.collective.proposals[0].status, ProposalStatus::Pending);
+    accept(&mut state, &id, |_| Ok(())).unwrap();
+    let read = call(
+        &mut state,
+        "control.knowledge.read",
+        json!({"name":"Merge-Workflow.md"}),
+    )
+    .unwrap();
+    assert_eq!(read["revision"], 1);
+    assert_eq!(read["type"], "project");
+    assert_eq!(read["description"], "What it holds");
+    assert_eq!(read["path"], "project/merge-workflow");
+    let searched = call(&mut state, "control.knowledge.search", json!({"query":"checks"})).unwrap();
+    assert_eq!(searched["results"][0]["title"], "merge-workflow.md");
+    // The note proposal is not an admitted claim of its own.
+    assert_eq!(searched["results"].as_array().unwrap().len(), 1);
+    let looked = call(
+        &mut state,
+        "control.knowledge.lookup",
+        json!({"name":"project/later-note"}),
+    )
+    .unwrap();
+    assert!(looked["found"].is_null());
+    assert_eq!(looked["backlinks"][0]["name"], "merge-workflow");
+    let looked = call(&mut state, "control.knowledge.lookup", json!({"name":"selected"})).unwrap();
+    assert_eq!(looked["backlinks"][0]["name"], "merge-workflow");
+    let listed = call(&mut state, "control.knowledge.list", json!({"type":"project"})).unwrap();
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["entries"][0]["unresolved"], json!(["later-note"]));
+    let decided = call(&mut state, "control.knowledge.proposals", json!({"status":"accepted"})).unwrap();
+    assert_eq!(decided["proposals"][0]["id"], id.as_str());
+}
+#[test]
+fn a_note_update_names_the_current_revision_and_a_stale_one_is_refused() {
+    let (mut state, _) = fixture();
+    // An existing note needs its revision; a new one must not give one.
+    assert!(call(&mut state, "control.knowledge.propose", note("Selected", "x")).is_err());
+    let mut wrong = note("Selected", "x");
+    wrong["base_revision"] = json!(2);
+    assert!(call(&mut state, "control.knowledge.propose", wrong).is_err());
+    let mut fresh = note("brand-new", "x");
+    fresh["base_revision"] = json!(1);
+    assert!(call(&mut state, "control.knowledge.propose", fresh).is_err());
+    // Front matter in the body and as fields at once is ambiguous.
+    let both = note("other", "---\ntype: user\n---\nx");
+    assert!(call(&mut state, "control.knowledge.propose", both).is_err());
+
+    let mut update = note("Selected", "Updated body");
+    update["base_revision"] = json!(3);
+    let first = call(&mut state, "control.knowledge.propose", update.clone()).unwrap();
+    // A second update from the same revision waits for the first.
+    update["note"]["body"] = json!("Another body");
+    assert!(call(&mut state, "control.knowledge.propose", update).is_err());
+    // The operator edits the note meanwhile: accepting would overwrite it.
+    state.documents[0].revision = 4;
+    state.documents[0].body = "Operator edit".into();
+    let id = first["id"].as_str().unwrap();
+    assert_eq!(accept(&mut state, id, |_| Ok(())), Err(crate::knowledge::NOTE_STALE));
+    assert_eq!(state.documents[0].body, "Operator edit");
+    assert_eq!(state.collective.proposals[0].status, ProposalStatus::Pending);
+    state.documents[0].revision = 3;
+    accept(&mut state, id, |_| Ok(())).unwrap();
+    assert_eq!(state.documents[0].revision, 4);
+    assert!(state.documents[0].body.ends_with("Updated body"));
+    assert_eq!(state.documents[0].id, "selected");
+}
+#[test]
+fn rejecting_a_note_proposal_writes_nothing() {
+    let (mut state, _) = fixture();
+    let proposed = call(&mut state, "control.knowledge.propose", note("rejected-note", "x")).unwrap();
+    let fields = [("id".into(), "0".into()), ("decision".into(), "rejected".into())]
+        .into_iter()
+        .collect();
+    review_action(&mut state, "/review", &fields, 0, |_| Ok(())).unwrap();
+    assert_eq!(state.documents.len(), 2);
+    let mine = call(&mut state, "control.knowledge.proposals", json!({})).unwrap();
+    assert_eq!(mine["proposals"][0]["id"], proposed["id"]);
+    assert_eq!(mine["proposals"][0]["status"], "rejected");
+    // Rejected, it may be proposed again.
+    call(&mut state, "control.knowledge.propose", note("rejected-note", "y")).unwrap();
 }

@@ -1,0 +1,110 @@
+//! The pure core of Control's knowledge: note names, front matter, `[[links]]`
+//! resolved once into an [`Index`] (with backlinks), a bounded search scorer
+//! and the graph layout the Knowledge page draws.
+//!
+//! `std` only, with no clock, I/O or application state: callers pass the
+//! entries they hold as borrowed [`Entry`] values and own storage, review and
+//! rendering. The page, the operator MCP tools, the chat MCP adapter and the
+//! worker tools all read knowledge through these functions.
+pub mod graph;
+pub mod note;
+pub mod search;
+
+pub use note::{Kind, Link, Name, Note};
+pub use search::{Hit, Query};
+
+/// One entry as the core reads it: its display title and Markdown body.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+}
+
+/// Where a link points once resolved against a set of entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The entry at this position.
+    Entry(usize),
+    /// No entry has this name (yet); shown as a ghost.
+    Unresolved(Name),
+}
+
+/// The entries' names and links, each parsed and resolved once.
+#[derive(Debug)]
+pub struct Index {
+    names: Vec<Option<Name>>,
+    links: Vec<Vec<Target>>,
+}
+impl Index {
+    pub fn of(entries: &[Entry<'_>]) -> Self {
+        let names: Vec<_> = entries.iter().map(|e| Name::of(e.title)).collect();
+        let position = |name: &Name| names.iter().position(|n| n.as_ref() == Some(name));
+        let links = entries
+            .iter()
+            .map(|entry| {
+                note::links(Note::parse(entry.body).content)
+                    .into_iter()
+                    .map(|link| position(&link.target).map_or(Target::Unresolved(link.target), Target::Entry))
+                    .collect()
+            })
+            .collect();
+        Self { names, links }
+    }
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+    /// The entry with this name.
+    pub fn find(&self, name: &Name) -> Option<usize> {
+        self.names.iter().position(|n| n.as_ref() == Some(name))
+    }
+    /// Entry `index`'s links, in the order they first appear.
+    pub fn links(&self, index: usize) -> &[Target] {
+        self.links.get(index).map_or(&[], Vec::as_slice)
+    }
+    /// The entries that link to entry `index`, in entry order.
+    pub fn backlinks(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        self.links
+            .iter()
+            .enumerate()
+            .filter(move |(from, links)| *from != index && links.contains(&Target::Entry(index)))
+            .map(|(from, _)| from)
+    }
+    /// The entries that link to `name`, resolved or not.
+    pub fn linking_to<'a>(&'a self, name: &'a Name) -> impl Iterator<Item = usize> + 'a {
+        let resolved = self.find(name);
+        self.links
+            .iter()
+            .enumerate()
+            .filter(move |(from, links)| {
+                Some(*from) != resolved
+                    && links.iter().any(|target| match target {
+                        Target::Entry(to) => Some(*to) == resolved,
+                        Target::Unresolved(missing) => missing == name,
+                    })
+            })
+            .map(|(from, _)| from)
+    }
+    /// Resolved links between distinct entries.
+    pub fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.links.iter().enumerate().flat_map(|(from, links)| {
+            links.iter().filter_map(move |target| match target {
+                Target::Entry(to) if *to != from => Some((from, *to)),
+                Target::Entry(_) | Target::Unresolved(_) => None,
+            })
+        })
+    }
+}
+
+/// A fold step keeping the first of equal items.
+pub(crate) fn distinct<T: PartialEq>(mut seen: Vec<T>, item: T) -> Vec<T> {
+    if !seen.contains(&item) {
+        seen.push(item);
+    }
+    seen
+}
+
+#[cfg(test)]
+mod tests;

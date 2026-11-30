@@ -25,6 +25,7 @@ pub fn after_handoff(name: &str) -> bool {
             | "control_search_path"
             | "control_knowledge_read"
             | "control_knowledge_search"
+            | "control_knowledge_lookup"
             | "control_packages_search"
             | "control_package_read"
             | "control_agent_result"
@@ -87,6 +88,9 @@ policies! {
     "control.lenses.resolve" => (Lens,false,Read,true),
     "control.knowledge.search" => (Knowledge,false,Read,true),
     "control.knowledge.read" => (Knowledge,false,Read,true),
+    "control.knowledge.lookup" => (Knowledge,false,Read,true),
+    "control.knowledge.list" => (Knowledge,false,Read,true),
+    "control.knowledge.proposals" => (Knowledge,false,Read,true),
     "control.knowledge.propose" => (Knowledge,true,Forward,true),
     "control.rooms.list" => (Room,false,Read,true),
     "control.room.read" => (Room,false,Read,true),

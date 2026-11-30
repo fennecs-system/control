@@ -1,8 +1,9 @@
 //! Local documents and explicit links. Writing does not confer evidence-review status.
 use crate::{State, escape};
+use control_knowledge::{Entry, Index, Name, Target};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     io::{self, Write},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -32,26 +33,124 @@ pub fn migrate(state: &mut State) -> bool {
     false
 }
 use crate::config::unix_seconds as now;
-fn key(title: &str) -> String {
-    title.trim().to_lowercase().trim_end_matches(".md").to_owned()
-}
-fn links(body: &str) -> BTreeSet<String> {
-    body.split("[[")
-        .skip(1)
-        .filter_map(|part| part.split_once("]]"))
-        .map(|(target, _)| key(target.split(['|', '#']).next().unwrap_or("")))
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-fn edges(docs: &[Document]) -> BTreeSet<(usize, usize)> {
-    docs.iter()
-        .enumerate()
-        .flat_map(|(from, doc)| {
-            links(&doc.body)
-                .into_iter()
-                .filter_map(move |target| docs.iter().position(|d| key(&d.title) == target).map(|to| (from, to)))
+/// The core's view of documents.
+pub(crate) fn entries(documents: &[Document]) -> Vec<Entry<'_>> {
+    documents
+        .iter()
+        .map(|d| Entry {
+            title: &d.title,
+            body: &d.body,
         })
         .collect()
+}
+/// The longest note body, in characters.
+pub(crate) const BODY_CHARS: usize = 32000;
+/// A note's file name: 1–80 characters ending in `.md`, without path or link
+/// punctuation.
+fn file_name(title: &str) -> Result<(String, Name), &'static str> {
+    let title = title.trim();
+    let named = if title.to_lowercase().ends_with(".md") {
+        title.to_owned()
+    } else {
+        format!("{title}.md")
+    };
+    match Name::of(title) {
+        Some(name)
+            if named.chars().count() <= 80
+                && !title
+                    .chars()
+                    .any(|c| c.is_control() || ['/', '\\', '[', ']', '|', '#', '?', '&'].contains(&c)) =>
+        {
+            Ok((named, name))
+        }
+        _ => Err("Use a note name of 1–80 characters, without paths or link punctuation."),
+    }
+}
+fn named<'a>(documents: &'a [Document], name: &Name) -> Option<(usize, &'a Document)> {
+    documents
+        .iter()
+        .enumerate()
+        .find(|(_, d)| Name::of(&d.title).as_ref() == Some(name))
+}
+
+/// A note a proposal would write, checked when proposed and again when the
+/// operator accepts it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteChange {
+    /// The file name, ending in `.md`.
+    pub title: String,
+    pub body: String,
+    pub base: Base,
+}
+/// What a note proposal replaces.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Base {
+    /// No note has this name.
+    New,
+    /// This revision of the document with this id.
+    Revision { document: String, revision: u64 },
+}
+/// Why accepting a note proposal is refused.
+pub(crate) const NOTE_STALE: &str =
+    "The note changed since this proposal; reject it and propose again from the current revision.";
+/// The change proposing `body` as note `title` would make: a new note when
+/// `base` is `None`, else an update of that revision, which must be current.
+pub(crate) fn plan_note(
+    documents: &[Document],
+    title: &str,
+    body: String,
+    base: Option<u64>,
+) -> Result<NoteChange, &'static str> {
+    let (title, name) = file_name(title)?;
+    if body.chars().count() > BODY_CHARS {
+        return Err("Keep a note within 32,000 characters.");
+    }
+    let base = match (named(documents, &name), base) {
+        (None, None) => Base::New,
+        (Some((_, doc)), Some(revision)) if doc.revision == revision => Base::Revision {
+            document: doc.id.clone(),
+            revision,
+        },
+        (Some(_), None) => {
+            return Err(
+                "A note with that name exists; pass its current revision as base_revision to propose an update.",
+            );
+        }
+        (Some(_), Some(_)) => return Err("base_revision is not the note's current revision; read it again."),
+        (None, Some(_)) => return Err("No note has that name; omit base_revision to propose a new one."),
+    };
+    Ok(NoteChange { title, body, base })
+}
+/// The document accepting `change` writes, and the position it replaces;
+/// refused with [`NOTE_STALE`] when the note moved on since the proposal.
+pub(crate) fn admit_note(
+    documents: &[Document],
+    change: &NoteChange,
+    new_id: String,
+    now: u64,
+) -> Result<(Option<usize>, Document), &'static str> {
+    let (title, name) = file_name(&change.title)?;
+    let existing = named(documents, &name);
+    let (position, id, revision) = match (&change.base, existing) {
+        (Base::New, None) => (None, new_id, 1),
+        (Base::Revision { document, revision }, Some((at, doc)))
+            if &doc.id == document && doc.revision == *revision =>
+        {
+            (Some(at), doc.id.clone(), revision.saturating_add(1))
+        }
+        (Base::New | Base::Revision { .. }, _) => return Err(NOTE_STALE),
+    };
+    Ok((
+        position,
+        Document {
+            id,
+            title,
+            body: change.body.clone(),
+            revision,
+            saved_at: Some(now),
+        },
+    ))
 }
 fn save_with(
     state: &mut State,
@@ -59,25 +158,12 @@ fn save_with(
     persist: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> Result<String, &'static str> {
     let id = fields.get("id").map(String::as_str).unwrap_or("");
-    let title = fields.get("title").map(|s| s.trim()).unwrap_or("");
     let body = fields.get("body").map(String::as_str).unwrap_or("");
-    if title.is_empty()
-        || title.chars().count() + if title.to_lowercase().ends_with(".md") { 0 } else { 3 } > 80
-        || title
-            .chars()
-            .any(|c| c.is_control() || ['/', '\\', '[', ']', '|', '#', '?', '&'].contains(&c))
-        || key(title).is_empty()
-    {
-        return Err("Use a note name of 1–80 characters, without paths or link punctuation.");
-    }
-    if body.chars().count() > 32000 {
+    let (title, name) = file_name(fields.get("title").map(String::as_str).unwrap_or(""))?;
+    if body.chars().count() > BODY_CHARS {
         return Err("Keep a note within 32,000 characters.");
     }
-    if state
-        .documents
-        .iter()
-        .any(|d| d.id != id && key(&d.title) == key(title))
-    {
+    if named(&state.documents, &name).is_some_and(|(_, d)| d.id != id) {
         return Err("A note with that name already exists.");
     }
     let count = state.documents.len();
@@ -114,11 +200,7 @@ fn save_with(
     };
     let doc = Document {
         id: new_id.clone(),
-        title: if title.to_lowercase().ends_with(".md") {
-            title.into()
-        } else {
-            format!("{title}.md")
-        },
+        title,
         body: body.into(),
         revision: old.as_ref().map_or(1, |(_, d)| d.revision.saturating_add(1)),
         saved_at: Some(now()),
@@ -195,12 +277,10 @@ fn graph(docs: &[Document]) -> String {
     let mut html = format!(
         "<p class='muted graph-hint'>Connections come from [[note links]]. Select a node to edit it.</p><svg class='knowledge-graph' viewBox='0 0 800 {height}' role='img' aria-label='Knowledge connections'>"
     );
-    for (from, to) in edges(docs) {
-        if from != to {
-            let (x, y) = positions[from];
-            let (xx, yy) = positions[to];
-            html.push_str(&format!("<line x1='{x}' y1='{y}' x2='{xx}' y2='{yy}'/>"));
-        }
+    for (from, to) in Index::of(&entries(docs)).edges() {
+        let (x, y) = positions[from];
+        let (xx, yy) = positions[to];
+        html.push_str(&format!("<line x1='{x}' y1='{y}' x2='{xx}' y2='{yy}'/>"));
     }
     for (i, doc) in docs.iter().enumerate() {
         let (x, y) = positions[i];
@@ -291,23 +371,23 @@ impl Page {
                 ));
             }
             html.push_str(&editor(doc, None));
-            if let Some(doc) = doc {
-                let outgoing = links(&doc.body);
-                let incoming: Vec<_> = documents
-                    .iter()
-                    .filter(|d| d.id != doc.id && links(&d.body).contains(&key(&doc.title)))
-                    .collect();
+            if let Some(at) = doc.and_then(|doc| documents.iter().position(|d| d.id == doc.id)) {
+                let index = Index::of(&entries(documents));
+                let outgoing = index.links(at);
+                let incoming: Vec<_> = index.backlinks(at).map(|i| &documents[i]).collect();
                 if !outgoing.is_empty() || !incoming.is_empty() {
                     html.push_str("<div class='note-connections'><h3>Connections</h3>");
                     for target in outgoing {
-                        if let Some(note) = documents.iter().find(|d| key(&d.title) == target) {
-                            html.push_str(&format!(
+                        match target {
+                            Target::Entry(to) => html.push_str(&format!(
                                 "<a href='/knowledge?doc={}'>↗ {}</a>",
-                                escape(&note.id),
-                                escape(&note.title)
-                            ));
-                        } else {
-                            html.push_str(&format!("<span class='muted'>Unresolved · {}</span>", escape(&target)));
+                                escape(&documents[*to].id),
+                                escape(&documents[*to].title)
+                            )),
+                            Target::Unresolved(name) => html.push_str(&format!(
+                                "<span class='muted'>Unresolved · {}</span>",
+                                escape(name.as_str())
+                            )),
                         }
                     }
                     for note in incoming {
@@ -373,9 +453,9 @@ pub fn handle(
 ) -> bool {
     if ["/propose", "/review"].contains(&path) && method == "POST" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        let result = crate::knowledge_tools::review_action(state, path, &fields, |state| save.save(state));
+        let result = crate::knowledge_tools::review_action(state, path, &fields, now(), |state| save.save(state));
         let status = |error: &str| {
-            if error == crate::knowledge_tools::STALE {
+            if [crate::knowledge_tools::STALE, NOTE_STALE].contains(&error) {
                 "409 Conflict"
             } else {
                 "500 Internal Server Error"

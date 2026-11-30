@@ -57,7 +57,7 @@ fn graph_uses_real_links_and_escapes_notes() {
     )
     .unwrap();
     save_with(&mut s, &fields("", "Two", "", 0), |_| Ok(())).unwrap();
-    assert_eq!(edges(&s.documents), BTreeSet::from([(0, 1)]));
+    assert_eq!(Index::of(&entries(&s.documents)).edges().collect::<Vec<_>>(), [(0, 1)]);
     let html = render(&s.documents, &s.collective, &a, Some(1));
     assert!(html.contains("Unresolved · missing"));
     assert!(html.contains("&lt;script&gt;"));
