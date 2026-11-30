@@ -540,7 +540,8 @@ fn changes_bots(text: &str) -> bool {
         | Kind::Memory
         | Kind::Compact
         | Kind::Services
-        | Kind::Goal => false,
+        | Kind::Goal
+        | Kind::Grant => false,
     })
 }
 fn next_activity(state: &State) -> u64 {
@@ -683,6 +684,34 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Bot) {
         let reply = crate::bots::command(state, id, option)?;
+        let session = state.chats.iter_mut().find(|session| session.id == id).unwrap();
+        session.messages.push(Message {
+            speaker: Default::default(),
+            text: text.trim().into(),
+            run_id: None,
+            reply: reply.into(),
+        });
+        session.revision = session.revision.saturating_add(1);
+        return Ok(Effects::none());
+    }
+    if let Some(option) = commands::tail(text.trim(), Kind::Grant) {
+        let session = state
+            .chats
+            .iter()
+            .find(|session| session.id == id)
+            .ok_or("Chat not found.")?;
+        identity::authorize(&session.actor, Action::Task)?;
+        // A request is decided from its own chat or anywhere in its team.
+        let reply = {
+            let lineage = Lineage::of(&state.chats);
+            let team = lineage.team_root(id);
+            crate::grants::command(
+                &mut state.grants,
+                |chat| lineage.team_root(chat) == team,
+                option,
+                crate::config::unix_seconds(),
+            )?
+        };
         let session = state.chats.iter_mut().find(|session| session.id == id).unwrap();
         session.messages.push(Message {
             speaker: Default::default(),
@@ -1202,6 +1231,7 @@ pub fn detail(state: &State, id: &str) -> Result<Value, &'static str> {
         value["pending_ports"]=json!(crate::ports::pending_json(state,id));
         value["pending_bots"]=crate::bots::pending_json(state,id);
         value["pending_knowledge"]=json!(crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id));
+        value["pending_grants"]=json!(team_grants(&state.chats,&state.grants,id));
         value["bot_revision"]=json!(crate::bots::decision_revision(state));
         value["port_revision"]=json!(crate::ports::decision_revision(&state.ports));
         value["agent_activity"]=json!(agent_activity(state,id));
@@ -1405,6 +1435,12 @@ fn statuses<'a>(state: &'a State) -> impl Fn(&Session) -> Option<&'a RunStatus> 
 }
 /// Folder (`/open`) requests awaiting the operator in `root`'s same-actor
 /// tree. Each is approved or dismissed in its own chat.
+/// Grant requests from `chat`'s team, which are decided from any of its chats.
+fn team_grants(chats: &[Part<Session>], grants: &crate::grants::Records, chat: &str) -> Vec<Value> {
+    let lineage = Lineage::of(chats);
+    let team = lineage.team_root(chat);
+    crate::grants::pending_json(grants, |asking| lineage.team_root(asking) == team)
+}
 fn pending_folders(state: &State, root: &str, actor: &Actor) -> Vec<Value> {
     let tree = Lineage::of(&state.chats).subtree([root]);
     state
@@ -1452,6 +1488,7 @@ impl Waiting {
             .chain(crate::ports::pending_chats(&state.ports))
             .chain(crate::intel::pending_chats(state))
             .chain(crate::knowledge_tools::pending_chats(&state.collective.proposals))
+            .chain(state.grants.waiting().map(|request| request.chat.0.as_str()))
             .chain(folders);
         let mut roots = Vec::new();
         for chat in chats {
@@ -1462,8 +1499,8 @@ impl Waiting {
         }
         Self(roots.into_iter().filter_map(|id| {
             let session = state.chats.iter().find(|s| s.id == id && valid_id(&s.id))?;
-            let entry = json!({"chat_id":id,"title":crate::callsigns::name_or_id(&state.chats,id),"pending_questions":crate::design::pending_json(state,id,now),"pending_bots":crate::bots::pending_json(state,id),"pending_ports":crate::ports::pending_json(state,id),"pending_notices":crate::intel::pending_json_tree(state,id),"pending_folders":pending_folders(state,id,&session.actor),"pending_knowledge":crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id)});
-            ["pending_questions","pending_bots","pending_ports","pending_notices","pending_folders","pending_knowledge"].iter().any(|k| entry[k].as_array().is_some_and(|a| !a.is_empty())).then(|| identity::Unchecked::new(session.actor.clone(), entry))
+            let entry = json!({"chat_id":id,"title":crate::callsigns::name_or_id(&state.chats,id),"pending_questions":crate::design::pending_json(state,id,now),"pending_bots":crate::bots::pending_json(state,id),"pending_ports":crate::ports::pending_json(state,id),"pending_notices":crate::intel::pending_json_tree(state,id),"pending_folders":pending_folders(state,id,&session.actor),"pending_knowledge":crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id),"pending_grants":team_grants(&state.chats,&state.grants,id)});
+            ["pending_questions","pending_bots","pending_ports","pending_notices","pending_folders","pending_knowledge","pending_grants"].iter().any(|k| entry[k].as_array().is_some_and(|a| !a.is_empty())).then(|| identity::Unchecked::new(session.actor.clone(), entry))
         }).collect())
     }
     /// The groups whose chat's actor may run a task, as
@@ -1593,6 +1630,7 @@ pub(crate) struct Requests {
     ports: Vec<crate::ports::Pending>,
     bots: Vec<crate::bots::Pending>,
     knowledge: Vec<Value>,
+    grants: Vec<Value>,
 }
 impl Requests {
     pub(crate) fn of(state: &State, id: &str) -> Result<Self, &'static str> {
@@ -1623,12 +1661,17 @@ impl Requests {
             ports: crate::ports::pending(state, id),
             bots: crate::bots::pending(state, id),
             knowledge: crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id),
+            grants: team_grants(&state.chats, &state.grants, id),
         })
     }
     /// The panel, with each question's age at `now`.
     pub(crate) fn render(&self, now: crate::design::UnixSeconds) -> String {
-        let count =
-            self.questions.len() + self.folders.len() + self.ports.len() + self.bots.len() + self.knowledge.len();
+        let count = self.questions.len()
+            + self.folders.len()
+            + self.ports.len()
+            + self.bots.len()
+            + self.knowledge.len()
+            + self.grants.len();
         let mut html = format!(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'></head><body class='requests-panel' data-request-count='{count}'>"
         );
@@ -1646,6 +1689,7 @@ impl Requests {
         html.push_str(&crate::ports::pending_panel(&self.ports, &self.id));
         html.push_str(&crate::bots::pending_panel(&self.bots, &self.id));
         html.push_str(&crate::knowledge_tools::pending_panel(&self.knowledge));
+        html.push_str(&crate::pages::grant_requests(&self.grants, &self.id));
         html.push_str("</body></html>");
         html
     }
@@ -1863,6 +1907,8 @@ pub(crate) struct Checkpoint {
     /// Shared, not copied: `/services stop` and `control.services.stop`
     /// change services, which the caller saves with the reply.
     services: Part<Vec<crate::services::Service>>,
+    /// Shared, not copied: `/grant` decides a request in place.
+    grants: Part<crate::grants::Records>,
     /// Only when the command may change bots (`changes_bots`): a clone of
     /// every bot's state is the costliest part of a capture.
     bots: Option<crate::bots::Bots>,
@@ -1898,6 +1944,7 @@ impl Checkpoint {
             posts: state.collective.posts.len(),
             watches: state.collective.room_watches.clone(),
             services: state.services.clone(),
+            grants: state.grants.clone(),
             bots: bots.then(|| (*state.bots).clone()),
             mailbox_origins: state
                 .runtime
@@ -1932,6 +1979,7 @@ impl Checkpoint {
         }
         state.collective.room_watches = self.watches;
         state.services = self.services;
+        state.grants = self.grants;
         if let Some(bots) = self.bots {
             *state.bots = bots;
         }

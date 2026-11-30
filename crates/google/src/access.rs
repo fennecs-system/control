@@ -3,13 +3,14 @@ use crate::{FileId, Op};
 use std::fmt;
 
 /// What the operator allowed for one file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     Read,
     ReadWrite,
 }
 impl Mode {
-    fn permits(self, needed: Self) -> bool {
+    pub fn permits(self, needed: Self) -> bool {
         match (self, needed) {
             (Self::ReadWrite, _) | (Self::Read, Self::Read) => true,
             (Self::Read, Self::ReadWrite) => false,

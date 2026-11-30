@@ -24,15 +24,20 @@ pub enum Kind {
     /// A worker's shared-knowledge proposal: accepted or rejected through the
     /// same review as Knowledge → Review. The worker never waits on it.
     Knowledge,
+    /// A grant request: access to one thing (a Google document, say) for one
+    /// chat. Shown from its kind, subject and detail alone, so a new kind of
+    /// grant needs no change here; allowing it is the grant.
+    Grant,
 }
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Question,
         Kind::Bot,
         Kind::Port,
         Kind::Notice,
         Kind::Folder,
         Kind::Knowledge,
+        Kind::Grant,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -42,6 +47,7 @@ impl Kind {
             Kind::Notice => "notice",
             Kind::Folder => "folder",
             Kind::Knowledge => "knowledge",
+            Kind::Grant => "grant",
         }
     }
 }
@@ -166,6 +172,23 @@ pub fn pending(view: &Value) -> Vec<Pending<'_>> {
             loopback: false,
         });
     }
+    for grant in list("pending_grants") {
+        let id = text(&grant["request_id"]);
+        items.push(Pending {
+            kind: Kind::Grant,
+            heading: Cow::Owned(format!(
+                "{} request · {} · {} ({})",
+                Clean(text(&grant["kind"])),
+                Clean(text(&grant["subject"])),
+                Clean(text(&grant["detail"])),
+                Clean(text(&grant["chat_id"]))
+            )),
+            body: "",
+            usage: Some(format!("/grant allow {0} · /grant deny {0}", Clean(id))),
+            id,
+            loopback: false,
+        });
+    }
     items
 }
 /// A coarse age for staleness: seconds, minutes, hours or days.
@@ -244,6 +267,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/bot allow|deny ID", "Decide a bot request"),
     ("/port allow|deny ID [--loopback]", "Decide a port request"),
     ("/knowledge accept|reject ID", "Review a knowledge proposal"),
+    ("/grant allow|deny ID", "Decide a grant request"),
 ];
 
 /// The request a typed decision command names: `/answer ID ANSWER`,
@@ -254,6 +278,7 @@ pub fn named(text: &str) -> Option<(Kind, &str)> {
         ["/bot", "allow" | "deny", id] => Some((Kind::Bot, id)),
         ["/port", "allow" | "deny", id] | ["/port", "allow", id, "--loopback"] => Some((Kind::Port, id)),
         ["/knowledge", "accept" | "reject", id] => Some((Kind::Knowledge, id)),
+        ["/grant", "allow" | "deny", id] => Some((Kind::Grant, id)),
         _ => None,
     }
 }
@@ -286,6 +311,7 @@ pub fn reply(pending: &Pending<'_>, text: &str) -> Result<Command, &'static str>
             Kind::Notice => return Err("Reply with a message for the team that sent the notice."),
             _ if verdict.is_empty() || (words.len() > 1 && !loopback) => return Err("Reply allow or deny."),
             Kind::Bot => format!("/bot {verdict} {id}"),
+            Kind::Grant => format!("/grant {verdict} {id}"),
             Kind::Port => format!("/port {verdict} {id}{}", if loopback { " --loopback" } else { "" }),
             Kind::Knowledge => format!(
                 "/knowledge {} {id}",
