@@ -2454,3 +2454,35 @@ fn a_parked_goal_holds_a_bot_whose_handoff_asked_to_continue() {
     let desk = crate::design::desk(&state).unwrap();
     assert_eq!(crate::design::pending(&state, desk).len(), 1);
 }
+
+#[test]
+fn a_woken_bot_never_lands_on_an_api_key_through_the_default_but_keeps_an_operator_named_one() {
+    let (mut state, chat) = fixture();
+    // The operator made a key the codex default after this chat's turn.
+    state.runtime.accounts = crate::accounts::Store::parse(
+        br#"{"defaults":{"codex":"metered"},"accounts":[{"backend":"codex","name":"metered","kind":"api_key"}]}"#,
+    )
+    .unwrap();
+    let wake = |state: &mut State| {
+        let request = Request {
+            bot: bot(&chat),
+            chat: ChatId(chat.clone()),
+            turn: TurnId(1),
+            reasons: Vec::new(),
+        };
+        queue(state, &request, crate::store::legacy_tx())
+    };
+    let mut chosen = crate::providers::Model::captured(crate::backend::Backend::Codex, "gpt-6.1-sol".into());
+    state.chats[0].model = Some(chosen.clone());
+    let runs = state.runtime.runs.len();
+    assert!(
+        wake(&mut state).is_err(),
+        "the default is decided by the wake, not the operator"
+    );
+    assert_eq!(state.runtime.runs.len(), runs);
+    // Named by the operator with /model: the wake runs on it.
+    chosen.account = crate::accounts::AccountChoice::Named(crate::accounts::AccountName::try_from("metered").unwrap());
+    state.chats[0].model = Some(chosen);
+    let _ = wake(&mut state).unwrap();
+    assert_eq!(state.runtime.runs.last().unwrap().target.account.as_str(), "metered");
+}

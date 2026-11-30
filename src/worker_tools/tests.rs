@@ -124,7 +124,7 @@ fn live_mailbox_notifications_and_tool_calls_roundtrip() {
     let mut room_read = None;
     let mut bad_post = None;
     while Instant::now() < deadline {
-        pump_at(&shared, &run, &workspace, &workspace, false);
+        pump_at(&shared, &run, &workspace, &workspace, false, None);
         while let Ok(line) = replies.try_recv() {
             let value: Value = serde_json::from_str(&line.unwrap()).unwrap();
             for value in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
@@ -1096,7 +1096,7 @@ fn live_mailbox_survives_sustained_wake_driven_traffic() {
     let deadline = Instant::now() + Duration::from_secs(600);
     let mut observed = 0i64;
     while Instant::now() < deadline && observed <= calls {
-        pump_at(&shared, &run, &workspace, &workspace, false);
+        pump_at(&shared, &run, &workspace, &workspace, false, None);
         while let Ok(line) = replies.try_recv() {
             let value: Value = serde_json::from_str(&line.unwrap()).unwrap();
             assert_eq!(value["id"], json!(observed), "{value}");
@@ -1572,3 +1572,42 @@ fn worker_envelopes_are_pinned() {
 
 mod characterisation;
 mod dispatch_table;
+#[test]
+fn a_session_answers_its_opening_as_dispatch_would_without_the_state_lock() {
+    let mut state = State::default();
+    state.runtime.enqueue("task".into(), RunKind::Task, "test");
+    let run = &mut state.runtime.runs[0];
+    run.status = RunStatus::Running;
+    run.target.backend = crate::backend::Backend::Claude;
+    let id = run.id().to_string();
+    let generation = format!("{id}-attempt-session");
+    let mut attempt = crate::usage::Attempt::new();
+    attempt.workspace_id = Some(generation.clone());
+    run.attempts.push(attempt);
+    let workspace = crate::runtime::workspace(&generation).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = workspace.canonicalize().unwrap();
+    let shared = Store::new(state);
+    let session = shared
+        .read(|s| Session::capture(s, &id, &workspace))
+        .unwrap()
+        .expect("the current attempt's mailbox is admitted");
+    for request in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
+    ] {
+        let envelope = json!({"version":1,"nonce":"n","request":request});
+        let dispatched = rpc_at(&shared, &id, &envelope, Some(&workspace));
+        // The lock stays held: the session's answer cannot wait for it.
+        let held = shared.guard().unwrap();
+        assert_eq!(session.answer(&envelope), Some(dispatched), "{request}");
+        drop(held);
+    }
+    let call = json!({"request":{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"control_room_read","arguments":{}}}});
+    assert!(session.answer(&call).is_none(), "tool calls are admitted live");
+    let stale = std::env::temp_dir().canonicalize().unwrap();
+    assert!(shared.read(|s| Session::capture(s, &id, &stale)).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(workspace.parent().unwrap());
+}

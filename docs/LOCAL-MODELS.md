@@ -133,6 +133,19 @@ saved before the relay need nothing: their next turn uses it. A `+*` pool is
 refused when its enabled accounts are of more than one kind, so work never
 moves silently between billing kinds.
 
+**Agents and API keys.** Only the operator puts work on an API-key account:
+a chat's selection or `/model`, a root DM's persona. An agent may keep
+working from the key its own run is on (its spawns, delegations and wakes stay
+there), but it cannot spawn, delegate or wake onto another API-key account,
+by name, by a persona's body or through a default that names a key, unless the
+operator marked that account "agents may use":
+`control accounts agents codex NAME on` (`off` closes it again), or
+`--agents-may-use` when adding it; accounts.json saves it as
+`"agents_may_use": true`. Without the field an API-key account is closed to
+agents, which changes behaviour for anyone whose agents spawned onto key
+accounts before. Subscription and cloud accounts, and each backend's implicit
+account (including local endpoints), are unaffected.
+
 ```sh
 control accounts add codex metered --kind api-key
 pbpaste | control codex key --account metered        # Codex's own offline `codex login --with-api-key` writes auth.json, which stays on the host

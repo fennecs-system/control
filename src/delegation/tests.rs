@@ -629,3 +629,44 @@ fn delegation_state_reads_every_saved_child_and_continuation_pair() {
         assert_eq!(state.continuation(), continuation);
     }
 }
+
+#[test]
+fn an_agent_on_a_subscription_cannot_delegate_onto_an_api_key_account_the_operator_did_not_open() {
+    let metered = |json: &str| {
+        let mut state = active(Action::Task);
+        state
+            .runtime
+            .models
+            .push(crate::providers::Model::captured(Backend::Codex, "gpt".into()));
+        state.runtime.accounts = crate::accounts::Store::parse(json.as_bytes()).unwrap();
+        state
+    };
+    let delegate = |state: &mut State, model: &str| {
+        let id = state.runtime.runs[0].id().as_str().to_owned();
+        let mut task = input(Role::Worker);
+        task.model = Some(model.into());
+        request_with_save(state, &id, "metered", task, |_| Ok(()))
+    };
+    let metered_json = r#"{"accounts":[{"backend":"codex","name":"metered","kind":"api_key"}]}"#;
+    let mut state = metered(metered_json);
+    let refused = delegate(&mut state, "codex+metered:gpt").unwrap_err();
+    assert!(refused.contains("agents may use"), "{refused}");
+    assert!(state.runtime.runs[0].delegation.is_none(), "nothing was admitted");
+    let mut state = metered(&metered_json.replacen('{', r#"{"defaults":{"codex":"metered"},"#, 1));
+    assert!(
+        delegate(&mut state, "codex:gpt").is_err(),
+        "the default never lands on the key"
+    );
+    let mut state = metered(&metered_json.replace(r#""api_key""#, r#""api_key","agents_may_use":true"#));
+    delegate(&mut state, "codex+metered:gpt").unwrap();
+    assert_eq!(
+        state.runtime.runs[0]
+            .delegation
+            .as_ref()
+            .unwrap()
+            .target
+            .account
+            .as_str(),
+        "metered"
+    );
+}

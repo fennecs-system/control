@@ -43,6 +43,7 @@ fn an_api_key_turn_gets_a_fresh_placeholder_and_a_sign_in_turn_its_login() {
         cap: None,
         enabled: true,
         label: None,
+        agents: Default::default(),
     };
     let store = Store::default().add(entry(AccountKind::ApiKey)).unwrap();
     let account = crate::logins::account(&store, Backend::Claude, &name);

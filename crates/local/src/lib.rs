@@ -239,6 +239,15 @@ impl control_agent::Agent for Local {
     }
 }
 impl control_agent::Turns for Local {
+    /// A local turn starts no container of its own: each workspace command
+    /// is a separate credential-free one, and no login exists to mount.
+    fn probe(
+        &self,
+        _: &control_agent::Probing<'_>,
+        _: &dyn control_agent::Node,
+    ) -> Result<control_agent::Probed, control_agent::Failure> {
+        Ok(control_agent::Probed::passed())
+    }
     fn turn(&self, turn: control_agent::Turn<'_>, host: &mut dyn control_agent::Host) -> control_agent::Outcome {
         live::turn(turn, host)
     }
