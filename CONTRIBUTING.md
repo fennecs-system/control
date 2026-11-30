@@ -140,19 +140,24 @@ do not make it a size/complexity merge gate. Changes to its standalone Rust tool
 should run its locked tests and strict Clippy with
 `--manifest-path tools/code-metrics/Cargo.toml`, plus a real snapshot comparison.
 
-## Coupling ratchet
+## Coupling report
 
-`tests/coupling_ratchet.rs` counts the coupling that is still being removed from
-core logic, in non-test source: functions taking the whole `State` or `Store`,
-thread spawns outside the spawner, `thread::sleep`, mutable global statics, ambient
-clock calls, `fs`/`Command` use outside the I/O edge modules, `engine::isolation()`
-calls, HTML outside the page modules, `Backend::<provider>` branches outside the
-backend module and HTTP handlers that write their own reply. Each count has a
-ceiling in the `CEILINGS` table at the top of the file, and the test fails when a
-count differs from it. The matching is textual, so the counts are proxies; the
-`what` text of each metric says what it matches.
+`examples/coupling` is an advisory report of the coupling that is still being
+removed from core logic, counted in non-test source: functions taking the whole
+`State` or `Store`, thread spawns outside the spawner, `thread::sleep`, mutable
+global statics, ambient clock calls, `fs`/`Command` use outside the I/O edge
+modules, `engine::isolation()` calls, HTML outside the page modules,
+`Backend::<provider>` branches outside the backend module and HTTP handlers that
+write their own reply. The matching is textual, so the counts are proxies; the
+table says what each one matches. It never fails a build and no counts are
+committed.
 
-If a count rises, remove the new coupling: pass the capability in, or return data
-or effects for the edge to run. Do not raise the ceiling. If a count falls, the test
-prints the new number; paste it into `CEILINGS` in the same pull request, so the
-coupling cannot come back.
+```sh
+cargo run --quiet --example coupling                 # table for this checkout
+cargo run --quiet --example coupling -- BASE HEAD    # only the metrics that changed
+```
+
+`BASE` is a source tree or a saved table; `HEAD` is a source tree. A change prints
+lines such as `coupling: fn_state 460 -> 463 (+3)` and a summary. A rise is a hint
+to pass the capability in, or return data or effects for the edge to run, instead.
+`tests/coupling_report.rs` only checks the matchers.

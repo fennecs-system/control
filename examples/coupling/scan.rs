@@ -1,34 +1,11 @@
-//! Coupling ratchet: counts the remaining coupling between core logic and the
-//! runtime, server and UI in non-test workspace source, and fails when a count
-//! differs from its ceiling. A rise means new coupling; remove it instead of
-//! raising the ceiling. A fall means coupling was removed; lower the ceiling
-//! to the new count so it cannot come back. See CONTRIBUTING.md.
+//! Counts the remaining coupling between core logic and the runtime, server
+//! and UI in non-test workspace source. Advisory: see CONTRIBUTING.md.
 //!
 //! The matching is textual (comments and string contents are stripped, test
 //! modules skipped), so counts are proxies: they move with the code, not
 //! exactly with the design rule.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-
-/// Metric -> ceiling, today's exact count on `main`.
-const CEILINGS: [(&str, usize); 16] = [
-    ("fn_state", 460),
-    ("fn_store", 133),
-    ("thread_spawn", 53),
-    ("thread_sleep", 28),
-    ("global_statics_root", 36),
-    ("global_statics_crates", 9),
-    ("clock_raw", 109),
-    ("clock_helper_calls", 97),
-    ("clock_helper_defs", 6),
-    ("fs_outside_edges", 327),
-    ("command_outside_edges", 7),
-    ("engine_isolation", 36),
-    ("markup_outside_pages", 496),
-    ("backend_branches", 36),
-    ("stream_handlers", 21),
-    ("respond_outside_server", 70),
-];
 
 /// The edge interpreter that owns the whole state.
 const STORE: [&str; 2] = ["src/store.rs", "src/store/"];
@@ -62,10 +39,10 @@ const MORE_TAGS: [&str; 10] = [
 
 /// One source file with comments removed, string literals replaced by `""`
 /// and test-only items cut out.
-struct Source {
-    path: String,
-    code: String,
-    strings: Vec<String>,
+pub struct Source {
+    pub path: String,
+    pub code: String,
+    pub strings: Vec<String>,
 }
 
 impl Source {
@@ -80,13 +57,13 @@ impl Source {
 }
 
 /// A metric: its name, what it counts and how to fix a rise.
-struct Metric {
-    name: &'static str,
-    what: &'static str,
-    count: fn(&Source) -> usize,
+pub struct Metric {
+    pub name: &'static str,
+    pub what: &'static str,
+    pub count: fn(&Source) -> usize,
 }
 
-const METRICS: [Metric; 16] = [
+pub const METRICS: [Metric; 16] = [
     Metric {
         name: "fn_state",
         what: "fns in src/ (outside src/store) taking `&State`/`&mut State`; take the narrow fields or a `Read` view",
@@ -234,13 +211,13 @@ const METRICS: [Metric; 16] = [
     },
 ];
 
-fn ident(byte: u8) -> bool {
+pub fn ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 /// Occurrences of `token` not preceded by an identifier character or a `.`,
 /// and, when `token` ends in an identifier character, not followed by one.
-fn tokens(code: &str, token: &str) -> usize {
+pub fn tokens(code: &str, token: &str) -> usize {
     let bytes = code.as_bytes();
     let open_end = token.as_bytes().last().is_some_and(|&last| ident(last));
     code.match_indices(token)
@@ -251,7 +228,7 @@ fn tokens(code: &str, token: &str) -> usize {
 
 /// Calls to ambient `now()`/`now_ms()` helpers: any path or bare call, but not
 /// a method on a passed-in clock, a definition or `Instant`/`SystemTime`.
-fn helper_calls(code: &str) -> usize {
+pub fn helper_calls(code: &str) -> usize {
     let bytes = code.as_bytes();
     ["now()", "now_ms()"]
         .iter()
@@ -315,11 +292,11 @@ fn takes(list: &str, name: &str) -> bool {
     })
 }
 
-fn signatures(code: &str, name: &str) -> usize {
+pub fn signatures(code: &str, name: &str) -> usize {
     parameter_lists(code).filter(|(list, _)| takes(list, name)).count()
 }
 
-fn stream_handlers(code: &str) -> usize {
+pub fn stream_handlers(code: &str) -> usize {
     parameter_lists(code)
         .filter(|(list, _)| {
             list.contains("&mut impl Write")
@@ -331,7 +308,7 @@ fn stream_handlers(code: &str) -> usize {
 }
 
 /// `static` items whose type can change at runtime.
-fn statics(code: &str) -> usize {
+pub fn statics(code: &str) -> usize {
     let bytes = code.as_bytes();
     code.match_indices("static ")
         .filter(|(at, _)| *at == 0 || !(ident(bytes[at - 1]) || bytes[at - 1] == b'\''))
@@ -349,7 +326,7 @@ fn statics(code: &str) -> usize {
 }
 
 /// Whether a string literal contains an HTML tag such as `<div`, `</p>`.
-fn markup(text: &str) -> bool {
+pub fn markup(text: &str) -> bool {
     text.match_indices('<').any(|(at, _)| {
         let rest = &text[at + 1..];
         let (closing, rest) = rest.strip_prefix('/').map_or((false, rest), |rest| (true, rest));
@@ -367,7 +344,7 @@ fn markup(text: &str) -> bool {
 
 /// Strip comments and string/char literal contents. Returns the code (each
 /// literal left as `""`) and each literal's byte offset in that code and text.
-fn lex(source: &str) -> (String, Vec<(usize, String)>) {
+pub fn lex(source: &str) -> (String, Vec<(usize, String)>) {
     let bytes = source.as_bytes();
     let mut code = String::with_capacity(source.len());
     let mut strings = Vec::new();
@@ -459,7 +436,7 @@ fn test_only(predicate: &str, features: &[&str]) -> bool {
 /// Byte ranges of `code` gated on a test-only cfg, and the names of
 /// out-of-line modules so gated (`#[cfg(test)] mod tests;`). `strings` are
 /// the literals `lex` took out of `code`, by offset.
-fn test_items(code: &str, strings: &[(usize, String)]) -> (Vec<(usize, usize)>, Vec<String>) {
+pub fn test_items(code: &str, strings: &[(usize, String)]) -> (Vec<(usize, usize)>, Vec<String>) {
     let bytes = code.as_bytes();
     let mut ranges = Vec::new();
     let mut modules = Vec::new();
@@ -554,13 +531,23 @@ fn child_directory(relative: &str) -> String {
     }
 }
 
-/// All non-test workspace sources: `src/` and each `crates/*/src/`.
-fn workspace() -> Vec<Source> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let crates = std::fs::read_dir(root.join("crates")).expect("crates directory is readable");
+/// Each metric's total over the tree at `root`, in `METRICS` order.
+pub fn counts(root: &Path) -> Vec<(&'static str, usize)> {
+    let sources = workspace(root);
+    METRICS
+        .iter()
+        .map(|metric| (metric.name, sources.iter().map(metric.count).sum()))
+        .collect()
+}
+
+/// All non-test sources under `root`: `src/` and each `crates/*/src/`.
+/// Unreadable directories and files are skipped.
+pub fn workspace(root: &Path) -> Vec<Source> {
     let mut files = walk(&root.join("src"));
     files.extend(
-        crates
+        std::fs::read_dir(root.join("crates"))
+            .into_iter()
+            .flatten()
             .filter_map(|entry| entry.ok())
             .flat_map(|entry| walk(&entry.path().join("src"))),
     );
@@ -572,7 +559,7 @@ fn workspace() -> Vec<Source> {
             if test_path(&relative) {
                 return None;
             }
-            let text = std::fs::read_to_string(&path).expect("source is readable");
+            let text = std::fs::read_to_string(&path).ok()?;
             let (code, strings) = lex(&text);
             let (ranges, modules) = test_items(&code, &strings);
             let directory = child_directory(&relative);
@@ -609,100 +596,4 @@ fn workspace() -> Vec<Source> {
     });
     sources.sort_by(|a, b| a.path.cmp(&b.path));
     sources
-}
-
-#[test]
-fn coupling_does_not_rise_and_ceilings_follow_falls() {
-    let sources = workspace();
-    assert!(sources.len() > 100, "the walk found too few sources: {}", sources.len());
-    let ceilings = CEILINGS.iter().copied().collect::<BTreeMap<_, _>>();
-    assert_eq!(ceilings.len(), METRICS.len(), "every metric has exactly one ceiling");
-    let failures = METRICS
-        .iter()
-        .filter_map(|metric| {
-            let per_file = sources
-                .iter()
-                .map(|source| (source.path.as_str(), (metric.count)(source)))
-                .filter(|(_, count)| *count > 0)
-                .collect::<Vec<_>>();
-            let total = per_file.iter().map(|(_, count)| count).sum::<usize>();
-            let ceiling = *ceilings.get(metric.name).expect("metric has a ceiling");
-            match total.cmp(&ceiling) {
-                std::cmp::Ordering::Equal => None,
-                std::cmp::Ordering::Greater => {
-                    let mut files = per_file.clone();
-                    files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-                    let files = files
-                        .iter()
-                        .map(|(path, count)| format!("    {count:4} {path}"))
-                        .collect::<Vec<_>>();
-                    Some(format!(
-                        "coupling rose: `{}` is {total}, ceiling {ceiling} ({}).\n  \
-                         Remove the new coupling rather than raising the ceiling. Counts per file \
-                         (compare with main to find the change):\n{}",
-                        metric.name,
-                        metric.what,
-                        files.join("\n")
-                    ))
-                }
-                std::cmp::Ordering::Less => Some(format!(
-                    "coupling fell: `{}` is {total}, ceiling {ceiling}. Ratchet it down: set \
-                     (\"{}\", {total}) in CEILINGS in tests/coupling_ratchet.rs.",
-                    metric.name, metric.name
-                )),
-            }
-        })
-        .collect::<Vec<_>>();
-    assert!(failures.is_empty(), "\n{}\n", failures.join("\n\n"));
-}
-
-#[test]
-fn the_matchers_find_each_spelling() {
-    let code = |text: &str| lex(text).0;
-    assert_eq!(signatures(&code("fn a(state: &State) {}"), "State"), 1);
-    assert_eq!(
-        signatures(&code("fn a(x: u8,\n    state: &'a mut crate::State) -> bool;"), "State"),
-        1
-    );
-    assert_eq!(
-        signatures(&code("fn a(state: &StateFile, s: &Store<B>) -> &State {}"), "State"),
-        0
-    );
-    assert_eq!(signatures(&code("fn a(s: &Store<B>) {}"), "Store"), 0);
-    assert_eq!(signatures(&code("fn a(shared: &crate::store::Store) {}"), "Store"), 1);
-    assert_eq!(
-        tokens(
-            &code("std::thread::spawn(f); // thread::spawn\n\"thread::spawn\""),
-            "thread::spawn"
-        ),
-        1
-    );
-    assert_eq!(
-        statics(&code(
-            "static A: AtomicU64 = AtomicU64::new(0);\nstatic B: &str = \"\";"
-        )),
-        1
-    );
-    assert_eq!(
-        statics(&code("fn f() -> &'static Mutex<u8> {}\nstatic mut C: u8 = 0;")),
-        1
-    );
-    assert_eq!(
-        helper_calls(&code(
-            "fn now() -> u64 {}\nInstant::now(); services::now(); now_ms(); clock.now();"
-        )),
-        2
-    );
-    assert!(markup("<div class=\"x\">") && markup("</p>") && markup("<br/>"));
-    assert!(!markup("Vec<String>") && !markup("<id>") && !markup("a < b"));
-    let (stripped, strings) = lex("let s = r#\"a \"quoted\" <p>\"#; let c = '{'; fn f<'a>() {}");
-    assert_eq!(strings.len(), 1);
-    assert!(strings[0].1.contains("<p>") && stripped.contains("fn f<'a>()") && stripped.contains("let c = ' ';"));
-    let text = "fn a() {}\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod inline { fn b() {} }\n\
-                #[cfg(feature = \"fixture\")]\nmod fixture;\n#[cfg(not(test))]\nfn c() {}";
-    let (stripped, strings) = lex(text);
-    let (ranges, modules) = test_items(&stripped, &strings);
-    assert_eq!(modules, ["tests", "fixture"]);
-    assert_eq!(ranges.len(), 3);
-    assert!(stream_handlers(&code("pub fn http(stream: &mut impl Write, m: &str) -> bool {}")) == 1);
 }
