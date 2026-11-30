@@ -166,6 +166,7 @@ dependencies = [
  "control-journal",
  "control-local",
  "control-mcp",
+ "control-search",
  "control-tui",
  "control-url-names",
  "libc",
@@ -412,6 +413,14 @@ name = "control-mcp"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "control-search"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "url",
 ]
 
 [[package]]

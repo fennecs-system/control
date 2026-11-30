@@ -43,7 +43,7 @@ fn chat_page(state: &State, lens: &str, id: &str, error: &str, draft: &str, head
     }
 }
 /// A chat page that loads the Rust/WASM client.
-fn respond_chat(stream: &mut impl Write, status: &str, html: &str, extra: &str) {
+fn respond_chat(stream: &mut impl Write, status: &str, html: &str, extra: &str, policy: control_http::Policy) {
     let page = crate::web_assets::with_client(html);
     let _ = control_http::respond(
         stream,
@@ -51,7 +51,7 @@ fn respond_chat(stream: &mut impl Write, status: &str, html: &str, extra: &str) 
         "text/html; charset=utf-8",
         page.as_bytes(),
         extra,
-        control_http::Policy::Chat,
+        policy,
     );
 }
 
@@ -109,6 +109,7 @@ fn refused_send(
                 header,
             ),
             "",
+            crate::previews::dm_policy(&state.previews, id),
         );
     }
     reply
@@ -180,6 +181,7 @@ fn send_change(
                 "400 Bad Request",
                 &chat_page(state, lens, id, message, "/open", header),
                 "",
+                crate::previews::dm_policy(&state.previews, id),
             ),
         }
         return Sent::Answered(reply);
@@ -585,6 +587,8 @@ pub(crate) enum ChatView {
         id: String,
         picker_open: bool,
         page: Result<chat::Page, Absent>,
+        /// What the page may frame, from the same snapshot as its drawer.
+        policy: control_http::Policy,
     },
     Transcript(Result<chat::Transcript, &'static str>),
     Conversations(Result<crate::navigation::Picker, &'static str>),
@@ -599,6 +603,7 @@ pub(crate) enum Absent {
 pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
     view: |state, page| match page {
         ChatPage::Page { id, picker_open } => ChatView::Page {
+            policy: crate::previews::dm_policy(&state.previews, &id),
             page: chat::Page::of(&state.chats, &state.scores, &state.lens_library, &id).map_err(|message| {
                 if chat::discord_actor(&id)
                     .is_some_and(|actor| crate::identity::authorize(&actor, crate::identity::Action::Task).is_ok())
@@ -633,6 +638,7 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
             ChatView::Page {
                 id,
                 picker_open,
+                policy,
                 page: Ok(page),
             } => crate::Reply {
                 status: "200 OK",
@@ -642,7 +648,7 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
                     picker_open,
                 )),
                 extra: format!("Set-Cookie: control_recent_chat={id}; Path=/; HttpOnly; SameSite=Strict\r\n"),
-                policy: control_http::Policy::Chat,
+                policy,
             },
             ChatView::Page {
                 page: Err(Absent::Waiting),
@@ -910,6 +916,7 @@ pub fn handle_with(
                     "400 Bad Request",
                     &session_page(&crate::shell("session-list", &html), picker_open(header)),
                     "",
+                    control_http::Policy::Chat,
                 );
             }
         }
@@ -958,6 +965,7 @@ pub fn handle_with(
                 "400 Bad Request",
                 &chat_page(state, lens, id, &message, "", header),
                 "",
+                crate::previews::dm_policy(&state.previews, id),
             ),
         }
     } else if method == "POST" && operation == "messages" {

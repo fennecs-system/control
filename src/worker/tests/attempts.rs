@@ -415,6 +415,59 @@ fn a_codex_attempt_runs_from_probe_to_published_workspace() {
     assert_eq!(fs::read_to_string(restored.join("castle.txt")).unwrap(), "stone");
 }
 
+/// A plain chat turn that writes a web page lists it in the DM's artifact
+/// pane: the committed workspace is what the pane shows, no extra publish.
+/// The transcript names that output so an open DM notices it (counts its
+/// files on the Artifacts toggle) without being reloaded.
+#[test]
+fn a_chat_turns_committed_workspace_is_listed_in_the_artifact_pane() {
+    let recorded = include_str!("../../../crates/ai/tests/fixtures/codex-handoff-completed.jsonl");
+    let (before, after) = recorded.split_at(recorded.match_indices('\n').nth(2).unwrap().0 + 1);
+    let after = after.replace("Handed off; waiting for the build watch.", REPLY);
+    let finished = attempt(Backend::Codex, |spec| {
+        cli(
+            spec,
+            before,
+            &after,
+            &[
+                ("index.html", "<h1>Map</h1>"),
+                ("style.css", "body{}"),
+                (".control-result", REPLY),
+            ],
+        )
+    });
+    assert_finished(&finished, (184_233, 160_128, 2_210));
+    let chat = finished.state.chats[0].id.clone();
+    let request = crate::artifacts::pane::Request::of(
+        "GET",
+        &format!("/dm/{chat}/artifacts/list"),
+        &std::collections::HashMap::new(),
+    )
+    .unwrap();
+    let pane = crate::artifacts::pane::PANE;
+    let reply = (pane.render)((pane.view)(&finished.state, request));
+    assert_eq!(reply.status, "200 OK", "{}", String::from_utf8_lossy(&reply.body));
+    let listing: control_context::artifact_view::Listing = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(listing.artifact, finished.attempt.artifact);
+    assert_eq!(
+        listing.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        ["index.html", "style.css"]
+    );
+    let transcript = crate::chat::transcript(&finished.state, &chat).unwrap().render();
+    let marked = format!(
+        "<body class='transcript' data-artifact='{}'>",
+        listing.artifact.as_deref().unwrap()
+    );
+    assert!(transcript.contains(&marked), "the transcript names the new output");
+    let page = crate::chat::Page::of(&finished.state.chats, &[], &control_context::Library::default(), &chat)
+        .unwrap()
+        .render();
+    assert!(
+        page.contains("<summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary>"),
+        "the Artifacts toggle has room for the count"
+    );
+}
+
 /// The tool call and final message every Claude-shaped stream carries, in the
 /// shapes of `crates/ai/tests/fixtures/claude-stopped-mid-turn.jsonl`.
 fn claude_stream() -> (String, String) {

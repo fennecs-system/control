@@ -6,6 +6,8 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 mod artifacts;
 mod canvas;
+mod drawer;
+mod previews;
 use control_context::commands::{self, DEFINITIONS as COMMANDS};
 
 fn completions(value: &str) -> Vec<usize> {
@@ -627,6 +629,11 @@ fn attach_transcript(document: &web_sys::Document) -> Result<(), JsValue> {
     }
     Ok(())
 }
+/// What a refreshed requests panel or transcript tells the DM page's drawers.
+fn update_drawers(document: &web_sys::Document, body: &web_sys::HtmlElement) {
+    update_request_count(document, body);
+    artifacts::notice(document, body);
+}
 fn update_request_count(document: &web_sys::Document, body: &web_sys::HtmlElement) {
     let Some(count) = body.get_attribute("data-request-count") else {
         return;
@@ -671,7 +678,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
         }
         let _ = attach_port_approvals(&loaded_frame);
         if let Some(body) = loaded_frame.content_document().and_then(|d| d.body()) {
-            update_request_count(&parent_document, &body);
+            update_drawers(&parent_document, &body);
         }
     });
     frame.add_event_listener_with_callback("load", loaded.as_ref().unchecked_ref())?;
@@ -681,7 +688,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
     }
     attach_port_approvals(&frame)?;
     if let Some(body) = frame.content_document().and_then(|d| d.body()) {
-        update_request_count(document, &body);
+        update_drawers(document, &body);
     }
     let url = frame
         .get_attribute("src")
@@ -755,7 +762,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
             let Some(new_body) = parsed.body() else {
                 return;
             };
-            update_request_count(&parent_document, &new_body);
+            update_drawers(&parent_document, &new_body);
             let Some(scroller) = doc.scrolling_element() else {
                 return;
             };
@@ -1555,6 +1562,7 @@ fn main() -> Result<(), JsValue> {
     if let Some(input) = document.query_selector(".conversation-composer textarea[name=message]")? {
         attach_composer(&document, input.dyn_into()?)?;
         artifacts::attach(&document)?;
+        previews::attach(&document)?;
         attach_transcript(&document)?;
         attach_navigation(&document)?;
         attach_updates(&document)?;

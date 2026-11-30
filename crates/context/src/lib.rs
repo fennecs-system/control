@@ -9,6 +9,8 @@ mod library;
 pub mod limits;
 pub mod nudges;
 pub mod persona;
+/// The Preview drawer's data, shared by the server and its clients.
+pub mod preview_view;
 pub mod tool_policy;
 pub mod turn_context;
 pub mod turn_mailbox;
@@ -571,7 +573,7 @@ pub const TOOLS: [Tool; 37] = [
     Tool {
         name: "search.read",
         title: "Search",
-        description: "Web · DuckDuckGo / Bing",
+        description: "Web · DuckDuckGo",
         href: Some("/tools/search"),
         aliases: "web search",
         mcp_names: &[op("control.web.search"), w("control_web_search", "web search").judge()],

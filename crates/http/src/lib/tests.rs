@@ -1,17 +1,31 @@
 use super::*;
-#[test]
-fn response_policy_and_binary_lengths_are_independent_of_routes() {
-    for policy in [
+const PREVIEW: &str = "http://control-w1-preview.localhost:41001";
+/// Every policy, the DM page's with no preview and with one.
+fn policies() -> [Policy; 11] {
+    [
         Policy::Page,
         Policy::Embedded,
         Policy::Chat,
+        Policy::Dm(Frames::default()),
+        Policy::Dm(Frames::new([PREVIEW])),
         Policy::Client,
         Policy::Restricted,
         Policy::RestrictedEmbedded,
         Policy::Access,
         Policy::Asset,
         Policy::ToolWindow,
-    ] {
+    ]
+}
+fn frame_src(policy: &Policy) -> Option<String> {
+    policy
+        .csp()
+        .split("; ")
+        .find(|d| d.starts_with("frame-src"))
+        .map(str::to_owned)
+}
+#[test]
+fn response_policy_and_binary_lengths_are_independent_of_routes() {
+    for policy in policies() {
         let mut bytes = Vec::new();
         respond(
             &mut bytes,
@@ -19,20 +33,25 @@ fn response_policy_and_binary_lengths_are_independent_of_routes() {
             "application/octet-stream",
             &[0, 255, 1],
             "Set-Cookie: first=1\r\nSet-Cookie: second=2\r\n",
-            policy,
+            policy.clone(),
         )
         .unwrap();
         let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         let header = std::str::from_utf8(&bytes[..split]).unwrap();
         assert_eq!(&bytes[split..], &[0, 255, 1]);
         assert!(header.contains("Content-Length: 3\r\n") && header.contains("Cache-Control: no-store"));
-        assert!(header.contains(policy.csp()));
+        assert!(header.contains(&*policy.csp()));
         assert_eq!(header.matches("set-cookie:").count(), 2);
         assert_eq!(header.contains("'unsafe-inline'"), policy == Policy::ToolWindow);
         assert_eq!(
             header.contains("'wasm-unsafe-eval'"),
-            matches!(policy, Policy::ToolWindow | Policy::Chat | Policy::Client)
+            matches!(
+                policy,
+                Policy::ToolWindow | Policy::Chat | Policy::Dm(_) | Policy::Client
+            )
         );
+        // Control still refuses to be framed by anything but itself, and
+        // top-level pages not even by itself.
         assert_eq!(
             header.contains("frame-ancestors 'none'"),
             matches!(
@@ -40,6 +59,74 @@ fn response_policy_and_binary_lengths_are_independent_of_routes() {
                 Policy::Page | Policy::Client | Policy::Restricted | Policy::Access
             )
         );
+        assert!(header.contains("frame-ancestors 'self'") || header.contains("frame-ancestors 'none'"));
+        assert!(!policy.csp().contains('*'), "no wildcard: {}", policy.csp());
+    }
+}
+#[test]
+fn only_a_dm_page_frames_a_preview_and_only_the_origins_it_was_given() {
+    for policy in policies() {
+        let frames = frame_src(&policy);
+        match &policy {
+            Policy::Dm(given) if *given == Frames::default() => {
+                assert_eq!(frames.as_deref(), Some("frame-src 'self'"), "its own panes only")
+            }
+            Policy::Dm(_) => assert_eq!(frames, Some(format!("frame-src 'self' {PREVIEW}"))),
+            // The DMs landing frames nothing at all.
+            Policy::Chat => assert_eq!(frames.as_deref(), Some("frame-src 'none'")),
+            // Others keep their default-src fallback ('self' or 'none').
+            _ => assert_eq!(frames, None),
+        }
+        if !matches!(policy, Policy::Dm(_)) {
+            assert!(!policy.csp().contains("localhost"), "{policy:?}");
+        }
+    }
+    // Another local origin, even under the same suffix or on the same host,
+    // is not in the list.
+    let one = Policy::Dm(Frames::new([PREVIEW])).csp().into_owned();
+    for other in [
+        "http://control-w2-preview.localhost:41001",
+        "http://control-w1-preview.localhost:41002",
+        "http://evil.localhost:41001",
+        "http://localhost:41001",
+    ] {
+        assert!(!one.split([' ', ';']).any(|source| source == other), "{other}");
+    }
+}
+#[test]
+fn a_frame_origin_cannot_widen_or_break_the_policy() {
+    for bad in [
+        "http://*.localhost:41001",
+        "http://x.localhost:*",
+        "*",
+        "'self'",
+        "'unsafe-inline'",
+        "https://x.localhost:1",
+        "http://x.localhost:1/path",
+        "http://x.localhost:1; script-src *",
+        "http://x.localhost:1 http://y.localhost:2",
+        "http://X.localhost:1",
+        "http://x.localhost:0",
+        "http://x.localhost:01",
+        "http://x.localhost",
+        "data:",
+        "",
+    ] {
+        assert_eq!(Frames::new([bad]), Frames::default(), "{bad}");
+    }
+}
+#[test]
+fn the_landing_and_dm_policies_change_only_framing() {
+    let before = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'";
+    for (policy, frames) in [
+        (Policy::Chat, " frame-src 'none';".to_owned()),
+        (Policy::Dm(Frames::default()), " frame-src 'self';".to_owned()),
+        (
+            Policy::Dm(Frames::new([PREVIEW])),
+            format!(" frame-src 'self' {PREVIEW};"),
+        ),
+    ] {
+        assert_eq!(policy.csp().replacen(&frames, "", 1), before, "{policy:?}");
     }
 }
 #[test]
