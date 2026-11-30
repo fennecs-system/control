@@ -449,8 +449,17 @@ fn a_page_renders_only_sandboxed_below_its_own_output() {
         );
         assert!(policy.starts_with(&sandbox), "{policy}");
         assert!(!policy.contains("allow-same-origin") && !policy.contains("allow-top-navigation"));
-        assert!(policy.contains("connect-src https:;") && policy.contains("form-action 'none'"));
+        // It may fetch its own files and https hosts, nothing else of Control.
+        assert!(
+            policy.contains(&format!("connect-src http://{host}{base} https:;")),
+            "{policy}"
+        );
+        assert!(policy.contains("form-action 'none'"));
         assert!(policy.contains(&format!("script-src http://{host}{base} ")));
+        // Readable to its opaque origin, never with credentials.
+        assert_eq!(answer.header("access-control-allow-origin"), Some("null"));
+        assert!(answer.header("access-control-allow-credentials").is_none());
+        assert!(answer.header("access-control-allow-methods").is_none());
     }
 }
 
@@ -564,6 +573,73 @@ fn a_render_path_opens_only_with_its_seal_and_only_its_outputs_files() {
     assert_eq!(status("GET", &format!("{base}index.html"), &opaque), "HTTP/1.1 200 OK");
     let other_origin = "Origin: http://example.com\r\n";
     assert_eq!(status("GET", &format!("{base}index.html"), other_origin), forbidden);
+    // A fetch needing a preflight (another method or header) is refused at
+    // the preflight, with no CORS header to read it by.
+    let preflight = "Origin: null\r\nAccess-Control-Request-Method: PUT\r\n";
+    let answer = String::from_utf8_lossy(&exchange_as(
+        &state,
+        "OPTIONS",
+        &format!("{base}index.html"),
+        None,
+        preflight,
+    ))
+    .into_owned();
+    assert!(answer.starts_with(forbidden) && !answer.to_ascii_lowercase().contains("access-control-"));
+}
+
+#[test]
+fn only_an_outputs_own_files_are_readable_and_cookies_change_nothing() {
+    let seeded = seeded(&[("index.html", PAGE), ("data.json", b"{\"cups\":3}")]);
+    let key = render::Key::of(SESSION);
+    let (chat, output, other, foreign) = (&seeded.chat, &seeded.output, &seeded.other, &seeded.foreign);
+    let base = key.base(chat, output);
+    let state = Store::new(seeded.state);
+    let raw = |target: &str, headers: &str| {
+        String::from_utf8_lossy(&exchange_as(&state, "GET", target, None, headers)).into_owned()
+    };
+    let cors = |response: &str| {
+        response
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .filter(|line| line.to_ascii_lowercase().starts_with("access-control-"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // The page's own data: readable, the same with or without the cookie.
+    let cookie = format!("Cookie: control_operator={SESSION}\r\n");
+    let opaque = raw(&format!("{base}data.json"), "Origin: null\r\n");
+    assert!(
+        opaque.starts_with("HTTP/1.1 200 OK") && opaque.ends_with("{\"cups\":3}"),
+        "{opaque}"
+    );
+    assert_eq!(cors(&opaque), ["Access-Control-Allow-Origin: null"]);
+    // (Each exchange listens on a new port, which only the policy names.)
+    let without_port = |response: &str| {
+        response
+            .lines()
+            .filter(|line| !line.starts_with("Content-Security-Policy:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let with_cookie = raw(&format!("{base}data.json"), &format!("{cookie}Origin: null\r\n"));
+    assert_eq!(without_port(&with_cookie), without_port(&opaque));
+    assert!(!opaque.to_ascii_lowercase().contains("set-cookie"));
+    // Every other Control answer, even to the operator, carries no CORS
+    // header, so a page could not read it even if its policy let it ask.
+    for target in [
+        format!("/dm/{chat}/artifacts/list"),
+        format!("/dm/{chat}"),
+        format!("/dm/{other}"),
+        format!("/dm/{chat}/artifacts/file?artifact={output}&file=data.json"),
+        format!("/dm/{chat}/previews/list"),
+        "/dms".to_owned(),
+        "/health".to_owned(),
+        format!("{}secret.txt", key.base(chat, foreign)),
+        format!("{base}missing.json"),
+    ] {
+        let response = raw(&target, &cookie);
+        assert!(cors(&response).is_empty(), "{target}: {response:.200}");
+    }
 }
 
 #[test]
@@ -605,9 +681,14 @@ fn seed() {
         (
             "map/app.js",
             b"const out=document.getElementById('out');out.textContent='script ran; origin '+origin;\
-fetch('/dm',{credentials:'include'}).then(r=>out.textContent+='; fetch /dm '+r.status,e=>out.textContent+='; fetch /dm blocked ('+e.name+')');\
-try{document.cookie;out.textContent+='; cookie readable'}catch(e){out.textContent+='; cookie blocked'}",
+const say=t=>{const p=document.createElement('p');p.textContent=t;document.body.append(p)};\
+const get=(name,url,o)=>fetch(url,o).then(r=>r.text()).then(t=>say(name+': read '+t),e=>say(name+': blocked ('+e.name+')'));\
+get('own data.json','data.json');\
+get('/dm with credentials','/dm',{credentials:'include'});\
+get('other output, wrong seal',location.pathname.replace(/render\\/\\w+\\/[^/]+\\/.*/,'render/'+'0'.repeat(64)+'/other-output/data.json'));\
+try{document.cookie;say('cookie readable')}catch(e){say('cookie blocked')}",
         ),
+        ("map/data.json", b"{\"cafes\":[\"Bean There\",\"Grind\"]}"),
         ("logo.svg", b"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><script>alert(1)</script><rect width='40' height='40' fill='#b5a0ff'/></svg>"),
         ("dot.png", &png),
         ("data.bin", b"\0\x01\x02\x03"),

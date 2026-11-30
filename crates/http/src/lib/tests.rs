@@ -183,9 +183,11 @@ fn a_rendered_artifact_is_sandboxed_and_never_reaches_control() {
             "{directive}"
         );
     }
+    // Fetch, XHR, EventSource and WebSocket reach Control only below its own
+    // files (a ws: URL there finds no socket), and anything else over https.
     assert!(
-        directives.contains(&"connect-src https:"),
-        "no fetch, XHR or socket to Control"
+        directives.contains(&format!("connect-src {own} https:").as_str()),
+        "{csp}"
     );
     assert!(directives.contains(&"form-action 'none'"));
     assert!(directives.contains(&"base-uri 'none'"));
@@ -195,6 +197,42 @@ fn a_rendered_artifact_is_sandboxed_and_never_reaches_control() {
     let header = String::from_utf8(bytes).unwrap();
     assert!(header.contains("Referrer-Policy: no-referrer\r\n"));
     assert!(header.contains("X-Content-Type-Options: nosniff\r\n"));
+    // Readable to the opaque origin only, never with credentials, and only
+    // as a simple request.
+    let cors = header
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("access-control-"))
+        .collect::<Vec<_>>();
+    assert_eq!(cors, ["Access-Control-Allow-Origin: null"]);
+}
+#[test]
+fn only_a_rendered_artifact_carries_a_cors_header() {
+    for policy in policies() {
+        let mut bytes = Vec::new();
+        respond(&mut bytes, "200 OK", "text/plain", b"", "", policy.clone()).unwrap();
+        let header = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+        assert_eq!(
+            header.contains("access-control-"),
+            matches!(policy, Policy::Artifact(_)),
+            "{policy:?}"
+        );
+        assert!(!header.contains("access-control-allow-credentials"));
+    }
+    // No route can add one, for any policy.
+    for extra in [
+        "Access-Control-Allow-Origin: *\r\n",
+        "access-control-allow-credentials: true\r\n",
+        "Access-Control-Allow-Methods: POST\r\n",
+        "Access-Control-Allow-Headers: x-a\r\n",
+    ] {
+        for policy in policies() {
+            let mut bytes = Vec::new();
+            assert!(
+                respond(&mut bytes, "200 OK", "text/plain", b"", extra, policy).is_err(),
+                "{extra}"
+            );
+        }
+    }
 }
 #[test]
 fn an_artifact_scope_is_an_exact_loopback_path() {
