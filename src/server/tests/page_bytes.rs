@@ -491,12 +491,47 @@ fn mcp_chat_send_matches_its_pinned_bytes() {
 }
 
 /// The Bots page: live bots under a steering chat, a running agent, dead
-/// bots in the graveyard and a queued turn.
-fn bots_fixture() -> State {
+/// bots in the graveyard, a queued turn and the bots' connections.
+pub(crate) fn bots_fixture() -> State {
     let mut state = crate::performance::dead_bots(2, 6);
     state
         .runtime
         .enqueue("Queued <survey> & report".into(), crate::runtime::RunKind::Chat, "test");
+    // Connections: one bot messages the other and posts to a room the other
+    // hears; its turn reported tokens.
+    crate::bots::link_room(&mut state, "c-live-bot-1", "general").unwrap();
+    state.agent_messages.push(crate::application::messages::Sent {
+        key: "message-0".into(),
+        origin: "run-live-bot-0".into(),
+        chat: "c-live-bot-1".into(),
+        run: "run-live-bot-1".into(),
+        services: Vec::new(),
+        peer_cursor: None,
+        note: false,
+        urgent: false,
+        digest: false,
+        at_ms: 0,
+    });
+    state.collective.posts.push(
+        crate::rooms::Post {
+            room: "general".into(),
+            text: "Ridge <clear> & quiet".into(),
+            chat: Some("c-live-bot-0".into()),
+            run: Some("run-live-bot-0".into()),
+            key: "post-0".into(),
+            delivery: crate::rooms::Delivery::Record,
+        }
+        .into(),
+    );
+    let turn = state.runtime.runs.get_mut("run-live-bot-0").unwrap();
+    turn.attempts.push(crate::usage::Attempt {
+        tokens: Some(crate::usage::Tokens {
+            input_tokens: 12_000,
+            cached_input_tokens: 0,
+            output_tokens: 345,
+        }),
+        ..Default::default()
+    });
     // Only the steering chat's id is clock-derived.
     let steering = state.chats[0].id.clone();
     renamed(&state, &[&steering])

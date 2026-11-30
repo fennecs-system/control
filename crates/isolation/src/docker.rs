@@ -219,7 +219,21 @@ impl Isolation for Docker {
         Ok(*PROBED.get_or_init(|| quota_capable(&info)))
     }
     fn image_labels(&self, image: &ImageId) -> io::Result<HashMap<String, String>> {
-        parse::image_labels(&query(["image", "inspect", image.as_str()])?)
+        // A pinned image's labels are part of its content, so the first
+        // successful inspection answers every later one (each probe and
+        // workspace command asks). Failures are not kept.
+        type Labels = HashMap<String, String>;
+        static PINNED: std::sync::LazyLock<std::sync::Mutex<HashMap<ImageId, Labels>>> =
+            std::sync::LazyLock::new(Default::default);
+        let pinned = image.pinned();
+        if let Some(labels) = pinned.then(|| PINNED.lock().ok()?.get(image).cloned()).flatten() {
+            return Ok(labels);
+        }
+        let labels = parse::image_labels(&query(["image", "inspect", image.as_str()])?)?;
+        if pinned && let Ok(mut known) = PINNED.lock() {
+            known.insert(image.clone(), labels.clone());
+        }
+        Ok(labels)
     }
     fn spawn(&self, spec: &RunSpec, streams: Streams) -> io::Result<Child> {
         streams.apply(Self::scrubbed().args(Self::run_arguments(spec)?)).spawn()

@@ -66,8 +66,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     if args.get(1).is_some_and(|s| s == "package") {
         // A client of the running server, so it lives with the other client entry points.
         let (tool, arguments) = packages::cli_request(&args[2..])?;
-        let result =
-            control_client::Hive::connect(&format!("http://{}", config::server_addr()))?.tool(tool, arguments)?;
+        let result = control_client::Hive::connect_configured()?.tool(tool, arguments)?;
         println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
         return Ok(());
     }

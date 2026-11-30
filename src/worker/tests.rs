@@ -1276,7 +1276,7 @@ fn live_shutdown(parallel: bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
     // Use the application's normal client; this test never reads or prints a credential.
-    let mut hive = control_client::Hive::connect(&url).unwrap();
+    let mut hive = control_client::Hive::connect(&url.parse().unwrap()).unwrap();
     let mut tool = |name: &str, arguments: serde_json::Value| {
         let value = hive
             .rpc("tools/call", json!({"name":name,"arguments":arguments}))
