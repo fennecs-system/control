@@ -2,6 +2,7 @@ use crate::identity::{self, Action, Actor, Workspace};
 use crate::runtime::RunStatus;
 use crate::store::{Stage, Staged, Store};
 use crate::{State, runtime};
+use control_effect::spawn::{self, Kind, Spawner};
 use control_isolation::Isolation;
 use std::{
     fs,
@@ -29,7 +30,7 @@ impl Drop for Finished {
     }
 }
 struct RunningWorkers {
-    handles: Vec<std::thread::JoinHandle<()>>,
+    handles: Vec<spawn::Task<()>>,
     failed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl RunningWorkers {
@@ -72,9 +73,9 @@ pub(crate) enum Engine {
 }
 pub struct Threads {
     failed: Arc<std::sync::atomic::AtomicBool>,
-    inbox: std::thread::JoinHandle<()>,
-    engine: std::thread::JoinHandle<()>,
-    dispatcher: std::thread::JoinHandle<()>,
+    inbox: spawn::Task<()>,
+    engine: spawn::Task<()>,
+    dispatcher: spawn::Task<()>,
 }
 impl Threads {
     pub fn join(self) -> std::io::Result<()> {
@@ -93,222 +94,228 @@ impl Threads {
         Ok(())
     }
 }
-pub fn start(state: Store) -> Threads {
-    start_with(state, crate::engine::isolation(), run_task)
+pub fn start(state: Store, spawner: &Spawner) -> Threads {
+    start_with(state, crate::engine::isolation(), run_task, spawner)
 }
 /// A worker turn, run on its own thread with the node's isolation backend.
-type Execute = fn(&'static dyn Isolation, Store, Task);
-fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute) -> Threads {
+type Execute = fn(&'static dyn Isolation, &Spawner, Store, Task);
+fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute, spawner: &Spawner) -> Threads {
     // Inbox admission is independent of the execution slot: a model can run for
     // minutes without preventing a new DM from becoming a durable queued turn.
     let inbox_state = state.clone();
     let mut notified = std::collections::HashSet::new();
-    let inbox = std::thread::spawn(move || {
-        loop {
-            if crate::shutdown::pause(Duration::from_secs(2)) {
-                return;
+    let inbox = spawner
+        .spawn(Kind::Service, None, move || {
+            loop {
+                if crate::shutdown::pause(Duration::from_secs(2)) {
+                    return;
+                }
+                if ingest_discord(&inbox_state, &mut notified).is_err() {
+                    eprintln!("Discord ingestion stopped: state unavailable; restart Control after checking.");
+                    return;
+                }
             }
-            if ingest_discord(&inbox_state, &mut notified).is_err() {
-                eprintln!("Discord ingestion stopped: state unavailable; restart Control after checking.");
-                return;
-            }
-        }
-    });
+        })
+        .expect("failed to spawn thread");
     let (finished, awakened) = std::sync::mpsc::sync_channel(1);
     if let Ok(mut wake) = DISPATCH_WAKE.lock() {
         *wake = Some(finished.clone());
     }
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let execution_failed = failed.clone();
-    let (watcher, verdicts) = watch_engine(state.clone(), isolation);
-    let dispatcher = std::thread::spawn(move || {
-        let mut workers = RunningWorkers {
-            handles: Vec::new(),
-            failed: execution_failed,
-        };
-        // Nothing launches before the first reconciliation has fenced what an
-        // earlier process left running.
-        let mut engine_ready = verdicts.recv().unwrap_or(false);
-        let mut last_reconcile: Option<Instant> = None;
-        let mut triggered = true;
-        'supervisor: loop {
-            if crate::shutdown::requested() {
-                break;
-            }
-            engine_ready = verdicts.try_iter().last().unwrap_or(engine_ready);
-            let engine = if engine_ready { Engine::Ready } else { Engine::Unchecked };
-            if triggered {
-                crate::compaction::tick(&state);
-            }
-            match workers.reap() {
-                Ok(progressed) => triggered |= progressed,
-                Err(()) => {
-                    eprintln!("Worker thread failed; stopping Control and retaining its attempt intent.");
+    let (watcher, verdicts) = watch_engine(state.clone(), isolation, spawner);
+    let runs = spawner.clone();
+    let dispatcher = spawner
+        .spawn(Kind::Service, None, move || {
+            let mut workers = RunningWorkers {
+                handles: Vec::new(),
+                failed: execution_failed,
+            };
+            // Nothing launches before the first reconciliation has fenced what an
+            // earlier process left running.
+            let mut engine_ready = verdicts.recv().unwrap_or(false);
+            let mut last_reconcile: Option<Instant> = None;
+            let mut triggered = true;
+            'supervisor: loop {
+                if crate::shutdown::requested() {
                     break;
                 }
-            }
-            if last_reconcile.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-                last_reconcile = Some(Instant::now());
-                triggered = true;
-                crate::github::refresh_availability();
-            }
-            if triggered {
-                crate::watches::reconcile(&state);
-            }
-            if triggered {
-                loop {
-                    if crate::shutdown::requested() {
-                        break 'supervisor;
+                engine_ready = verdicts.try_iter().last().unwrap_or(engine_ready);
+                let engine = if engine_ready { Engine::Ready } else { Engine::Unchecked };
+                if triggered && let Some(summary) = crate::compaction::tick(&state) {
+                    let _ = runs.run(summary);
+                }
+                match workers.reap() {
+                    Ok(progressed) => triggered |= progressed,
+                    Err(()) => {
+                        eprintln!("Worker thread failed; stopping Control and retaining its attempt intent.");
+                        break;
                     }
-                    // The pass's saves are staged under the lock and waited
-                    // for after it, before anything is launched.
-                    let pass = state.staged(|s, stage| {
-                        crate::providers::accounts::refresh(&mut s.runtime);
-                        // Reconcile before projecting: callbacks can admit new
-                        // work even when there was no queued run on entry.
-                        if crate::history::emit(s, |s| stage.save(s)).is_err() {
-                            s.runtime.notice = "Could not record deliveries; they will be retried.".into();
-                        }
-                        if workers.handles.len()
-                            >= s.runtime
-                                .execution
-                                .max_parallel_runs
-                                .min(crate::scheduler::MAX_PARALLEL)
-                        {
-                            return Pass::Idle;
-                        }
-                        let reconciles: [Reconcile; 4] = [
-                            |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
-                            |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
-                            |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
-                            crate::bots::reconcile_staged,
-                        ];
-                        for reconcile in reconciles {
-                            if let Err(message) = reconcile(s, stage) {
-                                s.runtime.notice = message.into();
-                            }
-                        }
-                        let managed_index = crate::scheduler::next_in(s)
-                            .filter(|&i| crate::turn_context::managed(s, &s.runtime.runs[i]));
-                        match managed_index {
-                            Some(index) => match crate::turn_context::PlannedContext::prepare(s, index) {
-                                Ok(plan) => Pass::Planned(Some(Box::new(plan))),
-                                Err(error) => {
-                                    let run = &mut s.runtime.runs[index];
-                                    let previous = (
-                                        std::mem::replace(&mut run.status, RunStatus::Blocked),
-                                        std::mem::replace(
-                                            &mut run.result,
-                                            format!("Could not prepare Control input: {error}").into(),
-                                        ),
-                                    );
-                                    if stage.save(s).is_err() {
-                                        s.runtime.runs[index].status = previous.0;
-                                        s.runtime.runs[index].result = previous.1;
-                                    }
-                                    Pass::Idle
-                                }
-                            },
-                            None => Pass::Planned(None),
-                        }
-                    });
-                    let planned = match pass.map(Staged::wait) {
-                        Err(_) => break 'supervisor,
-                        Ok(Ok(Pass::Planned(planned))) => planned,
-                        // Storage is unavailable: the scan retries what stays queued.
-                        Ok(Ok(Pass::Idle) | Err(_)) => break,
-                    };
-                    // Context is a runtime effect, not an operation under the
-                    // application lock. A changed admission stamp retries safely.
-                    let captured = match planned.as_ref().map(|p| p.persist()).transpose() {
-                        Ok(reference) => reference,
-                        Err(error) => {
-                            let _ = state.write(|s| {
-                                s.runtime.notice = format!("Could not retain input before launch: {error}");
-                            });
-                            break;
-                        }
-                    };
-                    // The run's Running checkpoint is staged under the lock;
-                    // it launches only once that checkpoint is durable.
-                    let launch = state.staged(|s, stage| {
-                        if planned.as_ref().is_some_and(|plan| !plan.current(s)) {
-                            return Launch::Stale;
-                        }
-                        let wake = planned.as_ref().and_then(|plan| plan.wake.clone());
-                        let Some(index) = checkpoint_prepared(s, captured, wake, |s| stage.save(s)) else {
-                            return Launch::Idle;
-                        };
-                        let run = &s.runtime.runs[index];
-                        Launch::Ready((
-                            run.id().as_str().to_owned(),
-                            // Managed adapters read the already durable exact
-                            // input. Do not rebuild the old history/handoff as
-                            // an unused second projection under the state lock.
-                            if run
-                                .attempts
-                                .last()
-                                .is_some_and(|attempt| attempt.context_trace.is_some())
-                            {
-                                run.objective.to_string()
-                            } else {
-                                crate::chat::prompt(s, run.id()).unwrap_or_else(|| run.objective.to_string())
-                            },
-                            run.actor.clone(),
-                            run.action,
-                            run.attempts.last().unwrap().clone(),
-                            run.attempts.len(),
-                            engine,
-                        ))
-                    });
-                    let task = match launch.map(Staged::kept) {
-                        Err(_) => {
-                            eprintln!("Worker dispatch stopped: state unavailable; restart Control after checking.");
-                            crate::shutdown::request();
+                }
+                if last_reconcile.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_reconcile = Some(Instant::now());
+                    triggered = true;
+                    crate::github::refresh_availability();
+                }
+                if triggered {
+                    crate::watches::reconcile(&state);
+                }
+                if triggered {
+                    loop {
+                        if crate::shutdown::requested() {
                             break 'supervisor;
                         }
-                        Ok((Launch::Stale, _)) => continue,
-                        Ok((Launch::Idle, _)) => break,
-                        Ok((Launch::Ready(task), Ok(()))) => task,
-                        Ok((Launch::Ready(task), Err(_))) => {
-                            let _ = state.write(|s| unlaunched(s, &task.0));
-                            break;
-                        }
-                    };
-                    let run = task.0.clone();
-                    let shared = state.clone();
-                    let finished = finished.clone();
-                    match std::thread::Builder::new()
-                        .name(format!("control-run-{run}"))
-                        .spawn(move || {
+                        // The pass's saves are staged under the lock and waited
+                        // for after it, before anything is launched.
+                        let pass = state.staged(|s, stage| {
+                            crate::providers::accounts::refresh(&mut s.runtime);
+                            // Reconcile before projecting: callbacks can admit new
+                            // work even when there was no queued run on entry.
+                            if crate::history::emit(s, |s| stage.save(s)).is_err() {
+                                s.runtime.notice = "Could not record deliveries; they will be retried.".into();
+                            }
+                            if workers.handles.len()
+                                >= s.runtime
+                                    .execution
+                                    .max_parallel_runs
+                                    .min(crate::scheduler::MAX_PARALLEL)
+                            {
+                                return Pass::Idle;
+                            }
+                            let reconciles: [Reconcile; 4] = [
+                                |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
+                                |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
+                                |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
+                                crate::bots::reconcile_staged,
+                            ];
+                            for reconcile in reconciles {
+                                if let Err(message) = reconcile(s, stage) {
+                                    s.runtime.notice = message.into();
+                                }
+                            }
+                            let managed_index = crate::scheduler::next_in(s)
+                                .filter(|&i| crate::turn_context::managed(s, &s.runtime.runs[i]));
+                            match managed_index {
+                                Some(index) => match crate::turn_context::PlannedContext::prepare(s, index) {
+                                    Ok(plan) => Pass::Planned(Some(Box::new(plan))),
+                                    Err(error) => {
+                                        let run = &mut s.runtime.runs[index];
+                                        let previous = (
+                                            std::mem::replace(&mut run.status, RunStatus::Blocked),
+                                            std::mem::replace(
+                                                &mut run.result,
+                                                format!("Could not prepare Control input: {error}").into(),
+                                            ),
+                                        );
+                                        if stage.save(s).is_err() {
+                                            s.runtime.runs[index].status = previous.0;
+                                            s.runtime.runs[index].result = previous.1;
+                                        }
+                                        Pass::Idle
+                                    }
+                                },
+                                None => Pass::Planned(None),
+                            }
+                        });
+                        let planned = match pass.map(Staged::wait) {
+                            Err(_) => break 'supervisor,
+                            Ok(Ok(Pass::Planned(planned))) => planned,
+                            // Storage is unavailable: the scan retries what stays queued.
+                            Ok(Ok(Pass::Idle) | Err(_)) => break,
+                        };
+                        // Context is a runtime effect, not an operation under the
+                        // application lock. A changed admission stamp retries safely.
+                        let captured = match planned.as_ref().map(|p| p.persist()).transpose() {
+                            Ok(reference) => reference,
+                            Err(error) => {
+                                let _ = state.write(|s| {
+                                    s.runtime.notice = format!("Could not retain input before launch: {error}");
+                                });
+                                break;
+                            }
+                        };
+                        // The run's Running checkpoint is staged under the lock;
+                        // it launches only once that checkpoint is durable.
+                        let launch = state.staged(|s, stage| {
+                            if planned.as_ref().is_some_and(|plan| !plan.current(s)) {
+                                return Launch::Stale;
+                            }
+                            let wake = planned.as_ref().and_then(|plan| plan.wake.clone());
+                            let Some(index) = checkpoint_prepared(s, captured, wake, |s| stage.save(s)) else {
+                                return Launch::Idle;
+                            };
+                            let run = &s.runtime.runs[index];
+                            Launch::Ready((
+                                run.id().as_str().to_owned(),
+                                // Managed adapters read the already durable exact
+                                // input. Do not rebuild the old history/handoff as
+                                // an unused second projection under the state lock.
+                                if run
+                                    .attempts
+                                    .last()
+                                    .is_some_and(|attempt| attempt.context_trace.is_some())
+                                {
+                                    run.objective.to_string()
+                                } else {
+                                    crate::chat::prompt(s, run.id()).unwrap_or_else(|| run.objective.to_string())
+                                },
+                                run.actor.clone(),
+                                run.action,
+                                run.attempts.last().unwrap().clone(),
+                                run.attempts.len(),
+                                engine,
+                            ))
+                        });
+                        let task = match launch.map(Staged::kept) {
+                            Err(_) => {
+                                eprintln!(
+                                    "Worker dispatch stopped: state unavailable; restart Control after checking."
+                                );
+                                crate::shutdown::request();
+                                break 'supervisor;
+                            }
+                            Ok((Launch::Stale, _)) => continue,
+                            Ok((Launch::Idle, _)) => break,
+                            Ok((Launch::Ready(task), Ok(()))) => task,
+                            Ok((Launch::Ready(task), Err(_))) => {
+                                let _ = state.write(|s| unlaunched(s, &task.0));
+                                break;
+                            }
+                        };
+                        let run = task.0.clone();
+                        let shared = state.clone();
+                        let finished = finished.clone();
+                        let turns = runs.clone();
+                        match runs.spawn(Kind::Job, Some(format!("control-run-{run}")), move || {
                             let _finished = Finished(finished);
-                            execute(isolation, shared, task);
+                            execute(isolation, &turns, shared, task);
                         }) {
-                        Ok(worker) => workers.handles.push(worker),
-                        Err(_) => {
-                            workers.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            let blocked = state.staged(|s, stage| {
-                                if let Some(run) = s.runtime.runs.get_mut(&run) {
-                                    run.status = RunStatus::Blocked;
-                                    run.result =
+                            Ok(worker) => workers.handles.push(worker),
+                            Err(_) => {
+                                workers.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                let blocked = state.staged(|s, stage| {
+                                    if let Some(run) = s.runtime.runs.get_mut(&run) {
+                                        run.status = RunStatus::Blocked;
+                                        run.result =
                                         "Could not start execution thread; restart Control after checking resources."
                                             .into();
-                                    if let Some(attempt) = run.attempts.last_mut() {
-                                        attempt.status = crate::usage::AttemptStatus::Blocked;
+                                        if let Some(attempt) = run.attempts.last_mut() {
+                                            attempt.status = crate::usage::AttemptStatus::Blocked;
+                                        }
                                     }
-                                }
-                                let _ = stage.save(s);
-                            });
-                            let _ = blocked.map(Staged::wait);
-                            crate::shutdown::request();
-                            break 'supervisor;
+                                    let _ = stage.save(s);
+                                });
+                                let _ = blocked.map(Staged::wait);
+                                crate::shutdown::request();
+                                break 'supervisor;
+                            }
                         }
                     }
                 }
+                triggered = awakened.recv_timeout(Duration::from_millis(200)).is_ok();
             }
-            triggered = awakened.recv_timeout(Duration::from_millis(200)).is_ok();
-        }
-    });
+        })
+        .expect("failed to spawn thread");
     Threads {
         inbox,
         engine: watcher,
@@ -324,66 +331,68 @@ const ENGINE_INTERVAL: Duration = Duration::from_secs(2);
 fn watch_engine(
     state: Store,
     isolation: &'static dyn Isolation,
-) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<bool>) {
+    spawner: &Spawner,
+) -> (spawn::Task<()>, std::sync::mpsc::Receiver<bool>) {
     let (verdict, verdicts) = std::sync::mpsc::channel();
-    let thread = crate::server::socket::spawn(Some("control-engine"), move || {
-        let mut fenced: Option<String> = None;
-        loop {
-            let ready = isolation.ready();
-            if crate::backend::Backend::hosted().any(|backend| backend.image().is_some()) {
-                // Only attempt identities cross the lock; activity and transcripts stay put.
-                let Ok((before, services)) = state.read(|s| {
-                    (
-                        crate::lifecycle::owners(&s.runtime.runs),
-                        s.services
-                            .iter()
-                            .filter(|s| s.resource.phase.reserves_capacity())
-                            .map(crate::services::Service::binding_snapshot)
-                            .collect::<Vec<_>>(),
-                    )
-                }) else {
-                    crate::shutdown::request();
-                    return;
-                };
-                // Owners read before and after the listing: one admitted after
-                // the first read is in the second, and one that ended after the
-                // listing still counts as live from the first.
-                let owners = || {
-                    state
-                        .read(|s| crate::lifecycle::owners(&s.runtime.runs))
-                        .map(|after| before.into_iter().chain(after).collect())
-                        .map_err(|_| "State unavailable".to_owned())
-                };
-                let reconciled = crate::lifecycle::reconcile(isolation, owners, &services)
-                    .and_then(|()| crate::recovery::reconcile(isolation, &state).map_err(|e| e.to_string()));
-                let resumed = state.write(|s| match &reconciled {
-                    Err(message) => {
-                        s.runtime.notice.clone_from(message);
-                        s.runtime.paused = Some(message.clone());
-                        fenced = Some(message.clone());
-                        false
-                    }
-                    Ok(()) => {
-                        let resumed = s.runtime.paused.take().is_some();
-                        if fenced.take().is_some_and(|m| m == s.runtime.notice) {
-                            s.runtime.notice.clear();
+    let thread = spawner
+        .spawn(Kind::Service, Some("control-engine".into()), move || {
+            let mut fenced: Option<String> = None;
+            loop {
+                let ready = isolation.ready();
+                if crate::backend::Backend::hosted().any(|backend| backend.image().is_some()) {
+                    // Only attempt identities cross the lock; activity and transcripts stay put.
+                    let Ok((before, services)) = state.read(|s| {
+                        (
+                            crate::lifecycle::owners(&s.runtime.runs),
+                            s.services
+                                .iter()
+                                .filter(|s| s.resource.phase.reserves_capacity())
+                                .map(crate::services::Service::binding_snapshot)
+                                .collect::<Vec<_>>(),
+                        )
+                    }) else {
+                        crate::shutdown::request();
+                        return;
+                    };
+                    // Owners read before and after the listing: one admitted after
+                    // the first read is in the second, and one that ended after the
+                    // listing still counts as live from the first.
+                    let owners = || {
+                        state
+                            .read(|s| crate::lifecycle::owners(&s.runtime.runs))
+                            .map(|after| before.into_iter().chain(after).collect())
+                            .map_err(|_| "State unavailable".to_owned())
+                    };
+                    let reconciled = crate::lifecycle::reconcile(isolation, owners, &services)
+                        .and_then(|()| crate::recovery::reconcile(isolation, &state).map_err(|e| e.to_string()));
+                    let resumed = state.write(|s| match &reconciled {
+                        Err(message) => {
+                            s.runtime.notice.clone_from(message);
+                            s.runtime.paused = Some(message.clone());
+                            fenced = Some(message.clone());
+                            false
                         }
-                        resumed
+                        Ok(()) => {
+                            let resumed = s.runtime.paused.take().is_some();
+                            if fenced.take().is_some_and(|m| m == s.runtime.notice) {
+                                s.runtime.notice.clear();
+                            }
+                            resumed
+                        }
+                    });
+                    if resumed.unwrap_or(false) {
+                        wake();
                     }
-                });
-                if resumed.unwrap_or(false) {
-                    wake();
+                }
+                if verdict.send(ready).is_err() || crate::shutdown::pause(ENGINE_INTERVAL) {
+                    return;
                 }
             }
-            if verdict.send(ready).is_err() || crate::shutdown::pause(ENGINE_INTERVAL) {
-                return;
-            }
-        }
-    })
-    .expect("failed to spawn thread");
+        })
+        .expect("failed to spawn thread");
     (thread, verdicts)
 }
-fn run_task(isolation: &dyn Isolation, state: Store, task: Task) {
+fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Task) {
     let mut attempt = task.4;
     let started = Instant::now();
     let workspace_id = attempt
@@ -392,6 +401,7 @@ fn run_task(isolation: &dyn Isolation, state: Store, task: Task) {
         .unwrap_or_else(|| format!("{}-attempt-{}", task.0, task.5));
     let mut outcome = execute(
         isolation,
+        spawner,
         &workspace_id,
         &task.1,
         &task.2,
@@ -1441,6 +1451,7 @@ fn publish_workspace(
 #[allow(clippy::too_many_arguments)]
 fn execute(
     isolation: &dyn Isolation,
+    spawner: &Spawner,
     id: &str,
     objective: &str,
     actor: &Actor,
@@ -1515,11 +1526,11 @@ fn execute(
         root,
         owner: early.as_ref().map(|(granted, _)| granted.owner()),
     };
-    let (probed, prepared) = crate::server::socket::alongside(
+    let (probed, prepared) = spawner.alongside(
         || turns.probe(&probing, &crate::agent_host::NODE),
         || prepare_attempt(scope, attempt, bridge, id, &baseline, &workspace),
     );
-    let probed = probed.unwrap_or_else(|| {
+    let probed = probed.unwrap_or_else(|_| {
         Err(control_agent::Failure::Failed(
             "The isolation probe did not run.".into(),
         ))
@@ -1704,7 +1715,7 @@ fn outputs(backend: crate::backend::Backend) -> String {
 }
 
 /// Exercise the real worker path without printing account information or model output.
-pub fn check() -> std::io::Result<()> {
+pub fn check(spawner: &Spawner) -> std::io::Result<()> {
     let id = format!(
         "auth-check-{}",
         std::time::SystemTime::now()
@@ -1715,7 +1726,7 @@ pub fn check() -> std::io::Result<()> {
     let mut attempt = crate::usage::Attempt::new();
     attempt.image = runtime::worker_image();
     attempt.node_id = crate::config::node_id().ok();
-    execute(crate::engine::isolation(), &id,
+    execute(crate::engine::isolation(), spawner, &id,
         "Run a shell command that writes exactly control-account-check-ok to /workspace/connection-check. Do not inspect credentials. Then reply with one short confirmation.",
         &Actor::LocalOperator, Action::Task, &mut attempt, None, Engine::Unchecked)
         .map_err(|(_, message)| std::io::Error::other(message))?;

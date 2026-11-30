@@ -136,6 +136,9 @@ mod url_names_tests;
 mod ui_previews;
 
 #[cfg(test)]
+#[path = "server/tests/cancel.rs"]
+mod cancel_tests;
+#[cfg(test)]
 #[path = "server/tests/page_bytes.rs"]
 mod page_bytes;
 #[cfg(test)]

@@ -762,10 +762,7 @@ fn design_ask_in_a_named_chat_never_pauses_a_turn() {
         .unwrap()
         .id()
         .to_string();
-    remote
-        .state
-        .runtime
-        .action("/retry-run", &[("id".to_owned(), run_id.clone())].into());
+    remote.state.runtime.retry(&run_id);
     assert_eq!(
         remote.state.runtime.runs.get(&run_id).unwrap().status,
         RunStatus::Cancelled

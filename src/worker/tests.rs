@@ -36,6 +36,14 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// The scripted runtime: a turn's probe runs right after its workspace is prepared.
+fn inline_spawner() -> Spawner {
+    Spawner::new(Arc::new(control_effect::spawn::Inline::default()))
+}
+/// Real threads: the dispatcher and inbox are services the scripted runtime does not run.
+fn thread_spawner() -> Spawner {
+    Spawner::new(Arc::new(control_effect::threads::Threads))
+}
 /// Test builds enable the `test-isolation` feature (`Cargo.toml`), so
 /// with no `CONTROL_*_DIR` set every node directory is under the test root, and
 /// no helper ever resolves the operator's real configuration or state.
@@ -1002,7 +1010,7 @@ fn reports_keep_valid_utf8_prefixes_but_reject_malformed_files_and_links() {
 #[test]
 #[ignore = "run alone with isolated CONTROL_STATE_DIR and CONTROL_CONFIG_DIR; requests process-wide shutdown"]
 fn isolated_supervisor_retains_intent_after_worker_panic() {
-    fn panic_worker(_: &dyn control_isolation::Isolation, _: Store, _: Task) {
+    fn panic_worker(_: &dyn control_isolation::Isolation, _: &Spawner, _: Store, _: Task) {
         panic!("Injected worker failure");
     }
     assert!(
@@ -1018,7 +1026,7 @@ fn isolated_supervisor_retains_intent_after_worker_panic() {
     crate::chat::send(&mut initial, &chat, "Work", "test").unwrap();
     storage::save(&mut initial).unwrap();
     let state = crate::store::Store::new(initial);
-    let threads = start_with(state, crate::engine::isolation(), panic_worker);
+    let threads = start_with(state, crate::engine::isolation(), panic_worker, &thread_spawner());
     let start = Instant::now();
     while !crate::shutdown::requested() {
         assert!(start.elapsed() < Duration::from_secs(10), "Panic was not supervised");
@@ -1088,7 +1096,7 @@ fn overlapping_commits_rollback_only_their_own_conversation() {
 #[ignore = "run alone with isolated CONTROL_STATE_DIR and CONTROL_CONFIG_DIR; requests process-wide shutdown"]
 fn isolated_supervisor_overlaps_cancels_orders_and_joins() {
     // The real dispatcher, durable checkpoints and commit path, without model calls.
-    fn execute(_: &dyn control_isolation::Isolation, state: Store, task: Task) {
+    fn execute(_: &dyn control_isolation::Isolation, _: &Spawner, state: Store, task: Task) {
         {
             let mut s = state.guard().unwrap();
             s.runtime.runs.get_mut(&task.0).unwrap().result = "entered".into();
@@ -1141,7 +1149,7 @@ fn isolated_supervisor_overlaps_cancels_orders_and_joins() {
         .map(|r| r.id().as_str().to_owned())
         .collect();
     let state = crate::store::Store::new(initial);
-    let threads = start_with(state.clone(), crate::engine::isolation(), execute);
+    let threads = start_with(state.clone(), crate::engine::isolation(), execute, &thread_spawner());
     let wait = |expected: &[(usize, &str, Option<&str>)]| {
         let start = Instant::now();
         loop {
@@ -1736,9 +1744,7 @@ fn followups_capture_workspace_at_dispatch_and_retries_keep_their_parent() {
     state.runtime.runs[1].status = RunStatus::Failed;
     crate::chat::send(&mut state, &chat, "Third", "test").unwrap();
     let retry = state.runtime.runs[1].id().as_str().to_owned();
-    state
-        .runtime
-        .action("/retry-run", &std::collections::HashMap::from([("id".into(), retry)]));
+    state.runtime.retry(&retry);
     assert_eq!(checkpoint_next(&mut state, |_| Ok(())), Some(2));
     state.runtime.runs[2].status = RunStatus::Completed;
     state.chats[0].workspace = Some("third-artifact".into());
@@ -1783,10 +1789,7 @@ fn activity_updates_keep_attempt_identity_and_bounded_history() {
     }
     assert_eq!(state.runtime.runs[0].attempts[0].activity.len(), 64);
     state.runtime.runs[0].status = RunStatus::Failed;
-    state.runtime.action(
-        "/retry-run",
-        &std::collections::HashMap::from([("id".into(), run.clone())]),
-    );
+    state.runtime.retry(&run);
     assert!(!record_activity_for(
         &mut state,
         &run,
@@ -1886,6 +1889,7 @@ fn untrusted_jobs_are_rejected_before_container_or_credential_access() {
     });
     let result = execute(
         &engine,
+        &inline_spawner(),
         "test",
         "modify Control",
         &Actor::Unknown,
