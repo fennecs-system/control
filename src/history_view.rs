@@ -292,7 +292,7 @@ impl<'a> Matches<'a> {
     }
 }
 /// Tokens a turn's attempts reported, input plus output, when any did.
-fn tokens(run: &Run) -> Option<u64> {
+pub(crate) fn tokens(run: &Run) -> Option<u64> {
     run.attempts
         .iter()
         .filter_map(|attempt| attempt.tokens)
