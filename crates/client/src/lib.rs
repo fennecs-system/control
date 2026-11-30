@@ -1,4 +1,4 @@
-//! Shared loopback MCP client. No terminal, application state or server routing.
+//! Shared operator MCP client. No terminal, application state or server routing.
 use reqwest::{
     Url,
     blocking::Client,
@@ -7,13 +7,16 @@ use reqwest::{
 use serde_json::{Value, json};
 use std::{fs, io, time::Duration};
 const VERSION: &str = control_mcp::LATEST;
+pub mod address;
 pub mod channel;
 pub mod chats;
 pub mod operator;
 pub mod updates;
+pub use address::ServerAddress;
 use control_context::github;
 pub struct Hive {
     client: Client,
+    address: ServerAddress,
     endpoint: String,
     next: u64,
     operator_cookie: HeaderValue,
@@ -65,21 +68,22 @@ fn rejection(status: u16, body: &str) -> String {
         }
     }
 }
-pub fn local_server(value: &str) -> io::Result<Url> {
-    let url = Url::parse(value).map_err(|_| failure("Invalid server URL."))?;
-    if url.scheme() != "http"
-        || !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        || url.username() != ""
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
-        return Err(failure(
-            "The local harness requires a loopback HTTP origin without URL credentials.",
-        ));
-    }
-    Ok(url)
+/// The HTTP client that carries the operator credential. It follows no
+/// redirect, so the credential reaches only the configured origin; an `https`
+/// address refuses plain HTTP; TLS certificates are always verified (the
+/// builder's default, never relaxed here).
+fn operator_client(address: &ServerAddress, cookie: HeaderValue) -> io::Result<Client> {
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, cookie);
+    headers.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
+    headers.insert("mcp-protocol-version", HeaderValue::from_static(VERSION));
+    Client::builder()
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(matches!(address, ServerAddress::Tls { .. }))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|_| failure("Cannot create the operator MCP client."))
 }
 impl Hive {
     pub fn github_write(&mut self, chat: &str, operation: github::Operation) -> io::Result<Value> {
@@ -92,8 +96,12 @@ impl Hive {
     }
     #[cfg(feature = "fixture")]
     pub fn fixture(client: Client, endpoint: String) -> Self {
+        let origin = Url::parse(&endpoint)
+            .and_then(|url| url.join("/"))
+            .expect("fixture endpoint");
         Self {
             client,
+            address: origin.as_str().parse().expect("fixture origin"),
             endpoint,
             next: 0,
             operator_cookie: HeaderValue::from_static("fixture"),
@@ -266,8 +274,11 @@ impl Hive {
             .to_owned())
     }
 
-    pub fn connect(server: &str) -> io::Result<Self> {
-        let url = local_server(server)?;
+    /// The configured server ([`ServerAddress::configured`]).
+    pub fn connect_configured() -> io::Result<Self> {
+        Self::connect(&ServerAddress::configured()?)
+    }
+    pub fn connect(address: &ServerAddress) -> io::Result<Self> {
         let path = std::env::var_os("CONTROL_OPERATOR_FILE")
             .map(std::path::PathBuf::from)
             .map(Ok)
@@ -287,19 +298,10 @@ impl Hive {
         let mut cookie = HeaderValue::from_str(&format!("control_operator={token}"))
             .map_err(|_| failure("Invalid operator credential."))?;
         cookie.set_sensitive(true);
-        let mut headers = HeaderMap::new();
-        headers.insert(COOKIE, cookie.clone());
-        headers.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
-        headers.insert("mcp-protocol-version", HeaderValue::from_static(VERSION));
-        let client = Client::builder()
-            .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(3))
-            .build()
-            .map_err(|_| failure("Cannot create the local MCP client."))?;
         let mut hive = Self {
-            client,
-            endpoint: url.join("mcp").unwrap().to_string(),
+            client: operator_client(address, cookie.clone())?,
+            address: address.clone(),
+            endpoint: address.origin().join("mcp").unwrap().to_string(),
             next: 0,
             operator_cookie: cookie,
         };

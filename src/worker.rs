@@ -1439,8 +1439,7 @@ fn execute(
         })
         .map_err(|error| blocked(&format!("Could not prepare project worktree: {error}")))?;
     } else if let Some(parent) = &attempt.parent_artifact {
-        crate::artifacts::restore(parent, &baseline)
-            .and_then(|_| crate::artifacts::restore(parent, &workspace))
+        crate::artifacts::restore(parent, &[&baseline, &workspace])
             .map_err(|_| failed("Could not restore the previous published workspace. Its checkpoint is unchanged."))?;
     } else {
         prepare_workspace(scope, &baseline, &workspace)
