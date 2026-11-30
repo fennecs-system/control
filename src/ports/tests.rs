@@ -912,3 +912,39 @@ fn legacy_port_records_without_peer_still_load() {
     let port: Port = serde_json::from_value(value).unwrap();
     assert!(port.peer.is_none());
 }
+#[test]
+fn approved_ports_become_flow_facts_by_where_they_reach() {
+    use crate::bots::flows::{Fact, Reach};
+    let (mut s, run, chat) = fixture();
+    request(&mut s, &run, Direction::Egress).unwrap();
+    admit(
+        &mut s,
+        &run,
+        "attempt-a",
+        "server",
+        Input {
+            name: Name::try_from("game".to_owned()).unwrap(),
+            service_port: NonZeroU16::new(31002).unwrap(),
+            ..input(Direction::Ingress)
+        },
+        "node-a".to_owned().try_into().unwrap(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    // Pending ports are no connection yet.
+    assert_eq!(flow_facts(&s.ports).count(), 0);
+    let time = now();
+    let id = s.ports[0].id.as_str().to_owned();
+    let target = "127.0.0.1:31001".parse().unwrap();
+    approve(&mut s, &id, 60, true, Some(target), time, |_| Ok(())).unwrap();
+    let facts = flow_facts(&s.ports).collect::<Vec<_>>();
+    assert_eq!(
+        facts,
+        vec![Fact::Port {
+            chat: control_bot::ChatId(chat),
+            name: crate::bots::flows::PortName("echo".into()),
+            reach: Reach::Target(crate::bots::flows::Host("127.0.0.1".into())),
+            at: Some(crate::design::UnixSeconds(time)),
+        }]
+    );
+}

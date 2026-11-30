@@ -2,6 +2,8 @@
 //! `control_bot::Supervisor` decides; this adapter feeds it room messages, turn
 //! completions and time, and interprets its turn requests as ordinary queued
 //! turns. Supervisor state, requested turns and queued runs share one checkpoint.
+mod connections;
+pub(crate) mod flows;
 pub(crate) mod lifecycle;
 mod pathology;
 mod tools;
@@ -690,7 +692,8 @@ fn forest(tree: Option<String>, search: &str) -> String {
 /// The whole Bots page: one toolbar row (tabs, one search over live and dead
 /// bots, and the tree's zoom slot when there is a tree), then one scene with
 /// the live task trees above and the graveyard (the page `query` selects) on
-/// the ground beneath them, then queued turns.
+/// the ground beneath them, then each bot's connections ([`flows`]), then
+/// queued turns.
 pub(crate) fn page(state: &State, query: &crate::graveyard::Query) -> String {
     Page::of(state, query).render()
 }
@@ -700,6 +703,7 @@ pub(crate) struct Page {
     search: String,
     forest: crate::process_tree::Forest,
     graveyard: crate::graveyard::Yard,
+    flows: connections::Flows,
     queued: crate::runtime::Queued,
 }
 impl Page {
@@ -708,6 +712,7 @@ impl Page {
             search: query.search.clone(),
             forest: crate::process_tree::Forest::of(state, &query.search),
             graveyard: crate::graveyard::Yard::of(state, query),
+            flows: connections::Flows::of(state, &query.search),
             queued: crate::runtime::Queued::of(&state.runtime),
         }
     }
@@ -735,6 +740,7 @@ impl Page {
             self.graveyard.render(),
             crate::process_tree::LEGEND,
         );
+        html.push_str(&self.flows.render());
         html.push_str(&self.queued.render());
         html
     }
