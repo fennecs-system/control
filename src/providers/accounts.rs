@@ -2,8 +2,8 @@
 //! node's accounts.json, the load and holds admission applies, and the one
 //! wording of a hold or a cooldown.
 use crate::accounts::{
-    AccountKind, AccountName, Cooling, Ended, Hold, KeyFile, KeyWriter, Location, Phase, RelativePath, RetryAt,
-    SecretRef, Store, UnixSeconds,
+    AccountKind, AccountName, AgentUse, Cooling, Ended, Hold, KeyFile, KeyWriter, Location, Phase, RelativePath,
+    RetryAt, SecretRef, Store, UnixSeconds,
 };
 use crate::backend::Backend;
 use std::{io, path::PathBuf, time::SystemTime};
@@ -374,8 +374,9 @@ pub(crate) enum Command {
     Remove(Backend, AccountName),
     Default(Backend, AccountName),
     Clear(Backend, AccountName),
+    Agents(Backend, AccountName, AgentUse),
 }
-pub(crate) const USAGE: &str = "Use control accounts list | add BACKEND NAME [--kind subscription|api-key|cloud] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME";
+pub(crate) const USAGE: &str = "Use control accounts list | add BACKEND NAME [--kind subscription|api-key|cloud] [--cap N] [--label TEXT] [--disabled] [--agents-may-use] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME | agents BACKEND NAME on|off";
 impl TryFrom<&[String]> for Command {
     type Error = String;
     fn try_from(args: &[String]) -> Result<Self, String> {
@@ -392,6 +393,8 @@ impl TryFrom<&[String]> for Command {
             ["remove", id, account] => Ok(Self::Remove(backend(id)?, name(account)?)),
             ["default", id, account] => Ok(Self::Default(backend(id)?, name(account)?)),
             ["clear", id, account] => Ok(Self::Clear(backend(id)?, name(account)?)),
+            ["agents", id, account, "on"] => Ok(Self::Agents(backend(id)?, name(account)?, AgentUse::Agents)),
+            ["agents", id, account, "off"] => Ok(Self::Agents(backend(id)?, name(account)?, AgentUse::OperatorOnly)),
             ["add", id, account, options @ ..] => {
                 let mut entry = crate::accounts::Entry {
                     backend: backend(id)?,
@@ -400,12 +403,17 @@ impl TryFrom<&[String]> for Command {
                     cap: None,
                     enabled: true,
                     label: None,
+                    agents: AgentUse::OperatorOnly,
                 };
                 let mut rest = options;
                 while let Some((option, tail)) = rest.split_first() {
                     rest = match (*option, tail) {
                         ("--disabled", tail) => {
                             entry.enabled = false;
+                            tail
+                        }
+                        ("--agents-may-use", tail) => {
+                            entry.agents = AgentUse::Agents;
                             tail
                         }
                         ("--kind", [kind, tail @ ..]) => {
@@ -457,6 +465,7 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
         Command::Add(entry) => store.add(entry.clone()),
         Command::Remove(backend, name) => store.remove(*backend, name),
         Command::Default(backend, name) => store.set_default(*backend, name),
+        Command::Agents(backend, name, agents) => store.set_agents(*backend, name, *agents),
     }?;
     write(&changed)?;
     match command {
@@ -476,6 +485,14 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
             "{} now runs on {name} unless a selection names an account.",
             backend.id()
         ),
+        Command::Agents(backend, name, agents) => println!(
+            "{}+{name}: {}.",
+            backend.id(),
+            match agents {
+                AgentUse::Agents => "agents may use it",
+                AgentUse::OperatorOnly => "only the operator chooses it",
+            }
+        ),
         Command::List | Command::Clear(..) => {}
     }
     Ok(())
@@ -492,6 +509,16 @@ pub(crate) fn live() -> Result<Vec<Note>, String> {
         .and_then(|notes| serde_json::from_value(notes).map_err(io::Error::other))
         .map_err(|error| format!("Cooldowns unknown: {error}"))
 }
+/// Whether agents may choose an API-key account, as `control accounts list`
+/// and the providers page say it; nothing for other kinds, which agents
+/// may always use.
+pub(crate) fn agent_use(account: &crate::accounts::Account<Backend>) -> Option<&'static str> {
+    match (account.kind, account.agents) {
+        (AccountKind::ApiKey, AgentUse::Agents) => Some("agents may use"),
+        (AccountKind::ApiKey, AgentUse::OperatorOnly) => Some("operator only"),
+        (AccountKind::Subscription | AccountKind::Cloud, _) => None,
+    }
+}
 /// One line per account of `backend` for `control accounts list`.
 fn listing(backend: Backend, store: &Store<Backend>, cooling: &[Note]) -> Vec<String> {
     let default = store.default_name(backend);
@@ -507,6 +534,7 @@ fn listing(backend: Backend, store: &Store<Backend>, cooling: &[Note]) -> Vec<St
             if let Some(cap) = account.cap {
                 notes.push(format!("cap {cap}"));
             }
+            notes.extend(agent_use(&account).map(str::to_owned));
             if notes.is_empty() {
                 line
             } else {

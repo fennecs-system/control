@@ -379,7 +379,8 @@ pub(crate) fn request_with_save(
         return Err("Answer the pending design question before delegation.".into());
     }
     budget(state, run, input.role)?;
-    let target = crate::providers::selection::resolve(&state.runtime, &run.target, input.model.as_deref())?;
+    let target =
+        crate::providers::selection::resolve(&state.runtime, &run.target, run.target.agent(), input.model.as_deref())?;
     let previous = state.runtime.runs[index].delegation.clone();
     state.runtime.runs[index].delegation = Some(Box::new(Delegation {
         input,

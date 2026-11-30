@@ -475,3 +475,26 @@ fn page_response_head_is_pinned() {
         )
     );
 }
+
+#[test]
+fn a_persona_body_on_an_api_key_is_the_operators_choice_on_a_root_dm_not_an_agents_on_spawn() {
+    let (mut state, chat, id) = active();
+    state
+        .runtime
+        .models
+        .push(crate::providers::Model::captured(Backend::Codex, "gpt".into()));
+    state.runtime.accounts =
+        crate::accounts::Store::parse(br#"{"accounts":[{"backend":"codex","name":"metered","kind":"api_key"}]}"#)
+            .unwrap();
+    edit(&mut state, "worker", |d| d.model = "codex+metered:gpt".into());
+    let runs = state.runtime.runs.len();
+    let refused = spawn(&mut state, &id, "keyed", json!({"objectives":["x"],"persona":"worker"})).unwrap_err();
+    assert!(refused.contains("agents may use"), "{refused}");
+    assert_eq!(state.runtime.runs.len(), runs, "an agent's spawn is refused");
+    // The operator selecting it on a root DM chooses the key.
+    edit(&mut state, "lead", |d| d.model = "codex+metered:gpt".into());
+    state.runtime.runs = Default::default();
+    select(&mut state, &chat, Some("lead")).unwrap();
+    crate::chat::send(&mut state, &chat, "Plan the shop", "test").unwrap();
+    assert_eq!(state.runtime.runs.last().unwrap().target.account.as_str(), "metered");
+}

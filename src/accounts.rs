@@ -370,6 +370,73 @@ pub fn secret<B: Backend>(backend: B, name: &AccountName, kind: AccountKind) -> 
     SecretRef(vec![Location::Config(RelativePath(path))])
 }
 
+/// Whether agents may start work on an API-key account by their own choice.
+/// A key bills per use, so only the operator chooses it unless they open it
+/// to agents ("agents may use"). Subscriptions and cloud accounts ignore it.
+/// Saved as accounts.json's optional `agents_may_use`, absent meaning off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum AgentUse {
+    #[default]
+    OperatorOnly,
+    Agents,
+}
+impl From<bool> for AgentUse {
+    fn from(agents: bool) -> Self {
+        if agents { Self::Agents } else { Self::OperatorOnly }
+    }
+}
+impl From<AgentUse> for bool {
+    fn from(using: AgentUse) -> Self {
+        using == AgentUse::Agents
+    }
+}
+impl AgentUse {
+    pub fn is_operator_only(&self) -> bool {
+        *self == Self::OperatorOnly
+    }
+}
+
+/// Who chooses the account new work runs on.
+#[derive(Clone, Copy, Debug)]
+pub enum Chooser<'a, B> {
+    /// The operator: a chat's selection, `/model`, a root DM's persona.
+    Operator,
+    /// An agent's own decision (spawn, delegation, an event-woken turn),
+    /// made from a run on this account.
+    Agent { backend: B, on: &'a AccountName },
+}
+
+/// An account the policy lets its chooser start work on. Only [`authorize`]
+/// makes one, and [`Store::admit`] is the only way to choose an account, so
+/// no work is admitted onto an account the policy did not pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authorized<B>(Account<B>);
+impl<B> Authorized<B> {
+    pub fn into_account(self) -> Account<B> {
+        self.0
+    }
+}
+
+/// The policy, pure: the operator may choose any account. An agent may
+/// choose a subscription or cloud account, an API-key account the operator
+/// opened to agents, or the very account its own run is on, so a chat the
+/// operator started on a key keeps working from it; never another key.
+pub fn authorize<B: Backend>(chooser: Chooser<'_, B>, account: Account<B>) -> Result<Authorized<B>, Unusable> {
+    match (chooser, account.kind, account.agents) {
+        (Chooser::Operator, _, _)
+        | (Chooser::Agent { .. }, AccountKind::Subscription | AccountKind::Cloud, _)
+        | (Chooser::Agent { .. }, AccountKind::ApiKey, AgentUse::Agents) => Ok(Authorized(account)),
+        (Chooser::Agent { backend, on }, AccountKind::ApiKey, AgentUse::OperatorOnly) => {
+            if backend == account.id.backend && *on == account.id.name {
+                Ok(Authorized(account))
+            } else {
+                Err(Unusable::OperatorOnly(account.id.name))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account<B> {
     pub id: AccountId<B>,
@@ -379,9 +446,13 @@ pub struct Account<B> {
     pub cap: Option<NonZeroU8>,
     pub enabled: bool,
     pub label: Option<Label>,
+    pub agents: AgentUse,
 }
 
-/// The implicit `default` account: today's credential location, always enabled.
+/// The implicit `default` account: today's credential location, always
+/// enabled and open to agents. It is configured outside accounts.json (a
+/// backend's own sign-in, or a local endpoint the operator declared in
+/// model.json), so agents keep using it exactly as before.
 pub fn default_for<B: Backend>(backend: B) -> Account<B> {
     let (kind, secret) = backend.implicit();
     Account {
@@ -394,6 +465,7 @@ pub fn default_for<B: Backend>(backend: B) -> Account<B> {
         cap: None,
         enabled: true,
         label: None,
+        agents: AgentUse::Agents,
     }
 }
 
@@ -411,6 +483,12 @@ pub struct Entry<B> {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<Label>,
+    #[serde(
+        default,
+        rename = "agents_may_use",
+        skip_serializing_if = "AgentUse::is_operator_only"
+    )]
+    pub agents: AgentUse,
 }
 fn enabled() -> bool {
     true
@@ -430,6 +508,7 @@ impl<B: Backend> From<Entry<B>> for Account<B> {
             cap: entry.cap,
             enabled: entry.enabled,
             label: entry.label,
+            agents: entry.agents,
         }
     }
 }
@@ -442,6 +521,7 @@ impl<B: Backend> From<&Account<B>> for Entry<B> {
             cap: account.cap,
             enabled: account.enabled,
             label: account.label.clone(),
+            agents: account.agents,
         }
     }
 }
@@ -522,6 +602,9 @@ pub enum Unusable {
     Disabled(AccountName),
     /// A pool whose enabled accounts are of more than one kind.
     Mixed(MixedKinds),
+    /// An API-key account an agent chose, which the operator has not
+    /// opened to agents.
+    OperatorOnly(AccountName),
 }
 
 impl<B: Backend> Store<B> {
@@ -633,18 +716,14 @@ impl<B: Backend> Store<B> {
     /// not cooling down with the least `load`, the first on a tie; when every
     /// one is cooling it still takes one, which admission then holds. The
     /// implicit account is always enabled, so a pool always has one.
-    pub fn choose(
+    fn choose(
         &self,
         backend: B,
         choice: &AccountChoice,
         load: impl Fn(&AccountName) -> usize,
         cooling: impl Fn(&AccountName) -> bool,
     ) -> Result<Account<B>, Refusal<B>> {
-        let refused = |why| Refusal {
-            backend,
-            why,
-            existing: self.of(backend).map(|a| a.id.name).collect(),
-        };
+        let refused = |why| self.refusal(backend, why);
         let named = |name: AccountName| match self.get(backend, &name) {
             Some(account) if account.enabled => Ok(account),
             Some(_) => Err(refused(Unusable::Disabled(name))),
@@ -663,6 +742,49 @@ impl<B: Backend> Store<B> {
                     .map_or_else(|| default_for(backend), |(_, account)| account))
             }
         }
+    }
+    /// The account `chooser` may start work on for `choice`: the one way to
+    /// choose an account, so every choice passes the policy ([`authorize`]).
+    pub fn admit(
+        &self,
+        backend: B,
+        choice: &AccountChoice,
+        chooser: Chooser<'_, B>,
+        load: impl Fn(&AccountName) -> usize,
+        cooling: impl Fn(&AccountName) -> bool,
+    ) -> Result<Authorized<B>, Refusal<B>> {
+        let account = self.choose(backend, choice, load, cooling)?;
+        authorize(chooser, account).map_err(|why| self.refusal(backend, why))
+    }
+    fn refusal(&self, backend: B, why: Unusable) -> Refusal<B> {
+        Refusal {
+            backend,
+            why,
+            existing: self.of(backend).map(|a| a.id.name).collect(),
+        }
+    }
+    /// The store with the named account opened to agents, or closed again.
+    pub fn set_agents(&self, backend: B, name: &AccountName, agents: AgentUse) -> Result<Self, LoadError<B>> {
+        let id = AccountId {
+            backend,
+            name: name.clone(),
+        };
+        if !self.accounts.iter().any(|account| account.id == id) {
+            return Err(LoadError::Missing(id));
+        }
+        let accounts = self
+            .accounts
+            .iter()
+            .cloned()
+            .map(|account| {
+                if account.id == id {
+                    Account { agents, ..account }
+                } else {
+                    account
+                }
+            })
+            .collect();
+        Self::validated(self.defaults.clone(), accounts)
     }
 }
 
