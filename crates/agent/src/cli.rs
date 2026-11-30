@@ -299,7 +299,29 @@ pub struct Prepared<'a> {
     pub prompt: Option<String>,
 }
 
-/// One turn: probe, mailbox, the backend's launch, then the supervised reply.
+/// The shared [`crate::Turns::probe`]: `cli`'s offline probe for one attempt.
+pub fn turn_probe(cli: &Cli, probing: &crate::Probing<'_>, node: &dyn Node) -> Result<crate::Probed, Failure> {
+    probe(
+        node,
+        probing.isolation,
+        probing.image,
+        probing.node,
+        probing.root,
+        &format!("control-{}-probe", probing.id),
+        cli.probe,
+    )
+    .map(|()| crate::Probed::passed())
+    .map_err(|error| match error.kind() {
+        io::ErrorKind::TimedOut => Failure::Blocked(cli.probe.timed_out.to_owned()),
+        _ => Failure::Blocked(format!(
+            "{} tool isolation probe failed. No account credentials were mounted.",
+            cli.name
+        )),
+    })
+}
+
+/// One turn: the probe's verdict, mailbox, the backend's launch, then the
+/// supervised reply.
 pub fn turn(
     cli: &Cli,
     turn: Turn<'_>,
@@ -309,12 +331,11 @@ pub fn turn(
     let Turn {
         id,
         isolation,
-        node,
-        image,
         workspace,
         prompt,
         started_unix,
         login,
+        probed,
         ..
     } = turn;
     let blocked = |message: &str| Failure::Blocked(message.to_owned());
@@ -324,23 +345,8 @@ pub fn turn(
     let Some(root) = workspace.parent() else {
         return blocked("Invalid attempt workspace").into();
     };
-    if let Err(error) = probe(
-        host.node(),
-        isolation,
-        image,
-        node,
-        root,
-        &format!("control-{id}-probe"),
-        cli.probe,
-    ) {
-        return match error.kind() {
-            io::ErrorKind::TimedOut => blocked(cli.probe.timed_out),
-            _ => Failure::Blocked(format!(
-                "{} tool isolation probe failed. No account credentials were mounted.",
-                cli.name
-            )),
-        }
-        .into();
+    if let Err(failure) = probed {
+        return failure.into();
     }
     let mailbox = root.join(cli.mailbox);
     if fs::create_dir_all(&mailbox).is_err() {

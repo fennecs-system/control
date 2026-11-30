@@ -301,6 +301,19 @@ how many of their hard tokens (numbers, IDs, paths, coordinates) it kept. A
 low kept share shows where a fold lost facts the agent may need.
 Inspection makes no model calls.
 
+**Scores** under the diagram say why each block is in or out of the next turn.
+Selection keeps no relevance score: it walks newest first and keeps each block
+while the running total of bytes (an entry's rendered text, a summary's text
+plus 128) stays within the history byte budget; the first block over budget
+ends the window. Each row shows that rank, its bytes, the running total and the
+reason (within budget, over budget, older than the budget reaches, pinned,
+dropped, or the turn falling back to recent entries and why), plus the
+summary's ratio and bits per character. The selector and the page call the same
+function (`src/compaction/score.rs`); the page only skips rehashing the
+summarised history. `control.chat.read` (`compaction.next_turn` and each node's
+`next_turn` and `compression`, also shown by `/compact` in the TUI) and the
+agent's `control_history_read` root listing carry the same fields.
+
 Measured on an Apple M-series laptop (release build, 200 renders each, every
 cut block summarised; `memory_tree_render_benchmark` in
 `src/compaction/tree/tests.rs`, run with `--release -- --ignored --nocapture`):

@@ -66,6 +66,8 @@ pub(crate) struct Attempted<'a> {
     pub workspace: &'a Path,
     /// The chat's compactor, for a loop that compacts inside its turn.
     pub compactor: Option<crate::model_calls::Endpoint>,
+    /// The provider session's opening answers, captured at launch.
+    pub session: Option<crate::worker_tools::Session>,
 }
 impl Host for Attempted<'_> {
     fn node(&self) -> &dyn Node {
@@ -88,6 +90,7 @@ impl Host for Attempted<'_> {
                 mailbox,
                 self.workspace,
                 self.attempt.context_trace.is_some(),
+                self.session.as_ref(),
             );
         }
     }

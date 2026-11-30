@@ -332,13 +332,16 @@ pub fn owners(runs: &crate::runtime::Runs) -> Vec<Owner> {
 }
 /// Reconcile after restart outside the state lock. Active attempts belong to
 /// execution supervisors; any attempt of a finished run is eligible for cleanup.
+/// `owners` is read after the listing: every listed container's attempt was
+/// admitted before that read, even while dispatch admits concurrently.
 pub fn reconcile(
     isolation: &dyn Isolation,
-    owners: &[Owner],
+    owners: impl FnOnce() -> Result<Vec<Owner>, String>,
     services: &[crate::services::Service],
 ) -> Result<(), String> {
     let node = crate::config::node_id()?;
     let mut listed = names(isolation)?;
+    let owners = owners()?;
     if listed
         .iter()
         .any(|(_, owner, purpose)| owner == &node && purpose == "service")
@@ -347,7 +350,7 @@ pub fn reconcile(
         listed.retain(|(name, owner, purpose)| !(owner == &node && purpose == "service" && verified.contains(name)));
     }
     reconcile_with(
-        owners,
+        &owners,
         &node,
         listed,
         |attempt, name| stop_named(isolation, attempt, name),

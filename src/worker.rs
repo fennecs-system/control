@@ -61,17 +61,31 @@ impl Drop for RunningWorkers {
         }
     }
 }
-type Task = (String, String, Actor, Action, crate::usage::Attempt, usize);
+type Task = (String, String, Actor, Action, crate::usage::Attempt, usize, Engine);
+/// The container engine as the launch found it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Engine {
+    /// The engine watch's latest check, at most one interval old, passed.
+    Ready,
+    /// No passing check is known: the turn checks before it starts.
+    Unchecked,
+}
 pub struct Threads {
     failed: Arc<std::sync::atomic::AtomicBool>,
     inbox: std::thread::JoinHandle<()>,
+    engine: std::thread::JoinHandle<()>,
     dispatcher: std::thread::JoinHandle<()>,
 }
 impl Threads {
     pub fn join(self) -> std::io::Result<()> {
         let inbox = self.inbox.join();
+        let engine = self.engine.join();
         let dispatcher = self.dispatcher.join();
-        if inbox.is_err() || dispatcher.is_err() || self.failed.load(std::sync::atomic::Ordering::Relaxed) {
+        if inbox.is_err()
+            || engine.is_err()
+            || dispatcher.is_err()
+            || self.failed.load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Err(std::io::Error::other(
                 "A worker thread stopped unexpectedly; inspect retained attempts before retrying.",
             ));
@@ -106,18 +120,23 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
     }
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let execution_failed = failed.clone();
+    let (watcher, verdicts) = watch_engine(state.clone(), isolation);
     let dispatcher = std::thread::spawn(move || {
         let mut workers = RunningWorkers {
             handles: Vec::new(),
             failed: execution_failed,
         };
-        let mut fenced: Option<String> = None;
+        // Nothing launches before the first reconciliation has fenced what an
+        // earlier process left running.
+        let mut engine_ready = verdicts.recv().unwrap_or(false);
         let mut last_reconcile: Option<Instant> = None;
         let mut triggered = true;
         'supervisor: loop {
             if crate::shutdown::requested() {
                 break;
             }
+            engine_ready = verdicts.try_iter().last().unwrap_or(engine_ready);
+            let engine = if engine_ready { Engine::Ready } else { Engine::Unchecked };
             if triggered {
                 crate::compaction::tick(&state);
             }
@@ -132,37 +151,6 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                 last_reconcile = Some(Instant::now());
                 triggered = true;
                 crate::github::refresh_availability();
-                if crate::backend::Backend::hosted().any(|backend| backend.image().is_some()) {
-                    // Only attempt identities cross the lock; activity and transcripts stay put.
-                    let Ok((owners, services)) = state.read(|s| {
-                        (
-                            crate::lifecycle::owners(&s.runtime.runs),
-                            s.services
-                                .iter()
-                                .filter(|s| s.resource.phase.reserves_capacity())
-                                .map(crate::services::Service::binding_snapshot)
-                                .collect::<Vec<_>>(),
-                        )
-                    }) else {
-                        crate::shutdown::request();
-                        break;
-                    };
-                    let reconciled = crate::lifecycle::reconcile(isolation, &owners, &services)
-                        .and_then(|()| crate::recovery::reconcile(isolation, &state).map_err(|e| e.to_string()));
-                    let _ = state.write(|s| match &reconciled {
-                        Err(message) => {
-                            s.runtime.notice.clone_from(message);
-                            s.runtime.paused = Some(message.clone());
-                            fenced = Some(message.clone());
-                        }
-                        Ok(()) => {
-                            s.runtime.paused = None;
-                            if fenced.take().is_some_and(|m| m == s.runtime.notice) {
-                                s.runtime.notice.clear();
-                            }
-                        }
-                    });
-                }
             }
             if triggered {
                 crate::watches::reconcile(&state);
@@ -270,6 +258,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
                             run.action,
                             run.attempts.last().unwrap().clone(),
                             run.attempts.len(),
+                            engine,
                         ))
                     });
                     let task = match launch.map(Staged::kept) {
@@ -322,9 +311,77 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute)
     });
     Threads {
         inbox,
+        engine: watcher,
         dispatcher,
         failed,
     }
+}
+/// How often the engine is checked and its containers reconciled.
+const ENGINE_INTERVAL: Duration = Duration::from_secs(2);
+/// The engine check and container reconciliation, on their own thread so a
+/// dispatch pass never waits on engine requests. Returns the thread and a
+/// receiver of each pass's engine check, sent once the pass is done.
+fn watch_engine(
+    state: Store,
+    isolation: &'static dyn Isolation,
+) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<bool>) {
+    let (verdict, verdicts) = std::sync::mpsc::channel();
+    let thread = crate::server::socket::spawn(Some("control-engine"), move || {
+        let mut fenced: Option<String> = None;
+        loop {
+            let ready = isolation.ready();
+            if crate::backend::Backend::hosted().any(|backend| backend.image().is_some()) {
+                // Only attempt identities cross the lock; activity and transcripts stay put.
+                let Ok((before, services)) = state.read(|s| {
+                    (
+                        crate::lifecycle::owners(&s.runtime.runs),
+                        s.services
+                            .iter()
+                            .filter(|s| s.resource.phase.reserves_capacity())
+                            .map(crate::services::Service::binding_snapshot)
+                            .collect::<Vec<_>>(),
+                    )
+                }) else {
+                    crate::shutdown::request();
+                    return;
+                };
+                // Owners read before and after the listing: one admitted after
+                // the first read is in the second, and one that ended after the
+                // listing still counts as live from the first.
+                let owners = || {
+                    state
+                        .read(|s| crate::lifecycle::owners(&s.runtime.runs))
+                        .map(|after| before.into_iter().chain(after).collect())
+                        .map_err(|_| "State unavailable".to_owned())
+                };
+                let reconciled = crate::lifecycle::reconcile(isolation, owners, &services)
+                    .and_then(|()| crate::recovery::reconcile(isolation, &state).map_err(|e| e.to_string()));
+                let resumed = state.write(|s| match &reconciled {
+                    Err(message) => {
+                        s.runtime.notice.clone_from(message);
+                        s.runtime.paused = Some(message.clone());
+                        fenced = Some(message.clone());
+                        false
+                    }
+                    Ok(()) => {
+                        let resumed = s.runtime.paused.take().is_some();
+                        if fenced.take().is_some_and(|m| m == s.runtime.notice) {
+                            s.runtime.notice.clear();
+                        }
+                        resumed
+                    }
+                });
+                if resumed.unwrap_or(false) {
+                    wake();
+                }
+            }
+            if verdict.send(ready).is_err() || crate::shutdown::pause(ENGINE_INTERVAL) {
+                return;
+            }
+        }
+    })
+    .expect("failed to spawn thread");
+    (thread, verdicts)
 }
 fn run_task(isolation: &dyn Isolation, state: Store, task: Task) {
     let mut attempt = task.4;
@@ -341,6 +398,7 @@ fn run_task(isolation: &dyn Isolation, state: Store, task: Task) {
         task.3,
         &mut attempt,
         Some((&state, &task.0)),
+        task.6,
     );
     // Backends mark accounting unknown when they start the provider.
     if attempt.accounting.is_unrecorded() {
@@ -1380,6 +1438,7 @@ fn publish_workspace(
     }
     result
 }
+#[allow(clippy::too_many_arguments)]
 fn execute(
     isolation: &dyn Isolation,
     id: &str,
@@ -1388,6 +1447,7 @@ fn execute(
     action: Action,
     attempt: &mut crate::usage::Attempt,
     bridge: Option<(&Store, &str)>,
+    engine: Engine,
 ) -> Result<String, (control_agent::Status, String)> {
     let blocked = |m: &str| (control_agent::Status::Blocked, m.to_owned());
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
@@ -1411,7 +1471,7 @@ fn execute(
         .map(Ok)
         .unwrap_or_else(crate::config::node_id)
         .map_err(blocked)?;
-    if !isolation.ready() {
+    if engine == Engine::Unchecked && !isolation.ready() {
         return Err(blocked(
             "Linux container engine unavailable. Start Docker on this laptop; Control will not fall back to host execution.",
         ));
@@ -1433,38 +1493,38 @@ fn execute(
             "A source snapshot already exists for this run. Inspect its artifacts; submit a new run to avoid overwriting evidence.",
         ));
     }
-    if attempt.project.is_some() {
-        project_operation(bridge, id, "project-prepare", "Preparing workspace", || {
-            crate::projects::prepare(attempt, &baseline, &workspace)
-        })
-        .map_err(|error| blocked(&format!("Could not prepare project worktree: {error}")))?;
-    } else if let Some(parent) = &attempt.parent_artifact {
-        crate::artifacts::restore(parent, &baseline)
-            .and_then(|_| crate::artifacts::restore(parent, &workspace))
-            .map_err(|_| failed("Could not restore the previous published workspace. Its checkpoint is unchanged."))?;
-    } else {
-        prepare_workspace(scope, &baseline, &workspace)
-            .map_err(|error| blocked(&format!("Could not prepare the authorized workspace: {error}")))?;
-    }
-    if scope == Workspace::ControlSource {
-        crate::github::prepare(attempt, &baseline).map_err(|_| {
-            blocked(
-                "Could not capture the configured GitHub source baseline; inspect the node binding before retrying.",
-            )
-        })?;
-    }
-    if let Some((state, run)) = bridge {
-        let packages = state
-            .read(|s| crate::packages::planned(&s.runtime.runs, &s.packages, run))
-            .map_err(|_| failed("State unavailable"))?;
-        if !packages.is_empty() {
-            project_operation(bridge, id, "tool-packages", "Copying tool packages", || {
-                crate::packages::copy_into(&crate::packages::store()?, &packages, &workspace)
-            })
-            .map_err(|error| blocked(&format!("Could not prepare tool packages: {error}")))?;
-        }
-    }
-    let absolute = fs::canonicalize(&workspace).map_err(|_| failed("Could not resolve worker workspace."))?;
+    // The attempt's private directory, owner-only as a restore makes it.
+    let root = workspace.parent().unwrap();
+    std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+        .create(root)
+        .map_err(|error| blocked(&format!("Could not prepare the authorized workspace: {error}")))?;
+    // Every backend's turn goes through the same interface. Control's own loop
+    // also gets the endpoint and compactor the host resolved for it.
+    let (turns, own_loop) = match agent.runs() {
+        control_agent::Runs::Cli(turns) => (turns, false),
+        control_agent::Runs::Control(turns) => (turns, true),
+    };
+    // The probe needs no workspace, so it runs while the workspace is
+    // prepared. The turn gets its verdict and checks it where it used to run
+    // the probe, so every earlier refusal keeps its precedence.
+    let probing = control_agent::Probing {
+        id,
+        isolation,
+        node: &node,
+        image: &image,
+        root,
+        owner: early.as_ref().map(|(granted, _)| granted.owner()),
+    };
+    let (probed, prepared) = crate::server::socket::alongside(
+        || turns.probe(&probing, &crate::agent_host::NODE),
+        || prepare_attempt(scope, attempt, bridge, id, &baseline, &workspace),
+    );
+    let probed = probed.unwrap_or_else(|| {
+        Err(control_agent::Failure::Failed(
+            "The isolation probe did not run.".into(),
+        ))
+    });
+    let absolute = prepared?;
     let prompt = match own_prompt {
         // Its own prompt unless the attempt captured its turn context.
         Some(own) => crate::turn_context::input(attempt)
@@ -1488,11 +1548,10 @@ fn execute(
             render_prompt(objective, scope, room.as_deref(), bridge.is_some())
         }),
     };
-    // Every backend's turn goes through the same interface. Control's own loop
-    // also gets the endpoint and compactor the host resolved for it.
-    let (turns, local) = match agent.runs() {
-        control_agent::Runs::Cli(turns) => (turns, None),
-        control_agent::Runs::Control(turns) => (turns, crate::local_agent::resolve(attempt, bridge)?),
+    let local = if own_loop {
+        crate::local_agent::resolve(attempt, bridge)?
+    } else {
+        None
     };
     // Local endpoints use no provider login; no account file is located or mounted.
     let (login, relay) = match agent
@@ -1529,6 +1588,7 @@ fn execute(
         started_unix: attempt.started_unix,
         tools: bridge.is_some(),
         login,
+        probed,
         endpoint,
         compactor: budget,
         steps,
@@ -1541,6 +1601,12 @@ fn execute(
         attempt,
         workspace: &absolute,
         compactor,
+        session: bridge.and_then(|(state, run)| {
+            state
+                .read(|s| crate::worker_tools::Session::capture(s, run, &absolute))
+                .ok()
+                .flatten()
+        }),
     };
     // A proxied key's relay serves the turn's container while it runs.
     let container = format!("control-{id}");
@@ -1558,6 +1624,51 @@ fn execute(
         })?;
     }
     Ok(output)
+}
+/// The attempt's workspace and baseline, from its project, its previous
+/// published checkpoint or the authorized scope, with its tool packages;
+/// the workspace's canonical path.
+fn prepare_attempt(
+    scope: Workspace,
+    attempt: &mut crate::usage::Attempt,
+    bridge: Option<(&Store, &str)>,
+    id: &str,
+    baseline: &Path,
+    workspace: &Path,
+) -> Result<std::path::PathBuf, (control_agent::Status, String)> {
+    let blocked = |m: &str| (control_agent::Status::Blocked, m.to_owned());
+    let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
+    if attempt.project.is_some() {
+        project_operation(bridge, id, "project-prepare", "Preparing workspace", || {
+            crate::projects::prepare(attempt, baseline, workspace)
+        })
+        .map_err(|error| blocked(&format!("Could not prepare project worktree: {error}")))?;
+    } else if let Some(parent) = &attempt.parent_artifact {
+        crate::artifacts::restore(parent, &[baseline, workspace])
+            .map_err(|_| failed("Could not restore the previous published workspace. Its checkpoint is unchanged."))?;
+    } else {
+        prepare_workspace(scope, baseline, workspace)
+            .map_err(|error| blocked(&format!("Could not prepare the authorized workspace: {error}")))?;
+    }
+    if scope == Workspace::ControlSource {
+        crate::github::prepare(attempt, baseline).map_err(|_| {
+            blocked(
+                "Could not capture the configured GitHub source baseline; inspect the node binding before retrying.",
+            )
+        })?;
+    }
+    if let Some((state, run)) = bridge {
+        let packages = state
+            .read(|s| crate::packages::planned(&s.runtime.runs, &s.packages, run))
+            .map_err(|_| failed("State unavailable"))?;
+        if !packages.is_empty() {
+            project_operation(bridge, id, "tool-packages", "Copying tool packages", || {
+                crate::packages::copy_into(&crate::packages::store()?, &packages, workspace)
+            })
+            .map_err(|error| blocked(&format!("Could not prepare tool packages: {error}")))?;
+        }
+    }
+    fs::canonicalize(workspace).map_err(|_| failed("Could not resolve worker workspace."))
 }
 /// The attempt's login, located for the account it captured as the node
 /// defines that account now (its kind says which file holds the login), and
@@ -1606,7 +1717,7 @@ pub fn check() -> std::io::Result<()> {
     attempt.node_id = crate::config::node_id().ok();
     execute(crate::engine::isolation(), &id,
         "Run a shell command that writes exactly control-account-check-ok to /workspace/connection-check. Do not inspect credentials. Then reply with one short confirmation.",
-        &Actor::LocalOperator, Action::Task, &mut attempt, None)
+        &Actor::LocalOperator, Action::Task, &mut attempt, None, Engine::Unchecked)
         .map_err(|(_, message)| std::io::Error::other(message))?;
     let marker = runtime::workspace(&id)
         .map_err(std::io::Error::other)?
