@@ -13,7 +13,7 @@ use std::{
     cell::Cell,
     io::{self, Read},
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -62,13 +62,10 @@ impl std::fmt::Display for Failure {
 }
 
 impl Connection {
-    /// The connection as the node's vault leaves it: connected if a sign-in is stored.
-    pub(crate) fn detected() -> Self {
-        let connection = Self::default();
-        connection
-            .connected
-            .store(Vault::node().connected().unwrap_or(false), Ordering::Relaxed);
-        connection
+    /// Learns from the unlocked vault whether a sign-in is stored.
+    pub(crate) fn detect(&self, vault: &Vault) {
+        self.connected
+            .store(vault.connected().unwrap_or(false), Ordering::Relaxed);
     }
     pub(crate) fn connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
@@ -129,28 +126,25 @@ impl Connection {
     }
 }
 
-/// The node's secrets vault as the Google sign-in uses it: unlocked per use,
-/// as `control secrets` unlocks it; each value is opened, used and zeroized
-/// inside `Store::with_secret`.
+/// The node's secrets vault as the Google sign-in uses it: the store the
+/// server unlocked once (`Integrations::unlock`), or none while locked. Each
+/// value is opened, used and zeroized inside `Store::with_secret`.
 pub(crate) struct Vault {
-    store: Box<dyn Fn() -> io::Result<control_secrets::Store>>,
+    store: Option<Arc<control_secrets::Store>>,
     /// The refresh token's generation when it was last read, so a rotation
     /// writes only over the token it replaces.
     read: Cell<Option<control_secrets::Generation>>,
 }
 impl Vault {
-    /// The node's vault; unlocking fails later if it is not set up.
-    pub(crate) fn node() -> Self {
-        Self::with(crate::secrets_cli::node_store)
-    }
-    fn with(store: impl Fn() -> io::Result<control_secrets::Store> + 'static) -> Self {
+    /// Over the server's unlocked store; `None` reads and writes nothing.
+    pub(crate) fn over(store: Option<Arc<control_secrets::Store>>) -> Self {
         Self {
-            store: Box::new(store),
+            store,
             read: Cell::new(None),
         }
     }
-    fn store(&self) -> Result<control_secrets::Store, TokenError> {
-        (self.store)().map_err(|_| TokenError::Unavailable)
+    fn store(&self) -> Result<&control_secrets::Store, TokenError> {
+        self.store.as_deref().ok_or(TokenError::Unavailable)
     }
     fn name(name: &str) -> Result<control_secrets::SecretName, TokenError> {
         control_secrets::SecretName::try_from(name).map_err(|_| TokenError::Unavailable)
@@ -275,17 +269,26 @@ fn save_client_id(client: &ClientId) -> io::Result<()> {
     crate::config::write_private(SETTINGS, &text)
 }
 
-/// `/google`, `/google/client`, `/google/connect` and the callback. All but
-/// the callback sit behind the operator gate like every page.
-pub(crate) fn http(connection: &Connection, method: &str, target: &str, body: &[u8]) -> Option<Response> {
+/// `/google`, `/google/client`, `/google/unlock`, `/google/connect` and the
+/// callback. All but the callback sit behind the operator gate like every page.
+pub(crate) fn http(
+    integrations: &crate::integrations::Integrations,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> Option<Response> {
+    let connection = integrations.google();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let reply = match (method, path) {
         ("GET", PAGE) => Reply::Page(crate::pages::google(&crate::pages::GoogleView {
             client_id: client_id().map(|c| c.as_str().to_owned()),
-            connected: Vault::node().connected(),
+            connected: integrations
+                .secrets()
+                .and_then(|store| Vault::over(Some(store)).connected()),
             note: match query {
                 "connected" => "Google is connected.",
                 "saved" => "Client id saved.",
+                "unlocked" => "The secrets vault is unlocked.",
                 _ => "",
             },
         })),
@@ -298,6 +301,18 @@ pub(crate) fn http(connection: &Connection, method: &str, target: &str, body: &[
                 },
                 Err(error) => Reply::Error(error.to_string()),
             }
+        }
+        // The operator's retry after the start-up unlock was refused or timed out.
+        ("POST", "/google/unlock") => {
+            if integrations.unlock(crate::secrets_cli::node_store) {
+                Reply::Redirect(format!("{PAGE}?unlocked"))
+            } else {
+                Reply::Error(LOCKED.into())
+            }
+        }
+        // Connecting is an operator action too, so it may unlock first.
+        ("POST", "/google/connect") if !integrations.unlock(crate::secrets_cli::node_store) => {
+            Reply::Error(LOCKED.into())
         }
         ("POST", "/google/connect") => match start() {
             Ok(entropy) => match (
@@ -315,22 +330,28 @@ pub(crate) fn http(connection: &Connection, method: &str, target: &str, body: &[
             },
             Err(_) => Reply::Error("Could not start the sign-in.".into()),
         },
+        // Never unlocks: the callback is reachable without the operator cookie.
         ("GET", CALLBACK) => {
             match connection.complete(
                 target,
                 UnixSeconds(crate::config::unix_seconds()),
                 &Https,
-                &Vault::node(),
+                &Vault::over(integrations.secrets()),
             ) {
                 Ok(_) => Reply::Redirect(format!("{PAGE}?connected")),
                 Err(failure) => Reply::Error(failure.to_string()),
             }
         }
-        (_, PAGE | "/google/client" | "/google/connect" | CALLBACK) => Reply::Error("Method not allowed.".into()),
+        (_, PAGE | "/google/client" | "/google/unlock" | "/google/connect" | CALLBACK) => {
+            Reply::Error("Method not allowed.".into())
+        }
         _ => return None,
     };
     Some(reply.response())
 }
+
+/// Why a vault action could not run.
+const LOCKED: &str = "The secrets vault could not be unlocked (set it up with control secrets init, or confirm the unlock on this Mac), then try again.";
 
 /// Randomness for a sign-in's verifier and `state`.
 fn start() -> Result<Entropy, ring::error::Unspecified> {

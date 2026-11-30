@@ -441,13 +441,15 @@ pub(crate) fn google(view: &GoogleView) -> String {
     let status = match view.connected {
         Some(true) => "Connected. Agents reach only the documents you allow per chat.",
         Some(false) => "Not connected.",
-        None => "The secrets vault is not set up. Run control secrets init, then add google-client-secret.",
+        None => "The secrets vault is locked or not set up (control secrets init).",
     };
     let client = view.client_id.as_deref().map(escape).unwrap_or_default();
-    let connect = if view.client_id.is_some() && view.connected.is_some() {
-        "<form method='post' action='/google/connect'><button class='primary'>Connect Google</button></form>"
-    } else {
-        ""
+    let connect = match (view.client_id.is_some(), view.connected) {
+        (_, None) => "<form method='post' action='/google/unlock'><button>Unlock vault</button></form>",
+        (true, Some(_)) => {
+            "<form method='post' action='/google/connect'><button class='primary'>Connect Google</button></form>"
+        }
+        (false, Some(_)) => "",
     };
     let note = if view.note.is_empty() {
         String::new()

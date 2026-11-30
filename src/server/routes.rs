@@ -264,7 +264,7 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
     if tools_http::handle(&mut out, state.integrations(), method, target, body) {
         return Response::Built(out);
     }
-    if let Some(response) = crate::google_connect::http(state.integrations().google(), method, target, body) {
+    if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body) {
         return response;
     }
     if browser_ui::handle(&mut out, method, target, body) {

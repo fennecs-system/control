@@ -21,6 +21,12 @@ pub(crate) fn serve(spawner: &Spawner, addr: &str) -> std::io::Result<()> {
         eprintln!("Could not remove interrupted folder imports: {error}");
     }
     let state = crate::Store::new(loaded);
+    // The one unlock this process makes on its own: a hardware factor prompts
+    // here, once. If it is refused, integrations that need secrets report
+    // themselves unavailable until the operator unlocks from `/google`.
+    if !state.integrations().unlock(crate::secrets_cli::node_store) {
+        eprintln!("Secrets vault locked or not set up; integrations that need it are unavailable.");
+    }
     shutdown::install(spawner)?;
     let accept_wake = socket::wake_on_shutdown(spawner, &listener)?;
     let preview_state = state.clone();

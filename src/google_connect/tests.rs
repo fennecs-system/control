@@ -40,6 +40,7 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
         ("GET", "/google"),
         ("POST", "/google/connect"),
         ("POST", "/google/client"),
+        ("POST", "/google/unlock"),
         ("GET", "/"),
     ] {
         assert!(!admitted(method, target, ""), "{method} {target} needs the cookie");
@@ -57,8 +58,8 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
 }
 
 /// The callback route itself: what an unstarted, forged or replayed sign-in gets.
-fn callback(connection: &Connection, target: &str) -> String {
-    match http(connection, "GET", target, b"") {
+fn callback(integrations: &crate::integrations::Integrations, target: &str) -> String {
+    match http(integrations, "GET", target, b"") {
         Some(Response::Built(bytes)) => String::from_utf8(bytes).unwrap(),
         _ => panic!("the callback route answers with a built page"),
     }
@@ -66,9 +67,11 @@ fn callback(connection: &Connection, target: &str) -> String {
 
 #[test]
 fn the_callback_route_completes_nothing_it_did_not_start() {
-    let connection = Connection::default();
+    // A locked vault (as in a fresh value) is never unlocked by the callback.
+    let integrations = crate::integrations::Integrations::new();
+    let connection = integrations.google();
     // Nothing started.
-    let page = callback(&connection, "/google/callback?state=anything&code=c");
+    let page = callback(&integrations, "/google/callback?state=anything&code=c");
     assert!(page.starts_with("HTTP/1.1 400"), "{page}");
     assert!(page.contains("not started here or was already used"));
     // Started, but the callback is forged or has no state.
@@ -79,7 +82,7 @@ fn the_callback_route_completes_nothing_it_did_not_start() {
         UnixSeconds(crate::config::unix_seconds()),
     );
     for target in ["/google/callback?state=forged&code=c", "/google/callback?code=c"] {
-        let page = callback(&connection, target);
+        let page = callback(&integrations, target);
         assert!(page.starts_with("HTTP/1.1 400"), "{target}: {page}");
         assert!(page.contains("not started here or was already used"), "{target}");
     }
@@ -87,8 +90,8 @@ fn the_callback_route_completes_nothing_it_did_not_start() {
     // cannot store a token (no vault), and a replay finds nothing.
     let state = state_of(&url);
     let replay = format!("/google/callback?state={state}&error=access_denied");
-    assert!(callback(&connection, &replay).contains("Google access was not granted"));
-    assert!(callback(&connection, &replay).contains("not started here or was already used"));
+    assert!(callback(&integrations, &replay).contains("Google access was not granted"));
+    assert!(callback(&integrations, &replay).contains("not started here or was already used"));
 }
 
 /// Answers the token endpoint from a script, recording what it was sent.
@@ -277,10 +280,12 @@ fn a_rotation_never_overwrites_a_newer_refresh_token() {
             &mut rng,
         )
         .unwrap();
-    let unlocked = root.clone();
-    let vault = Vault::with(move || {
-        control_secrets::Store::unlock(paths(&unlocked), None).map_err(|e| io::Error::other(e.to_string()))
-    });
+    let unlocked = || {
+        Some(std::sync::Arc::new(
+            control_secrets::Store::unlock(paths(&root), None).unwrap(),
+        ))
+    };
+    let vault = Vault::over(unlocked());
     assert_eq!(vault.connected(), Some(true));
     assert_eq!(vault.refresh_token().unwrap().expose(), "1//first");
     // Another writer rotates first.
@@ -309,10 +314,7 @@ fn a_rotation_never_overwrites_a_newer_refresh_token() {
         .unwrap();
     assert_eq!(stored(), "1//next");
     // A sign-in (nothing read first) replaces whatever is there.
-    let fresh = Vault::with({
-        let root = root.clone();
-        move || control_secrets::Store::unlock(paths(&root), None).map_err(|e| io::Error::other(e.to_string()))
-    });
+    let fresh = Vault::over(unlocked());
     fresh
         .replace_refresh_token(&RefreshToken::new("1//signed-in".into()))
         .unwrap();

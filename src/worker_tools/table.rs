@@ -415,7 +415,7 @@ static GOOGLE: External<crate::google_tools::Plan> = External {
     },
     run: |plan, shared, _| match plan {
         crate::google_tools::Plan::Run(authorized) => {
-            let vault = crate::google_connect::Vault::node();
+            let vault = crate::google_connect::Vault::over(shared.integrations().secrets());
             let tokens = crate::google_tools::Tokens {
                 connection: shared.integrations().google(),
                 transport: &crate::google_connect::Https,
