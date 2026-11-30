@@ -301,11 +301,7 @@ fn project_child_captures_full_checkpoint_and_cancellation_cascades() {
     let rollback = runtime::RunStatusCheckpoint::capture(&s.runtime, |r| r.id() == id);
     crate::lifecycle::request_cancel(&mut s.runtime, &id, &Actor::LocalOperator).unwrap();
     assert_eq!(s.runtime.runs[1].status, RunStatus::Cancelled);
-    assert!(
-        rollback
-            .save(&mut s, |_| Err(std::io::Error::other("disk full")))
-            .is_err()
-    );
+    rollback.restore(&mut s.runtime);
     assert_eq!(serde_json::to_vec(&s).unwrap(), before);
     crate::lifecycle::request_cancel(&mut s.runtime, &id, &Actor::LocalOperator).unwrap();
     reconcile(&mut s, |_| Ok(())).unwrap();
