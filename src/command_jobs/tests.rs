@@ -421,7 +421,7 @@ fn live_commands_stream_past_short_deadline_cancel_and_reconcile_exact_restart_i
     recovered.runtime.runs[0].status = RunStatus::Interrupted;
     crate::lifecycle::reconcile(
         crate::engine::isolation(),
-        &crate::lifecycle::owners(&recovered.runtime.runs),
+        || Ok(crate::lifecycle::owners(&recovered.runtime.runs)),
         &recovered.services,
     )
     .unwrap();

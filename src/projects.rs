@@ -735,7 +735,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                             fs::Permissions::from_mode(0o600 | (info.permissions().mode() & 0o111)),
                         )?;
                         if durability == Durability::Checkpoint {
-                            fs::File::open(&target)?.sync_all()?;
+                            crate::artifacts::fsync_file(&fs::File::open(&target)?)?;
                         }
                         continue;
                     }
@@ -757,7 +757,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                     ));
                 }
                 if durability == Durability::Checkpoint {
-                    output.sync_all()?;
+                    crate::artifacts::fsync_file(&output)?;
                 }
             } else {
                 return Err(io::Error::other(
@@ -766,7 +766,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
             }
         }
         if durability == Durability::Checkpoint {
-            fs::File::open(destination)?.sync_all()?;
+            crate::artifacts::fsync_file(&fs::File::open(destination)?)?;
         }
         Ok(())
     }
@@ -774,7 +774,13 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
         .open(source)?;
-    walk(&source, destination, metadata, 0, false, durability)
+    walk(&source, destination, metadata, 0, false, durability)?;
+    // Every entry was fsynced on the way; one full flush of the drive's cache
+    // makes them all durable (`sync_all` is F_FULLFSYNC on Apple).
+    match durability {
+        Durability::Checkpoint => fs::File::open(destination)?.sync_all(),
+        Durability::WorkingCopy => Ok(()),
+    }
 }
 /// Operator-chosen host folders must not be the home directory, the
 /// filesystem root, or Control's own configuration or state.

@@ -972,6 +972,9 @@ fn resume_selection(args: &[String]) -> io::Result<Option<&str>> {
     }
     Ok(selected)
 }
+/// How long the loop waits for input before it checks for a live-update hint:
+/// about one frame, so a streamed reply is drawn as soon as it arrives.
+const UPDATE_WAIT: Duration = Duration::from_millis(16);
 pub fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|s| s == "--help") {
@@ -1168,7 +1171,8 @@ pub fn run() -> io::Result<()> {
             })?;
             dirty = false;
         }
-        if event::poll(Duration::from_millis(100))? {
+        // The wait bounds how late a live-update hint is noticed; input ends it at once.
+        if event::poll(UPDATE_WAIT)? {
             let event = event::read()?;
             dirty = true;
             if let Event::Key(key) = event {

@@ -90,6 +90,18 @@ pub(crate) fn spawn<T: Send + 'static>(
         .spawn(task)
 }
 
+/// Runs `beside` on a scoped thread while `here` runs on the caller, and
+/// returns both results: two independent steps that may borrow the caller's
+/// values. `None` when `beside`'s thread could not start or panicked; `here`
+/// has run either way.
+pub(crate) fn alongside<A: Send, B>(beside: impl FnOnce() -> A + Send, here: impl FnOnce() -> B) -> (Option<A>, B) {
+    std::thread::scope(|scope| {
+        let thread = Builder::new().spawn_scoped(scope, beside);
+        let here = here();
+        (thread.ok().and_then(|thread| thread.join().ok()), here)
+    })
+}
+
 pub(crate) fn bind(addr: &str) -> io::Result<TcpListener> {
     TcpListener::bind(addr).map_err(|error| {
         if error.kind() == io::ErrorKind::AddrInUse {
