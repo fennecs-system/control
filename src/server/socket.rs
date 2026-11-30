@@ -223,7 +223,7 @@ pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>) {
     }) {
         return;
     }
-    let response = routes::respond(&request, &data[header_end..header_end + length], &state);
+    let response = routes::respond(&request, &data[header_end..header_end + length], &state, &access);
     let _ = write(&mut stream, &response);
 }
 

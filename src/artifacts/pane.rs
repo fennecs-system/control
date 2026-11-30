@@ -4,7 +4,8 @@
 //! `/artifacts/file?artifact=…&file=…` (one file's bytes). The first two are
 //! `control_context::artifact_view` data; none is markup. A file is served
 //! only from the chat's own outputs, under a content type from [`Format`],
-//! and never as a document that could run in Control's origin.
+//! and never as a document that could run in Control's origin; [`render`]
+//! serves HTML to run only in a sandboxed opaque origin.
 use super::{Chosen, Entry, Manifest, Published, ids, manifest};
 use crate::{Read, Reply};
 use control_context::artifact_view::{File, Kind, Listing};
@@ -28,6 +29,11 @@ pub(crate) enum Format {
     Gif,
     Webp,
     Svg,
+    /// HTML, CSS and scripts: plain text everywhere but the sandboxed
+    /// [`render`] route.
+    Html,
+    Css,
+    Script,
     Text,
     Binary,
 }
@@ -45,6 +51,9 @@ impl Format {
             (Some("gif"), _) => Self::Gif,
             (Some("webp"), _) => Self::Webp,
             (Some("svg"), true) => Self::Svg,
+            (Some("html" | "htm"), true) => Self::Html,
+            (Some("css"), true) => Self::Css,
+            (Some("js" | "mjs"), true) => Self::Script,
             (_, true) => Self::Text,
             (_, false) => Self::Binary,
         }
@@ -52,7 +61,8 @@ impl Format {
     pub(crate) fn kind(self) -> Kind {
         match self {
             Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Svg => Kind::Image,
-            Self::Text => Kind::Text,
+            Self::Html => Kind::Page,
+            Self::Css | Self::Script | Self::Text => Kind::Text,
             Self::Binary => Kind::Binary,
         }
     }
@@ -65,8 +75,20 @@ impl Format {
             Self::Gif => "image/gif",
             Self::Webp => "image/webp",
             Self::Svg => "image/svg+xml",
-            Self::Text => "text/plain; charset=utf-8",
+            Self::Html | Self::Css | Self::Script | Self::Text => "text/plain; charset=utf-8",
             Self::Binary => "application/octet-stream",
+        }
+    }
+    /// The type under the [`render`] route, which sandboxes every answer, so
+    /// markup and scripts may run there.
+    fn rendered_type(self) -> &'static str {
+        match self {
+            Self::Html => "text/html; charset=utf-8",
+            Self::Css => "text/css; charset=utf-8",
+            Self::Script => "text/javascript; charset=utf-8",
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Svg | Self::Text | Self::Binary => {
+                self.content_type()
+            }
         }
     }
     /// Only raster images open in a tab. Everything else, SVG included,
@@ -75,7 +97,7 @@ impl Format {
     fn disposition(self) -> &'static str {
         match self {
             Self::Png | Self::Jpeg | Self::Gif | Self::Webp => "inline",
-            Self::Svg | Self::Text | Self::Binary => "attachment",
+            Self::Svg | Self::Html | Self::Css | Self::Script | Self::Text | Self::Binary => "attachment",
         }
     }
 }
@@ -112,6 +134,7 @@ pub(crate) fn listing(
     let (_, manifest) = &recent[0];
     Ok(Listing {
         artifact: Some(manifest.id.clone()),
+        render: None,
         files: manifest
             .files
             .iter()
@@ -136,20 +159,20 @@ pub(crate) struct Request {
     artifact: Option<String>,
     file: Option<String>,
 }
-#[derive(Clone, Copy)]
 enum Route {
-    List,
+    /// Seals the listed output's [`render`] path with this key.
+    List(render::Key),
     Preview,
     File,
 }
 impl Request {
-    pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>) -> Option<Self> {
+    pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>, key: &render::Key) -> Option<Self> {
         let (chat, route) = path
             .strip_prefix("/dm/")
             .filter(|_| method == "GET")?
             .split_once("/artifacts/")?;
         let route = match route {
-            "list" => Route::List,
+            "list" => Route::List(key.clone()),
             "preview" => Route::Preview,
             "file" => Route::File,
             _ => return None,
@@ -182,8 +205,15 @@ impl Located {
         let published = outputs?.check(crate::identity::authorize)?;
         let chosen = || Chosen::of(&ids(&published), request.artifact.as_deref(), request.file.as_deref());
         match request.route {
-            Route::List => {
-                json(&listing(&published, manifest).map_err(|_| "Published artifact unavailable or invalid")?)
+            Route::List(key) => {
+                let listing = listing(&published, manifest).map_err(|_| "Published artifact unavailable or invalid")?;
+                json(&Listing {
+                    render: listing
+                        .artifact
+                        .as_deref()
+                        .map(|output| key.base(&request.chat, output)),
+                    ..listing
+                })
             }
             Route::Preview => json(&chosen()?.text(PREVIEW_BYTES)?),
             Route::File => {
@@ -247,6 +277,8 @@ pub(crate) fn refused(message: &'static str) -> Reply<Vec<u8>> {
         policy: control_http::Policy::Access,
     }
 }
+
+pub(crate) mod render;
 
 #[cfg(test)]
 pub(crate) mod tests;
