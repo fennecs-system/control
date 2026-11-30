@@ -231,9 +231,7 @@ pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>, s
     let _ = write(&mut stream, &response);
     drop(stream);
     // A refused start runs its own compensation, which records why.
-    for effect in effects {
-        let _ = spawner.run(effect);
-    }
+    spawner.run_all(effects);
 }
 
 pub(crate) fn write(output: &mut impl Write, response: &Response) -> io::Result<()> {

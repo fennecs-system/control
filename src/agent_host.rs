@@ -4,7 +4,7 @@
 use crate::store::Store;
 use crate::usage::Attempt;
 use control_agent::{Control, Events, Failure, Host, Node, Outcome, Stop};
-use control_effect::sync::CancelToken;
+use control_effect::{spawn::Spawner, sync::CancelToken};
 use control_isolation::Isolation;
 use std::{
     io,
@@ -68,6 +68,9 @@ pub(crate) struct Attempted<'a> {
     pub compactor: Option<crate::model_calls::Endpoint>,
     /// The provider session's opening answers, captured at launch.
     pub session: Option<crate::worker_tools::Session>,
+    /// Starts the work tool calls return once their replies have left, and
+    /// the observation probes a turn waits on.
+    pub spawner: &'a Spawner,
 }
 impl Host for Attempted<'_> {
     fn node(&self) -> &dyn Node {
@@ -85,6 +88,7 @@ impl Host for Attempted<'_> {
     fn pump(&mut self, mailbox: &Path) {
         if let Some((state, run)) = self.bridge {
             crate::worker_tools::pump_at(
+                self.spawner,
                 state,
                 run,
                 mailbox,
@@ -112,18 +116,23 @@ impl Host for Attempted<'_> {
         .map_err(str::to_owned)
     }
     fn observed(&mut self, prompt: String) -> String {
-        crate::observe::append(self.bridge, prompt)
+        crate::observe::append(self.spawner, self.bridge, prompt)
     }
     fn serve(&mut self, nonce: &str, request: serde_json::Value) -> serde_json::Value {
         let envelope = serde_json::json!({"nonce":nonce,"request":request});
         match self.bridge {
-            Some((state, run)) => crate::worker_tools::local_rpc(
-                state,
-                run,
-                &envelope,
-                self.workspace,
-                self.attempt.context_trace.is_some(),
-            ),
+            Some((state, run)) => {
+                let (response, starts) = crate::worker_tools::local_rpc(
+                    self.spawner,
+                    state,
+                    run,
+                    &envelope,
+                    self.workspace,
+                    self.attempt.context_trace.is_some(),
+                );
+                self.spawner.run_all(starts);
+                response
+            }
             None => control_mcp::error(
                 control_mcp::id(&envelope["request"]),
                 -32603,
@@ -133,7 +142,7 @@ impl Host for Attempted<'_> {
     }
     fn observation(&mut self, first: bool) -> Option<String> {
         self.bridge
-            .and_then(|(state, run)| crate::observe::step(state, run, first))
+            .and_then(|(state, run)| crate::observe::step(self.spawner, state, run, first))
     }
     fn inbox(&mut self) -> Option<String> {
         // Same transport choice as the CLI mailboxes: managed turns get callbacks.

@@ -92,6 +92,7 @@ fn compacted_steps_join_the_tree_and_recall_returns_their_verbatim_excerpts() {
     use crate::tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost};
     let host = LocalHost(&shared);
     let cx = AttemptCall {
+        spawner: &crate::test_support::threads(),
         host: &host,
         now: crate::design::UnixSeconds::now(),
         attempt: AttemptRef {
@@ -100,7 +101,7 @@ fn compacted_steps_join_the_tree_and_recall_returns_their_verbatim_excerpts() {
             nonce: "recall",
         },
     };
-    let read = |args: Value| super::super::Tools.call(&cx, "control_history_read", &args);
+    let read = |args: Value| super::super::Tools.call(&cx, "control_history_read", &args).result;
     let listed = read(json!({})).unwrap();
     assert_eq!(listed["turns"][0]["roots"][0]["key"], parent.as_str(), "{listed}");
     let found = read(json!({"query":"LD-LINUX-aarch64 cannot"})).unwrap();

@@ -275,7 +275,7 @@ fn nudges_are_appended_to_tool_results_through_the_broker() {
     state.runtime.runs[0].attempts.last_mut().unwrap().started_unix = started;
     let shared = crate::store::Store::new(state);
     let call = |nonce: &str| {
-        super::super::rpc_at(
+        super::super::tests::rpc_at(
             &shared,
             &run,
             &json!({"nonce":nonce,"request":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_tool_search","arguments":{}}}}),

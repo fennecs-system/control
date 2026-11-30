@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::RunStatus;
 use crate::store::Store;
-use crate::tool_registry::{AttemptCall, AttemptTools};
+use crate::tool_registry::{Answer, AttemptCall, AttemptTools};
 use serde_json::{Value, json};
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -231,7 +231,12 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_history_read"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        self.reply(cx, name, args).into()
+    }
+}
+impl Tools {
+    fn reply(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
         let read: Read =
             serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Invalid history-read arguments"))?;
         let plan = cx.host.0.read(|state| {

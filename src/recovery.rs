@@ -5,7 +5,7 @@ use crate::store::Store;
 use crate::{
     State,
     attempt_control::Termination,
-    tool_registry::{AttemptCall, AttemptTools},
+    tool_registry::{Answer, AttemptCall, AttemptTools},
     usage::Attempt,
 };
 use serde::{Deserialize, Serialize};
@@ -257,7 +257,12 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_recovery"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        self.reply(cx, name, args).into()
+    }
+}
+impl Tools {
+    fn reply(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
         let input: Input = serde_json::from_value(args.clone())?;
         let found = cx.host.0.read(|state| -> io::Result<ControlFlow<Value, _>> {
             let run = state

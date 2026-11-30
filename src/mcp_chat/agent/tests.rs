@@ -149,6 +149,7 @@ fn the_worker_tool_is_hidden_and_refused_unless_the_operator_enables_it() {
     assert!(Tools.known("control_chat"));
     let host = crate::tool_registry::LocalHost(&shared);
     let cx = AttemptCall {
+        spawner: &crate::test_support::threads(),
         attempt: crate::tool_registry::AttemptRef {
             run: "r-1",
             generation: "g",
@@ -159,6 +160,7 @@ fn the_worker_tool_is_hidden_and_refused_unless_the_operator_enables_it() {
     };
     let refused = Tools
         .call(&cx, "control_chat", &json!({"tool":"chats_list"}))
+        .result
         .unwrap_err();
     assert!(refused.to_string().contains("Permissions"), "{refused}");
     assert!(!own.is_empty());

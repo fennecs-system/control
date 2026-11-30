@@ -6,17 +6,29 @@ fn command_deadline_respects_owner_without_limiting_persistent_service_lifetime(
 }
 use super::*;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
 use crate::tool_registry::{AttemptCall, AttemptTools, LocalHost};
+// The tools as the dispatcher runs them: the reply, then the supervisor a
+// start returns, on threads.
 fn call(shared: &Store, run: &str, generation: &str, nonce: &str, name: &str, args: &Value) -> io::Result<Value> {
-    Tools.call(
+    let answer = Tools.call(
         &AttemptCall {
+            spawner: &threads(),
             attempt: AttemptRef { run, generation, nonce },
             host: &LocalHost(shared),
             now: crate::design::UnixSeconds::now(),
         },
         name,
         args,
-    )
+    );
+    threads().run_all(answer.starts);
+    answer.result
+}
+fn start(shared: &Store, run: &str, generation: &str, nonce: &str, input: Input) -> io::Result<Value> {
+    super::start(shared, run, generation, nonce, input).map(|(summary, supervisor)| {
+        threads().run_all(supervisor);
+        summary
+    })
 }
 #[test]
 fn output_is_bounded_utf8_and_strips_terminal_controls() {
@@ -658,17 +670,14 @@ fn a_job_starts_and_cancels_only_once_durable() {
             })
             .unwrap()
     };
-    let refusal = start_with(&shared, request("refused"), input(), lite, refused, |_| {
-        panic!("no container without a saved intent")
-    });
-    assert!(refusal.unwrap_err().to_string().contains("disk full"));
+    // An error returns no supervisor, so no container starts.
+    let refusal = start_with(&shared, request("refused"), input(), lite, refused);
+    assert!(refusal.err().unwrap().to_string().contains("disk full"));
     assert!(jobs().is_empty(), "a refused job leaves nothing");
 
     let writer = Writer::new(Disk::failing(3), quick);
-    let kept = start_with(&shared, request("kept"), input(), lite, stage(&writer), |_| {
-        panic!("no container before the intent is durable")
-    });
-    let error = kept.unwrap_err().to_string();
+    let kept = start_with(&shared, request("kept"), input(), lite, stage(&writer));
+    let error = kept.err().unwrap().to_string();
     assert!(error.contains("not saved yet"), "{error}");
     assert_eq!(jobs(), [JobStatus::Preparing], "others may have seen it, so it stays");
 
@@ -686,4 +695,54 @@ fn a_job_starts_and_cancels_only_once_durable() {
     let cancelled = status_with(&shared, &run, &generation, true, &job, stage(&writer));
     assert!(cancelled.unwrap_err().to_string().contains("not saved yet"));
     assert_eq!(jobs(), [JobStatus::Stopping], "kept, saved once storage recovers");
+}
+
+/// A start answers with the requested job and returns its supervisor; a
+/// spawner that cannot start it records the job Failed, and a repeated
+/// request returns the same job with nothing more to start.
+#[test]
+fn a_start_returns_its_supervisor_and_a_refused_one_fails_the_job() {
+    use control_effect::spawn::{Inline, Kind, Spawner};
+    let (mut state, run, generation) = fixture();
+    let attempt = state.runtime.runs[0].attempts.last_mut().unwrap();
+    attempt.image = Some(format!("sha256:{}", "a".repeat(64)));
+    attempt.node_id = Some("node".into());
+    attempt.started_unix = now();
+    let shared = crate::store::Store::new(state);
+    let request = Request {
+        run: &run,
+        generation: &generation,
+        nonce: "requested",
+    };
+    let input = || Input {
+        command: "true".into(),
+        timeout_seconds: 60,
+        environment: "worker".into(),
+    };
+    let lite = |_: &str| Ok(crate::worker_profile::Profile::Lite);
+    let job = |shared: &Store| {
+        shared
+            .read(|state| state.runtime.runs[0].attempts[0].command_jobs[0].clone())
+            .unwrap()
+    };
+    let (summary, supervisor) = start_with(&shared, request, input(), lite, crate::store::scripted::durable).unwrap();
+    assert_eq!(summary["status"], "preparing", "{summary}");
+    let supervisor = supervisor.expect("a new job returns its supervisor");
+    assert_eq!(
+        (supervisor.kind(), supervisor.name()),
+        (Kind::Job, Some("workspace-command"))
+    );
+    let inline = std::sync::Arc::new(Inline::refusing());
+    assert!(Spawner::new(inline.clone()).run(supervisor).is_err());
+    assert_eq!(inline.started(), [(Kind::Job, Some("workspace-command".into()))]);
+    let failed = job(&shared);
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert_eq!(
+        failed.output,
+        "Could not start command supervisor; no command was launched."
+    );
+
+    let (again, nothing) = start_with(&shared, request, input(), lite, crate::store::scripted::durable).unwrap();
+    assert_eq!(again["job_id"], summary["job_id"]);
+    assert!(nothing.is_none(), "the same request starts nothing more");
 }

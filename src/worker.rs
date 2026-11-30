@@ -1624,6 +1624,7 @@ fn execute(
                 .ok()
                 .flatten()
         }),
+        spawner,
     };
     // A proxied key's relay serves the turn's container while it runs.
     let container = format!("control-{id}");

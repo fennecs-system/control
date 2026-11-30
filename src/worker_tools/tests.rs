@@ -1,6 +1,43 @@
 use super::*;
 use crate::runtime::RunKind;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
+
+// The dispatcher as its transports run it: the reply, then the work it asked
+// for started on threads, as before work left as effects.
+pub(super) fn rpc_at(shared: &Store, run: &str, envelope: &Value, workspace: Option<&Path>) -> Value {
+    started(|spawner| super::rpc_at(spawner, shared, run, envelope, workspace))
+}
+fn dispatch_at(shared: &Store, run: &str, envelope: &Value, workspace: Option<&Path>) -> Value {
+    started(|spawner| super::dispatch_at(spawner, shared, run, envelope, workspace))
+}
+fn dispatch_raw_at(
+    shared: &Store,
+    run: &str,
+    envelope: &Value,
+    workspace: Option<&Path>,
+    now: crate::design::UnixSeconds,
+) -> Value {
+    started(|spawner| super::dispatch_raw_at(spawner, shared, run, envelope, workspace, now))
+}
+fn pump_at(shared: &Store, run: &str, mailbox: &Path, workspace: &Path, managed: bool, session: Option<&Session>) {
+    super::pump_at(&threads(), shared, run, mailbox, workspace, managed, session);
+}
+fn dispatch_raw(shared: &Store, run: &str, envelope: &Value, workspace: Option<&Path>) -> Value {
+    started(|spawner| super::dispatch_raw(spawner, shared, run, envelope, workspace))
+}
+fn observed(shared: &Store, run: &str, envelope: &Value, response: &mut Value, attach: bool) {
+    super::observed(&threads(), shared, run, envelope, response, attach);
+}
+fn answer(envelope: &Value, single: impl Fn(&Value) -> Value) -> Value {
+    super::answer(envelope, |element| (single(element), Vec::new())).0
+}
+fn started(dispatch: impl FnOnce(&Spawner) -> Reply) -> Value {
+    let spawner = threads();
+    let (reply, starts) = dispatch(&spawner);
+    spawner.run_all(starts);
+    reply
+}
 
 #[test]
 #[ignore = "requires CONTROL_QA_SERVICE_IMAGE and isolated CONTROL_STATE_DIR; real pinned MCP bridge, no models or credentials"]
@@ -633,6 +670,7 @@ fn delegated_pause_fences_command_writers_and_github_before_dispatch() {
     }
     let host = crate::tool_registry::LocalHost(&shared);
     let cx = crate::tool_registry::AttemptCall {
+        spawner: &crate::test_support::threads(),
         attempt: crate::tool_registry::AttemptRef {
             run: &id,
             generation: "pause-generation",
@@ -644,7 +682,14 @@ fn delegated_pause_fences_command_writers_and_github_before_dispatch() {
     let response = crate::tool_registry::attempt_tools("control_workspace_start")
         .unwrap()
         .call(&cx, "control_workspace_start", &json!({"command":"true"}));
-    assert!(response.unwrap_err().to_string().contains("pausing for delegated"));
+    assert!(response.starts.is_empty(), "a refused start returns no supervisor");
+    assert!(
+        response
+            .result
+            .unwrap_err()
+            .to_string()
+            .contains("pausing for delegated")
+    );
     let state = shared.guard().unwrap();
     assert!(state.runtime.runs[0].attempts[0].command_jobs.is_empty());
     assert!(state.github_publications.is_empty());
@@ -1615,4 +1660,28 @@ fn a_session_answers_its_opening_as_dispatch_would_without_the_state_lock() {
             .is_none()
     );
     let _ = std::fs::remove_dir_all(workspace.parent().unwrap());
+}
+
+/// The work each batch element asks for is gathered in element order; none
+/// of it starts while the replies are built.
+#[test]
+fn a_batch_gathers_the_work_each_element_asks_for() {
+    use control_effect::spawn::{Inline, Kind, Start};
+    let envelope = json!({"nonce":"9","request":[
+        {"jsonrpc":"2.0","id":1,"method":"ping"},
+        {"jsonrpc":"2.0","id":2,"method":"ping"}]});
+    let (reply, starts) = super::answer(&envelope, |element| {
+        let nonce = element["nonce"].as_str().unwrap().to_owned();
+        (
+            json!({"jsonrpc":"2.0","id":element["request"]["id"],"result":{}}),
+            vec![Start::job(Some(nonce), || {})],
+        )
+    });
+    assert_eq!(reply.as_array().unwrap().len(), 2);
+    let inline = std::sync::Arc::new(Inline::default());
+    Spawner::new(inline.clone()).run_all(starts);
+    assert_eq!(
+        inline.started(),
+        [(Kind::Job, Some("9-0".into())), (Kind::Job, Some("9-1".into()))]
+    );
 }

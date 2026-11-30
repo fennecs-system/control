@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::RunStatus;
 use crate::store::Store;
-use crate::tool_registry::{AttemptCall, AttemptTools};
+use crate::tool_registry::{Answer, AttemptCall, AttemptTools};
 use control_context::github::{Query, Section};
 
 const PAGE_SIZE: usize = 5;
@@ -17,7 +17,12 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_github_read", "control_github_write"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        self.reply(cx, name, args).into()
+    }
+}
+impl Tools {
+    fn reply(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
         if name == "control_github_write" {
             let operation = serde_json::from_value(args.clone())
                 .map_err(|_| io::Error::other("Expected a typed GitHub operation"))?;

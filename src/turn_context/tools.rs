@@ -1,7 +1,7 @@
 //! Active-session callbacks and recovery drafts. No provider-specific protocol.
 use super::*;
 use crate::runtime::RunStatus;
-use crate::tool_registry::{AttemptCall, AttemptRef, AttemptTools};
+use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools};
 #[cfg(test)]
 use control_context::turn_mailbox::Mailbox;
 use control_context::turn_mailbox::{Delivery, Disposition, Handoff, Range};
@@ -181,13 +181,14 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_turn_context", "control_turn_handoff"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
         cx.host
             .0
             .staged(|state, stage| handle_at(state, &cx.attempt, name, args, cx.now, |state| stage.save(state)))
-            .map_err(|_| err(format!("State unavailable. {OPERATOR_FIX}")))?
-            .wait()
-            .map_err(io::Error::from)?
+            .map_err(|_| err(format!("State unavailable. {OPERATOR_FIX}")))
+            .and_then(|staged| staged.wait().map_err(io::Error::from))
+            .and_then(|handled| handled)
+            .into()
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

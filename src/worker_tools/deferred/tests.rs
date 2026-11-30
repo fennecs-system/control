@@ -349,7 +349,7 @@ fn fresh(snapshot: &Value) -> Store {
     Store::new(serde_json::from_value(snapshot.clone()).unwrap())
 }
 fn rpc(shared: &Store, run: &str, name: &str, arguments: Value) -> Value {
-    super::super::rpc_at(
+    super::super::tests::rpc_at(
         shared,
         run,
         &json!({"nonce":"11-0","request":{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":name,"arguments":arguments}}}),

@@ -1,5 +1,14 @@
 use super::*;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
+
+// A start as the dispatcher runs it: the reply, then its proxy on threads.
+fn start(shared: &Store, run_id: &str, input: Input) -> io::Result<Value> {
+    super::start(shared, run_id, input).map(|(reply, proxy)| {
+        threads().run_all(proxy);
+        reply
+    })
+}
 #[test]
 fn launch_fences_never_leave_a_running_record_or_link_for_later_saves() {
     for (active, stopping, save_ok, launched) in [
@@ -254,7 +263,7 @@ fn live_preview_is_local_readonly_credential_free_and_survives_run_completion() 
     }
     let state = crate::store::Store::new(restarted);
     let _restored_cleanup = Cleanup(state.clone());
-    restore(state.clone());
+    restore(state.clone(), &threads());
     assert_eq!(
         client.get(url.clone()).send().unwrap().text().unwrap(),
         "control-preview-ok"
@@ -271,7 +280,7 @@ fn live_preview_is_local_readonly_credential_free_and_survives_run_completion() 
     stop(&state, &chat, id).unwrap();
     assert_eq!(state.guard().unwrap().previews[0].status, PreviewStatus::Stopped);
     state.guard().unwrap().runtime.runs[0].status = RunStatus::Running;
-    let replacement = super::start(
+    let replacement = self::start(
         &state,
         &run_id,
         Input {
@@ -390,7 +399,8 @@ fn a_preview_launches_only_once_its_intent_is_durable() {
     });
     assert!(
         refusal
-            .unwrap_err()
+            .err()
+            .unwrap()
             .to_string()
             .contains("Could not save preview intent")
     );
@@ -400,11 +410,43 @@ fn a_preview_launches_only_once_its_intent_is_durable() {
     let kept = start_with(&store, &run, input(), crate::store::scripted::stage(&writer), |_, _| {
         panic!("no launch before the intent is durable")
     });
-    assert!(kept.unwrap_err().to_string().contains("not saved yet"));
+    assert!(kept.err().unwrap().to_string().contains("not saved yet"));
     store
         .read(|state| {
             assert_eq!(state.previews.len(), 1, "others may have seen the intent, so it stays");
             assert_eq!(state.previews[0].status, PreviewStatus::Preparing);
         })
         .unwrap();
+}
+
+/// A launched preview answers with its address and returns its proxy as a
+/// service to start; nothing serves until that service runs.
+#[test]
+fn a_launched_preview_returns_its_proxy_to_start() {
+    use control_effect::spawn::{Inline, Kind, Spawner};
+    let (store, run) = previewable();
+    let (reply, proxy) = start_with(&store, &run, input(), crate::store::scripted::durable, |_, _| {
+        Ok("container".into())
+    })
+    .unwrap();
+    let preview = store.read(|state| state.previews[0].clone()).unwrap();
+    assert_eq!(reply, json!({"id":preview.id,"url":preview.url}));
+    assert_eq!(preview.status, PreviewStatus::Running);
+    let proxy = proxy.expect("a new preview returns its proxy");
+    assert_eq!(
+        (proxy.kind(), proxy.name()),
+        (Kind::Service, Some("control-preview-proxy"))
+    );
+    let inline = std::sync::Arc::new(Inline::default());
+    Spawner::new(inline.clone()).run(proxy).unwrap();
+    assert_eq!(
+        inline.started(),
+        [(Kind::Service, Some("control-preview-proxy".into()))]
+    );
+    let (again, nothing) = start_with(&store, &run, input(), crate::store::scripted::durable, |_, _| {
+        panic!("a running preview is not launched again")
+    })
+    .unwrap();
+    assert_eq!(again, reply);
+    assert!(nothing.is_none());
 }

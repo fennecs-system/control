@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const GENERATION: &str = "attempt-a";
@@ -35,6 +36,7 @@ fn input(args: Value) -> Input {
 }
 fn declare(shared: &Store, run: &str, args: Value, probe: Prober) -> Value {
     set_with(
+        &threads(),
         shared,
         &attempt(run),
         input(args),
@@ -146,7 +148,7 @@ fn a_declared_command_ends_each_turn_and_never_enters_the_transcript_or_checkpoi
         "the first value is shown at once"
     );
 
-    let prompt = append_with(&shared, &run, "Objective:\nmine diamonds".into(), ticking);
+    let prompt = append_with(&threads(), &shared, &run, "Objective:\nmine diamonds".into(), ticking);
     // Last, so the unchanged turn input stays a cacheable prefix.
     let block = prompt
         .strip_prefix("Objective:\nmine diamonds\n\n")
@@ -184,8 +186,8 @@ fn refresh_seconds_reuses_a_recent_value_and_zero_refreshes_every_turn() {
         json!({"service_id":"svc-game","command":"cached","refresh_seconds":3600}),
         ticking,
     );
-    let first = append_with(&shared, &run, String::new(), ticking);
-    let second = append_with(&shared, &run, String::new(), ticking);
+    let first = append_with(&threads(), &shared, &run, String::new(), ticking);
+    let second = append_with(&threads(), &shared, &run, String::new(), ticking);
     assert_eq!(
         first, second,
         "a value younger than refresh_seconds is reused without a command"
@@ -196,8 +198,8 @@ fn refresh_seconds_reuses_a_recent_value_and_zero_refreshes_every_turn() {
         json!({"service_id":"svc-game","command":"fresh","refresh_seconds":0}),
         ticking,
     );
-    let first = append_with(&shared, &run, String::new(), ticking);
-    let second = append_with(&shared, &run, String::new(), ticking);
+    let first = append_with(&threads(), &shared, &run, String::new(), ticking);
+    let second = append_with(&threads(), &shared, &run, String::new(), ticking);
     assert_ne!(first, second, "refresh_seconds=0 reruns at every turn");
 }
 
@@ -264,6 +266,7 @@ fn a_slow_refresh_never_blocks_a_turn_and_falls_back_to_the_last_value_with_its_
 fn values_are_capped_to_max_bytes_on_a_character_boundary() {
     let (shared, _, run) = fixture();
     let set = set_with(
+        &threads(),
         &shared,
         &attempt(&run),
         input(json!({"service_id":"svc-game","command":"dump","max_bytes":100_000})),
@@ -327,14 +330,14 @@ fn a_failed_command_keeps_its_output_with_the_exit_status() {
     }
     // A service that is gone is not probed.
     shared.guard().unwrap().services.clear();
-    let block = append_with(&shared, &run, "turn".into(), |_, _, _, _| {
+    let block = append_with(&threads(), &shared, &run, "turn".into(), |_, _, _, _| {
         panic!("a missing service is not probed")
     });
     assert!(block.contains("service unavailable to this chat"), "{block}");
 }
 
 fn text(shared: &Store, run: &str, wait: Duration, probe: Prober) -> String {
-    block_with(shared, run, wait, probe).unwrap().0.text
+    block_with(&threads(), shared, run, wait, probe).unwrap().0.text
 }
 fn watch(shared: &Store, chat: &str) {
     shared.guard().unwrap().watches.push(serde_json::from_value(json!({
@@ -354,7 +357,7 @@ fn tool_results_carry_the_whole_observation_only_when_it_changed_for_this_attemp
         json!({"service_id":"svc-game","command":"cached","refresh_seconds":3600}),
         ticking,
     );
-    let marker = for_result_with(&shared, &run, ticking).unwrap();
+    let marker = for_result_with(&threads(), &shared, &run, ticking).unwrap();
     // The age is wall-clock seconds; a loaded machine may take one to get here.
     assert!(
         marker.starts_with("[Observation unchanged (age ") && marker.ends_with(" s)]"),
@@ -368,8 +371,8 @@ fn tool_results_carry_the_whole_observation_only_when_it_changed_for_this_attemp
         json!({"service_id":"svc-game","command":"fresh","refresh_seconds":0}),
         ticking,
     );
-    let first = for_result_with(&shared, &run, ticking).unwrap();
-    let second = for_result_with(&shared, &run, ticking).unwrap();
+    let first = for_result_with(&threads(), &shared, &run, ticking).unwrap();
+    let second = for_result_with(&threads(), &shared, &run, ticking).unwrap();
     assert!(
         first.starts_with("[Observation: latest output of `fresh`")
             && second.starts_with("[Observation: latest output of `fresh`")
@@ -389,18 +392,18 @@ fn tool_results_carry_the_whole_observation_only_when_it_changed_for_this_attemp
             ..Default::default()
         });
     assert!(
-        for_result_with(&shared, &run, ticking)
+        for_result_with(&threads(), &shared, &run, ticking)
             .unwrap()
             .starts_with("[Observation: latest output of `cached`")
     );
     assert!(
-        for_result_with(&shared, &run, ticking)
+        for_result_with(&threads(), &shared, &run, ticking)
             .unwrap()
             .starts_with("[Observation unchanged")
     );
     // An ended run gets nothing.
     shared.guard().unwrap().runtime.runs[0].status = RunStatus::Completed;
-    assert_eq!(for_result_with(&shared, &run, ticking), None);
+    assert_eq!(for_result_with(&threads(), &shared, &run, ticking), None);
     // The last-shown hashes are memory only.
     let saved = serde_json::to_string(&*shared.guard().unwrap()).unwrap();
     assert!(!saved.contains("hp=20") && !saved.contains("attempt-a/"), "{saved}");
@@ -416,17 +419,17 @@ fn the_wake_counts_as_shown_and_local_steps_always_get_the_whole_refreshed_block
         ticking,
     );
     shared.guard().unwrap().observations.shown.clear();
-    let wake = append_with(&shared, &run, "turn".into(), ticking);
+    let wake = append_with(&threads(), &shared, &run, "turn".into(), ticking);
     assert!(wake.contains("look -> hp=20"));
     assert!(
-        for_result_with(&shared, &run, ticking)
+        for_result_with(&threads(), &shared, &run, ticking)
             .unwrap()
             .starts_with("[Observation unchanged"),
         "the wake showed it"
     );
     // A local request is rebuilt every step and carries no earlier copy.
-    let first = step_with(&shared, &run, true, ticking).unwrap();
-    let again = step_with(&shared, &run, false, ticking).unwrap();
+    let first = step_with(&threads(), &shared, &run, true, ticking).unwrap();
+    let again = step_with(&threads(), &shared, &run, false, ticking).unwrap();
     assert_eq!(first, again, "unchanged within refresh_seconds, yet whole");
     assert!(again.contains("look -> hp=20") && again.ends_with("[End observation]"));
     // refresh_seconds=0 refreshes before every step.
@@ -437,7 +440,7 @@ fn the_wake_counts_as_shown_and_local_steps_always_get_the_whole_refreshed_block
         ticking,
     );
     let steps: Vec<String> = (0..3)
-        .map(|i| step_with(&shared, &run, i == 0, ticking).unwrap())
+        .map(|i| step_with(&threads(), &shared, &run, i == 0, ticking).unwrap())
         .collect();
     assert!(steps[0] != steps[1] && steps[1] != steps[2], "{steps:?}");
 }
@@ -455,7 +458,7 @@ fn a_slow_probe_never_blocks_a_step_or_result() {
     let step = returns({
         let (shared, run) = (shared.clone(), run.clone());
         move || {
-            block_with(&shared, &run, Duration::from_millis(50), slow_step)
+            block_with(&threads(), &shared, &run, Duration::from_millis(50), slow_step)
                 .unwrap()
                 .0
                 .text
@@ -471,7 +474,7 @@ fn a_slow_probe_never_blocks_a_step_or_result() {
     // slow refresh, held again, is not awaited either.
     let result = returns({
         let (shared, run) = (shared.clone(), run.clone());
-        move || result_within(&shared, &run, Duration::from_millis(50), slow_step).unwrap()
+        move || result_within(&threads(), &shared, &run, Duration::from_millis(50), slow_step).unwrap()
     });
     assert!(result.contains("slow fresh value"), "{result}");
 }
@@ -484,24 +487,28 @@ fn a_watch_source_attaches_its_newest_notification_without_running_anything() {
     let never =
         |_: &Service, _: &str, _: &str, _: Duration| -> io::Result<ProbeOutput> { panic!("a watch runs nothing") };
     assert!(
-        for_result_with(&shared, &run, never)
+        for_result_with(&threads(), &shared, &run, never)
             .unwrap()
             .starts_with("[Observation unchanged")
     );
-    assert!(step_with(&shared, &run, false, never).unwrap().contains("{\"hp\":17}"));
+    assert!(
+        step_with(&threads(), &shared, &run, false, never)
+            .unwrap()
+            .contains("{\"hp\":17}")
+    );
     shared.guard().unwrap().watches[0]
         .notifications
         .as_mut()
         .unwrap()
         .recent
         .push("{\"hp\":9}".into());
-    let changed = for_result_with(&shared, &run, never).unwrap();
+    let changed = for_result_with(&threads(), &shared, &run, never).unwrap();
     assert!(
         changed.contains("{\"hp\":9}") && !changed.contains("{\"hp\":17}"),
         "{changed}"
     );
     assert!(
-        for_result_with(&shared, &run, never)
+        for_result_with(&threads(), &shared, &run, never)
             .unwrap()
             .starts_with("[Observation unchanged")
     );
@@ -645,7 +652,7 @@ fn a_watch_source_reuses_its_latest_notification_without_running_anything() {
     watch(&shared, &chat);
     let set = declare(&shared, &run, json!({"watch_id":"w-1"}), broken);
     assert!(set["preview"].as_str().unwrap().contains("watch game events (w-1)"));
-    let block = append_with(&shared, &run, String::new(), broken);
+    let block = append_with(&threads(), &shared, &run, String::new(), broken);
     assert!(
         block.contains("{\"hp\":17}") && !block.contains("{\"hp\":18}"),
         "{block}"
@@ -654,6 +661,7 @@ fn a_watch_source_reuses_its_latest_notification_without_running_anything() {
     shared.guard().unwrap().watches[0].chat = "someone-else".into();
     shared.guard().unwrap().watches[0].service = "svc-other".into();
     let refused = set_with(
+        &threads(),
         &shared,
         &attempt(&run),
         input(json!({"watch_id":"w-1"})),
@@ -679,6 +687,7 @@ fn declarations_are_visible_clearable_and_checked() {
     assert!(shown["preview"].as_str().unwrap().contains("look -> hp=20"));
     // A failed save leaves the previous declaration.
     let error = set_with(
+        &threads(),
         &shared,
         &attempt(&run),
         input(json!({"clear":true})),
@@ -692,6 +701,7 @@ fn declarations_are_visible_clearable_and_checked() {
     let writer =
         control_journal::writer::Writer::new(crate::store::scripted::Disk::failing(3), crate::store::scripted::quick);
     let error = set_with(
+        &threads(),
         &shared,
         &attempt(&run),
         input(json!({"service_id":"svc-game","command":"inventory"})),
@@ -706,7 +716,7 @@ fn declarations_are_visible_clearable_and_checked() {
     );
     assert_eq!(declare(&shared, &run, json!({"clear":true}), ticking)["cleared"], true);
     assert_eq!(
-        append_with(&shared, &run, "input".into(), ticking),
+        append_with(&threads(), &shared, &run, "input".into(), ticking),
         "input",
         "a cleared chat gets no block"
     );
@@ -718,6 +728,7 @@ fn declarations_are_visible_clearable_and_checked() {
     ] {
         assert!(
             set_with(
+                &threads(),
                 &shared,
                 &attempt(&run),
                 input(args),
@@ -759,7 +770,7 @@ fn measure_observation_tokens_per_tool_result() {
                         .recent
                         .push(value(n));
                 }
-                control_local::tokens(for_result_with(&shared, &run, broken).unwrap().len())
+                control_local::tokens(for_result_with(&threads(), &shared, &run, broken).unwrap().len())
             })
             .collect();
         println!("cli {label}: observation tokens per tool result {per_result:?}");
