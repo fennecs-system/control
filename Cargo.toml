@@ -67,7 +67,7 @@ control-isolation = { path = "crates/isolation", features = ["testing"] }
 
 
 [workspace]
-members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/client", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets"]
+members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/client", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google"]
 exclude = ["web"]
 
 [workspace.package]

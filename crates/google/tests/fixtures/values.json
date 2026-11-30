@@ -1,0 +1,9 @@
+{
+  "range": "Sheet1!A1:C10",
+  "majorDimension": "ROWS",
+  "values": [
+    ["Block", "Count", "Done"],
+    ["stone", "537", "TRUE"],
+    ["oak"]
+  ]
+}
