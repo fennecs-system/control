@@ -24,10 +24,7 @@ use sha2::{Digest, Sha256};
 use x_wing::{Decapsulate, Decapsulator, Encapsulate, KeyExport};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::vault::RecipientEntry;
-use crate::{
-    Backend, Dir, Error, Generation, IndexKey, Metadata, Role, RootKey, Sealed, Secret, SecretName, UnixSeconds, Vault,
-};
+use crate::{Backend, Error, Generation, Metadata, RootKey, Sealed, Secret, SecretName, UnixSeconds};
 
 const MAGIC: &[u8; 16] = b"control-secret\x00\x01";
 const KEM_CIPHERTEXT: usize = x_wing::CIPHERTEXT_SIZE;
@@ -107,64 +104,6 @@ impl Identity {
     pub fn recipient(&self) -> &Recipient {
         &self.public
     }
-}
-
-/// Starts a vault in `dir` sealed to `root` and the offline `recovery` key.
-pub fn create_vault<D: Dir>(dir: D, root: &RootKey, recovery: &Recipient) -> Result<Vault<XWing, D>, Error> {
-    let identity = Identity::derive(root);
-    let recipients = vec![
-        RecipientEntry {
-            role: Role::Root,
-            key: identity.recipient().encode(),
-        },
-        RecipientEntry {
-            role: Role::Recovery,
-            key: recovery.encode(),
-        },
-    ];
-    let own = identity.recipient().clone();
-    let backend = XWing::new(identity, vec![own, recovery.clone()])?;
-    Vault::create(dir, backend, IndexKey::derive(root), recipients)
-}
-
-/// Opens the vault in `dir` with `root`.
-pub fn open_vault<D: Dir>(dir: D, root: &RootKey) -> Result<Vault<XWing, D>, Error> {
-    Vault::open(dir, IndexKey::derive(root), |recipients| {
-        let parsed = recipients
-            .iter()
-            .map(|entry| Recipient::decode(&entry.key))
-            .collect::<Result<_, _>>()?;
-        XWing::new(Identity::derive(root), parsed)
-    })
-}
-
-/// Reseals everything for `next` in place of the current root key, keeping
-/// every other recipient (the recovery key); see [`Vault::rekey`] for `committed`.
-pub fn rekey_vault<D: Dir, R: CryptoRng + ?Sized>(
-    vault: Vault<XWing, D>,
-    next: &RootKey,
-    now: UnixSeconds,
-    rng: &mut R,
-    committed: impl FnOnce() -> Result<(), Error>,
-) -> Result<Vault<XWing, D>, Error> {
-    let identity = Identity::derive(next);
-    let recipients: Vec<RecipientEntry> = vault
-        .recipients()
-        .iter()
-        .map(|entry| match entry.role {
-            Role::Root => RecipientEntry {
-                role: Role::Root,
-                key: identity.recipient().encode(),
-            },
-            Role::Recovery => entry.clone(),
-        })
-        .collect();
-    let parsed = recipients
-        .iter()
-        .map(|entry| Recipient::decode(&entry.key))
-        .collect::<Result<_, _>>()?;
-    let backend = XWing::new(identity, parsed)?;
-    vault.rekey(backend, IndexKey::derive(next), recipients, now, rng, committed)
 }
 
 /// The backend: seals to every recipient, opens with its identity.
