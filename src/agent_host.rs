@@ -166,7 +166,13 @@ impl Host for Attempted<'_> {
     }
     fn summarize(&mut self, evidence: &str, words: usize) -> io::Result<String> {
         let compactor = self.compactor.as_ref().ok_or_else(|| io::Error::other(NO_COMPACTOR))?;
-        crate::model_calls::call(compactor, &crate::compaction::system_within(words), evidence).map(|r| r.text)
+        crate::model_calls::call(
+            self.spawner,
+            compactor,
+            &crate::compaction::system_within(words),
+            evidence,
+        )
+        .map(|r| r.text)
     }
     fn retain(
         &mut self,

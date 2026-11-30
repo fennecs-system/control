@@ -1,7 +1,7 @@
 //! Port tool schemas and input decoding. Domain rules, authorization and
 //! checkpoints stay behind `PortOps`.
 use super::{Direction, Input};
-use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost};
+use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools};
 use control_core::resources::ResourceId;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -122,12 +122,13 @@ impl AttemptTools for Tools {
         &["control_port_request", "control_port_status", "control_port_stop"]
     }
     fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
-        run(cx.host, &cx.attempt, name, args).into()
+        run(cx, &cx.attempt, name, args).into()
     }
 }
-impl PortOps for LocalHost<'_> {
+/// The local host, with the spawner that bounds a target's DNS lookup.
+impl PortOps for AttemptCall<'_> {
     fn port(&self, attempt: &AttemptRef<'_>, call: PortCall) -> io::Result<Value> {
-        super::execute(self.0, attempt, call)
+        super::execute(self.host.0, self.spawner, attempt, call)
     }
 }
 /// Decodes a call and runs it on whatever provides `PortOps`.

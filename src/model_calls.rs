@@ -1,5 +1,6 @@
 //! Host adapter for operator-configured text endpoints. Inference stays in tools.
 use control_ai::model::{Limits, Request, Response, Served};
+use control_effect::spawn::Spawner;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read},
@@ -98,8 +99,9 @@ pub struct Generation {
 }
 
 /// One bounded request, no retries, tools, credential forwarding or cloud fallback.
-pub fn call(endpoint: &Endpoint, system: &str, input: &str) -> io::Result<Response> {
-    generate(endpoint, system, input, None, &|| false).map(|g| g.response)
+/// `spawner` runs a CLI adapter's pipe readers.
+pub fn call(spawner: &Spawner, endpoint: &Endpoint, system: &str, input: &str) -> io::Result<Response> {
+    generate(spawner, endpoint, system, input, None, &|| false).map(|g| g.response)
 }
 
 /// `output_tokens` may lower, never raise, the declared output ceiling. `cancel`
@@ -107,6 +109,7 @@ pub fn call(endpoint: &Endpoint, system: &str, input: &str) -> io::Result<Respon
 /// the server can stop generating. CLI adapters and HTTPS are checked only
 /// before the request starts and remain bounded by the declared timeout.
 pub fn generate(
+    spawner: &Spawner,
     endpoint: &Endpoint,
     system: &str,
     input: &str,
@@ -125,7 +128,7 @@ pub fn generate(
                 limits: limits.clone(),
                 ..endpoint.clone()
             };
-            let response = cli::call(&narrowed, backend, system, input)?;
+            let response = cli::call(spawner, &narrowed, backend, system, input)?;
             return Ok(Generation {
                 response,
                 served: Served::default(),
@@ -176,10 +179,10 @@ pub fn recover() -> io::Result<()> {
 }
 
 const USAGE: &str = "Use control models test MODEL_ID, control models generate MODEL_ID [--max-output-tokens N] < prompt, control models bench MODEL_ID [RUNS], control models stats MODEL_ID [--json] or control models compare MODEL_ID...";
-pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) -> io::Result<()> {
+pub fn command(spawner: &Spawner, args: &[String]) -> io::Result<()> {
     crate::shutdown::install(spawner)?;
     if args.first().is_some_and(|s| s == "compare") {
-        return evaluation::command(&args[1..]);
+        return evaluation::command(spawner, &args[1..]);
     }
     let (Some(action), Some(id)) = (args.first(), args.get(1)) else {
         return Err(io::Error::other(USAGE));
@@ -196,6 +199,7 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) -> io:
     match (action.as_str(), &args[2..]) {
         ("test", []) => {
             let response = call(
+                spawner,
                 endpoint,
                 "You are testing a text-only model endpoint. No tools are available.",
                 "Reply briefly with ready.",
@@ -219,7 +223,7 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) -> io:
             std::io::stdin()
                 .take(endpoint.limits.input_bytes as u64 + 1)
                 .read_to_string(&mut prompt)?;
-            let generation = generate(endpoint, tool::SYSTEM, &prompt, output_tokens, &stop)?;
+            let generation = generate(spawner, endpoint, tool::SYSTEM, &prompt, output_tokens, &stop)?;
             println!("{}", tool::report(endpoint, &generation));
         }
         ("bench", rest) => {
@@ -232,7 +236,7 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) -> io:
                     .ok_or_else(|| io::Error::other("RUNS must be 1-20"))?,
                 _ => return Err(io::Error::other(USAGE)),
             };
-            println!("{}", tool::bench(endpoint, runs, &stop)?);
+            println!("{}", tool::bench(spawner, endpoint, runs, &stop)?);
         }
         ("stats", rest) => {
             let json = match rest {

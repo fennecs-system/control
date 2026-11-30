@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::threads;
 use std::cell::Cell;
 
 fn spec(input: &[u8], deadline: Duration, stderr_bytes: Option<usize>) -> Spec {
@@ -40,6 +41,7 @@ fn output_readers_keep_the_head_and_the_tail() {
 fn feeds_stdin_and_keeps_bounded_output_and_diagnostics() {
     let removed = Cell::new(false);
     let finished = run_with(
+        &threads(),
         shell("cat; echo diagnostics >&2; exit 3"),
         spec(b"model text", Duration::from_secs(10), Some(64)),
         || removed.set(true),
@@ -58,6 +60,7 @@ fn feeds_stdin_and_keeps_bounded_output_and_diagnostics() {
 #[test]
 fn discards_diagnostics_when_not_kept() {
     let finished = run_with(
+        &threads(),
         shell("cat >/dev/null; echo hidden >&2; printf ok"),
         spec(b"x", Duration::from_secs(10), None),
         || (),
@@ -74,6 +77,7 @@ fn discards_diagnostics_when_not_kept() {
 fn removes_and_kills_a_container_past_its_deadline() {
     let removed = Cell::new(false);
     let finished = run_with(
+        &threads(),
         shell("exec sleep 30"),
         spec(b"", Duration::from_millis(200), Some(64)),
         || removed.set(true),
@@ -87,6 +91,7 @@ fn removes_and_kills_a_container_past_its_deadline() {
 #[test]
 fn a_spawn_failure_names_the_tool() {
     let error = run_with(
+        &threads(),
         started(std::process::Command::new("/nonexistent/control-engine")),
         spec(b"", Duration::from_secs(1), None),
         || (),

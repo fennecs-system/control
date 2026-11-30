@@ -79,8 +79,8 @@ println!("CONTROL_BENCH_V1 {{:?}}",__control_samples);
         iterations = input.iterations
     ))
 }
-pub fn call(args: &Value) -> io::Result<Value> {
-    execute(args, |source| crate::toolbox::playground_mode(source, true))
+pub fn call(spawner: &control_effect::spawn::Spawner, args: &Value) -> io::Result<Value> {
+    execute(args, |source| crate::toolbox::playground_mode(spawner, source, true))
 }
 fn execute(args: &Value, run: impl FnOnce(&str) -> io::Result<Value>) -> io::Result<Value> {
     let input: Input = serde_json::from_value(args.clone())

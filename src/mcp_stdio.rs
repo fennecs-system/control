@@ -125,6 +125,8 @@ struct Bridge<'a> {
     root: &'a Path,
     /// This bridge process's own integrations: it is not the server.
     integrations: &'a crate::integrations::Integrations,
+    /// Runs the pipe readers of toolbox tools that run a child.
+    spawner: &'a control_effect::spawn::Spawner,
 }
 impl control_mcp::Tools for Bridge<'_> {
     fn list(&mut self) -> Vec<Value> {
@@ -152,6 +154,7 @@ impl control_mcp::Tools for Bridge<'_> {
         } else if crate::toolbox::known(name) {
             Ok(crate::toolbox::result(crate::toolbox::call(
                 self.integrations,
+                self.spawner,
                 name,
                 arguments,
             )))
@@ -169,6 +172,7 @@ fn dispatch(
     connection: &mut Option<Hive>,
     root: &Path,
     integrations: &crate::integrations::Integrations,
+    spawner: &control_effect::spawn::Spawner,
     request: &Value,
 ) -> Value {
     control_mcp::serve(
@@ -178,10 +182,11 @@ fn dispatch(
             connection,
             root,
             integrations,
+            spawner,
         },
     )
 }
-pub fn run(args: &[String]) -> io::Result<()> {
+pub fn run(spawner: &control_effect::spawn::Spawner, args: &[String]) -> io::Result<()> {
     let root = match args {
         [] => crate::config::state_directory().map_err(io::Error::other)?,
         [flag, directory] if flag == "--root" && Path::new(directory).is_absolute() => fs::canonicalize(directory)?,
@@ -195,7 +200,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     // Codex launches this native host application; worker containers never receive its credential.
     let mut connection = None;
     let integrations = crate::integrations::Integrations::new();
-    serve(|request| dispatch(&mut connection, &root, &integrations, request))
+    serve(|request| dispatch(&mut connection, &root, &integrations, spawner, request))
 }
 /// Newline-delimited JSON-RPC over stdio, shared by every `control mcp` mode:
 /// bounded lines, parse errors answered, notifications ignored.

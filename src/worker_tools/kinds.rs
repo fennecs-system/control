@@ -34,9 +34,17 @@ pub(super) struct Call<'a> {
     pub workspace: Option<&'a Path>,
     /// The clock reading the call is answered at.
     pub now: crate::design::UnixSeconds,
+    /// Only for work the call waits on (a bounded lookup, a child's pipe
+    /// readers); other concurrent work leaves as the reply's starts.
+    pub spawner: &'a Spawner,
 }
 impl<'a> Call<'a> {
-    pub(super) fn of(envelope: &'a Value, workspace: Option<&'a Path>, now: crate::design::UnixSeconds) -> Self {
+    pub(super) fn of(
+        envelope: &'a Value,
+        workspace: Option<&'a Path>,
+        now: crate::design::UnixSeconds,
+        spawner: &'a Spawner,
+    ) -> Self {
         let params = &envelope["request"]["params"];
         Self {
             envelope,
@@ -45,6 +53,7 @@ impl<'a> Call<'a> {
             nonce: envelope["nonce"].as_str(),
             workspace,
             now,
+            spawner,
         }
     }
 }
@@ -73,7 +82,6 @@ impl Handler {
         shared: &Shared,
         caller: &Caller<'_>,
         call: &Call<'_>,
-        spawner: &Spawner,
         submit: impl FnMut(&mut State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
     ) -> Reply {
         match self {
@@ -101,7 +109,7 @@ impl Handler {
                         nonce: call.nonce.unwrap_or(""),
                     },
                     host: &host,
-                    spawner,
+                    spawner: call.spawner,
                     now: call.now,
                 };
                 let answer = tools.call(&cx, call.name, call.arguments);

@@ -388,7 +388,7 @@ pub fn provenance(label: &str, image: &str, id: &str) -> io::Result<Value> {
     Ok(Value::Object(provenance))
 }
 
-pub fn call(args: &Value) -> io::Result<Value> {
+pub fn call(spawner: &control_effect::spawn::Spawner, args: &Value) -> io::Result<Value> {
     let input: Input = serde_json::from_value(args.clone()).map_err(|_| {
         fail("Expected solver, model and optional format, time_limit_seconds, memory_mb and nonzero_only")
     })?;
@@ -397,7 +397,7 @@ pub fn call(args: &Value) -> io::Result<Value> {
     let image = pinned_image()?;
     let isolation = crate::engine::isolation();
     let provenance = provenance(&label(isolation, &image)?, &image, request.solver.id)?;
-    let raw = run(isolation, &image, &request)?;
+    let raw = run(spawner, isolation, &image, &request)?;
     Ok(shape(&request, &raw, provenance))
 }
 
@@ -461,13 +461,19 @@ fn container(image: &str, name: &str, request: &Request) -> RunSpec {
     .args(command)
 }
 
-fn run(isolation: &dyn Isolation, image: &str, request: &Request) -> io::Result<Raw> {
+fn run(
+    spawner: &control_effect::spawn::Spawner,
+    isolation: &dyn Isolation,
+    image: &str,
+    request: &Request,
+) -> io::Result<Raw> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let name = format!("control-solve-{stamp}-{}", SEQUENCE.fetch_add(1, Ordering::Relaxed));
     let finished = crate::engine::ephemeral::run(
+        spawner,
         isolation,
         crate::engine::ephemeral::Spec {
             run: container(image, &name, request),

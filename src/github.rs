@@ -7,6 +7,7 @@ use crate::{
     identity::{Action, Actor},
     usage::Attempt,
 };
+use control_effect::spawn::Spawner;
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -188,7 +189,8 @@ pub fn inherit(runs: &crate::runtime::Runs, parent: Option<&str>) -> Option<Box<
         .find(|a| a.artifact.as_deref() == Some(parent))
         .and_then(|a| a.github_source.clone())
 }
-pub fn prepare(attempt: &mut Attempt, baseline: &Path) -> io::Result<()> {
+/// `spawner` reads each source Git command's output while it runs.
+pub fn prepare(spawner: &Spawner, attempt: &mut Attempt, baseline: &Path) -> io::Result<()> {
     if attempt.github_source.is_some() {
         return Ok(());
     }
@@ -204,7 +206,7 @@ pub fn prepare(attempt: &mut Attempt, baseline: &Path) -> io::Result<()> {
     );
     let manifest = crate::artifacts::publish(baseline, &id)?;
     let paths: Vec<_> = manifest.files.iter().map(|entry| entry.path.as_str()).collect();
-    let commit = verify_source(&config.source_root, &paths, |path| {
+    let commit = verify_source(spawner, &config.source_root, &paths, |path| {
         crate::artifacts::read(&manifest, path)
     })?;
     attempt.github_source = Some(Box::new(Source {
@@ -216,7 +218,7 @@ pub fn prepare(attempt: &mut Attempt, baseline: &Path) -> io::Result<()> {
     Ok(())
 }
 // This Git process only inspects the operator-bound checkout, never agent files.
-fn source_git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+fn source_git(spawner: &Spawner, root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     const LIMIT: u64 = 2 * 1024 * 1024;
     let mut command = std::process::Command::new("git");
     command
@@ -233,14 +235,19 @@ fn source_git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
-    bounded_output(command, LIMIT, SOURCE_GIT_TIMEOUT)
+    bounded_output(spawner, command, LIMIT, SOURCE_GIT_TIMEOUT)
 }
 /// Guards against a hung Git (a stuck lock or filesystem), not a slow one.
 /// It was 5 s, which a loaded machine exceeds: the Nix package build runs the
 /// whole test suite on every core while these tests spawn several Git
 /// processes each, and process start alone can take seconds there.
 const SOURCE_GIT_TIMEOUT: Duration = Duration::from_secs(60);
-fn bounded_output(mut command: std::process::Command, limit: u64, timeout: Duration) -> io::Result<Vec<u8>> {
+fn bounded_output(
+    spawner: &Spawner,
+    mut command: std::process::Command,
+    limit: u64,
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Cannot capture the source Git revision"))?;
@@ -248,39 +255,49 @@ fn bounded_output(mut command: std::process::Command, limit: u64, timeout: Durat
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("Missing Git output"))?;
-    let output = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        reader.take(limit + 1).read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait()? {
-            Some(s) => break s,
-            None if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = output.join();
-                return Err(io::Error::other("Source revision lookup timed out"));
+    let (output, status) = spawner.alongside(
+        move || {
+            let mut bytes = Vec::new();
+            reader.take(limit + 1).read_to_end(&mut bytes).map(|_| bytes)
+        },
+        || {
+            let started = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(s)) => break Ok(s),
+                    Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(10)),
+                    // Killing the child closes its pipe, so the reader ends too.
+                    waited => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(waited
+                            .err()
+                            .unwrap_or_else(|| io::Error::other("Source revision lookup timed out")));
+                    }
+                }
             }
-        }
-    };
-    let bytes = output
-        .join()
-        .map_err(|_| io::Error::other("Git output reader stopped"))??;
+        },
+    );
+    let status = status?;
+    let bytes = output.map_err(|_| io::Error::other("Git output reader stopped"))??;
     if !status.success() || bytes.len() as u64 > limit {
         return Err(io::Error::other("Source Git inspection failed or exceeded its bound"));
     }
     Ok(bytes)
 }
-fn verify_source(root: &Path, paths: &[&str], mut read: impl FnMut(&str) -> io::Result<Vec<u8>>) -> io::Result<String> {
-    let head = source_git(root, &["rev-parse", "--verify", "HEAD"])?;
+fn verify_source(
+    spawner: &Spawner,
+    root: &Path,
+    paths: &[&str],
+    mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
+) -> io::Result<String> {
+    let head = source_git(spawner, root, &["rev-parse", "--verify", "HEAD"])?;
     let commit = std::str::from_utf8(&head).unwrap_or("").trim();
     if !sha(commit) {
         return Err(io::Error::other("Source must have a committed Git baseline"));
     }
     let clean = || -> io::Result<()> {
-        if !source_git(root, &["status", "--porcelain=v1", "--untracked-files=normal"])?.is_empty() {
+        if !source_git(spawner, root, &["status", "--porcelain=v1", "--untracked-files=normal"])?.is_empty() {
             return Err(io::Error::other(
                 "GitHub publication requires a clean committed source checkout; commit or move local changes, then start a fresh improvement",
             ));
@@ -288,7 +305,7 @@ fn verify_source(root: &Path, paths: &[&str], mut read: impl FnMut(&str) -> io::
         Ok(())
     };
     clean()?;
-    let listing = source_git(root, &["ls-tree", "-rz", "--full-tree", commit])?;
+    let listing = source_git(spawner, root, &["ls-tree", "-rz", "--full-tree", commit])?;
     let mut objects = BTreeMap::new();
     for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         let record = std::str::from_utf8(record).map_err(|_| io::Error::other("Source Git paths must be UTF-8"))?;
@@ -317,7 +334,7 @@ fn verify_source(root: &Path, paths: &[&str], mut read: impl FnMut(&str) -> io::
         }
     }
     clean()?;
-    if source_git(root, &["rev-parse", "--verify", "HEAD"])? != head {
+    if source_git(spawner, root, &["rev-parse", "--verify", "HEAD"])? != head {
         return Err(io::Error::other(
             "Source revision changed during capture; start a fresh improvement",
         ));

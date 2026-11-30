@@ -35,12 +35,18 @@ pub fn definitions() -> Vec<Value> {
 pub fn known(name: &str) -> bool {
     crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Toolbox)
 }
-pub fn call(integrations: &crate::integrations::Integrations, name: &str, args: &Value) -> io::Result<Value> {
+/// `spawner` runs the scoped pipe readers of tools that run a child.
+pub fn call(
+    integrations: &crate::integrations::Integrations,
+    spawner: &control_effect::spawn::Spawner,
+    name: &str,
+    args: &Value,
+) -> io::Result<Value> {
     match name {
-        "control.rust.bench" => crate::rust_bench::call(args),
-        "control.solve" => crate::solver::call(args),
+        "control.rust.bench" => crate::rust_bench::call(spawner, args),
+        "control.solve" => crate::solver::call(spawner, args),
         // Workers dispatch this themselves to also observe attempt cancellation.
-        crate::model_calls::tool::NAME => crate::model_calls::tool::call(args, &crate::shutdown::requested),
+        crate::model_calls::tool::NAME => crate::model_calls::tool::call(spawner, args, &crate::shutdown::requested),
         "control.search.path" => crate::graph_search::call(args),
         search::NAME => search::call(integrations.search(), args),
         "control.rust.run" => {
@@ -51,7 +57,7 @@ pub fn call(integrations: &crate::integrations::Integrations, name: &str, args: 
             }
             let input: Input =
                 serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Expected Rust source code"))?;
-            playground(&input.code)
+            playground(spawner, &input.code)
         }
         _ => Err(io::Error::other("Unknown tool")),
     }
@@ -95,10 +101,14 @@ fn playground_container(name: &str, image: &str, optimized: bool) -> RunSpec {
     .env("HOME", "/tmp")
     .args(optimized.then_some("--bench"))
 }
-fn playground(code: &str) -> io::Result<Value> {
-    playground_mode(code, false)
+fn playground(spawner: &control_effect::spawn::Spawner, code: &str) -> io::Result<Value> {
+    playground_mode(spawner, code, false)
 }
-pub(crate) fn playground_mode(code: &str, optimized: bool) -> io::Result<Value> {
+pub(crate) fn playground_mode(
+    spawner: &control_effect::spawn::Spawner,
+    code: &str,
+    optimized: bool,
+) -> io::Result<Value> {
     if code.trim().is_empty() || code.len() > 16384 {
         return Err(io::Error::other("Expected Rust source of at most 16 KiB"));
     }
@@ -113,6 +123,7 @@ pub(crate) fn playground_mode(code: &str, optimized: bool) -> io::Result<Value> 
         .as_nanos();
     let name = format!("control-playground-{stamp}");
     let finished = crate::engine::ephemeral::run(
+        spawner,
         crate::engine::isolation(),
         crate::engine::ephemeral::Spec {
             run: playground_container(&name, &image, optimized),

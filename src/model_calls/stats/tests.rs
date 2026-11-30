@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::threads;
 use std::io::{BufRead, Write};
 
 /// Recorded from the pinned llama.cpp (b11669-620d222) started by
@@ -163,7 +164,7 @@ fn an_endpoint_that_does_not_answer_is_reported_once() {
     assert!(!stats.reachable);
     assert_eq!(line(&stats), format!("not answering at http://{address}/v1"));
     // The page's fragments are escaped HTML keyed by model name.
-    let fragments = live(std::slice::from_ref(&endpoint));
+    let fragments = live(&threads(), std::slice::from_ref(&endpoint));
     assert_eq!(
         fragments[&endpoint.id],
         format!("<span class='model-stats-line'>not answering at http://{address}/v1</span>")
@@ -180,5 +181,5 @@ fn cli_adapters_have_no_server_statistics() {
             .to_string()
             .contains("no inference server statistics")
     );
-    assert!(live(&[endpoint]).is_empty());
+    assert!(live(&threads(), &[endpoint]).is_empty());
 }

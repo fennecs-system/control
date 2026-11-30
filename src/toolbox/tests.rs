@@ -1,11 +1,21 @@
 use super::*;
+use crate::test_support::threads;
 #[test]
 fn toolbox_tools_reject_unknown_arguments() {
     let integrations = crate::integrations::Integrations::new();
-    assert!(call(&integrations, "control.rust.run", &json!({"code":"", "mount":"/"})).is_err());
     assert!(
         call(
             &integrations,
+            &threads(),
+            "control.rust.run",
+            &json!({"code":"", "mount":"/"})
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &integrations,
+            &threads(),
             "control.web.search",
             &json!({"query":"", "url":"http://localhost"})
         )
@@ -15,13 +25,13 @@ fn toolbox_tools_reject_unknown_arguments() {
 #[test]
 #[ignore = "requires the pinned Nix development image; no model calls"]
 fn live_rust_playground_success_errors_and_timeout() {
-    let ok = playground("fn main() { println!(\"control-rust-ok\"); }").unwrap();
+    let ok = playground(&threads(), "fn main() { println!(\"control-rust-ok\"); }").unwrap();
     assert_eq!(ok["success"], true);
     assert!(ok["output"].as_str().unwrap().contains("control-rust-ok"));
-    let err = playground("fn main() { invalid rust }").unwrap();
+    let err = playground(&threads(), "fn main() { invalid rust }").unwrap();
     assert_eq!(err["success"], false);
     assert!(err["status"].as_str().unwrap().starts_with("compile "));
-    let timeout = playground("fn main() { loop { std::hint::spin_loop(); } }").unwrap();
+    let timeout = playground(&threads(), "fn main() { loop { std::hint::spin_loop(); } }").unwrap();
     assert_eq!(timeout["status"], "run timeout");
 }
 

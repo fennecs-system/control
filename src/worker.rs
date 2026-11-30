@@ -1530,7 +1530,7 @@ fn execute(
     };
     let (probed, prepared) = spawner.alongside(
         || turns.probe(&probing, &crate::agent_host::NODE),
-        || prepare_attempt(scope, attempt, bridge, id, &baseline, &workspace),
+        || prepare_attempt(spawner, scope, attempt, bridge, id, &baseline, &workspace),
     );
     let probed = probed.unwrap_or_else(|_| {
         Err(control_agent::Failure::Failed(
@@ -1648,6 +1648,7 @@ fn execute(
 /// published checkpoint or the authorized scope, with its tool packages;
 /// the workspace's canonical path.
 fn prepare_attempt(
+    spawner: &Spawner,
     scope: Workspace,
     attempt: &mut crate::usage::Attempt,
     bridge: Option<(&Store, &str)>,
@@ -1670,7 +1671,7 @@ fn prepare_attempt(
             .map_err(|error| blocked(&format!("Could not prepare the authorized workspace: {error}")))?;
     }
     if scope == Workspace::ControlSource {
-        crate::github::prepare(attempt, baseline).map_err(|_| {
+        crate::github::prepare(spawner, attempt, baseline).map_err(|_| {
             blocked(
                 "Could not capture the configured GitHub source baseline; inspect the node binding before retrying.",
             )

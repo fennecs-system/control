@@ -1,5 +1,6 @@
 use super::parse::{Sexp, sexps, smt_value};
 use super::*;
+use crate::test_support::threads;
 
 const HIGHS_OPTIMAL: &str = "Model status\nOptimal\n\n# Primal solution values\nFeasible\nObjective 34\n# Columns 2\nx 6\ny 4\n# Rows 3\nc1 14\nc2 14\nc3 2\n\n# Dual solution values\nNone\n\n# Basis\nHiGHS_basis_file v2\nNone\n";
 const HIGHS_INFEASIBLE: &str = "Model status\nInfeasible\n\n# Primal solution values\nNone\n\n# Dual solution values\nNone\n\n# Basis\nHiGHS_basis_file v2\nNone\n";
@@ -113,8 +114,14 @@ fn requests_are_validated_before_any_container_runs() {
     assert!(error(input("z3", None, "x", Some(MAX_TIME_LIMIT + 1), None)).contains("environment solver"));
     assert!(error(input("z3", None, "x", None, Some(128))).contains("memory_mb"));
     // Unknown fields (such as mounts or images) are refused at decoding.
-    assert!(call(&json!({"solver":"z3","model":"(check-sat)","image":"alpine"})).is_err());
-    assert!(call(&json!({"solver":"z3"})).is_err());
+    assert!(
+        call(
+            &threads(),
+            &json!({"solver":"z3","model":"(check-sat)","image":"alpine"})
+        )
+        .is_err()
+    );
+    assert!(call(&threads(), &json!({"solver":"z3"})).is_err());
 }
 
 #[test]
@@ -438,7 +445,11 @@ fn live_solvers_run_tiny_models_in_their_containers() {
     let smt = "(declare-const x Int)\n(declare-const y Int)\n(assert (and (>= x 0) (<= x 10) (>= y 0) (<= y 10)))\n(assert (<= (+ x (* 2 y)) 14))\n(assert (>= (- (* 3 x) y) 0))\n(assert (<= (- x y) 2))\n(maximize (+ (* 3 x) (* 4 y)))\n(check-sat)\n(get-objectives)\n(get-model)\n";
     let mzn = "var 0..10: x; var 0..10: y;\nconstraint x + 2*y <= 14; constraint 3*x - y >= 0; constraint x - y <= 2;\nsolve maximize 3*x + 4*y;\n";
     for (solver, model) in [("highs", lp), ("z3", smt), ("cp-sat", mzn)] {
-        let result = call(&json!({"solver":solver,"model":model,"time_limit_seconds":5})).unwrap();
+        let result = call(
+            &threads(),
+            &json!({"solver":solver,"model":model,"time_limit_seconds":5}),
+        )
+        .unwrap();
         assert_eq!(result["status"], "optimal", "{solver}: {result}");
         assert_eq!(result["objective"], 34, "{solver}: {result}");
         assert_eq!(
@@ -449,11 +460,16 @@ fn live_solvers_run_tiny_models_in_their_containers() {
         assert!(result["provenance"]["version"].is_string(), "{solver}: {result}");
     }
     let infeasible = call(
+        &threads(),
         &json!({"solver":"highs","model":"Minimize\n obj: x\nSubject To\n c1: x >= 5\nBounds\n 0 <= x <= 3\nEnd\n"}),
     )
     .unwrap();
     assert_eq!(infeasible["status"], "infeasible");
-    let error = call(&json!({"solver":"cp-sat","model":"var 0..3: x\nconstraint x > 5;\n"})).unwrap();
+    let error = call(
+        &threads(),
+        &json!({"solver":"cp-sat","model":"var 0..3: x\nconstraint x > 5;\n"}),
+    )
+    .unwrap();
     assert_eq!(error["status"], "error");
     assert!(
         error["messages"][0].as_str().unwrap().contains("syntax error"),
@@ -461,7 +477,7 @@ fn live_solvers_run_tiny_models_in_their_containers() {
     );
     // Fermat's cubic case has no positive solution; Z3 cannot prove it in a second.
     let hard = "(declare-const x Int)(declare-const y Int)(declare-const z Int)(assert (> x 0))(assert (> y 0))(assert (> z 0))(assert (= (+ (* x x x) (* y y y)) (* z z z)))(check-sat)";
-    let timeout = call(&json!({"solver":"z3","model":hard,"time_limit_seconds":1})).unwrap();
+    let timeout = call(&threads(), &json!({"solver":"z3","model":hard,"time_limit_seconds":1})).unwrap();
     assert_eq!(timeout["status"], "timeout", "{timeout}");
     assert!(
         timeout["elapsed_ms"].as_u64().unwrap() < 1000 * (1 + GRACE.as_secs()),

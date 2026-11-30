@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
 use std::cell::Cell;
 // Only the uniquely owned QA workspace, removed after its test containers.
 struct WorkspaceCleanup(Option<String>);
@@ -377,18 +378,44 @@ fn fenced_missing_services_release_capacity_only_after_persisted_stop_and_observ
         unavailable: true,
         ..Default::default()
     });
-    assert!(drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).is_err());
+    assert!(
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable
+        )
+        .is_err()
+    );
     assert!(matches!(
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Stopping { .. }
     ));
     engine.state().unavailable = false;
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::refused).unwrap_err();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::refused,
+    )
+    .unwrap_err();
     assert!(matches!(
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Stopping { .. }
     ));
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     let mut state = shared.guard().unwrap();
     assert_eq!(state.services[0].resource.phase, Phase::Stopped(StopReason::Requested));
     assert!(
@@ -414,10 +441,26 @@ fn stopping_a_paused_service_reverifies_identity_and_retains_output() {
         let shared = crate::store::Store::new(state);
         let engine = Fake::default();
         for _ in 0..3 {
-            drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+            drive(
+                &shared,
+                &threads(),
+                &engine,
+                "node-a",
+                time,
+                crate::store::scripted::durable,
+            )
+            .unwrap();
         }
         engine.state().records.values_mut().next().unwrap().status = "paused".into();
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
         {
             let mut state = shared.guard().unwrap();
             assert!(matches!(
@@ -433,9 +476,25 @@ fn stopping_a_paused_service_reverifies_identity_and_retains_output() {
         if mismatch {
             engine.state().records.values_mut().next().unwrap().network = "bridge".into();
         }
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
         assert!(shared.guard().unwrap().services[0].resource.phase.reserves_capacity());
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
         let state = shared.guard().unwrap();
         if mismatch {
             assert!(matches!(
@@ -468,7 +527,15 @@ fn missing_from_label_inventory_does_not_prove_a_recorded_container_is_gone() {
     let shared = crate::store::Store::new(state);
     let engine = Fake::default();
     for _ in 0..3 {
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
     }
     {
         let mut state = shared.guard().unwrap();
@@ -476,7 +543,15 @@ fn missing_from_label_inventory_does_not_prove_a_recorded_container_is_gone() {
         page::stop(&mut state, &id, time, |_| Ok(())).unwrap();
     }
     engine.state().hide_inventory = true;
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert!(matches!(
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Fenced {
@@ -497,6 +572,7 @@ fn exited_service_keeps_output_before_removal_and_failed_save_prevents_removal()
     for offset in 0..4 {
         drive(
             &shared,
+            &threads(),
             &engine,
             "node-a",
             time + offset,
@@ -513,7 +589,7 @@ fn exited_service_keeps_output_before_removal_and_failed_save_prevents_removal()
         .to_owned();
     engine.state().records.get_mut(&id).unwrap().status = "exited".into();
     engine.state().records.get_mut(&id).unwrap().exit_code = 7;
-    drive(&shared, &engine, "node-a", time + 4, |state, staging| {
+    drive(&shared, &threads(), &engine, "node-a", time + 4, |state, staging| {
         if state.services[0].output.is_empty() {
             crate::store::scripted::durable(state, staging)
         } else {
@@ -523,9 +599,25 @@ fn exited_service_keeps_output_before_removal_and_failed_save_prevents_removal()
     .unwrap();
     assert_eq!(engine.state().removes, 0);
     assert!(shared.guard().unwrap().services[0].output.is_empty());
-    drive(&shared, &engine, "node-a", time + 5, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time + 5,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(engine.state().removes, 1);
-    drive(&shared, &engine, "node-a", time + 6, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time + 6,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     let restored: State = serde_json::from_slice(&serde_json::to_vec(&*shared.guard().unwrap()).unwrap()).unwrap();
     assert!(matches!(restored.services[0].resource.phase, Phase::Stopped(_)));
     assert_eq!(restored.services[0].summary()["output"], "retained final diagnostic");
@@ -615,10 +707,20 @@ fn persistence_failures_cannot_launch_and_created_id_is_recovered_before_start()
     admit_fixture(&mut s, &run, time, |_| Ok(())).unwrap();
     let shared = crate::store::Store::new(s);
     let engine = Fake::default();
-    assert!(drive(&shared, &engine, "node-a", time, crate::store::scripted::refused).is_err());
+    assert!(
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::refused
+        )
+        .is_err()
+    );
     assert_eq!(engine.state().creates, 0);
     let writes = Cell::new(0);
-    drive(&shared, &engine, "node-a", time, |state, staging| {
+    drive(&shared, &threads(), &engine, "node-a", time, |state, staging| {
         writes.set(writes.get() + 1);
         if writes.get() == 2 {
             Err(fail("lost created-ID save"))
@@ -637,7 +739,15 @@ fn persistence_failures_cannot_launch_and_created_id_is_recovered_before_start()
     assert_eq!(shared.guard().unwrap().services[0].resource.phase, Phase::Creating);
     let restored: State = serde_json::from_slice(&serde_json::to_vec(&*shared.guard().unwrap()).unwrap()).unwrap();
     let shared = crate::store::Store::new(restored);
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(
         {
             let e = engine.state();
@@ -645,7 +755,15 @@ fn persistence_failures_cannot_launch_and_created_id_is_recovered_before_start()
         },
         (1, 0)
     );
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(
         {
             let e = engine.state();
@@ -653,7 +771,15 @@ fn persistence_failures_cannot_launch_and_created_id_is_recovered_before_start()
         },
         (1, 1)
     );
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert!(matches!(
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Running(_)
@@ -741,17 +867,43 @@ fn revocation_quiesces_a_running_service_and_failed_stop_save_cannot_remove_it()
     let shared = crate::store::Store::new(s);
     let engine = Fake::default();
     for _ in 0..3 {
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
     }
     shared.guard().unwrap().services[0].actor = Actor::Unknown;
-    assert!(drive(&shared, &engine, "node-a", time, crate::store::scripted::refused).is_err());
+    assert!(
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::refused
+        )
+        .is_err()
+    );
     assert_eq!(engine.state().removes, 0);
     assert!(matches!(
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Running(_)
     ));
     for _ in 0..3 {
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
     }
     assert_eq!(
         {
@@ -772,7 +924,15 @@ fn services_survive_turns_and_restoration_without_a_second_start() {
     let shared = crate::store::Store::new(s);
     let engine = Fake::default();
     for _ in 0..3 {
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
     }
     {
         let mut s = shared.guard().unwrap();
@@ -782,7 +942,7 @@ fn services_survive_turns_and_restoration_without_a_second_start() {
     let restored: State = serde_json::from_slice(&serde_json::to_vec(&*shared.guard().unwrap()).unwrap()).unwrap();
     let shared = crate::store::Store::new(restored);
     for _ in 0..3 {
-        drive(&shared, &engine, "node-a", time + 1, |_, _| {
+        drive(&shared, &threads(), &engine, "node-a", time + 1, |_, _| {
             panic!("Unchanged Running services must not save")
         })
         .unwrap();
@@ -798,11 +958,35 @@ fn services_survive_turns_and_restoration_without_a_second_start() {
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Running(_)
     ));
-    drive(&shared, &engine, "node-a", time + 60, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time + 60,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(engine.state().removes, 0, "Expiry persists stop intent first");
-    drive(&shared, &engine, "node-a", time + 60, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time + 60,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(engine.state().removes, 1);
-    drive(&shared, &engine, "node-a", time + 60, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time + 60,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(
         shared.guard().unwrap().services[0].resource.phase,
         Phase::Stopped(StopReason::Expired)
@@ -838,9 +1022,25 @@ fn scope_or_identity_mismatch_never_authorizes_start_or_removal() {
     }
     let shared = crate::store::Store::new(s);
     let engine = Fake::default();
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     engine.state().records.values_mut().next().unwrap().network = "bridge".into();
-    drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+    drive(
+        &shared,
+        &threads(),
+        &engine,
+        "node-a",
+        time,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
     assert_eq!(
         {
             let e = engine.state();
@@ -871,7 +1071,15 @@ fn refused_creation_fails_once_keeps_its_diagnostic_and_releases_capacity() {
             leave,
             ..Engine::default()
         });
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
         assert_eq!(
             shared.guard().unwrap().services[0].resource.phase,
             Phase::Stopping {
@@ -879,8 +1087,24 @@ fn refused_creation_fails_once_keeps_its_diagnostic_and_releases_capacity() {
                 reason: StopReason::Failed
             }
         );
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
-        drive(&shared, &engine, "node-a", time, crate::store::scripted::durable).unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
+        drive(
+            &shared,
+            &threads(),
+            &engine,
+            "node-a",
+            time,
+            crate::store::scripted::durable,
+        )
+        .unwrap();
         assert_eq!(engine.state().creates, 1, "A refusal is never retried");
         assert_eq!(
             {
@@ -918,7 +1142,10 @@ fn unsupported_storage_quota_is_refused_before_admission() {
 fn idle_supervision_does_not_query_the_engine() {
     let shared = crate::store::Store::new(State::default());
     let engine = Fake::default();
-    drive(&shared, &engine, "node-a", now(), |_, _| panic!("Idle must not save")).unwrap();
+    drive(&shared, &threads(), &engine, "node-a", now(), |_, _| {
+        panic!("Idle must not save")
+    })
+    .unwrap();
     assert_eq!(engine.state().inspections, 0);
 }
 #[test]
@@ -1109,6 +1336,7 @@ fn live_fenced_paused_service_can_be_stopped_without_restart() {
     for _ in 0..2 {
         drive(
             &shared,
+            &threads(),
             crate::engine::isolation(),
             &node,
             time,
@@ -1123,6 +1351,7 @@ fn live_fenced_paused_service_can_be_stopped_without_restart() {
     crate::engine::query(&["pause", id.as_str()]).unwrap();
     drive(
         &shared,
+        &threads(),
         crate::engine::isolation(),
         &node,
         time,
@@ -1144,6 +1373,7 @@ fn live_fenced_paused_service_can_be_stopped_without_restart() {
     }
     drive(
         &shared,
+        &threads(),
         crate::engine::isolation(),
         &node,
         time,
@@ -1154,6 +1384,7 @@ fn live_fenced_paused_service_can_be_stopped_without_restart() {
     assert!(shared.guard().unwrap().services[0].resource.phase.reserves_capacity());
     drive(
         &shared,
+        &threads(),
         crate::engine::isolation(),
         &node,
         time,
@@ -1229,6 +1460,7 @@ fn live_workspace_survives_restart_exit_cleanup_and_container_replacement() {
     shared.guard().unwrap().services.push(service.clone());
     drive(
         &shared,
+        &threads(),
         crate::engine::isolation(),
         &node,
         time,
@@ -1241,6 +1473,7 @@ fn live_workspace_survives_restart_exit_cleanup_and_container_replacement() {
     );
     drive(
         &shared,
+        &threads(),
         crate::engine::isolation(),
         &node,
         time,
@@ -1713,7 +1946,7 @@ fn a_creation_waits_until_its_transition_is_durable() {
     let shared = crate::store::Store::new(s);
     let engine = Fake::default();
     let writer = control_journal::writer::Writer::new(Disk::failing(3), quick);
-    let error = drive(&shared, &engine, "node-a", time, stage(&writer)).unwrap_err();
+    let error = drive(&shared, &threads(), &engine, "node-a", time, stage(&writer)).unwrap_err();
     assert!(error.to_string().contains("not saved yet"), "{error}");
     assert_eq!(
         engine.state().creates,
@@ -1726,7 +1959,7 @@ fn a_creation_waits_until_its_transition_is_durable() {
         "the transition stays, saved once storage recovers"
     );
     for _ in 0..3 {
-        drive(&shared, &engine, "node-a", time, durable).unwrap();
+        drive(&shared, &threads(), &engine, "node-a", time, durable).unwrap();
     }
     assert_eq!(engine.state().creates, 1);
 }

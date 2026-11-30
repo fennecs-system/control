@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::threads;
 use std::collections::VecDeque;
 fn grant() -> Grant {
     Grant {
@@ -353,7 +354,7 @@ fn actual_http_transport_is_pinned_bounded_and_does_not_follow_redirects() {
     });
     let url = Url::parse(&format!("http://fixture.invalid:{}/", addr.port())).unwrap();
     assert!(addresses(&url, vec![addr]).is_err());
-    let response = Http.get(&url, &[addr], Duration::from_secs(2)).unwrap();
+    let response = Http(&threads()).get(&url, &[addr], Duration::from_secs(2)).unwrap();
     assert_eq!(response.0, 302);
     assert_eq!(response.2.as_deref(), Some("http://127.0.0.1/private"));
     thread.join().unwrap();
@@ -381,9 +382,24 @@ fn actual_http_transport_reads_only_the_bounded_prefix_of_a_large_page() {
         let _ = stream.write_all(&vec![b'x'; BODY_LIMIT * 2]);
     });
     let url = Url::parse(&format!("http://fixture.invalid:{}/", address.port())).unwrap();
-    let response = Http.get(&url, &[address], Duration::from_secs(2)).unwrap();
+    let response = Http(&threads()).get(&url, &[address], Duration::from_secs(2)).unwrap();
     assert_eq!(response.0, 200);
     assert_eq!(response.3.len(), BODY_LIMIT + 1);
     assert!(response.3.iter().all(|&byte| byte == b'x'));
     thread.join().unwrap();
+}
+#[test]
+fn resolve_runs_on_the_spawner_and_a_refused_lookup_frees_its_slot() {
+    use control_effect::spawn::Inline;
+    let url = Url::parse("http://127.0.0.1:8081/").unwrap();
+    let refusing = Spawner::new(std::sync::Arc::new(Inline::refusing()));
+    // More refusals than resolver slots: each must give its slot back.
+    for _ in 0..6 {
+        assert!(resolve(&refusing, &url).is_err());
+    }
+    let inline = Spawner::new(std::sync::Arc::new(Inline::default()));
+    assert_eq!(
+        resolve(&inline, &url).unwrap(),
+        vec![SocketAddr::from(([127, 0, 0, 1], 8081))]
+    );
 }

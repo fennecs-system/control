@@ -2,6 +2,7 @@
 use crate::runtime::RunStatus;
 use crate::store::Store;
 use crate::{State, identity::Actor};
+use control_effect::spawn::{Spawner, Start};
 use control_journal::snapshot::Part;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use scraper::{Html, Selector};
@@ -138,7 +139,9 @@ impl Drop for FetchSlot<'_> {
         self.0.fetch_sub(1, Ordering::Release);
     }
 }
-pub(crate) fn resolve(url: &Url) -> io::Result<Vec<SocketAddr>> {
+/// Resolves on a job `spawner` starts and waits at most two seconds; a late
+/// lookup finishes in the background and keeps its resolver slot until then.
+pub(crate) fn resolve(spawner: &Spawner, url: &Url) -> io::Result<Vec<SocketAddr>> {
     if DNS_ACTIVE
         .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
         .is_err()
@@ -153,17 +156,19 @@ pub(crate) fn resolve(url: &Url) -> io::Result<Vec<SocketAddr>> {
         .to_owned();
     let port = url.port_or_known_default().unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        struct Slot;
-        impl Drop for Slot {
-            fn drop(&mut self) {
-                DNS_ACTIVE.fetch_sub(1, Ordering::Release);
-            }
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            DNS_ACTIVE.fetch_sub(1, Ordering::Release);
         }
-        let _slot = Slot;
+    }
+    // Moved into the job, so a job the spawner drops unrun frees it too.
+    let slot = Slot;
+    spawner.run(Start::job(None, move || {
+        let _slot = slot;
         let result = (host.as_str(), port).to_socket_addrs().map(|a| a.take(33).collect());
         let _ = tx.send(result);
-    });
+    }))?;
     rx.recv_timeout(Duration::from_secs(2))
         .map_err(|_| io::Error::other("DNS resolution timed out"))?
 }
@@ -281,10 +286,11 @@ trait Transport {
         remaining: Duration,
     ) -> io::Result<(u16, String, Option<String>, Vec<u8>)>;
 }
-struct Http;
-impl Transport for Http {
+/// The live transport; its spawner runs the bounded DNS lookup.
+struct Http<'s>(&'s Spawner);
+impl Transport for Http<'_> {
     fn resolve(&mut self, url: &Url) -> io::Result<Vec<SocketAddr>> {
-        resolve(url)
+        resolve(self.0, url)
     }
     fn get(
         &mut self,
@@ -411,7 +417,7 @@ fn permitted(
     }
     Ok(())
 }
-pub fn worker(shared: &Store, run_id: &str, args: &Value) -> io::Result<Value> {
+pub fn worker(shared: &Store, spawner: &Spawner, run_id: &str, args: &Value) -> io::Result<Value> {
     let input: Input =
         serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Expected URL and optional capture"))?;
     let (chat, actor, generation) = shared.read(|state| -> io::Result<_> {
@@ -441,7 +447,7 @@ pub fn worker(shared: &Store, run_id: &str, args: &Value) -> io::Result<Value> {
             permitted(&state.chats, &state.web_grants, &chat, &actor, url, now())
         })?
     };
-    fetch_evidence(&mut Http, &input, &FETCH_ACTIVE, authorize, evidence)
+    fetch_evidence(&mut Http(spawner), &input, &FETCH_ACTIVE, authorize, evidence)
 }
 fn fetch_evidence(
     transport: &mut impl Transport,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::RunStatus;
+use crate::test_support::threads;
 use std::cell::RefCell;
 const BASE: &str = "1111111111111111111111111111111111111111";
 const TREE: &str = "2222222222222222222222222222222222222222";
@@ -264,7 +265,12 @@ fn cumulative_turn_keeps_original_source_without_recapturing_host() {
         github_source: Some(Box::new(source.clone())),
         ..Default::default()
     };
-    prepare(&mut attempt, Path::new("/deliberately-unavailable-later-baseline")).unwrap();
+    prepare(
+        &threads(),
+        &mut attempt,
+        Path::new("/deliberately-unavailable-later-baseline"),
+    )
+    .unwrap();
     assert_eq!(attempt.github_source.as_deref(), Some(&source));
 }
 #[test]
@@ -278,11 +284,12 @@ fn source_capture_rejects_dirty_untracked_ignored_and_stale_snapshot_inputs() {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    source_git(&root, &["init", "--quiet"]).unwrap();
+    source_git(&threads(), &root, &["init", "--quiet"]).unwrap();
     fs::write(root.join("file.txt"), b"committed\n").unwrap();
     fs::write(root.join(".gitignore"), b"ignored.txt\n").unwrap();
-    source_git(&root, &["add", "--", "file.txt", ".gitignore"]).unwrap();
+    source_git(&threads(), &root, &["add", "--", "file.txt", ".gitignore"]).unwrap();
     source_git(
+        &threads(),
         &root,
         &[
             "-c",
@@ -297,10 +304,10 @@ fn source_capture_rejects_dirty_untracked_ignored_and_stale_snapshot_inputs() {
     )
     .unwrap();
     let read = |path: &str| fs::read(root.join(path));
-    assert!(verify_source(&root, &["file.txt"], read).is_ok());
+    assert!(verify_source(&threads(), &root, &["file.txt"], read).is_ok());
     fs::write(root.join("file.txt"), b"dirty\n").unwrap();
     assert!(
-        verify_source(&root, &["file.txt"], read)
+        verify_source(&threads(), &root, &["file.txt"], read)
             .unwrap_err()
             .to_string()
             .contains("clean committed")
@@ -308,7 +315,7 @@ fn source_capture_rejects_dirty_untracked_ignored_and_stale_snapshot_inputs() {
     fs::write(root.join("file.txt"), b"committed\n").unwrap();
     fs::write(root.join("untracked.txt"), b"untracked\n").unwrap();
     assert!(
-        verify_source(&root, &["file.txt"], read)
+        verify_source(&threads(), &root, &["file.txt"], read)
             .unwrap_err()
             .to_string()
             .contains("clean committed")
@@ -316,18 +323,22 @@ fn source_capture_rejects_dirty_untracked_ignored_and_stale_snapshot_inputs() {
     fs::remove_file(root.join("untracked.txt")).unwrap();
     fs::write(root.join("ignored.txt"), b"ignored dependency\n").unwrap();
     assert!(
-        source_git(&root, &["status", "--porcelain=v1", "--untracked-files=normal"])
-            .unwrap()
-            .is_empty()
+        source_git(
+            &threads(),
+            &root,
+            &["status", "--porcelain=v1", "--untracked-files=normal"]
+        )
+        .unwrap()
+        .is_empty()
     );
     assert!(
-        verify_source(&root, &["file.txt", "ignored.txt"], read)
+        verify_source(&threads(), &root, &["file.txt", "ignored.txt"], read)
             .unwrap_err()
             .to_string()
             .contains("ignored input")
     );
     assert!(
-        verify_source(&root, &["file.txt"], |_| Ok(b"stale snapshot\n".to_vec()))
+        verify_source(&threads(), &root, &["file.txt"], |_| Ok(b"stale snapshot\n".to_vec()))
             .unwrap_err()
             .to_string()
             .contains("committed Git objects")
@@ -407,12 +418,12 @@ fn source_git_output_is_bounded_by_time_and_size() {
         command
     };
     assert_eq!(
-        bounded_output(shell("sleep 0.2; printf ok"), 16, Duration::from_secs(30)).unwrap(),
+        bounded_output(&threads(), shell("sleep 0.2; printf ok"), 16, Duration::from_secs(30)).unwrap(),
         b"ok"
     );
     let started = std::time::Instant::now();
     assert_eq!(
-        bounded_output(shell("exec sleep 30"), 16, Duration::from_millis(50))
+        bounded_output(&threads(), shell("exec sleep 30"), 16, Duration::from_millis(50))
             .unwrap_err()
             .to_string(),
         "Source revision lookup timed out"
@@ -422,7 +433,13 @@ fn source_git_output_is_bounded_by_time_and_size() {
         "a hung process is killed at the bound"
     );
     assert!(
-        bounded_output(shell("printf 0123456789abcdefXYZ"), 16, Duration::from_secs(30)).is_err(),
+        bounded_output(
+            &threads(),
+            shell("printf 0123456789abcdefXYZ"),
+            16,
+            Duration::from_secs(30)
+        )
+        .is_err(),
         "output over the size bound fails"
     );
 }
@@ -433,7 +450,7 @@ fn source_git_output_is_bounded_by_time_and_size() {
 fn github_mcp_envelopes_are_pinned() {
     let shared = crate::store::Store::new(State::default());
     let send = |body: Value| {
-        let reply = crate::mcp_http::handle(&shared, "POST", "/mcp", "", body.to_string().as_bytes());
+        let reply = crate::mcp_http::handle(&shared, &threads(), "POST", "/mcp", "", body.to_string().as_bytes());
         let served = reply.is_some();
         let text = String::from_utf8(reply.unwrap_or_default()).unwrap();
         (

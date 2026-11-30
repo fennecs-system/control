@@ -8,7 +8,7 @@ use crate::{
     usage::Attempt,
 };
 use control_effect::{
-    spawn::Start,
+    spawn::{Spawner, Start},
     sync::{CancelToken, Recv},
 };
 use control_isolation::{
@@ -364,8 +364,8 @@ fn start_with(
     // recorded Failed and no command is launched.
     let (supervised, owner, unstarted) = (shared.clone(), run.to_owned(), job.clone());
     let (failed, failed_run) = (shared.clone(), run.to_owned());
-    let supervisor = Start::job(Some("workspace-command".into()), move || {
-        supervise(supervised, owner, job)
+    let supervisor = Start::job_spawning(Some("workspace-command".into()), move |spawner| {
+        supervise(spawner, supervised, owner, job)
     })
     .or_else(move |_| {
         let mut job = unstarted;
@@ -598,14 +598,14 @@ fn bounded_output(text: &str) -> String {
     }
     format!("[earlier output omitted]\n{}", &text[offset..])
 }
-fn logs(isolation: &dyn Isolation, job: &Job) -> io::Result<String> {
+fn logs(spawner: &Spawner, isolation: &dyn Isolation, job: &Job) -> io::Result<String> {
     let id = job
         .container_id
         .as_deref()
         .ok_or_else(|| fail("Missing command container ID"))?;
     let mut child = isolation.logs(&id.into(), 200)?;
     let mut reader = child.stdout.take().unwrap();
-    let drain = std::thread::spawn(move || {
+    let drain = move || {
         let mut kept = Vec::new();
         let mut omitted = false;
         let mut buf = [0; 8192];
@@ -625,8 +625,8 @@ fn logs(isolation: &dyn Isolation, job: &Job) -> io::Result<String> {
         } else {
             text
         }
-    });
-    let success = match crate::child::watch(child) {
+    };
+    let (text, success) = spawner.alongside(drain, || match crate::child::watch(child) {
         Ok(watched) => match watched.wait(Some(Instant::now() + Duration::from_secs(5)), &CancelToken::new()) {
             Recv::Item(status) => status.is_ok_and(|status| status.success()),
             _ => {
@@ -636,8 +636,8 @@ fn logs(isolation: &dyn Isolation, job: &Job) -> io::Result<String> {
             }
         },
         Err(_) => false,
-    };
-    let text = drain.join().map_err(|_| fail("Command log reader stopped"))?;
+    });
+    let text = text.map_err(|_| fail("Command log reader stopped"))?;
     if success {
         Ok(text)
     } else {
@@ -710,7 +710,7 @@ fn should_stop(shared: &Store, run: &str, job: &Job) -> bool {
         })
         .unwrap_or(true)
 }
-fn supervise(shared: Store, run: String, mut job: Job) {
+fn supervise(spawner: &Spawner, shared: Store, run: String, mut job: Job) {
     let isolation = crate::engine::isolation();
     if should_stop(&shared, &run, &job) {
         job.status = if now() >= job.deadline_unix {
@@ -779,7 +779,7 @@ fn supervise(shared: Store, run: String, mut job: Job) {
     let mut exited = exit_waiter(isolation, &job);
     loop {
         let inspection = inspect(isolation, &job);
-        if let Ok(text) = logs(isolation, &job) {
+        if let Ok(text) = logs(spawner, isolation, &job) {
             job.output = text;
         }
         let finish = match inspection {

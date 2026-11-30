@@ -122,7 +122,7 @@ struct Rendered {
     age: u64,
 }
 
-type Prober = fn(&Service, &str, &str, Duration) -> io::Result<ProbeOutput>;
+type Prober = fn(&Spawner, &Service, &str, &str, Duration) -> io::Result<ProbeOutput>;
 
 /// What a chat's declared observation holds now, for a check that reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,9 +282,9 @@ fn refresh(
         declaration.source.clone(),
         Duration::from_secs(declaration.timeout_seconds),
     );
-    let spawned = spawner.run(Start::job(Some("control-observe".into()), move || {
+    let spawned = spawner.run(Start::job_spawning(Some("control-observe".into()), move |spawner| {
         let chat = owner;
-        let outcome = probe(&service, &command, &chat, timeout);
+        let outcome = probe(spawner, &service, &command, &chat, timeout);
         let _ = shared.write(|state| {
             state.observations.refreshing.remove(&chat);
             let (text, note) = match outcome {

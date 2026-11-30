@@ -10,7 +10,7 @@ use crate::{
     store::{self, Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
 };
-use control_effect::spawn::Start;
+use control_effect::spawn::{Spawner, Start};
 use std::io::Write;
 
 /// A request's head: its raw header text with the method and target taken
@@ -205,12 +205,14 @@ fn host(header: &str) -> &str {
 
 /// The response to an admitted request and its `body`, with the work it asks for added to `effects`: the
 /// socket edge sends the reply, then starts the work. A handler never starts
-/// concurrent work itself.
+/// concurrent work itself; `spawner` reaches only the handlers that wait on
+/// work within a deadline (live views, DNS) or read a child's pipes.
 pub(crate) fn respond(
     request: &Request<'_>,
     body: &[u8],
     state: &Store,
     access: &access::Access,
+    spawner: &Spawner,
     effects: &mut Vec<Start>,
 ) -> Response {
     let Request { header, method, target } = *request;
@@ -240,10 +242,10 @@ pub(crate) fn respond(
     if compaction::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
-    if providers::live_http(&mut gated_out, state, method, path) {
+    if providers::live_http(&mut gated_out, state, spawner, method, path) {
         return Response::Built(out);
     }
-    if ports::http(&mut gated_out, state, method, path, body) {
+    if ports::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
     }
     if bots::http(&mut gated_out, state, method, path, body) {
@@ -255,13 +257,13 @@ pub(crate) fn respond(
     if permissions_page::http(&mut gated_out, method, path, body) {
         return Response::Built(out);
     }
-    if services::http(&mut gated_out, state, method, path, body) {
+    if services::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
     }
     if web_access::http(&mut gated_out, state, method, path, body) {
         return Response::Built(out);
     }
-    if let Some(reply) = mcp_http::handle(state, method, path, header, body) {
+    if let Some(reply) = mcp_http::handle(state, spawner, method, path, header, body) {
         return Response::Built(gated(state, reply));
     }
     if github::http(&mut gated_out, state, method, path, body) {
@@ -270,7 +272,7 @@ pub(crate) fn respond(
     if projects::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
-    if tools_http::handle(&mut out, state.integrations(), method, target, body) {
+    if tools_http::handle(&mut out, state.integrations(), spawner, method, target, body) {
         return Response::Built(out);
     }
     if let Some(response) = crate::google_connect::http(state.integrations().google(), method, target, body) {

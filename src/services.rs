@@ -16,8 +16,14 @@ pub(crate) use commands::finished as finished_commands;
 pub(crate) use commands::{ProbeOutput, probe_target};
 pub use tools::{ServiceCall, ServiceOps, Tools};
 /// [`commands::probe`] on the node's engine, for observations and scores.
-pub(crate) fn probe(service: &Service, command: &str, owner: &str, timeout: Duration) -> io::Result<ProbeOutput> {
-    commands::probe(crate::engine::isolation(), service, command, owner, timeout)
+pub(crate) fn probe(
+    spawner: &Spawner,
+    service: &Service,
+    command: &str,
+    owner: &str,
+    timeout: Duration,
+) -> io::Result<ProbeOutput> {
+    commands::probe(spawner, crate::engine::isolation(), service, command, owner, timeout)
 }
 use crate::runtime::RunStatus;
 use crate::storage::Saving;
@@ -428,7 +434,12 @@ fn listing(s: &State, owned: impl Fn(&&Service) -> bool, run: &str, detail: bool
         json!({"services":services})
     }
 }
-pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: ServiceCall) -> io::Result<Value> {
+pub(crate) fn execute(
+    shared: &Store,
+    spawner: &Spawner,
+    attempt: &AttemptRef<'_>,
+    call: ServiceCall,
+) -> io::Result<Value> {
     let (run, generation, nonce) = (attempt.run, attempt.generation, attempt.nonce);
     let node: NodeId = crate::config::node_id().map_err(fail)?.try_into().map_err(fail)?;
     let (stop, list, id, detail) = match call {
@@ -488,7 +499,7 @@ pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: ServiceCal
         let inspected = inventory(isolation, service.resource.owner.node.as_str())?;
         if let Some(observation) = inspected.get(id.as_str()) {
             verify(&service, observation)?;
-            let output = commands::logs(isolation, id)?;
+            let output = commands::logs(spawner, isolation, id)?;
             value["output"] = json!(output);
         }
     }
@@ -1208,6 +1219,7 @@ fn retain_output(
 }
 fn drive(
     shared: &Store,
+    spawner: &Spawner,
     isolation: &dyn Isolation,
     node: &str,
     time: u64,
@@ -1287,7 +1299,7 @@ fn drive(
                             Effect::Remove => {
                                 let binding =
                                     verify(&next, observation.ok_or_else(|| fail("Missing service observation"))?)?;
-                                let output = commands::logs(isolation, &binding.id)?;
+                                let output = commands::logs(spawner, isolation, &binding.id)?;
                                 retain_output(
                                     shared,
                                     &next,
@@ -1396,6 +1408,7 @@ pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
                 || {
                     if let Err(error) = drive(
                         &shared,
+                        &launcher,
                         crate::engine::isolation(),
                         &node,
                         now(),

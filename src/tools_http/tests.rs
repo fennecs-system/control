@@ -12,6 +12,7 @@ fn refused_method_response_bytes_are_pinned() {
     assert!(handle(
         &mut server,
         &crate::integrations::Integrations::new(),
+        &crate::test_support::threads(),
         "PUT",
         "/tools/search",
         b""

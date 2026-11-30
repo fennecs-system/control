@@ -277,6 +277,7 @@ fn due(state: &State, time: u64) -> Vec<Due> {
 }
 /// Runs the probe command once, under a reap marker unique to this sample.
 fn sample(
+    spawner: &Spawner,
     service: &crate::services::Service,
     command: &str,
     timeout: Duration,
@@ -286,7 +287,8 @@ fn sample(
         .unwrap_or_default()
         .as_nanos();
     let owner = format!("score\u{0}{}\u{0}{nonce}", service.resource.id.as_str());
-    let output = crate::services::probe(service, command, &owner, timeout).map_err(|error| error.to_string())?;
+    let output =
+        crate::services::probe(spawner, service, command, &owner, timeout).map_err(|error| error.to_string())?;
     if output.timed_out || output.exit_code.is_none() {
         return Err("The probe did not finish within its time bound".into());
     }
@@ -339,6 +341,7 @@ fn retire(scores: &mut Vec<Probe>, chats: &[Part<crate::chat::Session>]) -> bool
 
 /// Samples due probes until shutdown. Probe commands run without the state lock.
 pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
+    let sampler = spawner.clone();
     spawner
         .spawn(Kind::Service, None, move || {
             while !crate::shutdown::pause(TICK) {
@@ -359,7 +362,7 @@ pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
                     }
                     let outcome = item
                         .target
-                        .and_then(|(service, command)| sample(&service, &command, TIMEOUT));
+                        .and_then(|(service, command)| sample(&sampler, &service, &command, TIMEOUT));
                     let applied = shared.staged(|state, stage| {
                         if apply(
                             state,
@@ -516,7 +519,9 @@ impl AttemptTools for Tools {
         &["control_score_probe"]
     }
     fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> Answer {
-        decode(args).and_then(|call| execute(cx.host, &cx.attempt, call)).into()
+        decode(args)
+            .and_then(|call| execute(cx.host, cx.spawner, &cx.attempt, call))
+            .into()
     }
 }
 pub fn decode(args: &Value) -> io::Result<ScoreCall> {
@@ -565,7 +570,7 @@ pub fn decode(args: &Value) -> io::Result<ScoreCall> {
         interval_seconds,
     })
 }
-fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, call: ScoreCall) -> io::Result<Value> {
+fn execute(host: &LocalHost<'_>, spawner: &Spawner, attempt: &AttemptRef<'_>, call: ScoreCall) -> io::Result<Value> {
     let shared = host.0;
     let node = control_core::resources::NodeId::try_from(crate::config::node_id().map_err(io::Error::other)?)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -640,7 +645,7 @@ fn execute(host: &LocalHost<'_>, attempt: &AttemptRef<'_>, call: ScoreCall) -> i
             })??;
             // Test before accepting: a probe that cannot score is rejected now,
             // not discovered failing later.
-            let values = sample(&service, &command, TEST_TIMEOUT)
+            let values = sample(spawner, &service, &command, TEST_TIMEOUT)
                 .map_err(|error| io::Error::other(format!("The probe was not saved: {error}")))?;
             let time = now();
             // The probe is answered once it is durable.

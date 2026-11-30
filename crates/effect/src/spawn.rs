@@ -58,10 +58,18 @@ impl Start {
     /// A service that starts more work as it runs (an accept loop's
     /// connections): it is handed the spawner that starts it.
     pub fn service_spawning(name: Option<String>, job: impl FnOnce(&Spawner) + Send + 'static) -> Self {
+        Self::spawning(Kind::Service, name, Box::new(job))
+    }
+    /// A job that runs scoped work beside itself (pipe readers beside a
+    /// child it waits on): it is handed the spawner that starts it.
+    pub fn job_spawning(name: Option<String>, job: impl FnOnce(&Spawner) + Send + 'static) -> Self {
+        Self::spawning(Kind::Job, name, Box::new(job))
+    }
+    fn spawning(kind: Kind, name: Option<String>, job: Spawning) -> Self {
         Self {
-            kind: Kind::Service,
+            kind,
             name,
-            work: Work::Spawning(Box::new(job)),
+            work: Work::Spawning(job),
             unstarted: None,
         }
     }

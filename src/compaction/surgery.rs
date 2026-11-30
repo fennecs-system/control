@@ -504,10 +504,12 @@ pub fn regenerate(state: &Store, chat: &str, actor: &Actor, block: Block, text: 
         .map_err(|_| "State unavailable")??;
     let state = state.clone();
     let (recovery, unstarted) = (state.clone(), chat.to_owned());
-    let start = Start::job(Some("control-memory-surgery".into()), move || {
+    let start = Start::job_spawning(Some("control-memory-surgery".into()), move |spawner| {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let directory = crate::config::state("summaries").map_err(io::Error::other)?;
-            run(&plan, &directory, crate::model_calls::call)
+            run(&plan, &directory, |model, system, input| {
+                crate::model_calls::call(spawner, model, system, input)
+            })
         }))
         .unwrap_or_else(|_| Err(io::Error::other("Summary regeneration stopped unexpectedly")));
         // The wake follows once the revision is durable.

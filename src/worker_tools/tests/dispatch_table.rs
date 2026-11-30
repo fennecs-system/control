@@ -126,7 +126,8 @@ fn a_write_handler_rolls_back_when_its_checkpoint_fails() {
     let run = state.runtime.runs[0].id().to_string();
     let shared = crate::store::Store::new(state);
     let envelope = json!({"nonce":"1-1","request":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_project_request","arguments":{"path":"/tmp/control-rollback-project"}}}});
-    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now());
+    let spawner = threads();
+    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now(), &spawner);
     let entry = table::lookup(call.name);
     assert!(matches!(entry.handler, Handler::Write(_)));
     let before = serde_json::to_value(&*shared.guard().unwrap()).unwrap();
@@ -134,24 +135,14 @@ fn a_write_handler_rolls_back_when_its_checkpoint_fails() {
     let caller = authority::admit(&state, &run, None).unwrap();
     let refused = entry
         .handler
-        .answer(
-            state,
-            &shared,
-            &caller,
-            &call,
-            &threads(),
-            crate::store::scripted::refused,
-        )
+        .answer(state, &shared, &caller, &call, crate::store::scripted::refused)
         .0;
     assert_eq!(refused, control_mcp::failure("Could not save project request"));
     assert_eq!(serde_json::to_value(&*shared.guard().unwrap()).unwrap(), before);
     let writer = Writer::new(Disk::default(), quick);
     let state = shared.guard().unwrap();
     let caller = authority::admit(&state, &run, None).unwrap();
-    let accepted = entry
-        .handler
-        .answer(state, &shared, &caller, &call, &threads(), stage(&writer))
-        .0;
+    let accepted = entry.handler.answer(state, &shared, &caller, &call, stage(&writer)).0;
     assert_eq!(accepted["isError"], false, "{accepted}");
     assert_ne!(serde_json::to_value(&*shared.guard().unwrap()).unwrap(), before);
 }
@@ -168,7 +159,8 @@ fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
     let run = state.runtime.runs[0].id().to_string();
     let shared = crate::store::Store::new(state);
     let envelope = json!({"nonce":"1-1","request":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_project_request","arguments":{"path":"/tmp/control-durable-project"}}}});
-    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now());
+    let spawner = threads();
+    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now(), &spawner);
     let entry = table::lookup(call.name);
     let (entered, entered_rx) = std::sync::mpsc::channel();
     let (open, open_rx) = std::sync::mpsc::channel();
@@ -183,10 +175,7 @@ fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
         let answering = scope.spawn(|| {
             let state = shared.guard().unwrap();
             let caller = authority::admit(&state, &run, None).unwrap();
-            entry
-                .handler
-                .answer(state, &shared, &caller, &call, &threads(), stage(&writer))
-                .0
+            entry.handler.answer(state, &shared, &caller, &call, stage(&writer)).0
         });
         entered_rx.recv().unwrap();
         assert!(
@@ -199,13 +188,11 @@ fn a_write_handler_answers_only_once_its_checkpoint_is_durable() {
     });
     let writer = Writer::new(Disk::failing(3), quick);
     let envelope = json!({"nonce":"1-2","request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_project_request","arguments":{"path":"/tmp/control-later-project"}}}});
-    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now());
+    let spawner = threads();
+    let call = kinds::Call::of(&envelope, None, crate::design::UnixSeconds::now(), &spawner);
     let state = shared.guard().unwrap();
     let caller = authority::admit(&state, &run, None).unwrap();
-    let kept = entry
-        .handler
-        .answer(state, &shared, &caller, &call, &threads(), stage(&writer))
-        .0;
+    let kept = entry.handler.answer(state, &shared, &caller, &call, stage(&writer)).0;
     // The wording is pinned: agents read it.
     assert_eq!(
         kept,

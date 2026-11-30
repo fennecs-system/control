@@ -365,6 +365,7 @@ fn rooms(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_,
 fn toolbox(integrations: &crate::integrations::Integrations, call: &Call<'_>) -> Value {
     crate::toolbox::result(crate::toolbox::call(
         integrations,
+        call.spawner,
         toolbox_name(call.name),
         call.arguments,
     ))
@@ -386,7 +387,7 @@ fn browser_capture(_: &crate::integrations::Integrations, call: &Call<'_>) -> Va
 static MODEL_GENERATE: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),
     run: |run, shared, call| {
-        crate::toolbox::result(crate::model_calls::tool::call(call.arguments, &|| {
+        crate::toolbox::result(crate::model_calls::tool::call(call.spawner, call.arguments, &|| {
             crate::lifecycle::cancelled(Some((shared, &run)))
         }))
     },
@@ -441,7 +442,9 @@ static GOOGLE: External<crate::google_tools::Plan> = External {
 };
 static WEB_FETCH: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),
-    run: |run, shared, call| crate::toolbox::result(crate::web_access::worker(shared, &run, call.arguments)),
+    run: |run, shared, call| {
+        crate::toolbox::result(crate::web_access::worker(shared, call.spawner, &run, call.arguments))
+    },
 };
 
 /// `control_github_open_pr`: only an improvement run publishes.
