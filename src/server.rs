@@ -26,7 +26,9 @@ pub(crate) fn serve(spawner: &Spawner, addr: &str) -> std::io::Result<()> {
     let preview_state = state.clone();
     let restoring = spawner.clone();
     let preview_restore = spawner
-        .spawn(Kind::Job, None, move || previews::restore(preview_state, &restoring))
+        .spawn(Kind::Job, None, move || {
+            previews::restore(preview_state, &restoring, crate::engine::isolation())
+        })
         .expect("failed to spawn thread");
     let workers = worker::start(state.clone(), spawner);
     let services = services::supervise(state.clone(), spawner);

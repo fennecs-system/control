@@ -233,6 +233,9 @@ fn live_preview_is_local_readonly_credential_free_and_survives_run_completion() 
         let mut locked = state.guard().unwrap();
         locked.runtime.runs[0].status = RunStatus::Completed;
     }
+    // The turn ends as a worker's does: its own containers stop, its preview stays.
+    let attempt = state.guard().unwrap().runtime.runs[0].attempts[0].clone();
+    crate::lifecycle::stop_attempt(crate::engine::isolation(), &attempt).unwrap();
     crate::lifecycle::reconcile(
         crate::engine::isolation(),
         || Ok(crate::lifecycle::owners(&state.guard().unwrap().runtime.runs)),
@@ -263,7 +266,7 @@ fn live_preview_is_local_readonly_credential_free_and_survives_run_completion() 
     }
     let state = crate::store::Store::new(restarted);
     let _restored_cleanup = Cleanup(state.clone());
-    restore(state.clone(), &threads());
+    restore(state.clone(), &threads(), crate::engine::isolation());
     assert_eq!(
         client.get(url.clone()).send().unwrap().text().unwrap(),
         "control-preview-ok"
@@ -449,4 +452,137 @@ fn a_launched_preview_returns_its_proxy_to_start() {
     .unwrap();
     assert_eq!(again, reply);
     assert!(nothing.is_none());
+}
+
+fn running_preview(chat: &str, port: u16) -> Preview {
+    let id = "control-gen-1-preview";
+    Preview {
+        id: id.into(),
+        chat: chat.into(),
+        attempt: Attempt::default(),
+        port: 8000,
+        command_hash: "hash".into(),
+        container_id: Some("a".repeat(64)),
+        url: Some(origin(id, port)),
+        status: PreviewStatus::Running,
+        stopped: Arc::default(),
+    }
+}
+/// An engine on which the preview's container no longer exists.
+fn container_gone() -> &'static dyn Isolation {
+    use crate::engine::fake::{Call, Fake, Reply};
+    Box::leak(Box::new(Fake(|call: Call| match call {
+        Call::Inspect(_) => Err(io::Error::other("No such container")),
+        Call::List(..) => Ok(Reply::Listed(Vec::new())),
+        Call::Kill(_) | Call::Remove(_) => Ok(Reply::Done),
+    })))
+}
+fn until(mut done: impl FnMut() -> bool) -> bool {
+    (0..200).any(|_| {
+        done() || {
+            std::thread::sleep(Duration::from_millis(25));
+            false
+        }
+    })
+}
+#[test]
+fn unanswered_connections_get_a_reason_and_only_a_gone_container_retires() {
+    let preview = running_preview("chat", 1);
+    let observed = |running: bool, id: &str| Observed {
+        id: id.into(),
+        running,
+        ..Observed::default()
+    };
+    let listed = vec![Listed {
+        id: "b".repeat(64).as_str().into(),
+        name: "control-gen-1-preview".into(),
+        labels: Default::default(),
+    }];
+    let own = "a".repeat(64);
+    for (inspected, listing, expected) in [
+        (Ok(vec![observed(true, &own)]), Ok(Vec::new()), Backing::Serving),
+        (Ok(vec![observed(false, &own)]), Ok(Vec::new()), Backing::Gone),
+        (Ok(vec![observed(true, &"b".repeat(64))]), Ok(Vec::new()), Backing::Gone),
+        (Err(fail("gone")), Ok(Vec::new()), Backing::Gone),
+        (Err(fail("gone")), Ok(listed), Backing::Unknown),
+        (Err(fail("gone")), Err(fail("engine down")), Backing::Unknown),
+        (Ok(Vec::new()), Ok(Vec::new()), Backing::Unknown),
+    ] {
+        assert_eq!(backing(&preview, inspected, || listing), expected);
+    }
+    assert_eq!(settle(Backing::Serving), [Effect::Reply(Backing::Serving)]);
+    assert_eq!(settle(Backing::Unknown), [Effect::Reply(Backing::Unknown)]);
+    assert_eq!(settle(Backing::Gone), [Effect::Reply(Backing::Gone), Effect::Retire]);
+    assert!(gateway(Backing::Gone).starts_with("HTTP/1.1 502 Bad Gateway\r\n"));
+    // Only the record that still names the gone container is retired.
+    let mut records = vec![preview.clone()];
+    let mut replaced = preview.clone();
+    replaced.container_id = Some("c".repeat(64));
+    assert!(!retire(&mut records, &replaced));
+    assert!(retire(&mut records, &preview));
+    assert_eq!(records[0].status, PreviewStatus::Unavailable);
+    assert!(preview.stopped.load(Ordering::Relaxed));
+    assert!(!retire(&mut records, &preview));
+}
+#[test]
+fn a_proxy_whose_container_is_gone_answers_502_and_stops_listening_and_being_framed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let preview = running_preview("chat", port);
+    let mut state = State::default();
+    state.previews.push(preview.clone());
+    let framed = dm_policy(&state.previews, "chat");
+    assert_ne!(framed, control_http::Policy::Dm(control_http::Frames::default()));
+    let shared = Store::new(state);
+    threads()
+        .run(proxy(preview, listener, container_gone(), retiring(shared.clone())).unwrap())
+        .unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .write_all(format!("GET / HTTP/1.1\r\nHost: control-gen-1-preview.localhost:{port}\r\n\r\n").as_bytes())
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{response:?}");
+    assert!(response.ends_with("Start the preview again from its chat."));
+    // The record says so, the page stops framing it and the port is released.
+    assert!(until(
+        || shared.guard().unwrap().previews[0].status == PreviewStatus::Unavailable
+    ));
+    let previews = shared.guard().unwrap().previews.clone();
+    assert!(matches!(endpoints(&previews, "chat")[0].state, View::Unavailable));
+    assert_eq!(
+        dm_policy(&previews, "chat"),
+        control_http::Policy::Dm(control_http::Frames::default())
+    );
+    assert!(until(|| TcpListener::bind(("127.0.0.1", port)).is_ok()));
+}
+#[test]
+fn restore_after_a_restart_lists_a_gone_preview_unavailable_without_listening() {
+    let generation = crate::test_support::unique("preview-restore");
+    std::fs::create_dir_all(crate::runtime::workspace(&generation).unwrap()).unwrap();
+    let spare = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = spare.local_addr().unwrap().port();
+    drop(spare);
+    let mut preview = running_preview("chat", port);
+    preview.id = format!("control-{generation}-preview");
+    preview.url = Some(origin(&preview.id, port));
+    preview.attempt = Attempt {
+        workspace_id: Some(generation),
+        project: Some("p-approved".into()),
+        node_id: Some("node".into()),
+        image: Some("sha256:image".into()),
+        ..Default::default()
+    };
+    let mut state = State::default();
+    state.previews.push(preview);
+    let shared = Store::new(state);
+    restore(shared.clone(), &threads(), container_gone());
+    let previews = shared.guard().unwrap().previews.clone();
+    assert_eq!(previews[0].status, PreviewStatus::Unavailable);
+    assert_eq!(
+        dm_policy(&previews, "chat"),
+        control_http::Policy::Dm(control_http::Frames::default())
+    );
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
 }

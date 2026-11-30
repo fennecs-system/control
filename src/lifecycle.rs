@@ -279,6 +279,8 @@ pub fn stop_resource_id(
     stop_container(isolation, &container)
 }
 
+/// Stops the attempt's own writers. Its preview is not one: previews outlive
+/// the turn and stop only from their chat (docs/WORKSPACES.md).
 pub fn stop_attempt(isolation: &dyn Isolation, attempt: &Attempt) -> Result<(), &'static str> {
     let _node = attempt.node_id.as_deref().ok_or("Missing persisted node identity.")?;
     let id = attempt
@@ -290,7 +292,6 @@ pub fn stop_attempt(isolation: &dyn Isolation, attempt: &Attempt) -> Result<(), 
         if name == prefix
             || name == format!("{prefix}-tool")
             || name == format!("{prefix}-probe")
-            || (attempt.project.is_some() && name == format!("{prefix}-preview"))
             || attempt.command_jobs.iter().any(|job| job.name() == name)
         {
             stop_named(isolation, attempt, &name)?;
