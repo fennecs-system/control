@@ -88,6 +88,7 @@ mod runtime;
 mod rust_bench;
 mod scheduler;
 mod scores;
+mod secrets_cli;
 mod server;
 mod services;
 mod session_http;
