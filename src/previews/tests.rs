@@ -226,7 +226,7 @@ fn live_preview_is_local_readonly_credential_free_and_survives_run_completion() 
     }
     crate::lifecycle::reconcile(
         crate::engine::isolation(),
-        &crate::lifecycle::owners(&state.guard().unwrap().runtime.runs),
+        || Ok(crate::lifecycle::owners(&state.guard().unwrap().runtime.runs)),
         &[],
     )
     .unwrap();

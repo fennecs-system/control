@@ -432,9 +432,11 @@ pub fn request_with(
     // with blocking delegation.
     let judge = input.role() == Role::Judge;
     let action = if judge { identity::Action::Task } else { run.action };
+    // The agent chooses: a metered account only as the account policy allows.
     let target = crate::providers::selection::resolve(
         &state.runtime,
         &run.target,
+        run.target.agent(),
         input
             .model
             .as_deref()

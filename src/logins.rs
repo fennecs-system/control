@@ -78,6 +78,7 @@ pub(crate) fn account(store: &Store<Backend>, backend: Backend, name: &AccountNa
             cap: None,
             enabled: true,
             label: None,
+            agents: Default::default(),
         }
         .into()
     })

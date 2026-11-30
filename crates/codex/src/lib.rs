@@ -89,6 +89,13 @@ pub const PERMISSIONS: [&str; 6] = [
 ];
 /// The embedded seccomp profile every Codex container runs under.
 const SECCOMP: &[u8] = include_bytes!("../../../hosting/worker-seccomp.json");
+const POLICY_FAILED: &str = "Could not prepare embedded worker security profile.";
+/// Writes the embedded seccomp profile into `root`, where containers read it.
+fn policy(root: &Path) -> std::io::Result<PathBuf> {
+    let policy = root.join("worker-seccomp.json");
+    fs::write(&policy, SECCOMP)?;
+    Ok(policy)
+}
 /// The fixed message when nothing in Codex's diagnostics is recognised.
 pub const UNKNOWN_FAILURE: &str = "Codex container exited unsuccessfully. Check host account authentication and the pinned worker configuration. No host fallback was attempted.";
 
@@ -163,8 +170,7 @@ pub fn offline_probe(node: &dyn Node, isolation: &dyn Isolation, image: &str) ->
     let root = fs::canonicalize(&root).map_err(|_| "Cannot prepare sandbox verification.")?;
     let _ = fs::remove_dir_all(root.join("sandbox-probe"));
     let owner = fs::metadata(&root).map_err(|_| "Cannot prepare sandbox verification.")?;
-    let policy = root.join("worker-seccomp.json");
-    fs::write(&policy, SECCOMP).map_err(|_| "Could not prepare embedded worker security profile.")?;
+    let policy = policy(&root).map_err(|_| POLICY_FAILED)?;
     let canary = Credentials {
         path: root.join("unused"),
         uid: owner.uid(),
@@ -278,8 +284,7 @@ pub fn permissions(spec: RunSpec) -> RunSpec {
 fn text_run(node: &dyn Node, isolation: &dyn Isolation, call: &TextCall<'_>) -> Result<RunSpec, String> {
     let auth = Credentials::from(call.granted().map_err(|e| e.to_string())?);
     let root = call.workspace.parent().ok_or("Invalid summary workspace")?;
-    let policy = root.join("worker-seccomp.json");
-    fs::write(&policy, SECCOMP).map_err(|_| "Cannot prepare text sandbox")?;
+    let policy = policy(root).map_err(|_| "Cannot prepare text sandbox")?;
     sandbox_probe(
         node,
         isolation,
@@ -616,6 +621,31 @@ pub fn read_report(path: &Path) -> std::io::Result<String> {
 }
 
 impl Turns for Codex {
+    fn probe(&self, probing: &control_agent::Probing<'_>, node: &dyn Node) -> Result<control_agent::Probed, Failure> {
+        let blocked = |m: &str| Failure::Blocked(m.to_owned());
+        // Only the login's owner is used: an empty canary stands in for it.
+        let owner = probing.owner.ok_or_else(|| blocked("Codex login unavailable."))?;
+        let policy = policy(probing.root).map_err(|_| Failure::Failed(POLICY_FAILED.to_owned()))?;
+        let canary = Credentials {
+            path: probing.root.join("unused"),
+            uid: owner.uid,
+            gid: owner.gid,
+            write: control_agent::Write::ReadOnly,
+            relay: None,
+        };
+        sandbox_probe(
+            node,
+            probing.isolation,
+            probing.image,
+            probing.root,
+            &canary,
+            &format!("control-{}-probe", probing.id),
+            &policy,
+            probing.node,
+        )
+        .map(|()| control_agent::Probed::passed())
+        .map_err(|reason| blocked(&reason))
+    }
     fn turn(&self, turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         // A named account's folder keeps only its sign-in: what an earlier login
         // left beside it goes after the turn (best effort, as for every CLI).
@@ -651,6 +681,7 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         started_unix,
         tools,
         login,
+        probed,
         ..
     } = turn;
     let blocked = |m: &str| Failure::Blocked(m.to_owned());
@@ -660,22 +691,12 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         Ok(auth) => auth,
         Err(error) => return blocked(&error.to_string()).into(),
     };
-    let policy = root.join("worker-seccomp.json");
-    if fs::write(&policy, SECCOMP).is_err() {
-        return failed("Could not prepare embedded worker security profile.").into();
-    }
-    // Verify each attempt before mounting real credentials; successes are not cached.
-    if let Err(reason) = sandbox_probe(
-        host.node(),
-        isolation,
-        image,
-        root,
-        &auth,
-        &format!("control-{id}-probe"),
-        &policy,
-        node,
-    ) {
-        return blocked(&reason).into();
+    let Ok(policy) = policy(root) else {
+        return failed(POLICY_FAILED).into();
+    };
+    // Each attempt is verified before real credentials are mounted; successes are not cached.
+    if let Err(failure) = probed {
+        return failure.into();
     }
     let container = format!("control-{id}");
     // Codex transport and final report need writable scratch. Its review source
@@ -1000,8 +1021,7 @@ fn canary(node: &dyn Node, isolation: &dyn Isolation, image: &str) -> std::io::R
     use control_agent::cli::{Canary, canary_check};
     let node_id = node.id().map_err(std::io::Error::other)?;
     let root = fs::canonicalize(node.check_root("codex-check").map_err(std::io::Error::other)?)?;
-    let policy = root.join("worker-seccomp.json");
-    fs::write(&policy, SECCOMP)?;
+    let policy = policy(&root)?;
     let workspace = root.join("canary-workspace");
     fs::create_dir_all(&workspace)?;
     let name = format!("control-auth-check-{}-canary", std::process::id());

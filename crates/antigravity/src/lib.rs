@@ -86,6 +86,9 @@ impl Agent for Antigravity {
     }
 }
 impl Turns for Antigravity {
+    fn probe(&self, probing: &control_agent::Probing<'_>, node: &dyn Node) -> Result<control_agent::Probed, Failure> {
+        cli::turn_probe(&CLI, probing, node)
+    }
     /// The prompt is the same captured turn context or framing Codex and
     /// local models receive.
     fn turn(&self, turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
