@@ -490,9 +490,10 @@ pub(crate) fn commit(
     Ok(id)
 }
 
-/// Start a regeneration on a background thread; the HTTP request returns at
-/// once and the Memory Tree shows it pending until the revision lands.
-pub fn regenerate(state: &Store, chat: &str, actor: &Actor, block: Block, text: &str) -> Result<(), &'static str> {
+/// Plans a regeneration and returns it as a job: the HTTP request returns at
+/// once and the Memory Tree shows it pending until the revision lands, or
+/// shows why it could not start.
+pub fn regenerate(state: &Store, chat: &str, actor: &Actor, block: Block, text: &str) -> Result<Start, &'static str> {
     let plan = state
         .write(|s| -> Result<_, &'static str> {
             let plan = plan(s, chat, actor, block, text)?;
@@ -502,42 +503,39 @@ pub fn regenerate(state: &Store, chat: &str, actor: &Actor, block: Block, text: 
         })
         .map_err(|_| "State unavailable")??;
     let state = state.clone();
-    let recovery = state.clone();
-    let spawned = std::thread::Builder::new()
-        .name("control-memory-surgery".into())
-        .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let directory = crate::config::state("summaries").map_err(io::Error::other)?;
-                run(&plan, &directory, crate::model_calls::call)
-            }))
-            .unwrap_or_else(|_| Err(io::Error::other("Summary regeneration stopped unexpectedly")));
-            // The wake follows once the revision is durable.
-            let committed = state.staged(|s, stage| {
-                s.runtime.compaction.surgery = None;
-                let chat = plan.chat.clone();
-                let previous = s.chats.iter().find(|c| c.id == chat).map(|c| c.memory.clone());
-                let outcome = result.map_err(|e| e.to_string()).and_then(|(base, response)| {
-                    commit(s, plan, base, response).map_err(str::to_owned)?;
-                    stage.save(s).map_err(|e| format!("Could not save the revision: {e}"))
-                });
-                if let Err(error) = outcome {
-                    if let (Some(previous), Some(session)) = (previous, s.chats.iter_mut().find(|c| c.id == chat)) {
-                        session.memory = previous;
-                    }
-                    s.runtime.compaction.surgery_errors.insert(chat, error);
-                }
+    let (recovery, unstarted) = (state.clone(), chat.to_owned());
+    let start = Start::job(Some("control-memory-surgery".into()), move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let directory = crate::config::state("summaries").map_err(io::Error::other)?;
+            run(&plan, &directory, crate::model_calls::call)
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("Summary regeneration stopped unexpectedly")));
+        // The wake follows once the revision is durable.
+        let committed = state.staged(|s, stage| {
+            s.runtime.compaction.surgery = None;
+            let chat = plan.chat.clone();
+            let previous = s.chats.iter().find(|c| c.id == chat).map(|c| c.memory.clone());
+            let outcome = result.map_err(|e| e.to_string()).and_then(|(base, response)| {
+                commit(s, plan, base, response).map_err(str::to_owned)?;
+                stage.save(s).map_err(|e| format!("Could not save the revision: {e}"))
             });
-            let _ = committed.map(crate::store::Staged::wait);
-            crate::worker::wake();
+            if let Err(error) = outcome {
+                if let (Some(previous), Some(session)) = (previous, s.chats.iter_mut().find(|c| c.id == chat)) {
+                    session.memory = previous;
+                }
+                s.runtime.compaction.surgery_errors.insert(chat, error);
+            }
         });
-    if spawned.is_err() {
+        let _ = committed.map(crate::store::Staged::wait);
+        crate::worker::wake();
+    });
+    Ok(start.or_else(move |_| {
         let _ = recovery.write(|s| {
             s.runtime.compaction.surgery = None;
             s.runtime
                 .compaction
                 .surgery_errors
-                .insert(chat.to_owned(), "Could not start the regeneration".into());
+                .insert(unstarted, "Could not start the regeneration".into());
         });
-    }
-    Ok(())
+    }))
 }

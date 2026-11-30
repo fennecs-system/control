@@ -10,6 +10,7 @@ use crate::{
     store::{self, Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
 };
+use control_effect::spawn::Start;
 use std::io::Write;
 
 /// A request's head: its raw header text with the method and target taken
@@ -202,8 +203,16 @@ fn host(header: &str) -> &str {
         .map_or("", |(_, v)| v.trim())
 }
 
-/// The response to an admitted request and its `body`.
-pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access: &access::Access) -> Response {
+/// The response to an admitted request and its `body`, with the work it asks for added to `effects`: the
+/// socket edge sends the reply, then starts the work. A handler never starts
+/// concurrent work itself.
+pub(crate) fn respond(
+    request: &Request<'_>,
+    body: &[u8],
+    state: &Store,
+    access: &access::Access,
+    effects: &mut Vec<Start>,
+) -> Response {
     let Request { header, method, target } = *request;
     let mut out = Vec::new();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -228,7 +237,7 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
     }
     // Routes below read state their own way: replies wait for released changes.
     let mut gated_out = store::Gated::new(&mut out, state);
-    if compaction::http(&mut gated_out, state, method, path, query, body) {
+    if compaction::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
     if providers::live_http(&mut gated_out, state, method, path) {
@@ -258,7 +267,7 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
     if github::http(&mut gated_out, state, method, path, body) {
         return Response::Built(out);
     }
-    if projects::http(&mut gated_out, state, method, path, query, body) {
+    if projects::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
     if tools_http::handle(&mut out, state.integrations(), method, target, body) {

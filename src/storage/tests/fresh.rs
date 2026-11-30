@@ -23,6 +23,7 @@ fn post(store: &crate::store::Store, target: &str, body: &str) -> String {
         server,
         store.clone(),
         std::sync::Arc::new(crate::access::Access::for_tests(SESSION)),
+        &crate::test_support::threads(),
     );
     let mut response = String::new();
     client.read_to_string(&mut response).unwrap();

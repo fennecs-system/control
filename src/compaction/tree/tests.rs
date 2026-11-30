@@ -460,7 +460,7 @@ fn surgery_is_operator_only() {
     }
     let shared = crate::store::Store::new(state);
     let fields = crate::fields("action=pin&at=1");
-    assert!(post(&shared, &chat, &agent, &fields).is_err());
+    assert!(post(&shared, &chat, &agent, &fields, &mut Vec::new()).is_err());
     assert!(regenerate(&shared, &chat, &agent, ROOT, "focus").is_err());
     let state = shared.guard().unwrap();
     assert!(state.chats[0].memory.is_none(), "rejected edits leave no trace");
@@ -523,7 +523,8 @@ fn operator_forms_edit_and_redirect_to_the_memory_tree() {
         "POST",
         &memory_url(&chat),
         "",
-        b"action=pin&at=2"
+        b"action=pin&at=2",
+        &mut Vec::new(),
     ));
     let response = String::from_utf8_lossy(&out);
     assert!(response.starts_with("HTTP/1.1 303"), "{response}");
@@ -541,7 +542,8 @@ fn operator_forms_edit_and_redirect_to_the_memory_tree() {
         "GET",
         &format!("{}/node", memory_url(&chat)),
         "",
-        b""
+        b"",
+        &mut Vec::new(),
     ));
     let page = String::from_utf8_lossy(&out);
     assert!(page.contains("<p class='mt-empty'>Select a block to regenerate, pin or drop.</p>"));
@@ -562,9 +564,25 @@ fn operator_forms_edit_and_redirect_to_the_memory_tree() {
         "detail pages load only in Control's frame"
     );
     let mut out = Vec::new();
-    http(&mut out, &shared, "POST", &memory_url(&chat), "", b"action=unknown");
+    http(
+        &mut out,
+        &shared,
+        "POST",
+        &memory_url(&chat),
+        "",
+        b"action=unknown",
+        &mut Vec::new(),
+    );
     assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"));
-    assert!(!http(&mut Vec::new(), &shared, "GET", "/dm/../memory/node", "", b""));
+    assert!(!http(
+        &mut Vec::new(),
+        &shared,
+        "GET",
+        "/dm/../memory/node",
+        "",
+        b"",
+        &mut Vec::new()
+    ));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -715,7 +733,15 @@ fn compression_scores_reward_terse_facts_and_count_lost_ones() {
 fn memory_page_response_head_is_pinned() {
     let state = crate::store::Store::new(State::default());
     let mut out = Vec::new();
-    assert!(http(&mut out, &state, "GET", "/dm/missing/memory/node", "", b""));
+    assert!(http(
+        &mut out,
+        &state,
+        "GET",
+        "/dm/missing/memory/node",
+        "",
+        b"",
+        &mut Vec::new()
+    ));
     let text = String::from_utf8(out).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     assert!(body.starts_with("<!doctype html>"), "{body}");

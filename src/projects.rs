@@ -4,6 +4,7 @@
 use crate::application::effects::Effects;
 use crate::store::{Save, Store};
 use crate::{State, identity::Action};
+use control_effect::spawn::{Kind, Start, Task};
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1024,7 +1025,7 @@ struct Import {
     entries: Arc<AtomicUsize>,
 }
 static IMPORTS: Mutex<Vec<Import>> = Mutex::new(Vec::new());
-static IMPORT_THREADS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+static IMPORT_THREADS: Mutex<Vec<Task<()>>> = Mutex::new(Vec::new());
 thread_local! {
     static IMPORT_PROGRESS: std::cell::RefCell<Option<Arc<AtomicUsize>>> = const { std::cell::RefCell::new(None) };
     /// When this thread's import last hinted readers about its progress.
@@ -1126,49 +1127,46 @@ impl Drop for PendingGrant {
     }
 }
 /// Called only after HTTP operator authentication, never from model tools.
-/// Validates the displayed request and returns immediately; the copy runs on
-/// its own thread. Failures are recorded beside the request (`Project::error`).
-/// `Ok` means the approval was accepted or its outcome recorded; `Err` only
-/// when even the error could not be saved.
-fn start(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<()> {
+/// Validates the displayed request and returns the copy as a job for the
+/// caller to start. Failures, including a job that cannot start, are recorded
+/// beside the request (`Project::error`). `Ok(None)` means nothing to start:
+/// already accepted, or the refusal recorded; `Err` only when even the error
+/// could not be saved.
+fn start(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<Option<Start>> {
     let (project, entries) = match accept(shared, id, request) {
         Ok(Some(accepted)) => accepted,
-        Ok(None) => return Ok(()),
-        Err(error) => return record(shared, id, request, error, save),
+        Ok(None) => return Ok(None),
+        Err(error) => return record(shared, id, request, error, save).map(|()| None),
     };
     let registered = Registered {
         chat: id.into(),
         request: request.into(),
     };
     let (thread_state, chat, approved) = (shared.clone(), id.to_owned(), request.to_owned());
-    let spawned = std::thread::Builder::new()
-        .name("control-import".into())
-        .spawn(move || {
-            let _registered = registered;
-            IMPORT_PROGRESS.with(|progress| *progress.borrow_mut() = Some(entries));
-            let result = import(&thread_state, &chat, &approved, project, save);
-            IMPORT_PROGRESS.with(|progress| *progress.borrow_mut() = None);
-            if let Err(error) = result {
-                let _ = record(&thread_state, &chat, &approved, error, save);
-            }
-        });
-    match spawned {
-        Ok(thread) => {
-            if let Ok(mut threads) = IMPORT_THREADS.lock() {
-                threads.retain(|thread| !thread.is_finished());
-                threads.push(thread);
-            }
-            Ok(())
+    let (unstarted, chat_id, requested) = (shared.clone(), id.to_owned(), request.to_owned());
+    let (start, task) = Start::joined(Kind::Job, Some("control-import".into()), move || {
+        let _registered = registered;
+        IMPORT_PROGRESS.with(|progress| *progress.borrow_mut() = Some(entries));
+        let result = import(&thread_state, &chat, &approved, project, save);
+        IMPORT_PROGRESS.with(|progress| *progress.borrow_mut() = None);
+        if let Err(error) = result {
+            let _ = record(&thread_state, &chat, &approved, error, save);
         }
-        // The closure, and with it the registry entry, was dropped unrun.
-        Err(_) => record(
-            shared,
-            id,
-            request,
+    });
+    if let Ok(mut threads) = IMPORT_THREADS.lock() {
+        threads.retain(|thread| !thread.is_finished());
+        threads.push(task);
+    }
+    // Unstarted, the job and with it the registry entry are dropped unrun.
+    Ok(Some(start.or_else(move |_| {
+        let _ = record(
+            &unstarted,
+            &chat_id,
+            &requested,
             io::Error::other("Could not start the folder import; try again"),
             save,
-        ),
-    }
+        );
+    })))
 }
 /// Show an import failure beside the request it belongs to. A request that has
 /// since been replaced or approved keeps its own state.
@@ -1340,9 +1338,27 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
         .wait()?
 }
 
-pub fn http(stream: &mut impl Write, shared: &Store, method: &str, path: &str, query: &str, body: &[u8]) -> bool {
-    http_in(stream, shared, method, path, query, body, crate::storage::submit)
+pub fn http(
+    stream: &mut impl Write,
+    shared: &Store,
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    effects: &mut Vec<Start>,
+) -> bool {
+    http_in(
+        stream,
+        shared,
+        method,
+        path,
+        query,
+        body,
+        crate::storage::submit,
+        effects,
+    )
 }
+#[allow(clippy::too_many_arguments)]
 fn http_in(
     stream: &mut impl Write,
     shared: &Store,
@@ -1351,6 +1367,7 @@ fn http_in(
     query: &str,
     body: &[u8],
     save: Submit,
+    effects: &mut Vec<Start>,
 ) -> bool {
     if let Some(id) = path
         .strip_prefix("/dm/")
@@ -1504,7 +1521,7 @@ fn http_in(
             // Respond at once; the approval page shows the import's progress,
             // returns to the chat when it opens, or shows its error inline.
             let request = fields.get("request").map(String::as_str).unwrap_or("");
-            start(shared, id, request, save)?;
+            effects.extend(start(shared, id, request, save)?);
             return shared.read(|state| {
                 let current = state.chats.iter().find(|c| c.id == id).and_then(|c| c.project.as_ref());
                 if asynchronous {

@@ -1142,6 +1142,7 @@ pub(crate) fn http(
     path: &str,
     query: &str,
     body: &[u8],
+    effects: &mut Vec<Start>,
 ) -> bool {
     if recall::http(stream, state, method, path, query) {
         return true;
@@ -1191,7 +1192,7 @@ pub(crate) fn http(
         }
         ("POST", "memory") => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
-            let result = post(state, chat, &Actor::LocalOperator, &fields);
+            let result = post(state, chat, &Actor::LocalOperator, &fields, effects);
             match result {
                 Ok(location) => {
                     crate::worker::wake();
@@ -1228,6 +1229,7 @@ pub(crate) fn post(
     chat: &str,
     actor: &Actor,
     fields: &HashMap<String, String>,
+    effects: &mut Vec<Start>,
 ) -> Result<String, &'static str> {
     let number = |name: &str| {
         fields
@@ -1240,13 +1242,13 @@ pub(crate) fn post(
     let action = fields.get("action").map(String::as_str).unwrap_or("");
     if action == "regenerate" {
         let block = block()?;
-        regenerate(
+        effects.push(regenerate(
             state,
             chat,
             actor,
             block,
             fields.get("emphasis").map(String::as_str).unwrap_or(""),
-        )?;
+        )?);
         return Ok(back(block));
     }
     let (op, location) = match action {

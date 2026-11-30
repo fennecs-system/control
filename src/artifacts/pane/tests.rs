@@ -31,7 +31,9 @@ pub(crate) fn exchange_as(state: &Store, method: &str, target: &str, host: Optio
         .unwrap();
     let (server, _) = listener.accept().unwrap();
     let (state, access) = (state.clone(), Arc::new(crate::access::Access::for_tests(SESSION)));
-    let handler = std::thread::spawn(move || crate::server::socket::handle(server, state, access));
+    let handler = std::thread::spawn(move || {
+        crate::server::socket::handle(server, state, access, &crate::test_support::threads())
+    });
     let host = host.map_or_else(|| address.to_string(), str::to_owned);
     write!(
         client,
