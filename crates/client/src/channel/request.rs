@@ -92,8 +92,8 @@ const OPTION_IDS: [&str; OPTIONS] = ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "
 pub fn reply(kind: Kind, action: &str) -> Option<&'static str> {
     const NUMBERS: [&str; OPTIONS] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     match (kind, action) {
-        (Kind::Bot | Kind::Port, "allow") => Some("allow"),
-        (Kind::Bot | Kind::Port, "deny") => Some("deny"),
+        (Kind::Bot | Kind::Port | Kind::Grant, "allow") => Some("allow"),
+        (Kind::Bot | Kind::Port | Kind::Grant, "deny") => Some("deny"),
         (Kind::Port, "loopback") => Some("allow --loopback"),
         (Kind::Knowledge, "allow") => Some("accept"),
         (Kind::Knowledge, "deny") => Some("reject"),
@@ -191,6 +191,7 @@ fn item<'a>(view: &'a Value, pending: &Pending<'_>) -> &'a Value {
         Kind::Notice => ("pending_notices", "/notice_id"),
         Kind::Folder => ("pending_folders", "/request"),
         Kind::Knowledge => ("pending_knowledge", "/claim_id"),
+        Kind::Grant => ("pending_grants", "/request_id"),
     };
     view[list]
         .as_array()
@@ -409,6 +410,30 @@ pub fn request(settings: &Settings, title: &str, link: &str, pending: &Pending<'
                 ],
                 link: link.into(),
                 hint: format!("Or reply accept or reject, or /knowledge accept {id}"),
+            }
+        }
+        Kind::Grant => {
+            for (label, key, max) in [
+                ("Subject", "subject", 200),
+                ("Access", "detail", 100),
+                ("Chat", "chat_id", 100),
+            ] {
+                if let Some(value) = item[key].as_str().filter(|value| !value.is_empty()) {
+                    fields.push((label, clean(value, max, false)));
+                }
+            }
+            Request {
+                title: format!("{} request", clean(item["kind"].as_str().unwrap_or("Grant"), 60, false)),
+                body: "An agent asks for access. Allowing grants exactly this to that chat.".into(),
+                fields,
+                severity: Severity::Warning,
+                actions: vec![
+                    decide("allow", "Allow", Style::Success),
+                    decide("deny", "Deny", Style::Secondary),
+                    open,
+                ],
+                link: link.into(),
+                hint: format!("Or reply allow or deny, or /grant allow {id}"),
             }
         }
     };

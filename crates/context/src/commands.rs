@@ -22,6 +22,8 @@ pub enum Kind {
     Services,
     /// `/goal [NAME OP NUMBER TEXT | clear]`: show, set or clear this bot DM's goal.
     Goal,
+    /// `/grant allow|deny ID`: decide an agent's grant request.
+    Grant,
 }
 
 pub struct Definition {
@@ -204,6 +206,7 @@ pub fn parse(text: &str) -> Option<Parsed<'_>> {
         "/compact" => Kind::Compact,
         "/services" => Kind::Services,
         "/goal" => Kind::Goal,
+        "/grant" => Kind::Grant,
         _ => return None,
     };
     let tail = &trimmed[end..];

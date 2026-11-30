@@ -255,7 +255,7 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
     if projects::http(&mut gated_out, state, method, path, query, body) {
         return Response::Built(out);
     }
-    if tools_http::handle(&mut out, method, target, body) {
+    if tools_http::handle(&mut out, state.integrations(), method, target, body) {
         return Response::Built(out);
     }
     if browser_ui::handle(&mut out, method, target, body) {

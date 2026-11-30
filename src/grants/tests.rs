@@ -1,0 +1,158 @@
+use super::*;
+use crate::State;
+use control_google::{DocumentId, SpreadsheetId};
+use control_grants::{Asked, RequestId};
+
+const DOC: &str = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd";
+
+fn doc(mode: Mode) -> Access {
+    Access::Google {
+        file: FileId::Document(DocumentId::try_from(DOC).unwrap()),
+        mode,
+    }
+}
+fn chat_of(state: &mut State) -> String {
+    let created = crate::chat::tool(state, "control.chat.create", &json!({})).unwrap();
+    created["id"].as_str().unwrap().to_owned()
+}
+fn ask(state: &mut State, chat: &str, access: Access, id: &str) -> Asked {
+    state
+        .grants
+        .ask(&Chat(chat.into()), access, RequestId(id.into()), UnixSeconds(1))
+        .unwrap()
+}
+
+#[test]
+fn a_request_is_shown_to_every_client_and_approval_is_the_grant() {
+    let mut state = State::default();
+    let chat = chat_of(&mut state);
+    assert_eq!(
+        ask(&mut state, &chat, doc(Mode::ReadWrite), "g-1"),
+        Asked::Requested(RequestId("g-1".into()))
+    );
+
+    let view = crate::chat::detail(&state, &chat).unwrap();
+    assert_eq!(
+        view["pending_grants"],
+        json!([{"request_id":"g-1","chat_id":chat,"kind":"Google Doc","subject":DOC,"detail":"read-write","asked":1}])
+    );
+    let listed = crate::chat::pending_requests(&state);
+    assert_eq!(listed[0]["pending_grants"][0]["request_id"], "g-1");
+    // Clients read it generically.
+    let pending = control_client::operator::pending(&listed[0]);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, control_client::operator::Kind::Grant);
+    assert_eq!(
+        pending[0].heading,
+        format!("Google Doc request · {DOC} · read-write ({chat})")
+    );
+    assert_eq!(
+        control_client::operator::reply(&pending[0], "allow"),
+        Ok(control_client::operator::Command::Send("/grant allow g-1".into()))
+    );
+    let panel = crate::pages::grant_requests(&view["pending_grants"].as_array().unwrap().clone(), &chat);
+    assert!(panel.contains("value='/grant allow g-1'"), "{panel}");
+
+    assert_eq!(
+        state.grants.granted(&Chat(chat.clone())).count(),
+        0,
+        "asking grants nothing"
+    );
+    crate::chat::send(&mut state, &chat, "/grant allow g-1", "discord").unwrap();
+    assert_eq!(
+        state.grants.granted(&Chat(chat.clone())).collect::<Vec<_>>(),
+        [&doc(Mode::ReadWrite)]
+    );
+    assert!(crate::chat::send(&mut state, &chat, "/grant allow g-1", "discord").is_err());
+    let view = crate::chat::detail(&state, &chat).unwrap();
+    assert_eq!(view["pending_grants"], json!([]));
+}
+
+#[test]
+fn another_team_cannot_decide_and_denial_grants_nothing() {
+    let mut state = State::default();
+    let (asking, other) = (chat_of(&mut state), chat_of(&mut state));
+    ask(&mut state, &asking, doc(Mode::Read), "g-1");
+    assert!(crate::chat::send(&mut state, &other, "/grant allow g-1", "discord").is_err());
+    assert!(crate::chat::send(&mut state, &asking, "/grant maybe g-1", "discord").is_err());
+    crate::chat::send(&mut state, &asking, "/grant deny g-1", "discord").unwrap();
+    assert_eq!(state.grants.granted(&Chat(asking.clone())).count(), 0);
+    assert_eq!(state.grants.granted(&Chat(other)).count(), 0);
+}
+
+#[test]
+fn a_read_grant_covers_reading_only() {
+    let read = doc(Mode::Read);
+    assert!(read.covered_by(&doc(Mode::Read)));
+    assert!(read.covered_by(&doc(Mode::ReadWrite)));
+    assert!(!doc(Mode::ReadWrite).covered_by(&read));
+    let sheet = Access::Google {
+        file: FileId::Spreadsheet(SpreadsheetId::try_from(DOC).unwrap()),
+        mode: Mode::Read,
+    };
+    assert!(
+        !sheet.covered_by(&doc(Mode::ReadWrite)),
+        "a document is not a spreadsheet"
+    );
+    assert_eq!(sheet.kind(), "Google Sheet");
+}
+
+#[test]
+fn grants_survive_a_save() {
+    let mut state = State::default();
+    let chat = chat_of(&mut state);
+    ask(&mut state, &chat, doc(Mode::Read), "g-1");
+    let saved = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        saved["grants"]["requests"][0]["subject"],
+        json!({"google":{"file":{"document":DOC},"mode":"read"}})
+    );
+    let loaded: State = serde_json::from_value(saved).unwrap();
+    assert_eq!(loaded.grants.waiting().count(), 1);
+    // A tampered id is refused on load, as when an agent names it.
+    let mut tampered = serde_json::to_value(&state).unwrap();
+    tampered["grants"]["requests"][0]["subject"]["google"]["file"]["document"] = json!("../x");
+    assert!(serde_json::from_value::<State>(tampered).is_err());
+    assert!(serde_json::to_value(State::default()).unwrap().get("grants").is_none());
+}
+
+/// Approval is only ever a person's decision: no permission setting, bridge
+/// or automatic policy reaches it.
+#[test]
+fn no_automatic_approval_covers_grants() {
+    let everything = crate::permissions::Approvals {
+        folder: true,
+        port: true,
+        bot: true,
+        question: true,
+        knowledge: true,
+    };
+    assert!(
+        !everything.allows("grant"),
+        "chat_decide refuses kinds it does not allow"
+    );
+    assert!(!crate::permissions::Approvals::KINDS.contains(&"grant"));
+    // Only the operator's typed or pressed command constructs the decision.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut users = Vec::new();
+    let mut directories = vec![root.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains(concat!("ByOperator::", "person()"))
+            {
+                users.push(path.strip_prefix(&root).unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(users, [std::path::PathBuf::from("grants.rs")]);
+    // Every chat_decide or Discord press becomes `/grant …` sent as the
+    // operator, which the chat MCP bridge never forwards.
+    let bridge = include_str!("../mcp_chat.rs");
+    assert!(bridge.contains("Slash commands are not sent through this bridge."));
+}

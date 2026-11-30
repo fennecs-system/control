@@ -89,7 +89,17 @@ fn tool_set_offers_decisions_only_when_the_operator_enables_them() {
     let read = definitions(true, Approvals::default());
     assert_eq!(
         read.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["chats_list", "chat_read", "chat_team", "chat_requests"]
+        [
+            "chats_list",
+            "chat_read",
+            "chat_team",
+            "chat_requests",
+            "knowledge_list",
+            "knowledge_read",
+            "knowledge_search",
+            "knowledge_lookup",
+            "knowledge_proposals"
+        ]
     );
     assert!(read.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
     assert!(all.iter().filter(|t| t["annotations"]["readOnlyHint"] == false).count() == names.len() - read.len());
@@ -967,4 +977,197 @@ fn chat_goal_sends_one_goal_command_and_shows_refusals() {
     // A DM that is not a bot cannot be re-woken, so the goal is refused.
     let refused = run(&mut remote, "chat_goal", &json!({"id":id,"goal":"stone_placed >= 300"})).unwrap_err();
     assert!(refused.to_string().contains("/bot on"), "{refused}");
+}
+
+/// Knowledge → Review's form, as the operator posts it.
+fn operator_review(state: &mut crate::State, id: &str, decision: &str) -> String {
+    let mut out = Vec::new();
+    let body = format!(
+        "id={}&decision={decision}&response=json",
+        id.trim_start_matches("claim:")
+    );
+    assert!(crate::knowledge::handle(
+        &mut out,
+        state,
+        crate::storage::save,
+        "POST",
+        "/review",
+        &Default::default(),
+        body.as_bytes()
+    ));
+    String::from_utf8(out).unwrap()
+}
+fn proposed_id(text: &str) -> String {
+    text.strip_prefix("Proposed ")
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn knowledge_proposals_wait_for_the_operator_then_become_searchable() {
+    let mut remote = Local::new();
+    let text = run(
+        &mut remote,
+        "knowledge_propose",
+        &json!({"name":"pr-merge-workflow","description":"Local checks before push","type":"feedback",
+            "body":"Run the checks, open a PR, never merge. See [[design-philosophy]].","reason":"Standing direction"}),
+    )
+    .unwrap();
+    let id = proposed_id(&text);
+    assert!(
+        text.contains("[pending]") && text.contains("Nothing is written"),
+        "{text}"
+    );
+    // Pending: listed as the caller's and as an operator request, never readable as knowledge.
+    let mine = run(&mut remote, "knowledge_proposals", &json!({})).unwrap();
+    assert!(mine.contains(&format!("{id} [pending] note")), "{mine}");
+    assert!(run(&mut remote, "knowledge_read", &json!({"name":"pr-merge-workflow"})).is_err());
+    let searched = run(&mut remote, "knowledge_search", &json!({"query":"checks"})).unwrap();
+    assert!(searched.starts_with("No matches"), "{searched}");
+    let listed = run(&mut remote, "knowledge_list", &json!({})).unwrap();
+    assert!(listed.starts_with("Notes 0–0 of 0") && listed.contains(&id), "{listed}");
+    let desk = crate::design::desk(&remote.state).unwrap().to_owned();
+    let requests = run(&mut remote, "chat_requests", &json!({"id":desk})).unwrap();
+    assert!(requests.contains(&format!("knowledge {id}")), "{requests}");
+    // The bridge cannot decide it unless the operator enabled knowledge decisions.
+    assert!(
+        run(
+            &mut remote,
+            "chat_decide",
+            &json!({"id":desk,"kind":"knowledge","request":id,"decision":"allow"})
+        )
+        .is_err()
+    );
+    assert!(remote.decisions.is_empty());
+
+    assert!(operator_review(&mut remote.state, &id, "accepted").starts_with("HTTP/1.1 200"));
+    let found = run(&mut remote, "knowledge_search", &json!({"query":"merge checks"})).unwrap();
+    assert!(found.contains("pr-merge-workflow.md (score"), "{found}");
+    let read = run(&mut remote, "knowledge_read", &json!({"name":"pr-merge-workflow"})).unwrap();
+    assert!(
+        read.contains("Path: feedback/pr-merge-workflow") && read.contains("Description: Local checks before push"),
+        "{read}"
+    );
+    let listed = run(&mut remote, "knowledge_list", &json!({})).unwrap();
+    assert!(
+        listed.contains("feedback/pr-merge-workflow · pr-merge-workflow.md — Local checks before push [rev 1"),
+        "{listed}"
+    );
+    assert!(listed.contains("unresolved: design-philosophy"), "{listed}");
+    let looked = run(&mut remote, "knowledge_lookup", &json!({"name":"design-philosophy"})).unwrap();
+    assert!(
+        looked.contains("No note named design-philosophy") && looked.contains("Backlinks: pr-merge-workflow ("),
+        "{looked}"
+    );
+    let mine = run(&mut remote, "knowledge_proposals", &json!({"status":"accepted"})).unwrap();
+    assert!(mine.contains(&format!("{id} [accepted]")), "{mine}");
+
+    // An update names the revision it read; the operator rejects this one.
+    let stale = run(
+        &mut remote,
+        "knowledge_propose",
+        &json!({"name":"pr-merge-workflow","body":"x","reason":"y","base_revision":7}),
+    );
+    assert!(stale.is_err());
+    let update = proposed_id(
+        &run(
+            &mut remote,
+            "knowledge_propose",
+            &json!({"name":"pr-merge-workflow","body":"Rewritten","reason":"Clearer","base_revision":1}),
+        )
+        .unwrap(),
+    );
+    assert!(operator_review(&mut remote.state, &update, "rejected").starts_with("HTTP/1.1 200"));
+    let read = run(&mut remote, "knowledge_read", &json!({"name":"pr-merge-workflow"})).unwrap();
+    assert!(read.contains("revision 1") && !read.contains("Rewritten"), "{read}");
+    let mine = run(&mut remote, "knowledge_proposals", &json!({})).unwrap();
+    assert!(mine.contains(&format!("{update} [rejected]")), "{mine}");
+}
+
+/// No knowledge tool on this bridge, whatever its arguments, accepts a
+/// proposal or writes a note: only the operator's review does, or
+/// `chat_decide` when the operator enabled knowledge decisions.
+#[test]
+fn no_knowledge_tool_admits_knowledge_without_the_operator() {
+    let mut remote = Local::new();
+    let proposal = json!({"name":"note","body":"[[note]]","reason":"r"});
+    let id = proposed_id(&run(&mut remote, "knowledge_propose", &proposal).unwrap());
+    let attempts = [
+        ("knowledge_propose", proposal.clone()),
+        (
+            "knowledge_propose",
+            json!({"name":"note","body":"b","reason":"r","base_revision":1}),
+        ),
+        (
+            "knowledge_propose",
+            json!({"name":"other","body":"b","reason":"r","decision":"accepted","id":0}),
+        ),
+        (
+            "knowledge_propose",
+            json!({"name":"other","body":"b","reason":"r","chat":"not-a-chat"}),
+        ),
+        ("knowledge_proposals", json!({"status":"pending"})),
+        ("knowledge_list", json!({"type":"none"})),
+        ("knowledge_read", json!({"id":id})),
+        ("knowledge_search", json!({"query":"note"})),
+        ("knowledge_lookup", json!({"name":"note"})),
+    ];
+    for (tool, args) in attempts {
+        let _ = run(&mut remote, tool, &args);
+        assert!(remote.decisions.is_empty(), "{tool} decided");
+        assert!(remote.state.documents.is_empty(), "{tool} wrote a note");
+        assert!(
+            remote
+                .state
+                .collective
+                .proposals
+                .iter()
+                .all(|p| p.status == crate::collective::ProposalStatus::Pending),
+            "{tool} admitted a proposal"
+        );
+    }
+    // Every call they made went to a knowledge tool or a read.
+    assert!(
+        remote
+            .calls
+            .iter()
+            .all(|(name, _)| name.starts_with("control.knowledge.") && name != "control.knowledge.review"),
+        "{:?}",
+        remote.calls
+    );
+    // The operator endpoint offers no knowledge tool that decides.
+    let tools = crate::tool_registry::http_definitions();
+    let knowledge = tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| n.contains("knowledge"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        knowledge,
+        [
+            "control.knowledge.search",
+            "control.knowledge.read",
+            "control.knowledge.lookup",
+            "control.knowledge.list",
+            "control.knowledge.proposals",
+            "control.knowledge.propose"
+        ]
+    );
+    // With knowledge decisions enabled, chat_decide goes through the operator's review form.
+    let enabled = Approvals {
+        knowledge: true,
+        ..Default::default()
+    };
+    let desk = crate::design::desk(&remote.state).unwrap().to_owned();
+    call(
+        &mut remote,
+        "chat_decide",
+        &json!({"id":desk,"kind":"knowledge","request":id,"decision":"allow"}),
+        enabled,
+    )
+    .unwrap();
+    assert_eq!(remote.decisions, [format!("knowledge {id} true false")]);
 }

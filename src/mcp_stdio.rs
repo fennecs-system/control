@@ -123,6 +123,8 @@ const BRIDGE: control_mcp::Server = control_mcp::Server {
 struct Bridge<'a> {
     connection: &'a mut Option<Hive>,
     root: &'a Path,
+    /// This bridge process's own integrations: it is not the server.
+    integrations: &'a crate::integrations::Integrations,
 }
 impl control_mcp::Tools for Bridge<'_> {
     fn list(&mut self) -> Vec<Value> {
@@ -148,7 +150,11 @@ impl control_mcp::Tools for Bridge<'_> {
         let result = if name == "control.browser.capture" {
             capture(self.root, arguments)
         } else if crate::toolbox::known(name) {
-            Ok(crate::toolbox::result(crate::toolbox::call(name, arguments)))
+            Ok(crate::toolbox::result(crate::toolbox::call(
+                self.integrations,
+                name,
+                arguments,
+            )))
         } else if crate::tool_registry::bridge_forward(name) {
             hive(self.connection).and_then(|h| h.rpc("tools/call", call.params.clone()))
         } else {
@@ -159,8 +165,21 @@ impl control_mcp::Tools for Bridge<'_> {
         result.unwrap_or_else(|e| control_mcp::failure(&e.to_string()))
     }
 }
-fn dispatch(connection: &mut Option<Hive>, root: &Path, request: &Value) -> Value {
-    control_mcp::serve(&BRIDGE, request, &mut Bridge { connection, root })
+fn dispatch(
+    connection: &mut Option<Hive>,
+    root: &Path,
+    integrations: &crate::integrations::Integrations,
+    request: &Value,
+) -> Value {
+    control_mcp::serve(
+        &BRIDGE,
+        request,
+        &mut Bridge {
+            connection,
+            root,
+            integrations,
+        },
+    )
 }
 pub fn run(args: &[String]) -> io::Result<()> {
     let root = match args {
@@ -175,7 +194,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
     };
     // Codex launches this native host application; worker containers never receive its credential.
     let mut connection = None;
-    serve(|request| dispatch(&mut connection, &root, request))
+    let integrations = crate::integrations::Integrations::new();
+    serve(|request| dispatch(&mut connection, &root, &integrations, request))
 }
 /// Newline-delimited JSON-RPC over stdio, shared by every `control mcp` mode:
 /// bounded lines, parse errors answered, notifications ignored.

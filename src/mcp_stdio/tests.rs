@@ -6,6 +6,7 @@ fn live_browser_capture_returns_an_image_artifact() {
     let result = dispatch(
         &mut None,
         &root,
+        &crate::integrations::Integrations::new(),
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.browser.capture","arguments":{"input":".control/browser-preview/chat.html","width":390,"height":844}}}),
     );
     assert_eq!(result["result"]["isError"], false, "Browser MCP failed");
@@ -24,6 +25,7 @@ fn bridge_rejects_state_changes_without_contacting_hive() {
     let result = dispatch(
         &mut None,
         Path::new("."),
+        &crate::integrations::Integrations::new(),
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.chat.send","arguments":{"id":"anything","message":"/improve change source"}}}),
     );
     assert_eq!(result["result"]["isError"], true);
@@ -64,6 +66,15 @@ fn bridge_envelopes_are_pinned() {
             json!({"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"Expected query and optional limit"}],"isError":true}}),
         ),
     ] {
-        assert_eq!(dispatch(&mut None, Path::new("."), &request), expected, "{request}");
+        assert_eq!(
+            dispatch(
+                &mut None,
+                Path::new("."),
+                &crate::integrations::Integrations::new(),
+                &request
+            ),
+            expected,
+            "{request}"
+        );
     }
 }

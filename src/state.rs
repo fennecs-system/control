@@ -14,6 +14,9 @@ use control_journal::snapshot::Part;
 pub(crate) struct State {
     pub(crate) ports: Part<Vec<ports::Port>>,
     pub(crate) web_grants: Part<Vec<web_access::Grant>>,
+    /// What agents asked the operator for, and what was granted.
+    #[serde(skip_serializing_if = "no_grants")]
+    pub(crate) grants: Part<crate::grants::Records>,
     pub(crate) services: Part<Vec<services::Service>>,
     pub(crate) github_publications: Part<Vec<github::Publication>>,
     pub(crate) previews: Part<Vec<previews::Preview>>,
@@ -43,6 +46,9 @@ pub(crate) struct State {
 }
 fn is_empty<T>(items: &Part<Vec<T>>) -> bool {
     items.is_empty()
+}
+fn no_grants(grants: &Part<crate::grants::Records>) -> bool {
+    grants.is_empty()
 }
 impl State {
     pub(crate) fn initial() -> Self {

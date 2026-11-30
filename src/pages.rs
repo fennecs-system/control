@@ -94,7 +94,7 @@ pub(crate) fn render_with_content(
         "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
         "session" => chat::render(state,channel).unwrap_or_else(escape),
         "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
-        "editor" | "knowledge" => knowledge::render(&state.documents,&state.collective,if view=="editor"{"scratchpad"}else{""},None),
+        "editor" | "knowledge" => knowledge::render(&state.documents,&state.collective,if view=="editor"{knowledge::Request::edit("scratchpad")}else{knowledge::Request::default()}),
         "knowledge-page" => channel.to_owned(),
         "rooms" => rooms::render(state,channel),
         "lenses" => lens_library::render(lens_library::Sources::of(state),if lens=="none"{"engineering"}else{lens},None,None,false),
@@ -299,8 +299,11 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             "editor" | "knowledge" => Content::Knowledge(knowledge::Page::of(
                 &state.documents,
                 &state.collective,
-                if view == "editor" { "scratchpad" } else { "" },
-                None,
+                if view == "editor" {
+                    knowledge::Request::edit("scratchpad")
+                } else {
+                    knowledge::Request::default()
+                },
             )),
             "rooms" => Content::Rooms(rooms::Page::of(state, channel)),
             "nodes" => Content::Fixed(NODES.to_owned()),
@@ -404,4 +407,24 @@ pub(crate) fn stylesheet(path: &str) -> Option<Response> {
         "",
         control_http::Policy::Asset,
     ))
+}
+
+/// A DM's pending grant requests (`pending_grants`). Each button sends the
+/// same command a person would type in that DM.
+pub(crate) fn grant_requests(pending: &[serde_json::Value], chat: &str) -> String {
+    pending
+        .iter()
+        .map(|p| {
+            let text = |key: &str| crate::escape(p[key].as_str().unwrap_or(""));
+            let id = text("request_id");
+            let chat = crate::escape(chat);
+            format!(
+                "<article class='assistant-message pending-decision' data-transcript-key='grant-{id}'><p class='message-status'>{} request · {}</p><h3>{}</h3><p>Asked for {}. Allowing grants exactly this to that chat.</p><form class='actions' method='post' action='/dm/{chat}/messages' target='_top'><button class='primary' name='message' value='/grant allow {id}'>Allow</button><button name='message' value='/grant deny {id}'>Deny</button></form></article>",
+                text("kind"),
+                text("chat_id"),
+                text("subject"),
+                text("detail"),
+            )
+        })
+        .collect()
 }

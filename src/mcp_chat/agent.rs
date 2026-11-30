@@ -168,6 +168,7 @@ impl Remote for Scoped<'_> {
                             "pending_notices",
                             "pending_folders",
                             "pending_knowledge",
+                            "pending_grants",
                         ] {
                             group[key] = json!(
                                 data.as_array()

@@ -52,6 +52,8 @@ pub(crate) struct Store(Arc<Shared>);
 
 struct Shared {
     state: Mutex<State>,
+    /// The server's integrations: never persisted, never under `state`.
+    integrations: crate::integrations::Integrations,
     /// The newest change `commit` let others see before it was durable. Set
     /// only while `state` is held, and copied into a snapshot under it, so a
     /// snapshot and its mark come from one critical section.
@@ -160,9 +162,15 @@ impl Store {
     pub(crate) fn new(state: State) -> Self {
         Self(Arc::new(Shared {
             state: Mutex::new(state),
+            integrations: crate::integrations::Integrations::new(),
             seen: Mutex::new(None),
             published: Mutex::new(None),
         }))
+    }
+
+    /// The server's integrations, for the edge that dispatches a call to one.
+    pub(crate) fn integrations(&self) -> &crate::integrations::Integrations {
+        &self.0.integrations
     }
 
     // `lock` and `holding` are never inlined: profiles and the perf harness
