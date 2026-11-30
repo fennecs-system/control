@@ -35,14 +35,14 @@ pub fn definitions() -> Vec<Value> {
 pub fn known(name: &str) -> bool {
     crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Toolbox)
 }
-pub fn call(name: &str, args: &Value) -> io::Result<Value> {
+pub fn call(integrations: &crate::integrations::Integrations, name: &str, args: &Value) -> io::Result<Value> {
     match name {
         "control.rust.bench" => crate::rust_bench::call(args),
         "control.solve" => crate::solver::call(args),
         // Workers dispatch this themselves to also observe attempt cancellation.
         crate::model_calls::tool::NAME => crate::model_calls::tool::call(args, &crate::shutdown::requested),
         "control.search.path" => crate::graph_search::call(args),
-        search::NAME => search::call(args),
+        search::NAME => search::call(integrations.search(), args),
         "control.rust.run" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

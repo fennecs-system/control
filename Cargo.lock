@@ -197,6 +197,8 @@ dependencies = [
  "control-diff",
  "control-discord",
  "control-effect",
+ "control-google",
+ "control-grants",
  "control-grok",
  "control-http",
  "control-identity",
@@ -204,6 +206,7 @@ dependencies = [
  "control-inject",
  "control-isolation",
  "control-journal",
+ "control-knowledge",
  "control-local",
  "control-mcp",
  "control-search",
@@ -377,6 +380,26 @@ name = "control-effect"
 version = "0.1.0"
 
 [[package]]
+name = "control-google"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "control-grants"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "control-grok"
 version = "0.1.0"
 dependencies = [
@@ -434,6 +457,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "control-knowledge"
+version = "0.1.0"
 
 [[package]]
 name = "control-local"

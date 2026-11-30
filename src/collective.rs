@@ -73,6 +73,9 @@ pub(crate) struct Knowledge {
     pub status: ProposalStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::knowledge_tools::Source>,
+    /// The note accepting this proposal writes; none for a claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<crate::knowledge::NoteChange>,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Request {
@@ -159,6 +162,7 @@ impl Collective {
                         validity,
                         status: ProposalStatus::Pending,
                         source: None,
+                        note: None,
                     });
                 }
                 "/?view=knowledge"
@@ -235,6 +239,7 @@ impl Collective {
                     validity: p.validity.clone(),
                     status: p.status.clone(),
                     source: p.source.as_ref().map(|s| (s.chat.clone(), s.run.clone())),
+                    note: p.note.as_ref().map(|n| n.body.clone()),
                 })
                 .collect(),
         ))
@@ -267,6 +272,8 @@ struct Entry {
     status: ProposalStatus,
     /// The proposing chat and run, when an agent proposed it.
     source: Option<(String, Option<String>)>,
+    /// The proposed note's body, for a note proposal.
+    note: Option<String>,
 }
 impl Page {
     pub(crate) fn render(&self) -> String {
@@ -281,7 +288,10 @@ impl Page {
                     h.push_str("<div class='empty'>No entries to review.</div>");
                 }
                 for (id, p) in proposals.iter().enumerate() {
-                    h.push_str(&format!("<article class='record'><span class='tag'>{}</span><h3>{}</h3><dl><dt>Evidence</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>", escape(p.status.as_str()), escape(&p.claim), escape(&p.evidence), escape(&p.scope), escape(&p.validity)));
+                    h.push_str(&format!("<article class='record' id='proposal-{id}'><span class='tag'>{}</span><h3>{}</h3><dl><dt>{}</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>", escape(p.status.as_str()), escape(&p.claim), if p.note.is_some() { "Reason" } else { "Evidence" }, escape(&p.evidence), escape(&p.scope), escape(&p.validity)));
+                    if let Some(body) = &p.note {
+                        h.push_str(&crate::knowledge_tools::note_preview(body));
+                    }
                     if let Some((chat, run)) = &p.source {
                         h.push_str(&format!(
                             "<p class='muted'>From <a href='/dm/{}'>chat</a> · run {}</p>",

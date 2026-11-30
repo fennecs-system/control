@@ -1,0 +1,38 @@
+{
+  "documentId": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd",
+  "title": "Castle plan",
+  "revisionId": "ALm37BW",
+  "body": {
+    "content": [
+      {"endIndex": 1, "sectionBreak": {"sectionStyle": {"columnSeparatorStyle": "NONE"}}},
+      {"startIndex": 1, "endIndex": 13, "paragraph": {
+        "elements": [{"startIndex": 1, "endIndex": 13, "textRun": {"content": "Castle plan\n", "textStyle": {}}}],
+        "paragraphStyle": {"namedStyleType": "TITLE", "direction": "LEFT_TO_RIGHT"}}},
+      {"startIndex": 13, "endIndex": 21, "paragraph": {
+        "elements": [{"startIndex": 13, "endIndex": 21, "textRun": {"content": "Walls\n", "textStyle": {}}}],
+        "paragraphStyle": {"namedStyleType": "HEADING_2"}}},
+      {"startIndex": 21, "endIndex": 52, "paragraph": {
+        "elements": [
+          {"startIndex": 21, "endIndex": 31, "textRun": {"content": "Use stone ", "textStyle": {}}},
+          {"startIndex": 31, "endIndex": 32, "inlineObjectElement": {"inlineObjectId": "kix.img1"}},
+          {"startIndex": 32, "endIndex": 52, "textRun": {"content": "bricks, 4 high.\n", "textStyle": {"bold": true}}}],
+        "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}},
+      {"startIndex": 52, "endIndex": 60, "paragraph": {
+        "elements": [{"startIndex": 52, "endIndex": 60, "textRun": {"content": "Towers\n", "textStyle": {}}}],
+        "bullet": {"listId": "kix.list1", "textStyle": {}},
+        "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}},
+      {"startIndex": 60, "endIndex": 90, "table": {"rows": 2, "columns": 2, "tableRows": [
+        {"tableCells": [
+          {"content": [{"paragraph": {"elements": [{"textRun": {"content": "Block\n"}}], "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}}]},
+          {"content": [{"paragraph": {"elements": [{"textRun": {"content": "Count\n"}}], "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}}]}]},
+        {"tableCells": [
+          {"content": [{"paragraph": {"elements": [{"textRun": {"content": "stone\n"}}], "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}}]},
+          {"content": [{"paragraph": {"elements": [{"textRun": {"content": "537\n"}}], "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}}]}]}]}},
+      {"startIndex": 90, "endIndex": 91, "paragraph": {
+        "elements": [{"startIndex": 90, "endIndex": 91, "textRun": {"content": "\n", "textStyle": {}}}],
+        "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}}}
+    ]
+  },
+  "documentStyle": {},
+  "suggestionsViewMode": "SUGGESTIONS_INLINE"
+}

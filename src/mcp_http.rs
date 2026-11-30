@@ -100,7 +100,7 @@ fn unlocked(shared: &Store, version: Option<&str>, request: &Value) -> Option<(R
             if !acknowledged || version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Embedded)
             } else {
-                let result = crate::toolbox::call(name, call.arguments);
+                let result = crate::toolbox::call(shared.integrations(), name, call.arguments);
                 (
                     Ok(control_mcp::reply(id, crate::toolbox::result(result))),
                     Policy::Embedded,
