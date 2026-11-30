@@ -21,6 +21,12 @@ pub enum Policy {
     Access,
     Asset,
     ToolWindow,
+    /// An agent-written file rendered in the Artifacts drawer. The `sandbox`
+    /// directive gives it an opaque origin (no cookies, storage or DOM of
+    /// Control, no top navigation, popups or forms) even when opened outside
+    /// the frame. Its own files load only from [`Within`]; other subresources
+    /// only over https; it can connect only to https hosts, never to Control.
+    Artifact(Within),
 }
 impl Policy {
     pub fn csp(&self) -> Cow<'static, str> {
@@ -47,6 +53,12 @@ impl Policy {
             Self::Asset => "default-src 'none'; frame-ancestors 'self'",
             Self::ToolWindow => {
                 "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+            }
+            Self::Artifact(within) => {
+                let w = &within.0;
+                return Cow::Owned(format!(
+                    "sandbox allow-scripts; default-src 'none'; script-src {w} 'unsafe-inline' https:; style-src {w} 'unsafe-inline' https:; img-src {w} data: blob: https:; font-src {w} data: https:; media-src {w} data: blob: https:; connect-src https:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+                ));
             }
             Self::Dm(frames) => {
                 return Cow::Owned(format!(
@@ -80,6 +92,31 @@ fn exact(origin: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
                 && port.parse::<u16>().is_ok_and(|n| n != 0 && n.to_string() == port)
         })
+}
+
+/// The one place a rendered artifact may load its own files from:
+/// `http://HOST[:PORT]/PATH/`, a loopback host as the browser named it and a
+/// path of letters, digits, `-` and `/`. Anything else is refused, so the
+/// policy never holds a wildcard, keyword, quote or separator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Within(String);
+impl Within {
+    pub fn new(host: &str, path: &str) -> Option<Self> {
+        let (name, port) = match host.rsplit_once(':') {
+            Some((name, port)) if !host.ends_with(']') => (name, Some(port)),
+            _ => (host, None),
+        };
+        let name_ok = ["127.0.0.1", "localhost", "[::1]"].contains(&name);
+        let port_ok = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|n| n != 0 && n.to_string() == port));
+        let path_ok = path.len() > 1
+            && path.starts_with('/')
+            && path.ends_with('/')
+            && !path.contains("//")
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'/');
+        (name_ok && port_ok && path_ok).then(|| Self(format!("http://{host}{path}")))
+    }
 }
 
 /// Compatibility boundary for existing route handlers. Protocol types validate
@@ -142,7 +179,8 @@ pub fn head(status: &str, mime: &str, length: usize, extra: &str, policy: Policy
         ));
     }
     head.push_str("Cache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n");
-    head.push_str(if policy == Policy::Access {
+    // An artifact's URL carries its read grant; its page sends it nowhere.
+    head.push_str(if matches!(policy, Policy::Access | Policy::Artifact(_)) {
         "Referrer-Policy: no-referrer\r\n"
     } else {
         "Referrer-Policy: same-origin\r\n"

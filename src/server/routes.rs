@@ -61,12 +61,7 @@ impl Response {
 pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission {
     let Request { header, method, target } = *request;
     // This service is local-only until an authenticated remote access layer exists.
-    let host = header
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .map(|(_, v)| v.trim())
-        .unwrap_or("");
+    let host = host(header);
     let local_host = ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
         host == *name
             || host
@@ -79,7 +74,8 @@ pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission
         .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
         .map(|(_, v)| v.trim());
     let mut answer = Vec::new();
-    if !local_host || origin.is_some_and(|v| v != format!("http://{host}")) {
+    let own = |v: &str| v == format!("http://{host}") || (v == "null" && access.sealed(method, target));
+    if !local_host || origin.is_some_and(|v| !own(v)) {
         let _ = control_http::respond(
             &mut answer,
             "403 Forbidden",
@@ -191,8 +187,17 @@ fn gated(state: &Store, reply: Vec<u8>) -> Vec<u8> {
     reply
 }
 
+/// The `Host` a request names; [`admit`] answers only a loopback one.
+fn host(header: &str) -> &str {
+    header
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map_or("", |(_, v)| v.trim())
+}
+
 /// The response to an admitted request and its `body`.
-pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store) -> Response {
+pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access: &access::Access) -> Response {
     let Request { header, method, target } = *request;
     let mut out = Vec::new();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -206,6 +211,14 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store) -> Resp
             control_http::Policy::Page,
         );
         return Response::Built(out);
+    }
+    // First, so a sealed render path (admitted without the cookie) reaches
+    // only this route.
+    if method == "GET"
+        && let Some(grant) = access.render().open(path)
+    {
+        let request = artifacts::pane::render::Request::of(grant, host(header));
+        return Response::Built(read_reply(state, &artifacts::pane::render::RENDER, request));
     }
     // Routes below read state their own way: replies wait for released changes.
     let mut gated_out = store::Gated::new(&mut out, state);
@@ -263,7 +276,7 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store) -> Resp
     if let Some(page) = session_http::FilePage::of(method, path, &query) {
         return Response::Built(read_reply(state, &session_http::FILE_PAGES, page));
     }
-    if let Some(request) = artifacts::pane::Request::of(method, path, &query) {
+    if let Some(request) = artifacts::pane::Request::of(method, path, &query, access.render()) {
         return Response::Built(read_reply(state, &artifacts::pane::PANE, request));
     }
     if let Some(request) = previews::pane::Request::of(method, path) {

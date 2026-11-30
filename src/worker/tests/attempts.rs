@@ -444,6 +444,7 @@ fn a_chat_turns_committed_workspace_is_listed_in_the_artifact_pane() {
         "GET",
         &format!("/dm/{chat}/artifacts/list"),
         &std::collections::HashMap::new(),
+        &crate::artifacts::pane::render::Key::of("attempts"),
     )
     .unwrap();
     let pane = crate::artifacts::pane::PANE;

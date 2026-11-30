@@ -1,0 +1,207 @@
+//! Values that must never be printed, copied or serialized.
+use std::fmt;
+use std::io::Read;
+use zeroize::Zeroize;
+
+use crate::Error;
+
+/// Largest value the vault stores: a card, a key or a recovery code, not a file.
+pub const VALUE_LIMIT: usize = 64 * 1024;
+
+/// A secret value: zeroed on drop, locked in memory where the OS allows, and
+/// deliberately without `Clone`, `Debug`, `Display` or `Serialize`.
+///
+/// ```compile_fail
+/// fn needs<T: Clone>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+/// ```compile_fail
+/// fn needs<T: std::fmt::Debug>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+/// ```compile_fail
+/// fn needs<T: std::fmt::Display>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+/// ```compile_fail
+/// fn needs<T: serde::Serialize>() {}
+/// needs::<control_secrets::Secret>();
+/// ```
+pub struct Secret(Locked);
+
+impl Secret {
+    /// Reads at most [`VALUE_LIMIT`] bytes until end of input, into memory
+    /// allocated once so no unzeroed copy is left behind by a reallocation.
+    /// One trailing newline (`\n` or `\r\n`) is dropped: it comes from the
+    /// terminal or `echo`, not from the value.
+    pub fn read_from(mut input: impl Read) -> Result<Self, Error> {
+        let mut locked = Locked::with_capacity(VALUE_LIMIT + 1);
+        let buffer = &mut locked.0;
+        buffer.resize(VALUE_LIMIT + 1, 0);
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match input.read(&mut buffer[filled..]) {
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    return Err(Error::Io {
+                        action: "read the value",
+                        kind: error.kind(),
+                    });
+                }
+            }
+        }
+        if filled > VALUE_LIMIT {
+            return Err(Error::TooLarge);
+        }
+        let without_newline = buffer[..filled]
+            .strip_suffix(b"\r\n")
+            .or_else(|| buffer[..filled].strip_suffix(b"\n"))
+            .map_or(filled, <[u8]>::len);
+        buffer[without_newline..].zeroize();
+        buffer.truncate(without_newline);
+        if buffer.is_empty() {
+            return Err(Error::Empty);
+        }
+        Ok(Self(locked))
+    }
+
+    /// The value. Callers use it within a scope and never store or log it.
+    pub fn expose(&self) -> &[u8] {
+        &self.0.0
+    }
+
+    /// An empty value whose locked buffer can grow to `capacity` without moving.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self(Locked::with_capacity(capacity))
+    }
+
+    /// The buffer for in-place decryption; it must not grow past its capacity.
+    pub(crate) fn buffer(&mut self) -> &mut Vec<u8> {
+        &mut self.0.0
+    }
+}
+
+/// A heap buffer that is `mlock`ed for its life (best effort: a failed lock,
+/// for example under a low `RLIMIT_MEMLOCK`, still zeroes on drop) and zeroed,
+/// spare capacity included, before it is freed.
+struct Locked(Vec<u8>);
+
+impl Locked {
+    fn with_capacity(capacity: usize) -> Self {
+        let buffer = Vec::with_capacity(capacity);
+        memory_lock(&buffer, true);
+        Self(buffer)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        self.0.zeroize();
+        memory_lock(&self.0, false);
+    }
+}
+
+#[cfg(unix)]
+fn memory_lock(buffer: &Vec<u8>, lock: bool) {
+    if buffer.capacity() == 0 {
+        return;
+    }
+    let (address, length) = (buffer.as_ptr().cast::<libc::c_void>(), buffer.capacity());
+    // SAFETY: the range is this Vec's own allocation, which outlives the call.
+    unsafe {
+        if lock {
+            libc::mlock(address, length);
+        } else {
+            libc::munlock(address, length);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn memory_lock(_: &Vec<u8>, _: bool) {}
+
+/// The vault's root key: 32 random bytes from a [`crate::KeySource`]. Every
+/// other key is derived from it. Zeroed on drop; no `Clone` or `Debug`.
+///
+/// ```compile_fail
+/// fn needs<T: std::fmt::Debug>() {}
+/// needs::<control_secrets::RootKey>();
+/// ```
+pub struct RootKey(pub(crate) [u8; 32]);
+
+impl RootKey {
+    /// A fresh key from `rng`.
+    pub fn generate<R: rand_core::CryptoRng + ?Sized>(rng: &mut R) -> Self {
+        let mut key = [0; 32];
+        rng.fill_bytes(&mut key);
+        Self(key)
+    }
+}
+
+impl Drop for RootKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// A secret's name: 1 to 64 of `a-z`, `0-9`, `-`, starting with a letter or
+/// digit, so it is always a safe file-name stem and never a path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SecretName(String);
+
+impl SecretName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for SecretName {
+    type Error = Error;
+
+    fn try_from(name: &str) -> Result<Self, Error> {
+        let valid = (1..=64).contains(&name.len())
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        valid.then(|| Self(name.to_owned())).ok_or(Error::BadName)
+    }
+}
+
+impl fmt::Display for SecretName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_one_value_and_drops_the_terminal_newline() {
+        let secret = Secret::read_from(&b"4111 1111 1111 1111\n"[..]).unwrap();
+        assert_eq!(secret.expose(), b"4111 1111 1111 1111");
+        let secret = Secret::read_from(&b"a\r\n"[..]).unwrap();
+        assert_eq!(secret.expose(), b"a");
+        assert!(matches!(Secret::read_from(&b"\n"[..]), Err(Error::Empty)));
+        assert!(matches!(
+            Secret::read_from(&vec![b'x'; VALUE_LIMIT + 1][..]),
+            Err(Error::TooLarge)
+        ));
+        assert_eq!(
+            Secret::read_from(&vec![b'x'; VALUE_LIMIT][..]).unwrap().expose().len(),
+            VALUE_LIMIT
+        );
+    }
+
+    #[test]
+    fn names_are_file_stems_never_paths() {
+        assert!(SecretName::try_from("visa-2031").is_ok());
+        for bad in ["", "-x", "../x", "a/b", "A", "a.b", "a b", &"x".repeat(65)] {
+            assert!(SecretName::try_from(bad).is_err(), "{bad:?}");
+        }
+    }
+}

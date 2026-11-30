@@ -44,6 +44,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         return Ok(());
     }
+    if args.get(1).is_some_and(|s| s == "secrets") {
+        return crate::secrets_cli::command(&args[2..]);
+    }
     if args.get(1).is_some_and(|s| s == "doctor") {
         return doctor::run();
     }
@@ -78,6 +81,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             "codex login --account NAME | check: container device login for a named Codex account, or the offline isolation check and each account's sign-in\nclaude login | check [--account NAME]: container login or offline tool isolation check\ngrok login | check [--account NAME]: the same for Grok Build\nantigravity login | check [--account NAME]: the same for the Antigravity CLI\naccounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\nconfig init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\nconfig path: show the node configuration directory\n--bind-discord LABEL ID: bind a configured principal locally"
         );
         println!("open --link: print a one-use local browser sign-in link");
+        println!(
+            "secrets init --recovery-out PATH | add NAME [--replace] | list | remove NAME | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
+        );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
         return Ok(());
     }
