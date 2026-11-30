@@ -528,15 +528,20 @@ fn live_folder_approval_errors_and_multiple_named_worktrees() {
             .unwrap()
             .request
             .clone();
-        let mut response = Vec::new();
+        let (mut response, mut effects) = (Vec::new(), Vec::new());
         assert!(http(
             &mut response,
             &shared,
             "POST",
             &format!("/dm/{id}/project"),
             "",
-            format!("request={request}&approve=yes").as_bytes()
+            format!("request={request}&approve=yes").as_bytes(),
+            &mut effects,
         ));
+        let spawner = crate::test_support::threads();
+        effects.into_iter().for_each(|effect| {
+            let _ = spawner.run(effect);
+        });
         let response = String::from_utf8(response).unwrap();
         assert!(response.starts_with("HTTP/1.1 303"), "{response}");
         assert!(response.contains(&format!("location: /dm/{id}/project?importing={request}\r\n")));
@@ -660,7 +665,7 @@ impl Drop for Held {
     }
 }
 fn exchange(shared: &Store, method: &str, path: &str, query: &str, body: &str, save: Submit) -> String {
-    let mut response = Vec::new();
+    let (mut response, mut effects) = (Vec::new(), Vec::new());
     assert!(http_in(
         &mut response,
         shared,
@@ -668,8 +673,14 @@ fn exchange(shared: &Store, method: &str, path: &str, query: &str, body: &str, s
         path,
         query,
         body.as_bytes(),
-        save
+        save,
+        &mut effects,
     ));
+    // As the socket edge does: the reply first, then the work it asked for.
+    let spawner = crate::test_support::threads();
+    effects.into_iter().for_each(|effect| {
+        let _ = spawner.run(effect);
+    });
     String::from_utf8(response).unwrap()
 }
 fn pending_request(shared: &Store) -> String {
@@ -1617,4 +1628,48 @@ fn operator_open_list_reports_each_path_and_requests_the_valid_folders_together(
         ),
         ("a".into(), "b".into())
     );
+}
+
+#[test]
+fn approval_returns_the_import_as_a_job_and_a_refused_start_is_shown_for_retry() {
+    use control_effect::spawn::{Inline, Kind, Spawner};
+    let fixture = Fixture::new();
+    let folder = fixture.0.join("refused");
+    fs::create_dir(&folder).unwrap();
+    let mut initial = State::default();
+    let id = crate::chat::create(&mut initial);
+    crate::chat::send(&mut initial, &id, &format!("/open {}", folder.display()), "test").unwrap();
+    let shared = crate::store::Store::new(initial);
+    let page = format!("/dm/{id}/project");
+    let request = pending_request(&shared);
+    let (mut response, mut effects) = (Vec::new(), Vec::new());
+    let body = format!("request={request}&approve=yes");
+    assert!(http_in(
+        &mut response,
+        &shared,
+        "POST",
+        &page,
+        "",
+        body.as_bytes(),
+        durable,
+        &mut effects
+    ));
+    // The reply is decided before anything starts: it promises a started import.
+    assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 303"));
+    assert_eq!(effects.len(), 1);
+    assert_eq!(
+        (effects[0].kind(), effects[0].name()),
+        (Kind::Job, Some("control-import"))
+    );
+    let refusing = Spawner::new(std::sync::Arc::new(Inline::refusing()));
+    effects
+        .into_iter()
+        .for_each(|effect| assert!(refusing.run(effect).is_err()));
+    assert!(importing(&id).is_none(), "the unrun job released its registry entry");
+    let project = shared.guard().unwrap().chats[0].project.clone().unwrap();
+    assert_eq!(
+        project.error.as_deref(),
+        Some("Could not start the folder import; try again")
+    );
+    assert!(project.grant.is_none());
 }

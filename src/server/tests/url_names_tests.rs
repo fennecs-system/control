@@ -20,7 +20,7 @@ fn request(state: &Store, method: &str, target: &str, body: &str) -> String {
         .unwrap();
     let (server, _) = listener.accept().unwrap();
     let (state, access) = (state.clone(), Arc::new(access::Access::for_tests(SESSION)));
-    let handler = std::thread::spawn(move || handle(server, state, access));
+    let handler = std::thread::spawn(move || handle(server, state, access, &crate::test_support::threads()));
     let form = if body.is_empty() {
         String::new()
     } else {

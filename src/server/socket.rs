@@ -127,7 +127,8 @@ pub(crate) fn accept(
                 }
                 let state = state.clone();
                 let access = access.clone();
-                if let Err(error) = requests.dispatch(stream, move |stream| handle(stream, state, access)) {
+                let spawner = requests.spawner.clone();
+                if let Err(error) = requests.dispatch(stream, move |stream| handle(stream, state, access, &spawner)) {
                     listener_error = Some(error);
                     shutdown::request();
                 }
@@ -176,8 +177,8 @@ fn read_until(
 }
 
 /// One connection: read the head, let `routes` admit it, read the body and
-/// write the response `routes` builds.
-pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>) {
+/// write the response `routes` builds, then start the work it asked for.
+pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>, spawner: &Spawner) {
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
     if shutdown::requested() {
         let _ = control_http::respond(
@@ -219,8 +220,20 @@ pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>) {
     }) {
         return;
     }
-    let response = routes::respond(&request, &data[header_end..header_end + length], &state, &access);
+    let mut effects = Vec::new();
+    let response = routes::respond(
+        &request,
+        &data[header_end..header_end + length],
+        &state,
+        &access,
+        &mut effects,
+    );
     let _ = write(&mut stream, &response);
+    drop(stream);
+    // A refused start runs its own compensation, which records why.
+    for effect in effects {
+        let _ = spawner.run(effect);
+    }
 }
 
 pub(crate) fn write(output: &mut impl Write, response: &Response) -> io::Result<()> {
