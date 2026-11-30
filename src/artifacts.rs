@@ -480,8 +480,13 @@ fn fsync_tree(directory: &Path) -> io::Result<()> {
     fsync(directory)
 }
 fn fsync(path: &Path) -> io::Result<()> {
+    fsync_file(&fs::File::open(path)?)
+}
+/// fsync(2): the data reaches the drive. On Apple `File::sync_all` also
+/// flushes the whole drive cache (F_FULLFSYNC); one such flush after a
+/// batch of these makes the batch durable.
+pub(crate) fn fsync_file(file: &fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    let file = fs::File::open(path)?;
     match unsafe { libc::fsync(file.as_raw_fd()) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),

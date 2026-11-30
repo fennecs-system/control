@@ -8,6 +8,7 @@ use std::{
 
 pub struct Access {
     session: String,
+    render: crate::artifacts::pane::render::Key,
 }
 fn random() -> io::Result<String> {
     let mut bytes = [0u8; 32];
@@ -50,14 +51,28 @@ impl Access {
         if session.len() != 64 || !session.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(io::Error::other("Invalid operator session file"));
         }
-        Ok(Self { session })
+        Ok(Self {
+            render: crate::artifacts::pane::render::Key::of(&session),
+            session,
+        })
     }
     /// A fixed operator session for request tests that drive the whole handler.
     #[cfg(test)]
     pub fn for_tests(session: &str) -> Self {
         Self {
+            render: crate::artifacts::pane::render::Key::of(session),
             session: session.to_owned(),
         }
+    }
+    /// Seals and opens the paths a rendered artifact loads its files from.
+    pub(crate) fn render(&self) -> &crate::artifacts::pane::render::Key {
+        &self.render
+    }
+    /// Whether a request is a GET of a path this node sealed for rendering.
+    /// Such a page runs in an opaque origin: it sends no cookie and its
+    /// subresource requests say `Origin: null`.
+    pub(crate) fn sealed(&self, method: &str, target: &str) -> bool {
+        method == "GET" && self.render.open(target.split('?').next().unwrap_or(target)).is_some()
     }
     fn authorized(&self, header: &str) -> bool {
         header
@@ -134,7 +149,9 @@ impl Access {
             }
             return true;
         }
-        if self.authorized(header) {
+        // A rendered artifact runs in an opaque origin that sends no cookie;
+        // its sealed path is the grant, and opens only that output's files.
+        if self.authorized(header) || self.sealed(method, target) {
             return false;
         }
         denied(stream, "");

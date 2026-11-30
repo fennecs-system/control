@@ -286,6 +286,7 @@ fn edits_are_validated_and_saved_in_the_format_read() {
         cap: None,
         enabled: true,
         label: None,
+        agents: Default::default(),
     };
     let store = Store::<Test>::default().add(entry(Test::Claude, "second")).unwrap();
     let store = store.set_default(Test::Claude, &name("second")).unwrap();
@@ -583,4 +584,95 @@ fn an_api_key_account_keeps_its_key_file_and_runs_uncapped() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("takes no API key"), "{refused}");
+}
+
+#[test]
+fn agents_use_an_api_key_only_when_it_is_their_own_or_the_operator_opened_it() {
+    let store = |agents: &str| {
+        Store::<Test>::parse(
+            format!(
+                r#"{{"accounts":[{{"backend":"codex","name":"key","kind":"api_key"{agents}}},
+                {{"backend":"codex","name":"plan","kind":"subscription"}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let closed = store("");
+    let opened = store(r#","agents_may_use":true"#);
+    // A file written before the flag loads with it off, and saves without it.
+    assert_eq!(
+        closed.get(Test::Codex, &name("key")).unwrap().agents,
+        AgentUse::OperatorOnly
+    );
+    assert!(!String::from_utf8(closed.encode()).unwrap().contains("agents_may_use"));
+    assert_eq!(Store::<Test>::parse(&opened.encode()).unwrap(), opened);
+    assert_eq!(opened.get(Test::Codex, &name("key")).unwrap().agents, AgentUse::Agents);
+    // The implicit account is configured outside the file and stays open.
+    assert_eq!(default_for(Test::Codex).agents, AgentUse::Agents);
+    let implicit = AccountName::implicit();
+    let (key, plan) = (name("key"), name("plan"));
+    let agent = |on| Chooser::Agent {
+        backend: Test::Codex,
+        on,
+    };
+    let other_backend = Chooser::Agent {
+        backend: Test::Claude,
+        on: &key,
+    };
+    let admitted = |store: &Store<Test>, chosen: &AccountName, chooser| {
+        store
+            .admit(Test::Codex, &chosen.clone().into(), chooser, |_| 0, |_| false)
+            .map(|authorized| authorized.into_account().id.name)
+            .map_err(|refusal| refusal.why)
+    };
+    let refused = Err(Unusable::OperatorOnly(key.clone()));
+    for (store, chosen, chooser, expected) in [
+        // An agent on a subscription is refused a closed key, through any name for it.
+        (&closed, &key, agent(&implicit), refused.clone()),
+        (&closed, &key, agent(&plan), refused.clone()),
+        (&closed, &key, other_backend, refused),
+        // Its own key, the run the operator started on it.
+        (&closed, &key, agent(&key), Ok(key.clone())),
+        // A key the operator opened to agents.
+        (&opened, &key, agent(&implicit), Ok(key.clone())),
+        // The operator chooses anything.
+        (&closed, &key, Chooser::Operator, Ok(key.clone())),
+        // Subscriptions are unchanged.
+        (&closed, &plan, agent(&key), Ok(plan.clone())),
+        (&closed, &implicit, agent(&key), Ok(implicit.clone())),
+    ] {
+        assert_eq!(admitted(store, chosen, chooser), expected, "{chosen} for {chooser:?}");
+    }
+    // The default never resolves to a closed key for an agent elsewhere.
+    let keyed = closed.set_default(Test::Codex, &key).unwrap();
+    assert_eq!(
+        keyed
+            .admit(Test::Codex, &AccountChoice::Default, agent(&implicit), |_| 0, |_| false)
+            .unwrap_err()
+            .why,
+        Unusable::OperatorOnly(key.clone())
+    );
+    assert!(
+        keyed
+            .admit(
+                Test::Codex,
+                &AccountChoice::Default,
+                Chooser::Operator,
+                |_| 0,
+                |_| false
+            )
+            .is_ok()
+    );
+    // The operator opens and closes it by name; only defined accounts.
+    let toggled = closed.set_agents(Test::Codex, &key, AgentUse::Agents).unwrap();
+    assert_eq!(toggled, opened);
+    assert_eq!(
+        toggled.set_agents(Test::Codex, &key, AgentUse::OperatorOnly).unwrap(),
+        closed
+    );
+    assert!(matches!(
+        closed.set_agents(Test::Codex, &implicit, AgentUse::Agents),
+        Err(LoadError::Missing(_))
+    ));
 }

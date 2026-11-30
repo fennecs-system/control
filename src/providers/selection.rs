@@ -10,7 +10,7 @@
 //! Model IDs may contain `:`; only the first `:` ends the backend.
 use super::{Model, Target};
 use crate::{
-    accounts::{AccountChoice, AccountName, NameError, Refusal, Unusable},
+    accounts::{AccountChoice, AccountName, Chooser, NameError, Refusal, Unusable},
     backend::Backend,
     runtime::Runtime,
 };
@@ -242,6 +242,10 @@ impl fmt::Display for SelectionError {
                 match &refusal.why {
                     Unusable::Missing(name) => write!(f, "{backend} has no account {name}.")?,
                     Unusable::Disabled(name) => write!(f, "Account {backend}+{name} is disabled.")?,
+                    Unusable::OperatorOnly(name) => write!(
+                        f,
+                        "Account {backend}+{name} is an API key billed per use, and the operator has not marked it agents may use, so only the operator can choose it. Stay on your own account, or ask the operator to run control accounts agents {backend} {name} on."
+                    )?,
                     Unusable::Mixed(mixed) => {
                         let kinds = mixed
                             .0
@@ -269,7 +273,12 @@ impl From<SelectionError> for Cow<'static, str> {
 /// The catalogue entry a selection names, keeping its account choice: a named
 /// account must exist and be enabled now; a pool stays a pool until admission.
 /// `preferred` breaks a tie between backends serving the same model ID.
-pub(crate) fn choose(runtime: &Runtime, preferred: Backend, text: &str) -> Result<Model, SelectionError> {
+pub(crate) fn choose(
+    runtime: &Runtime,
+    chooser: Chooser<'_, Backend>,
+    preferred: Backend,
+    text: &str,
+) -> Result<Model, SelectionError> {
     let selector = parse(text)?;
     if selector.node != NodeChoice::Local {
         return Err(SelectionError::Remote(selector.node));
@@ -296,40 +305,48 @@ pub(crate) fn choose(runtime: &Runtime, preferred: Backend, text: &str) -> Resul
     }
     runtime
         .accounts
-        .choose(selected.backend, &account, |_| 0, |_| false)
+        .admit(selected.backend, &account, chooser, |_| 0, |_| false)
         .map_err(SelectionError::Unusable)?;
     Ok(Model { account, ..selected })
 }
 
 /// The concrete target a choice runs on, captured now: its account resolved
 /// once (a pool to its least-loaded enabled account), so later changes of
-/// default never re-point the work.
-pub(crate) fn admit(runtime: &Runtime, model: &Model) -> Result<Target, SelectionError> {
+/// default never re-point the work. The account is one the policy passed for
+/// `chooser`: a target is only ever built from that proof.
+pub(crate) fn admit(runtime: &Runtime, chooser: Chooser<'_, Backend>, model: &Model) -> Result<Target, SelectionError> {
     let account = runtime
         .accounts
-        .choose(
+        .admit(
             model.backend,
             &model.account,
+            chooser,
             super::accounts::load(&runtime.runs, model.backend),
             super::accounts::cooling(runtime, model.backend),
         )
         .map_err(SelectionError::Unusable)?;
     Ok(Target {
         backend: model.backend,
-        account: account.id.name,
+        account: account.into_account().id.name,
         model: Some(model.model.clone()),
     })
 }
 
 /// Omission inherits the parent's captured target, account included, even
-/// after configuration changes; an explicit selection is chosen and admitted.
-pub(crate) fn resolve(runtime: &Runtime, inherited: &Target, selector: Option<&str>) -> Result<Target, SelectionError> {
+/// after configuration changes (the same account, which the policy always
+/// allows); an explicit selection is chosen and admitted for `chooser`.
+pub(crate) fn resolve(
+    runtime: &Runtime,
+    inherited: &Target,
+    chooser: Chooser<'_, Backend>,
+    selector: Option<&str>,
+) -> Result<Target, SelectionError> {
     match selector {
         None => Ok(Target {
             model: Some(inherited.model_or_default()),
             ..inherited.clone()
         }),
-        Some(text) => admit(runtime, &choose(runtime, inherited.backend, text)?),
+        Some(text) => admit(runtime, chooser, &choose(runtime, chooser, inherited.backend, text)?),
     }
 }
 
@@ -409,7 +426,8 @@ pub(crate) fn command(
     let selected = if option == "default" {
         Model::captured(runtime.backend, runtime.configured_model())
     } else {
-        choose(runtime, current.backend, option).map_err(|error| format!("{error} {}", forms(runtime)))?
+        choose(runtime, Chooser::Operator, current.backend, option)
+            .map_err(|error| format!("{error} {}", forms(runtime)))?
     };
     let reply = format!("Future turns use {selected}. Active attempts are unchanged.");
     session.model = Some(selected);

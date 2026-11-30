@@ -14,6 +14,15 @@ const SESSION: &str = "artifact-pane-operator-session";
 
 /// A raw request to the whole handler, as a browser on this host sends it.
 pub(crate) fn exchange(state: &Store, target: &str, host: Option<&str>, cookie: bool) -> Vec<u8> {
+    let cookie = if cookie {
+        format!("Cookie: control_operator={SESSION}\r\n")
+    } else {
+        String::new()
+    };
+    exchange_as(state, "GET", target, host, &cookie)
+}
+/// A raw `method` request with extra `headers` (each ending in CRLF).
+pub(crate) fn exchange_as(state: &Store, method: &str, target: &str, host: Option<&str>, headers: &str) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let mut client = TcpStream::connect(address).unwrap();
@@ -24,14 +33,9 @@ pub(crate) fn exchange(state: &Store, target: &str, host: Option<&str>, cookie: 
     let (state, access) = (state.clone(), Arc::new(crate::access::Access::for_tests(SESSION)));
     let handler = std::thread::spawn(move || crate::server::socket::handle(server, state, access));
     let host = host.map_or_else(|| address.to_string(), str::to_owned);
-    let cookie = if cookie {
-        format!("Cookie: control_operator={SESSION}\r\n")
-    } else {
-        String::new()
-    };
     write!(
         client,
-        "GET {target} HTTP/1.1\r\nHost: {host}\r\n{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {target} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
@@ -257,7 +261,8 @@ fn files_carry_an_allowed_type_and_markup_never_runs_in_controls_origin() {
         .iter()
         .map(|file| (file.path.as_str(), file.kind))
         .collect::<HashMap<_, _>>();
-    assert_eq!(kinds["page.html"], Kind::Text);
+    assert_eq!(kinds["page.html"], Kind::Page);
+    assert_eq!(kinds["app.js"], Kind::Text);
     assert_eq!(kinds["logo.svg"], Kind::Image);
     assert_eq!(kinds["shot.PNG"], Kind::Image);
     assert_eq!(kinds["archive.bin"], Kind::Binary);
@@ -360,7 +365,11 @@ fn formats_follow_the_extension_only_for_images() {
         ("a.webp", false, Format::Webp),
         ("a.svg", true, Format::Svg),
         ("a.svg", false, Format::Binary),
-        ("a.html", true, Format::Text),
+        ("a.html", true, Format::Html),
+        ("a.HTM", true, Format::Html),
+        ("a.html", false, Format::Binary),
+        ("a.css", true, Format::Css),
+        ("a.mjs", true, Format::Script),
         ("README", true, Format::Text),
         ("a.exe", false, Format::Binary),
     ];
@@ -369,6 +378,203 @@ fn formats_follow_the_extension_only_for_images() {
     }
     assert_eq!(filename("dir/re\"port 1.md"), "re_port_1.md");
     assert_eq!(filename("..."), "artifact");
+}
+
+/// A GET as a rendered page's own request reaches Control from Firefox:
+/// from an opaque origin, so without the cookie and with `Origin: null`.
+fn without_cookie(state: &Store, target: &str) -> Answer {
+    let response = exchange_as(state, "GET", target, None, "Origin: null\r\n");
+    let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    Answer {
+        head: String::from_utf8(response[..end].to_vec()).unwrap(),
+        body: response[end + 4..].to_vec(),
+    }
+}
+const PAGE: &[u8] = b"<link rel=stylesheet href=style.css><script src=js/app.js></script><h1>Map</h1>";
+
+#[test]
+fn a_page_renders_only_sandboxed_below_its_own_output() {
+    let seeded = seeded(&[
+        ("index.html", PAGE),
+        ("style.css", b"h1{color:purple}"),
+        ("js/app.js", b"fetch('/dm')"),
+        ("notes.txt", b"plain"),
+    ]);
+    let state = Store::new(seeded.state);
+    let listing = get(&state, &format!("/dm/{}/artifacts/list", seeded.chat));
+    let listing: Listing = serde_json::from_slice(&listing.body).unwrap();
+    let base = listing.render.unwrap();
+    assert_eq!(
+        base,
+        render::Key::of(SESSION).base(&seeded.chat, &seeded.output),
+        "the listing seals its own output"
+    );
+    assert!(base.starts_with(&format!("/dm/{}/artifacts/render/", seeded.chat)));
+    for (file, content_type, body) in [
+        ("index.html", "text/html; charset=utf-8", PAGE),
+        ("style.css", "text/css; charset=utf-8", b"h1{color:purple}".as_slice()),
+        (
+            "js/app.js",
+            "text/javascript; charset=utf-8",
+            b"fetch('/dm')".as_slice(),
+        ),
+        ("notes.txt", "text/plain; charset=utf-8", b"plain".as_slice()),
+    ] {
+        // The page's own requests come from an opaque origin: no cookie.
+        let answer = without_cookie(&state, &format!("{base}{file}"));
+        assert_eq!(answer.status(), "HTTP/1.1 200 OK", "{file}");
+        assert_eq!(answer.body, body, "{file}");
+        assert_eq!(answer.header("content-type"), Some(content_type), "{file}");
+        assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(answer.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        assert!(answer.header("set-cookie").is_none());
+        let policy = answer.header("content-security-policy").unwrap();
+        // The test server listens on 127.0.0.1 and an ephemeral port.
+        let host = policy
+            .split("script-src http://")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap();
+        assert!(host.starts_with("127.0.0.1:"), "{policy}");
+        assert_eq!(
+            policy,
+            control_http::Policy::Artifact(control_http::Within::new(host, &base).unwrap()).csp(),
+            "{file}"
+        );
+        // The frame and the response carry the same sandbox.
+        let sandbox = format!(
+            "sandbox {}; default-src 'none';",
+            control_context::artifact_view::SANDBOX
+        );
+        assert!(policy.starts_with(&sandbox), "{policy}");
+        assert!(!policy.contains("allow-same-origin") && !policy.contains("allow-top-navigation"));
+        assert!(policy.contains("connect-src https:;") && policy.contains("form-action 'none'"));
+        assert!(policy.contains(&format!("script-src http://{host}{base} ")));
+    }
+}
+
+#[test]
+fn a_render_path_opens_only_with_its_seal_and_only_its_outputs_files() {
+    let seeded = seeded(&[("index.html", PAGE), ("data/a.txt", b"inside")]);
+    let root = super::super::root().unwrap();
+    fs::write(root.join(&seeded.output).join("files/planted.txt"), "not published").unwrap();
+    let key = render::Key::of(SESSION);
+    let (chat, output, other, foreign) = (&seeded.chat, &seeded.output, &seeded.other, &seeded.foreign);
+    let base = key.base(chat, output);
+    let state = Store::new(seeded.state);
+    assert_eq!(without_cookie(&state, &format!("{base}data/a.txt")).body, b"inside");
+    assert_eq!(without_cookie(&state, &format!("{base}data%2Fa.txt")).body, b"inside");
+    // A seal that is missing, altered, made by another key or for another
+    // chat or output opens nothing without the operator cookie.
+    let seal = base.split('/').nth(5).unwrap().to_owned();
+    let flipped = format!("{}{}", if seal.starts_with('0') { '1' } else { '0' }, &seal[1..]);
+    let unsealed = [
+        format!("/dm/{chat}/artifacts/render/{flipped}/{output}/index.html"),
+        format!("/dm/{chat}/artifacts/render/{}/{output}/index.html", &seal[..62]),
+        format!("/dm/{chat}/artifacts/render/{}/{output}/index.html", "g".repeat(64)),
+        // 64 bytes, a character split at an even offset.
+        format!(
+            "/dm/{chat}/artifacts/render/{}a/{output}/index.html",
+            "a\u{e9}".repeat(21)
+        ),
+        format!("/dm/{chat}/artifacts/render//{output}/index.html"),
+        format!("{}index.html", render::Key::of("another-session").base(chat, output)),
+        format!("{}secret.txt", key.base(other, foreign)).replacen(other.as_str(), chat, 1),
+        format!("{}index.html", key.base(chat, output)).replacen(chat.as_str(), other, 1),
+        format!("/dm/{chat}/artifacts/render/{seal}/{foreign}/secret.txt"),
+        base.clone(),
+        format!("{base}index.html%"),
+        format!("{base}%ff"),
+        format!("/dm/{chat}/artifacts/list"),
+        format!("/dm/{chat}"),
+    ];
+    for target in &unsealed {
+        // From the framed page (`Origin: null`) the origin check refuses it;
+        // without an origin, the operator gate does.
+        let framed = without_cookie(&state, target);
+        assert!(
+            framed.status().starts_with("HTTP/1.1 403"),
+            "{target}: {}",
+            framed.status()
+        );
+        let response = exchange(&state, target, None, false);
+        let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let answer = Answer {
+            head: String::from_utf8(response[..end].to_vec()).unwrap(),
+            body: response[end + 4..].to_vec(),
+        };
+        assert!(
+            answer.status().starts_with("HTTP/1.1 401"),
+            "{target}: {}",
+            answer.status()
+        );
+        assert!(!String::from_utf8_lossy(&answer.body).contains("another chat's file"));
+    }
+    // A sealed path is only ever a GET.
+    let access = crate::access::Access::for_tests(SESSION);
+    let mut sink = Vec::new();
+    assert!(access.gate(&mut sink, "POST", &format!("{base}index.html"), ""));
+    assert!(!access.gate(&mut sink, "GET", &format!("{base}index.html"), ""));
+    // With a valid seal, only files this chat published under this output,
+    // with or without the cookie.
+    let refused = [
+        format!("{}secret.txt", key.base(chat, foreign)),
+        format!("{base}planted.txt"),
+        format!("{base}../../etc/passwd"),
+        format!("{base}..%2F..%2Fetc%2Fpasswd"),
+        format!("{base}%2e%2e/{foreign}/files/secret.txt"),
+        format!("{base}data/../index.html"),
+        format!("{base}./index.html"),
+        format!("{base}/etc/passwd"),
+        format!("{base}%2Fetc%2Fpasswd"),
+        format!("{base}index.html%00"),
+    ];
+    for target in &refused {
+        for answer in [without_cookie(&state, target), get(&state, target)] {
+            assert!(
+                answer.status().starts_with("HTTP/1.1 404"),
+                "{target}: {}",
+                answer.status()
+            );
+            assert!(!String::from_utf8_lossy(&answer.body).contains("another chat's file"));
+        }
+    }
+    let host = String::from_utf8(exchange(
+        &state,
+        &format!("{base}index.html"),
+        Some("example.com"),
+        false,
+    ))
+    .unwrap();
+    assert!(host.starts_with("HTTP/1.1 403"), "a non-loopback host is refused first");
+    // `Origin: null` is let through only for a sealed GET, even with the cookie.
+    let status = |method: &str, target: &str, headers: &str| {
+        let response = exchange_as(&state, method, target, None, headers);
+        let response = String::from_utf8_lossy(&response);
+        response.lines().next().unwrap_or_default().to_owned()
+    };
+    let opaque = format!("Cookie: control_operator={SESSION}\r\nOrigin: null\r\n");
+    let forbidden = "HTTP/1.1 403 Forbidden";
+    assert_eq!(status("GET", &format!("/dm/{chat}/artifacts/list"), &opaque), forbidden);
+    assert_eq!(status("GET", &format!("/dm/{chat}"), &opaque), forbidden);
+    assert_eq!(status("POST", &format!("{base}index.html"), &opaque), forbidden);
+    let forged = format!("/dm/{chat}/artifacts/render/{flipped}/{output}/index.html");
+    assert_eq!(status("GET", &forged, &opaque), forbidden);
+    assert_eq!(status("GET", &format!("{base}index.html"), &opaque), "HTTP/1.1 200 OK");
+    let other_origin = "Origin: http://example.com\r\n";
+    assert_eq!(status("GET", &format!("{base}index.html"), other_origin), forbidden);
+}
+
+#[test]
+fn an_actor_without_authority_renders_nothing() {
+    let mut seeded = seeded(&[("index.html", PAGE)]);
+    seeded.state.chats[0].actor = crate::identity::Actor::Unknown;
+    let base = render::Key::of(SESSION).base(&seeded.chat, &seeded.output);
+    let state = Store::new(seeded.state);
+    let answer = without_cookie(&state, &format!("{base}index.html"));
+    assert!(answer.status().starts_with("HTTP/1.1 404"));
+    assert!(!String::from_utf8_lossy(&answer.body).contains("Map"));
 }
 
 /// Seeds a scratch node for checking the pane against a running server:
@@ -389,6 +595,19 @@ fn seed() {
         ("README.md", b"# Castle plan\n\n- keep <walls> & towers\n"),
         ("src/main.rs", b"fn main() { println!(\"castle\"); }\n"),
         ("page.html", b"<script>alert('never runs')</script><h1>Hi</h1>"),
+        // Renders with its stylesheet and script, and shows what the script
+        // could reach of Control.
+        (
+            "map/index.html",
+            b"<link rel=stylesheet href=style.css><h1>Coffee map</h1><p id=out>script did not run</p><script src=app.js></script>",
+        ),
+        ("map/style.css", b"body{background:#2a2238;color:#d8ccff;font:16px sans-serif}h1{color:#b5a0ff}"),
+        (
+            "map/app.js",
+            b"const out=document.getElementById('out');out.textContent='script ran; origin '+origin;\
+fetch('/dm',{credentials:'include'}).then(r=>out.textContent+='; fetch /dm '+r.status,e=>out.textContent+='; fetch /dm blocked ('+e.name+')');\
+try{document.cookie;out.textContent+='; cookie readable'}catch(e){out.textContent+='; cookie blocked'}",
+        ),
         ("logo.svg", b"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><script>alert(1)</script><rect width='40' height='40' fill='#b5a0ff'/></svg>"),
         ("dot.png", &png),
         ("data.bin", b"\0\x01\x02\x03"),
