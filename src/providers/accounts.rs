@@ -481,7 +481,7 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 fn hive() -> io::Result<control_client::Hive> {
-    control_client::Hive::connect(&format!("http://{}", crate::config::server_addr()))
+    control_client::Hive::connect_configured()
 }
 /// The running server's cooling accounts for an account listing; when it
 /// cannot be asked, the reason, said once instead of a cooldown that might
