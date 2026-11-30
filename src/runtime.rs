@@ -126,13 +126,7 @@ pub fn worker_image() -> Option<String> {
         .filter(|s| pinned_image(s))
 }
 pub(crate) fn pinned_image(s: &str) -> bool {
-    if s.starts_with('-') || s.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let digest = s
-        .strip_prefix("sha256:")
-        .or_else(|| s.split_once("@sha256:").map(|(_, hash)| hash));
-    digest.is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    control_isolation::ImageId::from(s).pinned()
 }
 
 fn field(f: &HashMap<String, String>, name: &str) -> String {

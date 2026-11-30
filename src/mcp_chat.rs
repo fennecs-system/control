@@ -900,7 +900,7 @@ fn dispatch<R: Remote>(
 /// the local operator credential, so only a process the operator starts on
 /// this host (with read access to that private file) can act as the operator.
 pub fn run() -> io::Result<()> {
-    let mut connect = || Hive::connect(&format!("http://{}", crate::config::server_addr()));
+    let mut connect = || Hive::connect_configured();
     let mut connection = None;
     crate::mcp_stdio::serve(|request| dispatch(&mut connect, &mut connection, request))
 }

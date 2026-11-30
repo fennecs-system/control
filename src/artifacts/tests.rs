@@ -97,14 +97,14 @@ fn followup_restores_published_files_and_detects_corruption() {
     fs::write(directory.join("first/src/main.rs"), "first turn").unwrap();
     let outputs = directory.join("outputs");
     publish_in(&outputs, &directory.join("first"), "attempt-1").unwrap();
-    restore_in(&outputs, "attempt-1", &directory.join("second")).unwrap();
+    restore_in(&outputs, "attempt-1", &[&directory.join("second")]).unwrap();
     assert_eq!(
         fs::read_to_string(directory.join("second/src/main.rs")).unwrap(),
         "first turn"
     );
     fs::write(directory.join("second/src/main.rs"), "second turn").unwrap();
     publish_in(&outputs, &directory.join("second"), "attempt-2").unwrap();
-    restore_in(&outputs, "attempt-2", &directory.join("after-restart")).unwrap();
+    restore_in(&outputs, "attempt-2", &[&directory.join("after-restart")]).unwrap();
     assert_eq!(
         fs::read_to_string(directory.join("after-restart/src/main.rs")).unwrap(),
         "second turn"
@@ -113,6 +113,27 @@ fn followup_restores_published_files_and_detects_corruption() {
     assert_eq!(read_in(&outputs, &first, "src/main.rs").unwrap(), b"first turn");
     fs::write(outputs.join("attempt-1/files/src/main.rs"), "changed").unwrap();
     assert!(read_in(&outputs, &first, "src/main.rs").is_err());
+    fs::remove_dir_all(directory).unwrap();
+}
+#[test]
+fn one_restore_writes_every_destination_and_refuses_corruption_for_all() {
+    let directory = crate::test_support::scratch("control-artifact-pair");
+    fs::create_dir_all(directory.join("source/src")).unwrap();
+    fs::write(directory.join("source/src/main.rs"), "published").unwrap();
+    fs::write(directory.join("source/README.md"), "readme").unwrap();
+    let outputs = directory.join("outputs");
+    publish_in(&outputs, &directory.join("source"), "attempt-1").unwrap();
+    let (baseline, workspace) = (directory.join("baseline"), directory.join("workspace"));
+    restore_in(&outputs, "attempt-1", &[&baseline, &workspace]).unwrap();
+    for destination in [&baseline, &workspace] {
+        assert_eq!(
+            fs::read_to_string(destination.join("src/main.rs")).unwrap(),
+            "published"
+        );
+        assert_eq!(fs::read_to_string(destination.join("README.md")).unwrap(), "readme");
+    }
+    fs::write(outputs.join("attempt-1/files/src/main.rs"), "changed").unwrap();
+    assert!(restore_in(&outputs, "attempt-1", &[&directory.join("b2"), &directory.join("w2")]).is_err());
     fs::remove_dir_all(directory).unwrap();
 }
 #[test]
@@ -164,7 +185,7 @@ fn publication_is_bounded_sorted_and_never_promotes_symlinks_or_private_files() 
         .to_string();
     assert!(error.contains("16 MiB total limit"));
     assert!(!root.join("output/test-4").exists());
-    restore_in(&root.join("output"), "test-1", &root.join("restored")).unwrap();
+    restore_in(&root.join("output"), "test-1", &[&root.join("restored")]).unwrap();
     assert_eq!(fs::read(root.join("restored/src/main.rs")).unwrap(), b"fn main() {}\n");
     fs::remove_dir_all(root).unwrap();
 }
@@ -178,7 +199,7 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
     fs::write(source.join("project.txt"), "original project data").unwrap();
     publish_in(&outputs, &source, "before").unwrap();
     let workspace = root.join("turn-two");
-    restore_in(&outputs, "before", &workspace).unwrap();
+    restore_in(&outputs, "before", &[&workspace]).unwrap();
     fs::OpenOptions::new()
         .write(true)
         .open(workspace.join("project.txt"))
@@ -200,7 +221,7 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
     assert!(error.contains("512-file limit"));
     assert!(!outputs.join("too-many").exists());
     let next = root.join("next-turn");
-    restore_in(&outputs, "before", &next).unwrap();
+    restore_in(&outputs, "before", &[&next]).unwrap();
     assert_eq!(fs::read(next.join("project.txt")).unwrap(), b"original project data");
     fs::remove_dir_all(root).unwrap();
 }

@@ -3114,7 +3114,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Inspect this conversation's retained summary roots, follow a root's binary child path, or read paged original evidence from a leaf. Omit root to list roots; turns lists the step trees of this and recent local-model turns, whose older steps were shrunk or summarized. query searches those steps' original text and summaries and returns verbatim excerpts with the root, path and offset to read more. path contains 0/1 child indexes; source=true reads original leaf text. Reads are bounded, perform no model calls and grant no authority.",
+      "description": "Inspect this conversation's retained summary roots, follow a root's binary child path, or read paged original evidence from a leaf. Omit root to list roots, each with next_turn (why it is in or out of your next turn's history: byte cost, rank from newest, budget) and compression (ratio, bits per char); turns lists the step trees of this and recent local-model turns, whose older steps were shrunk or summarized. query searches those steps' original text and summaries and returns verbatim excerpts with the root, path and offset to read more. path contains 0/1 child indexes; source=true reads original leaf text. Reads are bounded, perform no model calls and grant no authority.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

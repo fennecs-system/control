@@ -1,9 +1,9 @@
 //! Cancellable, coalesced loopback update hints, independent of terminal code.
-use super::{Hive, local_server};
+use super::Hive;
 use control_effect::sync::{CancelToken, Changes, Newer};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream},
+    net::{Shutdown, SocketAddr, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -22,21 +22,16 @@ pub struct Updates {
 }
 impl Hive {
     pub fn updates(&self) -> io::Result<Updates> {
-        let origin = reqwest::Url::parse(&self.endpoint)
-            .map_err(io::Error::other)?
-            .join("/")
-            .map_err(io::Error::other)?;
-        let origin = local_server(origin.as_str())?;
-        let host = origin.host_str().unwrap();
-        let ip = if host == "[::1]" {
-            IpAddr::V6(Ipv6Addr::LOCALHOST)
-        } else {
-            IpAddr::V4(Ipv4Addr::LOCALHOST)
-        };
-        let port = origin.port_or_known_default().unwrap();
-        let address = SocketAddr::new(ip, port);
+        // The stream is raw HTTP over TCP so Drop can shut its socket down;
+        // a TLS stream needs a cancellable TLS transport, which this crate
+        // does not have yet.
+        let address = self.address.loopback().ok_or_else(|| {
+            io::Error::other(
+                "Live updates need a loopback server address; the event stream does not support https yet.",
+            )
+        })?;
         let request = format!(
-            "GET /events HTTP/1.1\r\nHost: {host}:{port}\r\nCookie: {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
+            "GET /events HTTP/1.1\r\nHost: {address}\r\nCookie: {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
             self.operator_cookie.to_str().map_err(io::Error::other)?
         );
         let changed = Changes::new();
