@@ -15,6 +15,7 @@ use crate::{
     State,
     tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost},
 };
+use control_effect::spawn::{Kind, Spawner, Task};
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -337,47 +338,49 @@ fn retire(scores: &mut Vec<Probe>, chats: &[Part<crate::chat::Session>]) -> bool
 }
 
 /// Samples due probes until shutdown. Probe commands run without the state lock.
-pub fn supervise(shared: Store) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        while !crate::shutdown::pause(TICK) {
-            // A save that fails leaves the change in memory, saved by the next one.
-            let Ok(pending) = shared.staged(|state, stage| {
-                let State { scores, chats, .. } = &mut *state;
-                if retire(scores, chats) {
-                    let _ = stage.save(state);
-                }
-                due(state, now())
-            }) else {
-                return;
-            };
-            let (pending, _) = pending.kept();
-            for item in pending {
-                if crate::shutdown::requested() {
-                    return;
-                }
-                let outcome = item
-                    .target
-                    .and_then(|(service, command)| sample(&service, &command, TIMEOUT));
-                let applied = shared.staged(|state, stage| {
-                    if apply(
-                        state,
-                        &item.chat,
-                        &item.name,
-                        now(),
-                        item.trigger,
-                        item.milestones,
-                        outcome,
-                    ) {
+pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
+    spawner
+        .spawn(Kind::Service, None, move || {
+            while !crate::shutdown::pause(TICK) {
+                // A save that fails leaves the change in memory, saved by the next one.
+                let Ok(pending) = shared.staged(|state, stage| {
+                    let State { scores, chats, .. } = &mut *state;
+                    if retire(scores, chats) {
                         let _ = stage.save(state);
                     }
-                });
-                let Ok(applied) = applied else {
+                    due(state, now())
+                }) else {
                     return;
                 };
-                let _ = applied.kept();
+                let (pending, _) = pending.kept();
+                for item in pending {
+                    if crate::shutdown::requested() {
+                        return;
+                    }
+                    let outcome = item
+                        .target
+                        .and_then(|(service, command)| sample(&service, &command, TIMEOUT));
+                    let applied = shared.staged(|state, stage| {
+                        if apply(
+                            state,
+                            &item.chat,
+                            &item.name,
+                            now(),
+                            item.trigger,
+                            item.milestones,
+                            outcome,
+                        ) {
+                            let _ = stage.save(state);
+                        }
+                    });
+                    let Ok(applied) = applied else {
+                        return;
+                    };
+                    let _ = applied.kept();
+                }
             }
-        }
-    })
+        })
+        .expect("failed to spawn thread")
 }
 
 fn summary(probe: &Probe) -> Value {

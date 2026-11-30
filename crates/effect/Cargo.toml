@@ -4,3 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+
+[features]
+# The scripted `spawn::Inline` runtime, for other crates' tests.
+testing = []

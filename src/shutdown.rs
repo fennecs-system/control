@@ -1,6 +1,9 @@
 //! Signal handlers only set a flag and write one byte to a pipe; an ordinary
 //! watcher thread cancels the root token, and threads perform cleanup.
-use control_effect::sync::{CancelToken, Wait};
+use control_effect::{
+    spawn::{Spawner, Start},
+    sync::{CancelToken, Wait},
+};
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
@@ -79,23 +82,24 @@ pub fn request() {
     root().cancel();
 }
 
-pub fn install() -> io::Result<()> {
-    install_signals(&[libc::SIGINT, libc::SIGTERM])
+pub fn install(spawner: &Spawner) -> io::Result<()> {
+    install_signals(spawner, &[libc::SIGINT, libc::SIGTERM])
 }
 /// Idempotent once it succeeds. On failure the previous dispositions are
 /// restored and a later call may retry. Once a handler can observe the pipe its
 /// descriptors are never closed, so a late handler cannot write to a reused fd
 /// and the retained read end rules out SIGPIPE.
-fn install_signals(signals: &[libc::c_int]) -> io::Result<()> {
+fn install_signals(spawner: &Spawner, signals: &[libc::c_int]) -> io::Result<()> {
     let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
     if *installed {
         return Ok(());
     }
     let (read, write) = pipe()?;
     let read = read.into_raw_fd();
-    std::thread::Builder::new()
-        .name("control-shutdown".into())
-        .spawn(move || watch(read, root()))
+    spawner
+        .run(Start::service(Some("control-shutdown".into()), move || {
+            watch(read, root())
+        }))
         .inspect_err(|_| unsafe {
             libc::close(read);
         })?;

@@ -1,6 +1,9 @@
 use super::*;
 use std::process::Command;
 
+fn threads() -> Spawner {
+    Spawner::new(std::sync::Arc::new(control_effect::threads::Threads))
+}
 fn soon() -> Option<Instant> {
     Some(Instant::now() + Duration::from_secs(5))
 }
@@ -78,8 +81,8 @@ fn installed_handler_cancels_the_root_token_and_preserves_errno() {
     ) {
         return;
     }
-    install().unwrap();
-    install().unwrap();
+    install(&threads()).unwrap();
+    install(&threads()).unwrap();
     assert!(!requested());
     unsafe {
         *errno() = libc::EBADF;
@@ -114,10 +117,10 @@ fn failed_installation_restores_previous_handlers_and_can_retry() {
         return;
     }
     let before = handler(libc::SIGUSR2);
-    assert!(install_signals(&[libc::SIGUSR2, libc::SIGKILL]).is_err());
+    assert!(install_signals(&threads(), &[libc::SIGUSR2, libc::SIGKILL]).is_err());
     assert_eq!(handler(libc::SIGUSR2), before);
     assert_eq!(WAKE.load(Ordering::SeqCst), -1);
-    install_signals(&[libc::SIGUSR2]).unwrap();
+    install_signals(&threads(), &[libc::SIGUSR2]).unwrap();
     assert_ne!(handler(libc::SIGUSR2), before);
     unsafe { libc::raise(libc::SIGUSR2) };
     assert_eq!(root().wait(soon()), Wait::Cancelled);
