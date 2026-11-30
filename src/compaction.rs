@@ -12,6 +12,7 @@ use std::{collections::HashMap, io, sync::Arc};
 
 pub(crate) mod command;
 mod recall;
+pub(crate) mod score;
 mod source;
 mod surgery;
 pub(crate) mod tree;
@@ -113,7 +114,7 @@ pub struct Memory {
     surgery_errors: HashMap<String, String>,
 }
 #[derive(Clone)]
-struct View {
+pub(crate) struct View {
     identity: String,
     revision: u64,
     count: usize,
@@ -123,17 +124,20 @@ struct View {
     nodes: Vec<ViewNode>,
 }
 #[derive(Clone)]
-struct ViewNode {
+pub(crate) struct ViewNode {
     key: String,
     start: u64,
     level: u32,
     input_bytes: usize,
     response: control_ai::model::Response,
     created_unix: u64,
+    /// Measured once at publication, outside the state lock.
+    compression: score::Compression,
 }
 impl From<Node> for ViewNode {
     fn from(node: Node) -> Self {
         Self {
+            compression: score::Compression::of(node.input_bytes, &node.response.text),
             key: node.key,
             start: node.start,
             level: node.level,
@@ -639,67 +643,27 @@ impl Compactor for Selector<'_> {
     }
 }
 impl Selector<'_> {
+    /// The selection the Memory Tree page and listings show (`score::select`),
+    /// with the summarised history rehashed before the tree is trusted.
     fn base(&self, conversation: &Conversation<'_>, current: usize) -> Window {
         let state = self.0;
-        let memory = &state.runtime.compaction;
+        let settings = &state.runtime.compaction.settings;
+        let default = || crate::conversation::compactor().window(conversation, current);
         let Some(session) = state.chats.iter().find(|c| c.id == conversation.id()) else {
-            return crate::conversation::compactor().window(conversation, current);
+            return default();
         };
-        if compactor_for(state, session).is_none() {
-            return crate::conversation::compactor().window(conversation, current);
-        }
-        let fallback = || recent_bytes(conversation, current, memory.settings.history_bytes);
-        let Some(view) = memory.views.get(&session.id) else {
-            return fallback();
-        };
-        if current < view.count {
-            return fallback();
-        }
-        let covered = view.count;
-        if identity(&state.runtime, session).is_none_or(|(id, _)| id != view.identity)
-            || !sources_match(conversation, &view.source_hash, covered)
-        {
-            return fallback();
-        }
-        let mut items = Vec::new();
-        let mut bytes = 0usize;
-        let mut kept = 0usize;
-        let appended = (covered..current).rev().map(|start| Block {
-            start: start as u64,
-            level: 0,
-        });
-        for block in appended.chain(cut(covered as u64, memory.settings.recent_entries)) {
-            let (item, size) = if block.is_item() {
-                (
-                    Item::Entry(block.start as usize),
-                    conversation.entry(block.start as usize).map_or(0, |e| e.render().len()),
-                )
-            } else if let Some(node) = view
-                .nodes
-                .iter()
-                .find(|n| n.start == block.start && n.level == block.level)
-            {
-                (
-                    Item::Summary(block, node.response.text.clone()),
-                    node.response.text.len() + 128,
-                )
-            } else {
-                return fallback();
-            };
-            if bytes.saturating_add(size) > memory.settings.history_bytes {
-                break;
-            }
-            bytes += size;
-            if block.is_item() {
-                kept += 1;
-            }
-            items.push(item);
-        }
-        items.reverse();
-        Window {
-            items,
-            omitted: current.saturating_sub(kept),
-        }
+        score::select(
+            score::gate(&state.runtime, session, current, |view| {
+                sources_match(conversation, &view.source_hash, view.count)
+            }),
+            conversation.len(),
+            current,
+            settings.recent_entries,
+            score::Bytes(settings.history_bytes),
+            |at| conversation.entry(at).map(|e| score::Bytes(e.render().len())),
+        )
+        .window(current)
+        .unwrap_or_else(default)
     }
 }
 
@@ -719,30 +683,6 @@ fn sources_match(conversation: &Conversation<'_>, expected: &str, count: usize) 
     source::hex(digest.finish().as_ref()) == expected
 }
 
-fn recent_bytes(conversation: &Conversation<'_>, current: usize, budget: usize) -> Window {
-    let mut items = Vec::new();
-    let mut bytes = 0usize;
-    for index in (0..current.min(conversation.len())).rev() {
-        let Some(entry) = conversation.entry(index) else {
-            break;
-        };
-        let text = entry.render();
-        if text.is_empty() {
-            continue;
-        }
-        bytes = bytes.saturating_add(text.len());
-        if bytes > budget {
-            break;
-        }
-        items.push(Item::Entry(index));
-    }
-    items.reverse();
-    Window {
-        omitted: current.saturating_sub(items.len()),
-        items,
-    }
-}
-
 pub fn status(
     runtime: &crate::runtime::Runtime,
     chats: &[Part<crate::chat::Session>],
@@ -752,7 +692,21 @@ pub fn status(
     let view = memory.views.get(chat);
     let session = chats.iter().find(|c| c.id == chat);
     let (model, policy) = session.map_or((None, "off"), |s| policy(runtime, s));
-    serde_json::json!({"summary":session.map(|s|command::summary(runtime,s)),"settings":memory.settings,"enabled_for_chat":model.is_some(),
+    let next = session.map(|s| score::next_turn(runtime, s));
+    let none = Edits::default();
+    let edits = session.and_then(|s| s.memory.as_deref()).unwrap_or(&none);
+    let reason = |n: &ViewNode| {
+        next.as_ref().map(|next| {
+            next.reason(
+                Block {
+                    start: n.start,
+                    level: n.level,
+                },
+                edits,
+            )
+        })
+    };
+    serde_json::json!({"next_turn":next.as_ref().map(score::NextTurn::summary),"summary":session.map(|s|command::summary(runtime,s)),"settings":memory.settings,"enabled_for_chat":model.is_some(),
         "policy":policy,
         "model":model,
         "pending":memory.pending.as_ref().is_some_and(|(id,_,_,_)|id==chat),
@@ -760,7 +714,8 @@ pub fn status(
         "current_entries":chats.iter().find(|c|c.id==chat).map(|c|c.messages.len()),"error":memory.errors.get(chat),
         "turn_trees":session.map(|s|turn::listing(memory,chat,&s.actor)),
         "nodes":view.map(|v|v.nodes.iter().map(|n|serde_json::json!({"start":n.start,"end":n.start+(1u64<<n.level),"level":n.level,
-            "input_bytes":n.input_bytes,"summary_bytes":n.response.text.len(),"tokens":n.response.tokens,"key":n.key,"created_unix":n.created_unix})).collect::<Vec<_>>()).unwrap_or_default(),
+            "input_bytes":n.input_bytes,"summary_bytes":n.response.text.len(),"tokens":n.response.tokens,"key":n.key,"created_unix":n.created_unix,
+            "next_turn":reason(n),"compression":n.compression})).collect::<Vec<_>>()).unwrap_or_default(),
         "limits":{"source_page_bytes":source::PAGE_BYTES,"source_page_entries":64,"resident_views":MAX_VIEWS},
         "memory_tree":session.and_then(|s|s.memory.as_deref()).map(|e|serde_json::json!({"pins":e.pins,
             "drops":e.drops.iter().filter(|d|d.restored_unix.is_none()).map(|d|[d.start,d.end]).collect::<Vec<_>>(),

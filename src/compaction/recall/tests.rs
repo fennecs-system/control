@@ -180,3 +180,32 @@ fn recall_serves_operator_revisions_and_redacts_dropped_source() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_root_listing_carries_each_root_s_next_turn_reason_and_compression() {
+    let (mut state, job) = super::super::tests::fixture();
+    let dir = super::super::tests::scratch();
+    let view = super::super::execute(&job, &dir, |_, _, _| {
+        Ok(control_ai::model::Response {
+            text: "Retained constraint".into(),
+            tokens: None,
+        })
+    })
+    .unwrap();
+    state.runtime.compaction.views.insert(job.chat.clone(), view);
+    let listing = execute(
+        scored(&state, prepare(&state, &job.chat, Read::default()).unwrap()),
+        &dir,
+    )
+    .unwrap();
+    let roots = listing["roots"].as_array().unwrap();
+    assert!(!roots.is_empty());
+    for root in roots {
+        assert!(root["next_turn"]["reason"].is_string(), "{root}");
+        assert!(root["compression"]["ratio"].is_number(), "{root}");
+        assert!(root["compression"]["bits_per_char"].is_number(), "{root}");
+    }
+    // The default 20,000-byte budget holds this whole small tree.
+    assert!(roots.iter().all(|r| r["next_turn"]["reason"] == "within"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

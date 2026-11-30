@@ -94,4 +94,13 @@ fn ui_previews() {
         "landing.html",
         &crate::render(&state, "session-list", "none", &landing),
     );
+    write(
+        &directory,
+        "bots.html",
+        &crate::pages::public_render(
+            &crate::page_bytes::bots_fixture(),
+            &crate::fields("view=agents"),
+            "none",
+        ),
+    );
 }

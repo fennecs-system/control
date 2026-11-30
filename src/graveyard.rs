@@ -186,7 +186,7 @@ fn link(base: &str, query: &[(&str, &str)]) -> String {
     }
 }
 
-fn when(seconds: u64) -> String {
+pub(crate) fn when(seconds: u64) -> String {
     let day = seconds % 86_400;
     format!(
         "{} {:02}:{:02} UTC",

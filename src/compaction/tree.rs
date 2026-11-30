@@ -43,6 +43,7 @@ struct Facts {
     bytes: usize,
     input_bytes: usize,
     created_unix: u64,
+    compression: score::Compression,
 }
 impl From<&ViewNode> for Facts {
     fn from(node: &ViewNode) -> Self {
@@ -51,8 +52,35 @@ impl From<&ViewNode> for Facts {
             bytes: node.response.text.len(),
             input_bytes: node.input_bytes,
             created_unix: node.created_unix,
+            compression: node.compression,
         }
     }
+}
+/// A cell's place in the next turn: one item's reason, or for merged older
+/// verbatim entries how many of them the agent sees.
+#[derive(Clone, Copy)]
+pub(super) enum Standing {
+    One(score::Reason),
+    Merged { verbatim: u64 },
+}
+impl Standing {
+    fn of(next: &score::NextTurn<'_>, cell: &Cell, edits: &Edits) -> Self {
+        match cell.kind {
+            Kind::Entries => Self::Merged {
+                verbatim: next.verbatim_in(cell.start, cell.end, edits),
+            },
+            Kind::Summary | Kind::Pending | Kind::Entry => Self::One(next.reason(cell.block(), edits)),
+        }
+    }
+    fn label(self, cell: &Cell) -> String {
+        match self {
+            Self::One(reason) => reason.label(),
+            Self::Merged { verbatim } => format!("{verbatim} of {} in next turn", cell.end - cell.start),
+        }
+    }
+}
+fn ratio_line(c: score::Compression) -> String {
+    format!("{:.1}× smaller · {:.2} bits/char", c.ratio, c.bits_per_char)
 }
 impl Cell {
     fn block(&self) -> Block {
@@ -165,6 +193,7 @@ fn node_href(chat: &str, cell: &Cell) -> String {
 pub(super) fn svg(
     chat: &str,
     cells: &[Cell],
+    standings: &[Standing],
     len: usize,
     edits: &Edits,
     model: &str,
@@ -189,7 +218,7 @@ pub(super) fn svg(
     );
     out.push_str("<text x='20' y='22' class='mt-label'>SELECTED HISTORY · WHAT THE NEXT TURN STARTS FROM</text>");
     let mut x = LEFT;
-    for cell in cells {
+    for (cell, standing) in cells.iter().zip(standings) {
         let w = (weight(cell) / total * free).max(1.0);
         let (r0, r1) = (ruler(cell.start), ruler(cell.end).max(ruler(cell.start) + 1.0));
         let revised = edits.active(cell.block()).filter(|_| cell.kind == Kind::Summary);
@@ -248,6 +277,7 @@ pub(super) fn svg(
         if dropped {
             title.push_str(" · contains entries dropped from the agent's view");
         }
+        let _ = write!(title, " · {}", standing.label(cell));
         let _ = write!(
             out,
             "<a href='{}' target='memory-detail'><title>{}</title><rect class='{class}' x='{x:.1}' y='36' width='{w:.1}' height='68' rx='5'/>",
@@ -349,6 +379,64 @@ pub(super) fn svg(
     out
 }
 
+/// The selector's scores per cell, newest first as the selector walks them.
+fn scores_table(cells: &[Cell], standings: &[Standing], next: &score::Summary) -> String {
+    let basis = match (next.basis, next.fallback) {
+        ("tree", _) => "the summary tree".to_owned(),
+        ("off", _) => "the default history view (Memory Tree off)".to_owned(),
+        (_, fallback) => format!(
+            "recent entries only{}",
+            fallback.map(|f| format!(" ({})", f.label())).unwrap_or_default()
+        ),
+    };
+    let rows = cells
+        .iter()
+        .zip(standings)
+        .rev()
+        .map(|(cell, standing)| {
+            let range = if cell.end - cell.start == 1 {
+                format!("#{}", cell.start)
+            } else {
+                format!("{}–{}", cell.start, cell.end)
+            };
+            let kind = match cell.kind {
+                Kind::Summary => format!("Summary L{}", cell.level),
+                Kind::Pending => format!("L{} not summarised", cell.level),
+                Kind::Entry => "Verbatim".to_owned(),
+                Kind::Entries => "Verbatim (merged)".to_owned(),
+            };
+            let score = match standing {
+                Standing::One(reason) => reason.score(),
+                Standing::Merged { .. } => None,
+            };
+            let number = |n: Option<usize>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
+            let in_context = match standing {
+                Standing::One(reason) => reason.in_context(),
+                Standing::Merged { verbatim } => *verbatim > 0,
+            };
+            format!(
+                "<tr{}><td>{range}</td><td>{kind}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                if in_context { " class='mt-current'" } else { "" },
+                number(score.map(|s| s.rank.0)),
+                number(score.map(|s| s.cost.0)),
+                number(score.map(|s| s.total().0)),
+                cell.node
+                    .map(|n| ratio_line(n.compression))
+                    .unwrap_or_else(|| "—".to_owned()),
+                esc(&standing.label(cell))
+            )
+        })
+        .collect::<String>();
+    format!(
+        "<details class='mt-scores' open><summary>Scores · next turn starts from {} · {} of {} history bytes</summary>\
+<table class='mt-versions'><thead><tr><th>Range</th><th>Kind</th><th>Rank</th><th>Bytes</th><th>Running total</th><th>Compression</th><th>Next turn</th></tr></thead><tbody>{rows}</tbody></table>\
+<p class='mt-hint'>The selector walks newest first (rank 0) and keeps each block while the running total of bytes stays within the history budget; the first block over budget ends the window. Pins are kept outside the budget; dropped entries are removed after it. Compression is measured, not used for selection.</p></details>",
+        esc(&basis),
+        next.used_bytes.0,
+        next.budget_bytes.0
+    )
+}
+
 fn parse_block(text: &str) -> Option<Block> {
     let (start, level) = text.split_once('.')?;
     let block = Block {
@@ -366,6 +454,9 @@ pub(crate) struct Overview {
     len: usize,
     edits: Edits,
     cells: Vec<Cell>,
+    /// Each cell's place in the next turn, from the selector's own rule.
+    standings: Vec<Standing>,
+    next: score::Summary,
     /// The compactor serving the chat.
     model: Option<String>,
     /// The model of the published view, when there is one.
@@ -395,11 +486,16 @@ impl Overview {
         let view = memory.views.get(chat).filter(|v| v.actor == session.actor);
         let block = query.get("block").and_then(|b| parse_block(b));
         let entry = query.get("entry").and_then(|e| e.parse::<u64>().ok());
+        let edits = session.memory.as_deref().cloned().unwrap_or_default();
+        let cells = cells(view, len, memory.settings.recent_entries);
+        let next = score::next_turn(&state.runtime, session);
         Self {
             chat: chat.to_owned(),
             len,
-            edits: session.memory.as_deref().cloned().unwrap_or_default(),
-            cells: cells(view, len, memory.settings.recent_entries),
+            standings: cells.iter().map(|c| Standing::of(&next, c, &edits)).collect(),
+            next: next.summary(),
+            edits,
+            cells,
             model: compactor_for(state, session).map(|m| m.id.clone()),
             view_model: view.map(|v| v.model.clone()),
             focus: block.map(|b| (b.start, b.level)).or_else(|| entry.map(|e| (e, 0))),
@@ -446,6 +542,7 @@ impl Overview {
             ),
             (None, None) => String::new(),
         };
+        let scores = scores_table(cells, &self.standings, &self.next);
         let edited = if edits.log.is_empty() {
             String::new()
         } else {
@@ -461,7 +558,7 @@ impl Overview {
 <p class='mt-links'><a href='{}'>Return to DM</a> · <a href='/?view=providers'>Memory Tree model and window settings</a> · <a href='{}'>Read retained evidence</a></p>\
 <p class='mt-stats'>{len} entries · {summaries} summary block{} · {pending} pending · {verbatim} verbatim · compactor {} {status}{edited}</p>{surgery}\
 <div class='mt-legend' aria-label='Legend'><span><i class='mt-sw mt-sw-sum'></i>Summary</span><span><i class='mt-sw mt-sw-rev'></i>Operator revision</span><span><i class='mt-sw mt-sw-pending'></i>Not summarised yet</span><span><i class='mt-sw mt-sw-entry'></i>Verbatim entry</span><span><i class='mt-sw mt-sw-pin'></i>Pinned</span><span><i class='mt-sw mt-sw-drop'></i>Dropped from agent view</span></div>\
-<div class='mt-visual' tabindex='0' role='region' aria-label='Memory Tree diagram; scroll horizontally on small screens'>{}</div>\
+<div class='mt-visual' tabindex='0' role='region' aria-label='Memory Tree diagram; scroll horizontally on small screens'>{}</div>{scores}\
 <p class='mt-hint'>Older history folds into aligned summary blocks (level L covers 2<sup>L</sup> entries); recent entries stay verbatim. Select a block to expand its children, summary, versions and source; regenerate with an emphasis, pin or drop entries there. Ranges are zero-based and end-exclusive. Summaries are untrusted evidence; the original journal is never rewritten.</p>\
 <iframe class='mt-detail' name='memory-detail' title='Memory Tree block detail' src='{}'></iframe>{}\
 <details class='mt-meta'><summary>Raw Memory Tree metadata</summary><pre>{}</pre></details></section>",
@@ -472,6 +569,7 @@ impl Overview {
             svg(
                 chat,
                 cells,
+                &self.standings,
                 len,
                 edits,
                 self.view_model.as_deref().unwrap_or("?"),
@@ -496,6 +594,8 @@ struct Detail {
     regenerating: Option<Block>,
     recent: u64,
     covered: usize,
+    /// A selected entry's place in the next turn, when the cut keeps it verbatim.
+    entry: Option<score::Reason>,
 }
 enum Target {
     Overview,
@@ -546,12 +646,20 @@ fn plan(state: &State, chat: &str, query: &HashMap<String, String>) -> Result<De
         }),
         _ => None,
     };
+    let edits = session.memory.as_deref().cloned().unwrap_or_default();
+    let entry = match &target {
+        Target::Entry(at, _) => {
+            Some(score::next_turn(&state.runtime, session).reason(Block { start: *at, level: 0 }, &edits))
+        }
+        _ => None,
+    };
     Ok(Detail {
         chat: chat.into(),
         len,
         target,
         tree,
-        edits: session.memory.as_deref().cloned().unwrap_or_default(),
+        entry,
+        edits,
         model: compactor_for(state, session).map(|m| m.id.clone()),
         regenerating: memory.surgery.as_ref().filter(|(id, _)| id == chat).map(|(_, b)| *b),
         recent: memory.settings.recent_entries,
@@ -559,23 +667,6 @@ fn plan(state: &State, chat: &str, query: &HashMap<String, String>) -> Result<De
     })
 }
 
-/// Character entropy of `text` in bits per character: low for padded or
-/// repetitive prose, high for terse, information-dense prose.
-fn entropy(text: &str) -> f64 {
-    let mut counts = std::collections::HashMap::<char, u32>::new();
-    let mut total = 0u32;
-    for c in text.chars() {
-        *counts.entry(c).or_default() += 1;
-        total += 1;
-    }
-    counts
-        .values()
-        .map(|&n| {
-            let p = f64::from(n) / f64::from(total.max(1));
-            -p * p.log2()
-        })
-        .sum()
-}
 /// Hard tokens: words carrying a digit or a path, ID or coordinate separator,
 /// the facts a summary most often loses.
 fn facts(text: &str) -> std::collections::BTreeSet<&str> {
@@ -785,14 +876,22 @@ fn detail_page(d: &Detail, nodes: io::Result<Loaded>) -> String {
             let _ = write!(
                 body,
                 "<h2>Entry #{at}</h2><p class='mt-stats'>{}{}</p>",
-                if dropped {
-                    "Dropped from the agent's view"
-                } else if (at as usize) >= d.covered || d.len - (at as usize) <= d.recent as usize {
-                    "Verbatim in the next turn"
-                } else {
-                    "Folded into a summary"
+                match d.entry {
+                    _ if dropped => "Dropped from the agent's view".to_owned(),
+                    Some(reason)
+                        if reason.score().is_some()
+                            || (at as usize) >= d.covered
+                            || d.len - (at as usize) <= d.recent as usize =>
+                    {
+                        reason.label()
+                    }
+                    _ => "Folded into a summary".to_owned(),
                 },
-                if pinned { " · pinned verbatim" } else { "" }
+                if pinned && d.entry != Some(score::Reason::Pinned) {
+                    " · pinned verbatim"
+                } else {
+                    ""
+                }
             );
             body.push_str("<div class='mt-actions'>");
             body.push_str(&if pinned {
@@ -996,8 +1095,7 @@ fn detail_page(d: &Detail, nodes: io::Result<Loaded>) -> String {
 /// their hard tokens it kept.
 fn compression(node: &Node, children: &[(Block, Option<Node>)]) -> String {
     let text = node.response.text.as_str();
-    let ratio = node.input_bytes as f64 / text.len().max(1) as f64;
-    let mut line = format!("{ratio:.1}× smaller · {:.2} bits/char", entropy(text));
+    let mut line = ratio_line(score::Compression::of(node.input_bytes, text));
     let sources = children
         .iter()
         .filter_map(|(_, child)| child.as_ref().map(|child| child.response.text.as_str()))
