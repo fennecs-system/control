@@ -274,6 +274,7 @@ fn attempt_in(
         action,
         &mut attempt,
         Some((&shared, &id)),
+        Engine::Unchecked,
     );
     let live = shared.guard().unwrap().runtime.runs[0].attempts[0].clone();
     let mut state = shared.into_state().expect("the attempt released its state");
@@ -411,7 +412,7 @@ fn a_codex_attempt_runs_from_probe_to_published_workspace() {
     );
     assert_finished(&finished, (184_233, 160_128, 2_210));
     let restored = finished.root.join("restored");
-    crate::artifacts::restore(finished.attempt.artifact.as_deref().unwrap(), &restored).unwrap();
+    crate::artifacts::restore(finished.attempt.artifact.as_deref().unwrap(), &[&restored]).unwrap();
     assert_eq!(fs::read_to_string(restored.join("castle.txt")).unwrap(), "stone");
 }
 
@@ -791,6 +792,7 @@ fn an_unready_engine_blocks_before_any_container_or_workspace() {
         run.action,
         &mut attempt,
         None,
+        Engine::Unchecked,
     );
     assert!(
         matches!(&outcome, Err((control_agent::Status::Blocked, message)) if message.contains("container engine unavailable")),
@@ -1497,4 +1499,43 @@ fn live_each_cli_reaches_the_relay_with_only_its_placeholder() {
         !checked.is_empty(),
         "set CONTROL_QA_KEY_RELAY_<ID>_IMAGE for at least one backend"
     );
+}
+/// The probe runs beside workspace preparation, but its verdict still gates
+/// the launch: a failed probe leaves the turn container unstarted.
+#[test]
+fn a_failed_probe_stops_every_cli_backend_before_its_turn_container() {
+    for backend in [Backend::Claude, Backend::Codex, Backend::Grok, Backend::Antigravity] {
+        credential(backend);
+        let engine = Scripted::new(|call: &Call| match call {
+            Call::Spawn(spec) if spec.name.ends_with("-probe") => Answer::Run(sh("cat >/dev/null; exit 1", &[])),
+            Call::Spawn(_) => Answer::Run(replay("", 0)),
+            _ => Answer::Model,
+        })
+        .image(IMAGE, &[]);
+        let finished = attempt_in(
+            &engine,
+            IMAGE,
+            backend,
+            "default",
+            crate::accounts::AccountKind::Subscription,
+        );
+        let spawned: Vec<_> = engine
+            .calls()
+            .iter()
+            .filter_map(|call| match call {
+                Call::Spawn(spec) => Some(spec.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            spawned,
+            [format!("control-{}-probe", finished.generation)],
+            "{backend:?}: only the probe ran"
+        );
+        assert!(
+            matches!(&finished.outcome, Err((control_agent::Status::Blocked, _))),
+            "{backend:?}: {:?}",
+            finished.outcome
+        );
+    }
 }

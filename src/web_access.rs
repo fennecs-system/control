@@ -56,6 +56,22 @@ impl Grant {
             && self.origin.0 == url.origin().ascii_serialization()
     }
 }
+/// Each grant as a connection of its chat to the origin's host, for the Bots
+/// page's flows.
+pub(crate) fn flow_facts(grants: &[Grant]) -> impl Iterator<Item = crate::bots::flows::Fact> + '_ {
+    grants.iter().map(|grant| crate::bots::flows::Fact::Web {
+        chat: control_bot::ChatId(grant.chat.clone()),
+        host: crate::bots::flows::Host(
+            grant
+                .origin
+                .0
+                .split_once("://")
+                .map_or(grant.origin.0.as_str(), |(_, host)| host)
+                .to_owned(),
+        ),
+        at: Some(crate::design::UnixSeconds(grant.issued)),
+    })
+}
 fn checked_url(value: &str) -> io::Result<Url> {
     if value.len() > 2048 || value.chars().any(char::is_control) {
         return Err(io::Error::other("Invalid URL"));

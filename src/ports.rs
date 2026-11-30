@@ -800,6 +800,28 @@ fn auto_approve(
         .wait()
         .ok()?
 }
+/// Every port ever approved as a connection of its owner chat, for the Bots
+/// page's flows: an egress reaches its target, another chat's ingress or the
+/// host's loopback. A peer route whose ingress record is gone is left out.
+pub(crate) fn flow_facts(ports: &[Port]) -> impl Iterator<Item = crate::bots::flows::Fact> + '_ {
+    use crate::bots::flows::{Fact, Host, PortName, Reach};
+    let owners: HashMap<&ResourceId, &str> = ports.iter().map(|p| (&p.id, p.chat.as_str())).collect();
+    ports.iter().filter_map(move |p| {
+        let approval = p.approval.as_ref()?;
+        let reach = match (p.direction, &p.target, &p.peer) {
+            (Direction::Ingress, _, _) => Reach::Ingress,
+            (Direction::Egress, Some(target), _) => Reach::Target(Host(target.host.clone())),
+            (Direction::Egress, None, Some(peer)) => Reach::Peer(control_bot::ChatId((*owners.get(peer)?).to_owned())),
+            (Direction::Egress, None, None) => Reach::Loopback,
+        };
+        Some(Fact::Port {
+            chat: control_bot::ChatId(p.chat.clone()),
+            name: PortName(p.name.0.clone()),
+            reach,
+            at: Some(crate::design::UnixSeconds(approval.issued)),
+        })
+    })
+}
 /// Open ports for the Permissions page, copied out of state.
 pub(crate) fn overview(ports: &[Port], decisions: &[crate::auto_approval::Record]) -> Vec<Open> {
     ports

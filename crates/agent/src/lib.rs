@@ -155,7 +155,36 @@ pub enum Runs<'a> {
 }
 /// A backend's whole turn.
 pub trait Turns: Sync {
+    /// The offline isolation check every launch needs, with no account
+    /// mounted. It runs for every attempt (successes are never reused); the
+    /// host runs it while it prepares the workspace and hands its verdict to
+    /// [`Turns::turn`] as [`Turn::probed`], which launches only with a pass.
+    fn probe(&self, probing: &Probing<'_>, node: &dyn Node) -> Result<Probed, Failure>;
     fn turn(&self, turn: Turn<'_>, host: &mut dyn Host) -> Outcome;
+}
+/// What an attempt's probe knows before its workspace exists.
+pub struct Probing<'a> {
+    /// The attempt's workspace identity; container names derive from it.
+    pub id: &'a str,
+    pub isolation: &'a dyn Isolation,
+    pub node: &'a str,
+    pub image: &'a str,
+    /// The attempt's private directory, the workspace's parent.
+    pub root: &'a Path,
+    /// The owner of a login located before the workspace
+    /// ([`Checked::BeforeWorkspace`]), for a probe that runs as it.
+    pub owner: Option<control_isolation::User>,
+}
+/// A passed offline isolation probe for one attempt. A turn container is
+/// started only with one; [`Turns::probe`] is the only place that makes one.
+#[derive(Debug)]
+pub struct Probed(());
+impl Probed {
+    /// For a backend's [`Turns::probe`] once its check verified, or when its
+    /// turns start no container.
+    pub fn passed() -> Self {
+        Self(())
+    }
 }
 
 /// One bounded text request's container identity.
@@ -197,6 +226,9 @@ pub struct Turn<'a> {
     pub tools: bool,
     /// The login the host located for this turn.
     pub login: io::Result<Granted>,
+    /// This attempt's [`Turns::probe`] verdict. Checked where the probe
+    /// used to run, so earlier refusals keep their precedence.
+    pub probed: Result<Probed, Failure>,
     /// The model server Control calls itself ([`Runs::Control`]); `None` for a
     /// CLI, which reaches its own provider.
     pub endpoint: Option<Endpoint>,
