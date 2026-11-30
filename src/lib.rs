@@ -52,6 +52,7 @@ mod federation;
 mod github;
 mod goal;
 mod google_connect;
+mod google_tools;
 mod grants;
 mod graph_search;
 mod graveyard;

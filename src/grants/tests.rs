@@ -142,6 +142,8 @@ fn no_automatic_approval_covers_grants() {
             if path.is_dir() {
                 directories.push(path);
             } else if path.extension().is_some_and(|e| e == "rs")
+                // Tests construct grants as fixtures; only product code decides.
+                && path.file_name().is_some_and(|f| f != "tests.rs")
                 && std::fs::read_to_string(&path)
                     .unwrap()
                     .contains(concat!("ByOperator::", "person()"))

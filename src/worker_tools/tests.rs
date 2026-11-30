@@ -1589,7 +1589,7 @@ fn a_session_answers_its_opening_as_dispatch_would_without_the_state_lock() {
     let workspace = workspace.canonicalize().unwrap();
     let shared = Store::new(state);
     let session = shared
-        .read(|s| Session::capture(s, &id, &workspace))
+        .read(|s| Session::capture(s, &id, &workspace, Default::default()))
         .unwrap()
         .expect("the current attempt's mailbox is admitted");
     for request in [
@@ -1608,6 +1608,11 @@ fn a_session_answers_its_opening_as_dispatch_would_without_the_state_lock() {
     let call = json!({"request":{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"control_room_read","arguments":{}}}});
     assert!(session.answer(&call).is_none(), "tool calls are admitted live");
     let stale = std::env::temp_dir().canonicalize().unwrap();
-    assert!(shared.read(|s| Session::capture(s, &id, &stale)).unwrap().is_none());
+    assert!(
+        shared
+            .read(|s| Session::capture(s, &id, &stale, Default::default()))
+            .unwrap()
+            .is_none()
+    );
     let _ = std::fs::remove_dir_all(workspace.parent().unwrap());
 }

@@ -216,9 +216,12 @@ fn no_agent_tool_can_start_or_finish_a_sign_in() {
     assert!(
         names
             .iter()
-            .all(|name| !name.contains("google") && !name.contains("sign_in")),
+            .all(|name| !name.contains("sign_in") && !name.contains("connect")),
         "{names:?}"
     );
+    // The only Google tools read and edit documents.
+    let google = names.iter().filter(|name| name.contains("google")).collect::<Vec<_>>();
+    assert_eq!(google, ["control_google_doc", "control_google_sheet"]);
 }
 
 #[test]

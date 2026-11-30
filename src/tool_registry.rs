@@ -406,6 +406,7 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
             }),
     );
     tools.push(crate::web_access::definition());
+    tools.extend(crate::google_tools::definitions());
     tools.push(crate::web_access::capture_definition());
     tools.push(crate::projects::definition(true));
     tools.extend(crate::previews::definitions());

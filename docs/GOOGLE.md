@@ -5,8 +5,9 @@ Google account. Control holds the sign-in on the host; agents never see a token.
 They can reach only the documents you allow for their chat, each as read-only or
 read-write, and they cannot list or search your Drive.
 
-Status: you can connect Google at `/google` (linked from Models & providers).
-The agent tools arrive in a following change.
+Once Google is connected (at `/google`, linked from Models & providers), agents
+get two tools, `control_google_doc` and `control_google_sheet`. Neither is
+listed while Google is not connected.
 
 ## One-time setup: your own Google client
 

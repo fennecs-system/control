@@ -33,6 +33,10 @@ pub(crate) struct Facts {
     pub rooms: bool,
     /// The run's standing (`crate::personas::of`): its tool policy.
     pub standing: crate::personas::Effective,
+    /// The integrations connected on the node. Facts read from state alone
+    /// have none, so the prompt's deferred index never names an integration
+    /// tool; the dispatcher sets them for `tools/list` and tool search.
+    pub connected: control_context::Connected,
 }
 impl Facts {
     pub(crate) fn of(state: &crate::State, run: &crate::runtime::Run, managed: bool) -> Self {
@@ -50,6 +54,7 @@ impl Facts {
             local: run.target.backend.runs_control_loop(),
             rooms: chat.is_some_and(|chat| chat.actor == run.actor),
             standing,
+            connected: control_context::Connected::default(),
         }
     }
 }
@@ -86,6 +91,8 @@ pub(crate) fn offered(facts: &Facts) -> Vec<Value> {
             && (!facts.judge || control_context::judge_may_call(name, facts.advisor))
             // A persona's deny list hides what it may not call.
             && (facts.judge || facts.standing.may_call(name))
+            // A tool that needs an integration is listed only while it is connected.
+            && control_context::listed(name, facts.connected)
     });
     tools
 }

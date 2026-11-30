@@ -1585,6 +1585,9 @@ fn execute(
         Some(local) => (Some(local.endpoint), Some(local.compactor), Some(local.budget)),
         None => (None, None, None),
     };
+    // Integration tools are offered only while connected, read here, where
+    // the turn is built, not from state.
+    let connected = bridge.map_or_else(Default::default, |(store, _)| store.integrations().connected());
     let turn = control_agent::Turn {
         id,
         isolation,
@@ -1598,6 +1601,7 @@ fn execute(
         review_only: attempt.review_only,
         started_unix: attempt.started_unix,
         tools: bridge.is_some(),
+        connected,
         login,
         probed,
         endpoint,
@@ -1614,7 +1618,7 @@ fn execute(
         compactor,
         session: bridge.and_then(|(state, run)| {
             state
-                .read(|s| crate::worker_tools::Session::capture(s, run, &absolute))
+                .read(|s| crate::worker_tools::Session::capture(s, run, &absolute, connected))
                 .ok()
                 .flatten()
         }),
