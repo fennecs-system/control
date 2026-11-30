@@ -1,0 +1,11 @@
+{
+  "spreadsheetId": "1ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-wxyz",
+  "tableRange": "Sheet1!A1:C3",
+  "updates": {
+    "spreadsheetId": "1ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-wxyz",
+    "updatedRange": "Sheet1!A4:C4",
+    "updatedRows": 1,
+    "updatedColumns": 3,
+    "updatedCells": 3
+  }
+}
