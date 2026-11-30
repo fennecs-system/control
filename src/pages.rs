@@ -94,7 +94,7 @@ pub(crate) fn render_with_content(
         "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
         "session" => chat::render(state,channel).unwrap_or_else(escape),
         "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
-        "editor" | "knowledge" => knowledge::render(&state.documents,&state.collective,if view=="editor"{"scratchpad"}else{""},None),
+        "editor" | "knowledge" => knowledge::render(&state.documents,&state.collective,if view=="editor"{knowledge::Request::edit("scratchpad")}else{knowledge::Request::default()}),
         "knowledge-page" => channel.to_owned(),
         "rooms" => rooms::render(state,channel),
         "lenses" => lens_library::render(lens_library::Sources::of(state),if lens=="none"{"engineering"}else{lens},None,None,false),
@@ -299,8 +299,11 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             "editor" | "knowledge" => Content::Knowledge(knowledge::Page::of(
                 &state.documents,
                 &state.collective,
-                if view == "editor" { "scratchpad" } else { "" },
-                None,
+                if view == "editor" {
+                    knowledge::Request::edit("scratchpad")
+                } else {
+                    knowledge::Request::default()
+                },
             )),
             "rooms" => Content::Rooms(rooms::Page::of(state, channel)),
             "nodes" => Content::Fixed(NODES.to_owned()),

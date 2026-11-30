@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::io;
 
 mod agent;
+mod knowledge;
 pub use agent::Tools as AgentTools;
 
 /// The operator endpoint's tools as this bridge calls them. `Hive` is the
@@ -111,6 +112,36 @@ const TOOLS: &[Tool] = &[
         schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID}},"required":["id"]}),
     },
     Tool {
+        name: "knowledge_list",
+        write: false,
+        description: "List Control's knowledge notes as a tree: path (type/name), title, description, revision, last saved and link counts, sorted by path, in pages (offset/limit), plus pending note proposals. type filters to user, feedback, project, reference or none.",
+        schema: || json!({"type":"object","properties":{"type":{"type":"string","enum":["user","feedback","project","reference","none"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}}}),
+    },
+    Tool {
+        name: "knowledge_read",
+        write: false,
+        description: "Read one note (by name or by id, as knowledge_list or knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
+        schema: || json!({"type":"object","properties":{"name":{"type":"string","maxLength":200},"id":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":32000},"limit":{"type":"integer","minimum":1,"maximum":4000,"default":4000}}}),
+    },
+    Tool {
+        name: "knowledge_search",
+        write: false,
+        description: "Full-text search over note titles, descriptions and bodies and admitted claims, best match first (title words weigh most). Every word must appear. At most 10 results with snippets.",
+        schema: || json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":10,"default":10}},"required":["query"]}),
+    },
+    Tool {
+        name: "knowledge_lookup",
+        write: false,
+        description: "Look a note up by exact name (name, name.md or type/name): its summary, its [[links]] (unresolved ones marked), its backlinks (notes linking to it, even before it exists) and pending proposals for it.",
+        schema: || json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":200}},"required":["name"]}),
+    },
+    Tool {
+        name: "knowledge_proposals",
+        write: false,
+        description: "List this caller's knowledge proposals, newest first, with the operator's decision: pending, accepted or rejected.",
+        schema: || json!({"type":"object","properties":{"status":{"type":"string","enum":["pending","accepted","rejected"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50,"default":20}}}),
+    },
+    Tool {
         name: "chat_create",
         write: true,
         description: "Create a DM as the local operator, optionally with a title, model (as /model accepts, e.g. codex:MODEL, codex+ACCOUNT:MODEL or claude:opus), genes (lens IDs; its DNA) and persona. Returns its ID. Send the prompt with chat_send.",
@@ -157,6 +188,22 @@ const TOOLS: &[Tool] = &[
         write: true,
         description: "Request host folders for a chat (as /open, or an agent's folder request). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
         schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folder paths on the Control node."}},"required":["id","paths"]}),
+    },
+    Tool {
+        name: "knowledge_propose",
+        write: true,
+        description: "Propose a knowledge note for the operator's review: a new note, or an update of one with base_revision set to the revision you read (a stale base is refused). body is Markdown; link notes with [[name]] (unresolved links are fine). It lands as a pending request in the given operator DM or the Decisions DM; nothing is written until the operator accepts it in Control. Returns at once; follow it with knowledge_proposals.",
+        schema: || {
+            json!({"type":"object","properties":{
+            "name":{"type":"string","minLength":1,"maxLength":80,"description":"Note name (slug); .md is added."},
+            "description":{"type":"string","maxLength":300,"description":"One line saying what the note holds."},
+            "type":{"type":"string","enum":["user","feedback","project","reference"]},
+            "body":{"type":"string","maxLength":crate::knowledge::BODY_CHARS},
+            "reason":{"type":"string","minLength":1,"maxLength":1000,"description":"Why the operator should accept it."},
+            "base_revision":{"type":"integer","minimum":1,"description":"The revision an update replaces; omit for a new note."},
+            "chat":{"type":"string","maxLength":128,"description":"Operator DM to raise it in (default: the Decisions DM)."}},
+            "required":["name","body","reason"]})
+        },
     },
     Tool {
         name: "control_design_ask",
@@ -840,6 +887,12 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "control_design_ask" => design_ask(remote, args),
         "control_design_withdraw" => design_withdraw(remote, args, approvals),
         "chat_decide" => chat_decide(remote, args, approvals),
+        "knowledge_list" => knowledge::list(remote, args),
+        "knowledge_read" => knowledge::read(remote, args),
+        "knowledge_search" => knowledge::search(remote, args),
+        "knowledge_lookup" => knowledge::lookup(remote, args),
+        "knowledge_propose" => knowledge::propose(remote, args),
+        "knowledge_proposals" => knowledge::proposals(remote, args),
         _ => Err(io::Error::other("Unknown tool. This bridge serves chat tools only.")),
     }?;
     Ok(clip(&text, OUTPUT))
@@ -849,7 +902,7 @@ const CHAT: control_mcp::Server = control_mcp::Server {
     name: "control-chat",
     version: env!("CARGO_PKG_VERSION"),
     instructions: Some(
-        "Drive Control chats as the local operator: chats_list, chat_create, chat_send, chat_read. chat_open raises folder requests and control_design_ask asks the operator a decision (its answer appears in that chat; control_design_withdraw withdraws it); decisions stay with the operator unless enabled in Manage → Permissions (then chat_decide).",
+        "Drive Control chats as the local operator: chats_list, chat_create, chat_send, chat_read. chat_open raises folder requests and control_design_ask asks the operator a decision (its answer appears in that chat; control_design_withdraw withdraws it); decisions stay with the operator unless enabled in Manage → Permissions (then chat_decide). Knowledge notes: knowledge_list, knowledge_read, knowledge_search, knowledge_lookup; knowledge_propose raises a note for the operator to review and knowledge_proposals shows the decisions.",
     ),
     invalid: (control_mcp::INVALID_REQUEST, "Invalid JSON-RPC request"),
     unknown: (control_mcp::METHOD_NOT_FOUND, "Method not found"),

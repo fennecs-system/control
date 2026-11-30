@@ -206,6 +206,7 @@ dependencies = [
  "control-inject",
  "control-isolation",
  "control-journal",
+ "control-knowledge",
  "control-local",
  "control-mcp",
  "control-search",
@@ -456,6 +457,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "control-knowledge"
+version = "0.1.0"
 
 [[package]]
 name = "control-local"
