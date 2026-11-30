@@ -48,7 +48,7 @@ fn codex_launch_vectors_are_pinned() {
         "node-1",
         None,
         "gpt-5",
-        false,
+        None,
     )
     .unwrap();
     pin(&run(&turn), &fill(TURN, &values));
@@ -61,7 +61,7 @@ fn codex_launch_vectors_are_pinned() {
         "node-1",
         Some(&root.join("review-source")),
         "gpt-5",
-        false,
+        None,
     )
     .unwrap();
     pin_equivalent(&run(&review), &fill(TURN_REVIEW, &values));
@@ -75,7 +75,7 @@ fn codex_launch_vectors_are_pinned() {
         "node-1",
         None,
         "gpt-5",
-        true,
+        Some(control_context::Connected::default()),
     )
     .unwrap());
     let plain = run(&turn);
@@ -408,7 +408,7 @@ fn a_refreshable_sign_in_is_its_file_writable_in_place() {
             "node-1",
             None,
             "gpt-5",
-            false,
+            None,
         )
         .unwrap();
         let secrets: Vec<_> = spec.secrets.iter().map(|s| (s.target.as_str(), s.access)).collect();

@@ -46,7 +46,7 @@ fn schemas_and_transport_policy_share_one_registration() {
 }
 #[test]
 fn every_worker_schema_is_registered_for_ui_and_provider_discovery() {
-    let names = control_context::worker_mcp_names();
+    let names = control_context::worker_mcp_names(control_context::Connected::ALL);
     for definition in worker_definitions(true) {
         let name = definition["name"].as_str().unwrap();
         assert!(

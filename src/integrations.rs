@@ -12,7 +12,7 @@ impl Integrations {
     pub(crate) fn new() -> Self {
         Self {
             search: Searcher::default(),
-            google: crate::google_connect::Connection::default(),
+            google: crate::google_connect::Connection::detected(),
         }
     }
     /// Web search's limits and answer cache.
@@ -22,5 +22,11 @@ impl Integrations {
     /// Google sign-ins the operator has open.
     pub(crate) fn google(&self) -> &crate::google_connect::Connection {
         &self.google
+    }
+    /// What is connected, for the tools a turn lists.
+    pub(crate) fn connected(&self) -> control_context::Connected {
+        control_context::Connected {
+            google: self.google.connected(),
+        }
     }
 }

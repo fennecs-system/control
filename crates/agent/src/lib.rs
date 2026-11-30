@@ -224,6 +224,9 @@ pub struct Turn<'a> {
     pub started_unix: u64,
     /// Control's tools are served to this turn (a live node).
     pub tools: bool,
+    /// The integrations connected on the node: tools that need one are
+    /// listed only while it is.
+    pub connected: control_context::Connected,
     /// The login the host located for this turn.
     pub login: io::Result<Granted>,
     /// This attempt's [`Turns::probe`] verdict. Checked where the probe

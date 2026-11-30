@@ -289,7 +289,7 @@ fn declarations_are_validated_before_any_service_runs() {
     assert!(
         names
             .iter()
-            .all(|name| control_context::worker_mcp_names().contains(&name.as_str())),
+            .all(|name| control_context::worker_mcp_names(control_context::Connected::ALL).contains(&name.as_str())),
         "advertised to managed providers"
     );
     assert!(

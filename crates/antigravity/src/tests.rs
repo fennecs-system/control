@@ -102,14 +102,14 @@ fn every_run_denies_the_clis_own_tools_and_only_a_turn_allows_controls() {
     assert!(!FLAGS.contains(&"--dangerously-skip-permissions"));
     assert_eq!(FLAGS[0], "--disable-slash-commands");
     // Every Control tool is eager, under the server name the decoder expects.
-    let mcp = mcp_config(Form::Session);
+    let mcp = mcp_config(Form::Session, control_context::Connected::default());
     let server = &mcp["mcpServers"]["control"];
     assert_eq!(server["command"], "/bin/control-room-mcp");
-    for name in control_context::worker_mcp_names() {
+    for name in control_context::worker_mcp_names(control_context::Connected::default()) {
         assert_eq!(server["tools"][name]["eager"], true, "{name}");
     }
     // With a key, the server starts without the variable the entrypoint exports.
-    let keyed = mcp_config(Form::ApiKey);
+    let keyed = mcp_config(Form::ApiKey, control_context::Connected::default());
     let server = &keyed["mcpServers"]["control"];
     assert_eq!(
         (&server["command"], &server["args"]),
@@ -127,7 +127,7 @@ fn a_turn_keeps_its_configuration_and_prompt_private_beside_the_workspace() {
     let private = prepare(
         &root,
         &granted(Form::Session, &root),
-        Some(&mcp_config(Form::Session)),
+        Some(&mcp_config(Form::Session, control_context::Connected::default())),
         Some("objective"),
     )
     .unwrap();

@@ -769,6 +769,7 @@
     "Tool { name: \"repo.read\", execution: \"Codex container\", surface: \"artifact viewer\", available: false, title: \"Repository read\", description: \"Planned\", href: None, aliases: \"\", mcp_names: [] }",
     "Tool { name: \"repo.patch\", execution: \"Codex container\", surface: \"patch review\", available: false, title: \"Repository patch\", description: \"Planned\", href: None, aliases: \"\", mcp_names: [] }",
     "Tool { name: \"search.read\", execution: \"host search broker\", surface: \"search window\", available: true, title: \"Search\", description: \"Web · DuckDuckGo\", href: Some(\"/tools/search\"), aliases: \"web search\", mcp_names: [Mcp { name: \"control.web.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_web_search\", phrase: \"web search\", core: 0, judge: Allowed, brief: \"\" }] }",
+    "Tool { name: \"google.docs\", execution: \"host Google broker\", surface: \"worker MCP\", available: true, title: \"Google Docs\", description: \"Docs · Sheets · per-chat grants\", href: Some(\"/google\"), aliases: \"google docs sheets spreadsheet document\", mcp_names: [Mcp { name: \"control_google_doc\", phrase: \"read/edit a Doc\", core: 3, judge: Denied, brief: \"\" }, Mcp { name: \"control_google_sheet\", phrase: \"read/edit a Sheet\", core: 3, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"rust.run\", execution: \"offline Nix container\", surface: \"Rust playground\", available: true, title: \"Rust playground\", description: \"Offline · standard library\", href: Some(\"/tools/rust\"), aliases: \"code compile execute benchmark performance timing\", mcp_names: [Mcp { name: \"control.rust.run\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_rust_run\", phrase: \"run a snippet\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control.rust.bench\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_rust_bench\", phrase: \"benchmark code\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"model.generate\", execution: \"Rust adapter / operator-run inference service\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Local model\", description: \"Bounded text inference · configured private endpoint\", href: None, aliases: \"llm local model llama qwen gguf inference generate text completion\", mcp_names: [Mcp { name: \"control.model.generate\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_model_generate\", phrase: \"local text generation\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"search.path\", execution: \"pure Rust\", surface: \"MCP\", available: true, title: \"Path search\", description: \"A* / Dijkstra over an inline graph or grid\", href: None, aliases: \"route routing shortest path planning graph grid astar dijkstra navigation\", mcp_names: [Mcp { name: \"control.search.path\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_search_path\", phrase: \"A*/Dijkstra over graph or grid\", core: 0, judge: Allowed, brief: \"\" }] }",
@@ -2316,6 +2317,8 @@
     "control_knowledge_lookup",
     "control_knowledge_propose",
     "control_web_fetch",
+    "control_google_doc",
+    "control_google_sheet",
     "control_browser_capture",
     "control_project_request",
     "control_preview_start",
@@ -2881,6 +2884,100 @@
         "type": "object"
       },
       "name": "control_web_fetch"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "A Google Doc by URL or id. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at the end; `replace` replaces every `find` with `text`. A Doc this chat may not use is requested from the operator and the call returns at once: carry on and try again later.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "read",
+              "append",
+              "replace"
+            ],
+            "type": "string"
+          },
+          "document": {
+            "description": "docs.google.com/document/d/… URL or id",
+            "type": "string"
+          },
+          "find": {
+            "maxLength": 16000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "match_case": {
+            "default": true,
+            "type": "boolean"
+          },
+          "text": {
+            "maxLength": 16000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "control_google_doc"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "A Google Sheet by URL or id. `read`: rows of strings (untrusted). `write` overwrites `range` with `rows`; `append` adds them after its table; values are stored as entered, ≤1,000 cells. A Sheet this chat may not use is requested from the operator and the call returns at once.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "read",
+              "write",
+              "append"
+            ],
+            "type": "string"
+          },
+          "range": {
+            "description": "A1 range, e.g. Sheet1!A1:C10",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "spreadsheet": {
+            "description": "docs.google.com/spreadsheets/d/… URL or id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spreadsheet",
+          "range",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "control_google_sheet"
     },
     {
       "annotations": {

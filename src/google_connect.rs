@@ -5,13 +5,16 @@
 //! and the client secret live only in the vault.
 use crate::server::routes::Response;
 use control_google::{
-    AccessToken, Body, Callback, CallbackError, ClientId, ClientSecret, Credentials, Entropy, HttpRequest,
+    AccessCache, AccessToken, Body, Callback, CallbackError, ClientId, ClientSecret, Credentials, Entropy, HttpRequest,
     HttpResponse, Method, Pending, RedirectUri, RefreshToken, Scope, SignIn, TokenError, Transport, TransportError,
     UnixSeconds,
 };
 use std::{
     io::{self, Read},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -27,10 +30,13 @@ const CLIENT_SECRET: &str = "google-client-secret";
 /// The largest token response read.
 const RESPONSE_BYTES: usize = 64 * 1024;
 
-/// The sign-ins this server has open; part of `Integrations`.
+/// This server's Google state, part of `Integrations`: open sign-ins, whether
+/// a sign-in is stored, and the current access token. Memory only.
 #[derive(Default)]
 pub(crate) struct Connection {
     pending: Mutex<Pending>,
+    connected: AtomicBool,
+    access: Mutex<Option<AccessCache>>,
 }
 
 /// Why a callback connected nothing. Fixed text: the callback is reachable
@@ -55,6 +61,33 @@ impl std::fmt::Display for Failure {
 }
 
 impl Connection {
+    /// The connection as the node's vault leaves it: connected if a sign-in is stored.
+    pub(crate) fn detected() -> Self {
+        let connection = Self::default();
+        connection
+            .connected
+            .store(Vault::node().connected().unwrap_or(false), Ordering::Relaxed);
+        connection
+    }
+    pub(crate) fn connected(&self) -> bool {
+        self.connected.load(Ordering::Relaxed)
+    }
+    /// An access token for a tool call: the cached one, or a refreshed one.
+    /// A revoked sign-in stops the tools being listed.
+    pub(crate) fn token(
+        &self,
+        transport: &impl Transport,
+        vault: &impl Credentials,
+        now: UnixSeconds,
+    ) -> Result<AccessToken, TokenError> {
+        let client = client_id().ok_or(TokenError::NotConnected)?;
+        let mut cache = self.access.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = control_google::access_token(&mut cache, &client, vault, transport, now);
+        if matches!(token, Err(TokenError::Revoked | TokenError::NotConnected)) {
+            self.connected.store(false, Ordering::Relaxed);
+        }
+        token
+    }
     /// Begins a sign-in and returns where to send the browser.
     pub(crate) fn begin(&self, client: ClientId, redirect: RedirectUri, entropy: &Entropy, now: UnixSeconds) -> String {
         let sign_in = SignIn::start(client, redirect, entropy, now);
@@ -89,6 +122,8 @@ impl Connection {
         vault
             .replace_refresh_token(&signed_in.refresh)
             .map_err(Failure::Token)?;
+        *self.access.lock().unwrap_or_else(PoisonError::into_inner) = Some(signed_in.access);
+        self.connected.store(true, Ordering::Relaxed);
         Ok(signed_in.scopes)
     }
 }

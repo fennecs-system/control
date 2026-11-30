@@ -90,7 +90,7 @@ impl Turns for Claude {
     }
     fn turn(&self, turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         let model = turn.model.to_owned();
-        let (node, image) = (turn.node.to_owned(), turn.image.to_owned());
+        let (node, image, connected) = (turn.node.to_owned(), turn.image.to_owned(), turn.connected);
         cli::turn(&CLI, turn, host, |prepared| {
             let blocked = |message: &str| Failure::Blocked(message.to_owned());
             match prepared.login.form() {
@@ -108,6 +108,7 @@ impl Turns for Claude {
                 prepared.mailbox,
                 &image,
                 &model,
+                connected,
             )
             .map_err(|_| blocked("Invalid Claude mount path"))
         })
@@ -132,7 +133,7 @@ const CLI: Cli = Cli {
     capture: |reader, update, progress, bad_tools| {
         cli::capture_with(
             reader,
-            control_ai::claude::Claude::new(&control_context::worker_mcp_names()),
+            control_ai::claude::Claude::new(&control_context::worker_mcp_names(control_context::Connected::ALL)),
             "Claude",
             update,
             progress,
@@ -234,9 +235,10 @@ fn turn_container(
     mailbox: &Path,
     image: &str,
     model: &str,
+    connected: control_context::Connected,
 ) -> io::Result<RunSpec> {
     let owner = login.owner();
-    let tools = control_context::worker_mcp_names()
+    let tools = control_context::worker_mcp_names(connected)
         .into_iter()
         .map(|name| format!("mcp__control__{name}"))
         .collect::<Vec<_>>()
@@ -414,11 +416,29 @@ fn canary(isolation: &dyn Isolation, node: &str, root: &Path, image: &str) -> io
     .into_iter()
     .try_for_each(|(login, target)| {
         cli::canary_check(isolation, root, login, target, |login| {
-            turn_container(&name, node, login, root, &mailbox, image, "canary")
+            turn_container(
+                &name,
+                node,
+                login,
+                root,
+                &mailbox,
+                image,
+                "canary",
+                control_context::Connected::default(),
+            )
         })
     })?;
     cli::proxied_canary_check(isolation, root, KEY, |login| {
-        turn_container(&name, node, login, root, &mailbox, image, "canary")
+        turn_container(
+            &name,
+            node,
+            login,
+            root,
+            &mailbox,
+            image,
+            "canary",
+            control_context::Connected::default(),
+        )
     })
 }
 

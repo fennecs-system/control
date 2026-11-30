@@ -80,8 +80,8 @@ impl Tool {
     pub const ALL: [Self; 2] = [Self::Doc, Self::Sheet];
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Doc => "control.google.doc",
-            Self::Sheet => "control.google.sheet",
+            Self::Doc => "control_google_doc",
+            Self::Sheet => "control_google_sheet",
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {

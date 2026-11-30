@@ -194,7 +194,7 @@ fn dispatch_raw_at(
         return error("Control is stopping; no new tools may run.");
     }
     let caller = match authority::admit(&state, run_id, workspace) {
-        Ok(caller) => caller,
+        Ok(caller) => caller.connected(shared.integrations().connected()),
         Err(message) => return error(message),
     };
     let method = control_mcp::method(request);
@@ -253,11 +253,16 @@ pub(crate) struct Session {
 impl Session {
     /// The session of `run`'s current attempt whose mailbox is in
     /// `workspace`, if a request from it would be admitted now.
-    pub(crate) fn capture(state: &State, run: &str, workspace: &Path) -> Option<Self> {
+    pub(crate) fn capture(
+        state: &State,
+        run: &str,
+        workspace: &Path,
+        connected: control_context::Connected,
+    ) -> Option<Self> {
         authority::admitted(state, run, Some(workspace))
             .ok()
             .map(|(_, facts)| Self {
-                listed: deferred::listed(&facts),
+                listed: deferred::listed(&deferred::Facts { connected, ..facts }),
             })
     }
     /// The reply to one opening request or notification; `None` for any
