@@ -32,6 +32,18 @@ impl ImageId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// Whether this names one immutable image by content digest
+    /// (`sha256:…` or `name@sha256:…`) and cannot be read as an option.
+    pub fn pinned(&self) -> bool {
+        let s = self.0.as_str();
+        if s.starts_with('-') || s.chars().any(char::is_whitespace) {
+            return false;
+        }
+        let digest = s
+            .strip_prefix("sha256:")
+            .or_else(|| s.split_once("@sha256:").map(|(_, hash)| hash));
+        digest.is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
 }
 impl From<&str> for ImageId {
     fn from(id: &str) -> Self {

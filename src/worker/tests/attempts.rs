@@ -411,7 +411,7 @@ fn a_codex_attempt_runs_from_probe_to_published_workspace() {
     );
     assert_finished(&finished, (184_233, 160_128, 2_210));
     let restored = finished.root.join("restored");
-    crate::artifacts::restore(finished.attempt.artifact.as_deref().unwrap(), &restored).unwrap();
+    crate::artifacts::restore(finished.attempt.artifact.as_deref().unwrap(), &[&restored]).unwrap();
     assert_eq!(fs::read_to_string(restored.join("castle.txt")).unwrap(), "stone");
 }
 

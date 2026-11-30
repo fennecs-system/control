@@ -457,16 +457,35 @@ pub(crate) fn sync_tree(directory: &Path) -> io::Result<()> {
             return Ok(());
         }
     }
-    for entry in fs::read_dir(directory)? {
+    // Every entry reaches the drive with a plain fsync, then one full flush of
+    // the drive's cache makes them all durable. On Apple `sync_all` is
+    // F_FULLFSYNC, which flushes the whole drive cache each call: per file it
+    // cost about 5 ms, most of a turn's workspace restore.
+    fsync_tree(directory)?;
+    fs::File::open(directory)?.sync_all()
+}
+/// fsync(2) of every file and directory under `directory`, itself included.
+fn fsync_tree(directory: &Path) -> io::Result<()> {
+    fs::read_dir(directory)?.try_for_each(|entry| {
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            sync_tree(&entry.path())?;
+            fsync_tree(&entry.path())
         } else if kind.is_file() {
-            fs::File::open(entry.path())?.sync_all()?;
+            fsync(&entry.path())
+        } else {
+            Ok(())
         }
+    })?;
+    fsync(directory)
+}
+fn fsync(path: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path)?;
+    match unsafe { libc::fsync(file.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
-    fs::File::open(directory)?.sync_all()
 }
 pub fn publish(source: &Path, id: &str) -> io::Result<Manifest> {
     publish_in(&root()?, source, id)
@@ -538,16 +557,23 @@ pub(crate) fn read_start_in(root: &Path, manifest: &Manifest, path: &str, keep: 
     }
     Ok((kept, total > keep))
 }
-pub fn restore(id: &str, destination: &Path) -> io::Result<()> {
-    restore_in(&root()?, id, destination)
+/// Restores published `id` into each of `destinations`, reading and verifying
+/// every file once however many copies are written.
+pub fn restore(id: &str, destinations: &[&Path]) -> io::Result<()> {
+    restore_in(&root()?, id, destinations)
 }
-fn restore_in(root: &Path, id: &str, destination: &Path) -> io::Result<()> {
+fn restore_in(root: &Path, id: &str, destinations: &[&Path]) -> io::Result<()> {
     let manifest = manifest_in(root, id)?;
-    for entry in &manifest.files {
-        private_write(&destination.join(&entry.path), &read_in(root, &manifest, &entry.path)?)?;
-    }
-    fs::create_dir_all(destination)?;
-    sync_tree(destination)
+    manifest.files.iter().try_for_each(|entry| {
+        let bytes = read_in(root, &manifest, &entry.path)?;
+        destinations
+            .iter()
+            .try_for_each(|destination| private_write(&destination.join(&entry.path), &bytes))
+    })?;
+    destinations.iter().try_for_each(|destination| {
+        fs::create_dir_all(destination)?;
+        sync_tree(destination)
+    })
 }
 
 pub const TOOLS: &[&str] = &["control.artifacts.list", "control.artifact.read"];
