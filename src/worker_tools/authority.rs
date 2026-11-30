@@ -44,6 +44,12 @@ impl Caller<'_> {
 /// workspace; `None` for callers without one). Refusals keep their order:
 /// an inactive run, then actor authority, then a mailbox from another attempt.
 pub(super) fn admit<'r>(state: &Guard<'_>, run: &'r str, workspace: Option<&Path>) -> Result<Caller<'r>, &'static str> {
+    admitted(state, run, workspace).map(|(index, facts)| Caller { run, index, facts })
+}
+/// The checks of [`admit`] on any view of the state: the run's ledger
+/// position and its session's facts. Without the lock the position is not
+/// kept, so only the facts leave this module.
+pub(super) fn admitted(state: &State, run: &str, workspace: Option<&Path>) -> Result<(usize, Facts), &'static str> {
     let index = state
         .runtime
         .runs
@@ -72,9 +78,5 @@ pub(super) fn admit<'r>(state: &Guard<'_>, run: &'r str, workspace: Option<&Path
             .attempts
             .last()
             .is_some_and(|attempt| attempt.turn_mailbox.is_some());
-    Ok(Caller {
-        run,
-        index,
-        facts: Facts::of(state, record, managed),
-    })
+    Ok((index, Facts::of(state, record, managed)))
 }

@@ -304,8 +304,74 @@ fn reply(stdout: &mut impl Write, line: &str) -> io::Result<()> {
     writeln!(stdout, "{line}")?;
     stdout.flush()
 }
+/// How long one wait for the host's response lasts before the file is
+/// checked again, whether or not a notification arrived.
+const RESPONSE_POLL: Duration = Duration::from_millis(50);
+/// Wakes the response wait when the host writes into the mailbox. Bind
+/// mounts from the host (Linux, OrbStack) deliver inotify events for its
+/// renames within a millisecond; a mount that loses them still waits at most
+/// [`RESPONSE_POLL`], as before. Our own writes there only cause a recheck.
+struct Wake(Option<i32>);
+#[cfg(target_os = "linux")]
+mod notify {
+    #[repr(C)]
+    pub struct PollFd {
+        pub fd: i32,
+        pub events: i16,
+        pub revents: i16,
+    }
+    unsafe extern "C" {
+        pub fn inotify_init1(flags: i32) -> i32;
+        pub fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, mask: u32) -> i32;
+        pub fn poll(fds: *mut PollFd, count: u64, timeout: i32) -> i32;
+        pub fn read(fd: i32, buffer: *mut std::ffi::c_void, length: usize) -> isize;
+    }
+    /// IN_NONBLOCK | IN_CLOEXEC (asm-generic, shared by x86_64 and aarch64).
+    pub const FLAGS: i32 = 0o4000 | 0o2000000;
+    /// IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE.
+    pub const MASK: u32 = 0x8 | 0x80 | 0x100;
+    pub const POLLIN: i16 = 1;
+}
+impl Wake {
+    #[cfg(target_os = "linux")]
+    fn new(directory: &str) -> Self {
+        let Ok(path) = std::ffi::CString::new(directory) else {
+            return Self(None);
+        };
+        let fd = unsafe { notify::inotify_init1(notify::FLAGS) };
+        let watched = fd >= 0 && unsafe { notify::inotify_add_watch(fd, path.as_ptr(), notify::MASK) } >= 0;
+        Self(watched.then_some(fd))
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn new(_directory: &str) -> Self {
+        Self(None)
+    }
+    /// Returns on a mailbox event or after `maximum`.
+    #[cfg(target_os = "linux")]
+    fn wait(&self, maximum: Duration) {
+        let Some(fd) = self.0 else {
+            return std::thread::sleep(maximum);
+        };
+        let mut poll = notify::PollFd {
+            fd,
+            events: notify::POLLIN,
+            revents: 0,
+        };
+        if unsafe { notify::poll(&mut poll, 1, maximum.as_millis() as i32) } > 0 {
+            // Drain what is queued; a later event wakes the next wait.
+            let mut buffer = [0u8; 4096];
+            while unsafe { notify::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn wait(&self, maximum: Duration) {
+        std::thread::sleep(maximum);
+    }
+}
 fn main() -> io::Result<()> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    // Watching starts before the first request, so no response is missed.
+    let wake = Wake::new("/workspace");
     let mut input = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     let mut count = 0u64;
@@ -401,7 +467,7 @@ fn main() -> io::Result<()> {
                     }
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                wake.wait(RESPONSE_POLL);
             }
         }
     })();

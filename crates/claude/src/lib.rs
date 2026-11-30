@@ -85,6 +85,9 @@ impl Agent for Claude {
     }
 }
 impl Turns for Claude {
+    fn probe(&self, probing: &control_agent::Probing<'_>, node: &dyn Node) -> Result<control_agent::Probed, Failure> {
+        cli::turn_probe(&CLI, probing, node)
+    }
     fn turn(&self, turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         let model = turn.model.to_owned();
         let (node, image) = (turn.node.to_owned(), turn.image.to_owned());
