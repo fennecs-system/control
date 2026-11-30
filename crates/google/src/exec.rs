@@ -1,7 +1,7 @@
 //! The executor: an authorized operation, a token from the host's source,
 //! one request through the passed-in transport. The token never enters a
 //! request value, an outcome or an error.
-use crate::{Authorized, HttpRequest, HttpResponse, Limits, Outcome, parse, request};
+use crate::{Authorized, HttpRequest, HttpResponse, Limits, Outcome, UnixSeconds, parse, request};
 use std::fmt;
 use zeroize::Zeroizing;
 
@@ -32,14 +32,16 @@ impl AccessToken {
 pub enum TokenError {
     /// Google is not set up on this node.
     NotConnected,
-    /// Set up, but no token could be had now (refresh failed, vault locked).
+    /// Set up, but no token could be had now (Google unreachable, vault locked).
     Unavailable,
+    /// Google refused the stored sign-in: it expired or was revoked.
+    Revoked,
 }
 
 /// The host's source of access tokens: the vault-backed one mints and
 /// caches them; tests script one.
 pub trait TokenSource {
-    fn token(&self) -> Result<AccessToken, TokenError>;
+    fn token(&self, now: UnixSeconds) -> Result<AccessToken, TokenError>;
 }
 
 /// Why a request got no response. Carries no text from the network.
@@ -49,9 +51,10 @@ pub enum TransportError {
     TimedOut,
 }
 
-/// Sends one request with the token as its bearer credential.
+/// Sends one request, with `bearer` as its `Authorization` credential when
+/// given (API calls) and none for the token endpoint.
 pub trait Transport {
-    fn send(&self, request: &HttpRequest, token: &AccessToken) -> Result<HttpResponse, TransportError>;
+    fn send(&self, request: &HttpRequest, bearer: Option<&AccessToken>) -> Result<HttpResponse, TransportError>;
 }
 
 /// Why an operation did not complete. Messages are fixed text.
@@ -75,6 +78,9 @@ impl fmt::Display for Error {
             Self::Token(TokenError::Unavailable) => {
                 f.write_str("Google is connected but no access token is available now. Retry later.")
             }
+            Self::Token(TokenError::Revoked) => {
+                f.write_str("Google sign-in expired or was revoked. Ask the operator to connect Google again.")
+            }
             Self::Transport(TransportError::Unreachable) => f.write_str("Google could not be reached. Retry later."),
             Self::Transport(TransportError::TimedOut) => f.write_str("Google did not answer in time. Retry later."),
             Self::Denied => f.write_str(
@@ -97,11 +103,12 @@ pub fn execute(
     transport: &impl Transport,
     tokens: &impl TokenSource,
     limits: &Limits,
+    now: UnixSeconds,
 ) -> Result<Outcome, Error> {
     let request = request(authorized);
     let response = {
-        let token = tokens.token().map_err(Error::Token)?;
-        transport.send(&request, &token).map_err(Error::Transport)?
+        let token = tokens.token(now).map_err(Error::Token)?;
+        transport.send(&request, Some(&token)).map_err(Error::Transport)?
     };
     parse(authorized, &response, limits)
 }

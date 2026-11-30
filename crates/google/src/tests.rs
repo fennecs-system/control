@@ -11,6 +11,7 @@ const APPEND: &str = include_str!("../tests/fixtures/append.json");
 const DOC: &str = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd";
 const SHEET: &str = "1ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-wxyz";
 const CANARY: &str = "ya29.CANARY-google-access-token-7f3e";
+const NOW: UnixSeconds = UnixSeconds(1_800_000_000);
 
 fn doc() -> DocumentId {
     DocumentId::try_from(DOC).unwrap()
@@ -281,7 +282,9 @@ fn requests_follow_the_documented_shapes() {
     );
     assert_eq!(
         append.body,
-        Some(json!({"requests": [{"insertText": {"text": "More\n", "endOfSegmentLocation": {}}}]}))
+        Some(Body::Json(
+            json!({"requests": [{"insertText": {"text": "More\n", "endOfSegmentLocation": {}}}]})
+        ))
     );
     let replace = request(&authorized(
         Tool::Doc,
@@ -289,10 +292,10 @@ fn requests_follow_the_documented_shapes() {
     ));
     assert_eq!(
         replace.body,
-        Some(json!({"requests": [{"replaceAllText": {
+        Some(Body::Json(json!({"requests": [{"replaceAllText": {
             "replaceText": "stone",
             "containsText": {"text": "wood", "matchCase": false}
-        }}]}))
+        }}]})))
     );
     let range = request(&authorized(
         Tool::Sheet,
@@ -314,7 +317,9 @@ fn requests_follow_the_documented_shapes() {
     );
     assert_eq!(
         write.body,
-        Some(json!({"range": "Sheet1!A2", "majorDimension": "ROWS", "values": [["=IMPORTXML(\"x\")", 2.5, false]]}))
+        Some(Body::Json(
+            json!({"range": "Sheet1!A2", "majorDimension": "ROWS", "values": [["=IMPORTXML(\"x\")", 2.5, false]]})
+        ))
     );
     let append_rows = request(&authorized(
         Tool::Sheet,
@@ -480,22 +485,21 @@ impl Scripted {
     }
 }
 impl Transport for Scripted {
-    fn send(&self, request: &HttpRequest, token: &AccessToken) -> Result<HttpResponse, TransportError> {
-        self.sent
-            .borrow_mut()
-            .push((request.clone(), token.expose().to_owned()));
+    fn send(&self, request: &HttpRequest, bearer: Option<&AccessToken>) -> Result<HttpResponse, TransportError> {
+        let bearer = bearer.map(|token| token.expose().to_owned()).unwrap_or_default();
+        self.sent.borrow_mut().push((request.clone(), bearer));
         self.response.clone()
     }
 }
 struct Canary;
 impl TokenSource for Canary {
-    fn token(&self) -> Result<AccessToken, TokenError> {
+    fn token(&self, _: UnixSeconds) -> Result<AccessToken, TokenError> {
         Ok(AccessToken::new(CANARY.to_owned()))
     }
 }
 struct Unconnected;
 impl TokenSource for Unconnected {
-    fn token(&self) -> Result<AccessToken, TokenError> {
+    fn token(&self, _: UnixSeconds) -> Result<AccessToken, TokenError> {
         Err(TokenError::NotConnected)
     }
 }
@@ -504,7 +508,7 @@ impl TokenSource for Unconnected {
 fn the_executor_sends_one_request_with_the_hosts_token() {
     let read = authorized(Tool::Doc, json!({"action": "read", "document": DOC}));
     let transport = Scripted::new(Ok(ok(DOCUMENT)));
-    let outcome = execute(&read, &transport, &Canary, &Limits::DEFAULT).unwrap();
+    let outcome = execute(&read, &transport, &Canary, &Limits::DEFAULT, NOW).unwrap();
     assert!(matches!(outcome, Outcome::Document { .. }));
     let sent = transport.sent.into_inner();
     assert_eq!(sent.len(), 1);
@@ -516,7 +520,7 @@ fn the_executor_sends_one_request_with_the_hosts_token() {
 fn no_token_means_nothing_is_sent() {
     let read = authorized(Tool::Doc, json!({"action": "read", "document": DOC}));
     let transport = Scripted::new(Ok(ok(DOCUMENT)));
-    let error = execute(&read, &transport, &Unconnected, &Limits::DEFAULT).unwrap_err();
+    let error = execute(&read, &transport, &Unconnected, &Limits::DEFAULT, NOW).unwrap_err();
     assert_eq!(error, Error::Token(TokenError::NotConnected));
     assert_eq!(
         error.to_string(),
@@ -561,7 +565,7 @@ fn the_token_never_appears_in_requests_outcomes_or_errors() {
     for (tool, args, response) in cases {
         let authorized = authorized(tool, args);
         let transport = Scripted::new(response);
-        let result = execute(&authorized, &transport, &Canary, &Limits::DEFAULT);
+        let result = execute(&authorized, &transport, &Canary, &Limits::DEFAULT, NOW);
         let shown = [
             format!("{result:?}"),
             result
@@ -575,5 +579,47 @@ fn the_token_never_appears_in_requests_outcomes_or_errors() {
             format!("{:?}", request(&authorized)),
         ];
         assert!(shown.iter().all(|text| !text.contains(CANARY)), "{shown:?}");
+    }
+}
+
+#[test]
+fn no_operation_reaches_the_drive_api() {
+    let cases = [
+        (Tool::Doc, json!({"action": "read", "document": DOC})),
+        (Tool::Doc, json!({"action": "append", "document": DOC, "text": "x"})),
+        (
+            Tool::Doc,
+            json!({"action": "replace", "document": DOC, "find": "x", "text": "y"}),
+        ),
+        (
+            Tool::Sheet,
+            json!({"action": "read", "spreadsheet": SHEET, "range": "A1"}),
+        ),
+        (
+            Tool::Sheet,
+            json!({"action": "write", "spreadsheet": SHEET, "range": "A1", "rows": [["x"]]}),
+        ),
+        (
+            Tool::Sheet,
+            json!({"action": "append", "spreadsheet": SHEET, "range": "A1", "rows": [["x"]]}),
+        ),
+    ];
+    for (tool, args) in cases {
+        let url = url::Url::parse(&request(&authorized(tool, args)).url).unwrap();
+        assert!(
+            matches!(url.host_str(), Some("docs.googleapis.com" | "sheets.googleapis.com")),
+            "{url}"
+        );
+    }
+    // Listing or searching is not an action an agent can name.
+    for action in ["list", "search", "find"] {
+        assert!(op(Tool::Doc, json!({"action": action, "document": DOC})).is_err());
+        assert!(
+            op(
+                Tool::Sheet,
+                json!({"action": action, "spreadsheet": SHEET, "range": "A1"})
+            )
+            .is_err()
+        );
     }
 }

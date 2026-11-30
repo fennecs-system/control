@@ -157,7 +157,6 @@ dependencies = [
  "control-diff",
  "control-discord",
  "control-effect",
- "control-google",
  "control-grok",
  "control-http",
  "control-identity",
@@ -340,6 +339,8 @@ version = "0.1.0"
 name = "control-google"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "ring",
  "serde",
  "serde_json",
  "url",

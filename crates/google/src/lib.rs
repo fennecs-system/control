@@ -1,8 +1,9 @@
 //! The pure core of Control's Google Docs and Sheets tools: typed documents,
 //! ranges and operations, the operator's allowlist checked into an
 //! [`Authorized`] operation, the HTTP request as data, responses parsed into
-//! short plain text and rows, and size limits. The host's edge holds the
-//! access token and sends the request; agents only ever see the outcome.
+//! short plain text and rows, size limits, and the operator's "Sign in with
+//! Google" (`oauth`). The host holds tokens and sends requests; agents only
+//! ever see outcomes.
 use serde::Deserialize;
 use serde_json::Value;
 use std::fmt;
@@ -10,12 +11,17 @@ use std::fmt;
 mod access;
 mod exec;
 mod ids;
+mod oauth;
 mod request;
 mod response;
 pub use access::{Allowed, Authorized, Mode, Policy, Refusal, authorize};
 pub use exec::{AccessToken, Error, TokenError, TokenSource, Transport, TransportError, execute};
 pub use ids::{A1Range, DocumentId, FileId, SpreadsheetId};
-pub use request::{HttpRequest, Method, request};
+pub use oauth::{
+    AccessCache, BadSetting, Callback, CallbackError, ClientId, ClientSecret, CodeReceived, Credentials, Entropy,
+    Pending, RedirectUri, RefreshToken, Scope, SignIn, SignedIn, Started, access_token, refresh_request,
+};
+pub use request::{Body, Field, Form, HttpRequest, Method, request};
 pub use response::{HttpResponse, Outcome, parse};
 
 /// Why an agent's arguments are refused before anything is decided.
@@ -27,6 +33,10 @@ impl fmt::Display for Invalid {
     }
 }
 impl std::error::Error for Invalid {}
+
+/// Seconds since the Unix epoch, from the host's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnixSeconds(pub u64);
 
 /// A length in characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

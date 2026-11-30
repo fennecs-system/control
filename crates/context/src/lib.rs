@@ -114,7 +114,7 @@ impl Mcp {
     }
 }
 use roles::{ALL, JUDGE, LEAD, WORKERS};
-pub const TOOLS: [Tool; 38] = [
+pub const TOOLS: [Tool; 37] = [
     Tool {
         name: "tools.search",
         title: "Tool search",
@@ -579,22 +579,6 @@ pub const TOOLS: [Tool; 38] = [
         mcp_names: &[op("control.web.search"), w("control_web_search", "web search").judge()],
         execution: "host search broker",
         surface: "search window",
-        available: true,
-    },
-    Tool {
-        name: "google.docs",
-        title: "Google Docs",
-        description: "Docs · Sheets · allowlisted files",
-        href: None,
-        aliases: "google docs sheets spreadsheet document",
-        mcp_names: &[
-            op("control.google.doc"),
-            w("control_google_doc", "read/edit a Doc"),
-            op("control.google.sheet"),
-            w("control_google_sheet", "read/edit a Sheet"),
-        ],
-        execution: "host Google broker",
-        surface: "worker MCP / operator MCP",
         available: true,
     },
     Tool {

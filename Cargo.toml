@@ -45,7 +45,6 @@ control-antigravity = { path = "crates/antigravity" }
 control-local = { path = "crates/local" }
 control-inject = { path = "crates/inject" }
 control-search = { path = "crates/search" }
-control-google = { path = "crates/google" }
 control-tui = { path = "crates/tui", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 ring = "0.17.14"
