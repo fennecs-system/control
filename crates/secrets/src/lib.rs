@@ -3,21 +3,29 @@
 //! and a root key from a pluggable [`KeySource`].
 //!
 //! Depends on no other Control crate. Sealing and opening are pure (bytes,
-//! keys and an RNG in, bytes out); the directory and key file are reached
-//! only through [`Dir`] and [`KeySource`], which the caller passes in.
+//! keys and an RNG in, bytes out); the vault logic reaches the directory only
+//! through [`Dir`]/[`DirMut`]. [`Store`] is the edge the rest of Control
+//! calls: it takes locks, reads the key file and keeps the rollback anchor.
 //!
 //! There is deliberately no way to format a [`Secret`]: the only reader is
 //! [`Secret::expose`], for code that uses the value at the point of use.
 use std::fmt;
 
+#[cfg(all(target_os = "macos", feature = "secure-enclave"))]
+pub mod enclave;
+pub mod fs;
 mod key_file;
 mod secret;
+mod store;
 mod vault;
 pub mod xwing;
 
-pub use key_file::{KeyFile, KeySource, Staged};
+pub use key_file::{HardwareFactor, KeyFile, KeySource, Staged};
 pub use secret::{RootKey, Secret, SecretName, VALUE_LIMIT};
-pub use vault::{Dir, Entry, FsDir, IndexKey, RecipientEntry, Role, Vault};
+pub use store::{Paths, Store};
+pub use vault::{
+    Dir, DirMut, Entry, Epoch, Expect, IndexKey, RecipientEntry, Recovered, Role, Vault, check_anchor, encode_anchor,
+};
 
 /// The operating system's CSPRNG; panics only if the OS cannot supply randomness.
 pub fn system_rng() -> impl rand_core::CryptoRng {
@@ -130,6 +138,28 @@ pub enum Error {
         action: &'static str,
         kind: std::io::ErrorKind,
     },
+    /// Another process holds the write lock.
+    Busy,
+    /// A write expected another generation: someone else wrote first.
+    Conflict {
+        name: SecretName,
+        expected: Generation,
+        found: Option<Generation>,
+    },
+    AnchorMissing,
+    /// The index is older than the last commit this node recorded.
+    RolledBack {
+        index: u64,
+        anchor: u64,
+    },
+    /// The write committed but the anchor could not be advanced.
+    AnchorNotAdvanced,
+    /// The key file needs a hardware factor this process did not offer.
+    FactorRequired(&'static str),
+    /// A `<key>.next` from an interrupted rekey is in the way.
+    InterruptedRekey,
+    /// The Secure Enclave factor failed; the reason is fixed text.
+    Enclave(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -155,6 +185,17 @@ impl fmt::Display for Error {
             Self::AlreadyInitialized => f.write_str("a vault or key already exists here"),
             Self::UnsafeKeyFile(reason) => write!(f, "refusing the key file: {reason}"),
             Self::Io { action, kind } => write!(f, "could not {action}: {kind}"),
+            Self::Busy => f.write_str("another process is writing the vault; try again"),
+            Self::Conflict { name, expected, found } => match found {
+                Some(found) => write!(f, "{name} is at generation {} but generation {} was expected: another writer rotated it first", found.0, expected.0),
+                None => write!(f, "{name} was removed while generation {} was expected", expected.0),
+            },
+            Self::AnchorMissing => f.write_str("the rollback anchor is missing; if the node state was lost, run control secrets recover"),
+            Self::RolledBack { index, anchor } => write!(f, "the vault index is at epoch {index} but this node last committed epoch {anchor}: the vault directory was restored from an older copy"),
+            Self::AnchorNotAdvanced => f.write_str("the write committed, but the rollback anchor could not be updated"),
+            Self::FactorRequired(factor) => write!(f, "this key file also needs {factor}, which this build or process cannot offer"),
+            Self::InterruptedRekey => f.write_str("a <key>.next file from an interrupted rekey exists; if the vault opens with it, move it over the key file, otherwise remove it"),
+            Self::Enclave(reason) => write!(f, "Secure Enclave: {reason}"),
         }
     }
 }

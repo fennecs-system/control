@@ -10,6 +10,7 @@ use control_google::{
     UnixSeconds,
 };
 use std::{
+    cell::Cell,
     io::{self, Read},
     sync::{Mutex, PoisonError},
     time::Duration,
@@ -93,60 +94,87 @@ impl Connection {
     }
 }
 
-/// The node's secrets vault as the Google sign-in uses it. Opened per use,
-/// as `control secrets` opens it.
-pub(crate) struct Vault(Option<crate::secrets_cli::Paths>);
+/// The node's secrets vault as the Google sign-in uses it: unlocked per use,
+/// as `control secrets` unlocks it; each value is opened, used and zeroized
+/// inside `Store::with_secret`.
+pub(crate) struct Vault {
+    store: Box<dyn Fn() -> io::Result<control_secrets::Store>>,
+    /// The refresh token's generation when it was last read, so a rotation
+    /// writes only over the token it replaces.
+    read: Cell<Option<control_secrets::Generation>>,
+}
 impl Vault {
-    /// The node's vault; opening fails later if its paths cannot be found.
+    /// The node's vault; unlocking fails later if it is not set up.
     pub(crate) fn node() -> Self {
-        Self(crate::secrets_cli::Paths::node().ok())
+        Self::with(crate::secrets_cli::node_store)
     }
-    fn open(&self) -> Result<crate::secrets_cli::NodeVault, TokenError> {
-        let paths = self.0.as_ref().ok_or(TokenError::Unavailable)?;
-        crate::secrets_cli::open_node(paths).map_err(|_| TokenError::Unavailable)
+    fn with(store: impl Fn() -> io::Result<control_secrets::Store> + 'static) -> Self {
+        Self {
+            store: Box::new(store),
+            read: Cell::new(None),
+        }
     }
-    fn read(&self, name: &str) -> Result<Option<String>, TokenError> {
-        let name = control_secrets::SecretName::try_from(name).map_err(|_| TokenError::Unavailable)?;
-        match self.open()?.open_secret(&name) {
-            Ok(secret) => String::from_utf8(secret.expose().to_vec())
-                .map(Some)
-                .map_err(|_| TokenError::Unavailable),
+    fn store(&self) -> Result<control_secrets::Store, TokenError> {
+        (self.store)().map_err(|_| TokenError::Unavailable)
+    }
+    fn name(name: &str) -> Result<control_secrets::SecretName, TokenError> {
+        control_secrets::SecretName::try_from(name).map_err(|_| TokenError::Unavailable)
+    }
+    /// `name`'s value and generation, or `None` when it is not stored.
+    fn read(&self, name: &str) -> Result<Option<(String, control_secrets::Generation)>, TokenError> {
+        match self
+            .store()?
+            .with_secret(&Self::name(name)?, |secret| String::from_utf8(secret.expose().to_vec()))
+        {
+            Ok((Ok(value), generation)) => Ok(Some((value, generation))),
+            Ok((Err(_), _)) => Err(TokenError::Unavailable),
             Err(control_secrets::Error::Missing(_)) => Ok(None),
             Err(_) => Err(TokenError::Unavailable),
         }
     }
     /// Whether a sign-in is stored; reads the index only.
     pub(crate) fn connected(&self) -> Option<bool> {
-        let vault = self.open().ok()?;
-        Some(vault.list().any(|(name, _)| name.as_str() == REFRESH_TOKEN))
+        let names = self.store().ok()?.list().ok()?;
+        Some(names.iter().any(|(name, _)| name.as_str() == REFRESH_TOKEN))
     }
 }
 impl Credentials for Vault {
     fn refresh_token(&self) -> Result<RefreshToken, TokenError> {
-        self.read(REFRESH_TOKEN)?
-            .map(RefreshToken::new)
-            .ok_or(TokenError::NotConnected)
+        let (token, generation) = self.read(REFRESH_TOKEN)?.ok_or(TokenError::NotConnected)?;
+        self.read.set(Some(generation));
+        Ok(RefreshToken::new(token))
     }
     fn client_secret(&self) -> Result<Option<ClientSecret>, TokenError> {
-        Ok(self.read(CLIENT_SECRET)?.map(ClientSecret::new))
+        Ok(self.read(CLIENT_SECRET)?.map(|(secret, _)| ClientSecret::new(secret)))
     }
-    /// The server is the only writer of this name (`control secrets`
-    /// refuses it), so a replace cannot race another writer.
-    // TODO(#422): use the generation-checked `put` once the hardened vault lands.
+    /// A sign-in replaces whatever is stored. A rotation writes only over the
+    /// generation it read: if another writer rotated first, theirs is newer,
+    /// so it is kept and re-read rather than overwritten.
     fn replace_refresh_token(&self, token: &RefreshToken) -> Result<(), TokenError> {
-        let name = control_secrets::SecretName::try_from(REFRESH_TOKEN).map_err(|_| TokenError::Unavailable)?;
         let value =
             control_secrets::Secret::read_from(token.expose().as_bytes()).map_err(|_| TokenError::Unavailable)?;
-        self.open()?
-            .add(
-                name,
-                &value,
-                true,
-                control_secrets::UnixSeconds(crate::config::unix_seconds()),
-                &mut control_secrets::system_rng(),
-            )
-            .map(drop)
-            .map_err(|_| TokenError::Unavailable)
+        let expect = self
+            .read
+            .get()
+            .map_or(control_secrets::Expect::Any, control_secrets::Expect::Current);
+        match self.store()?.put(
+            Self::name(REFRESH_TOKEN)?,
+            &value,
+            expect,
+            control_secrets::UnixSeconds(crate::config::unix_seconds()),
+            &mut control_secrets::system_rng(),
+        ) {
+            Ok(entry) => {
+                self.read.set(Some(entry.generation));
+                Ok(())
+            }
+            Err(control_secrets::Error::Conflict { .. }) => {
+                self.read
+                    .set(self.read(REFRESH_TOKEN)?.map(|(_, generation)| generation));
+                Ok(())
+            }
+            Err(_) => Err(TokenError::Unavailable),
+        }
     }
 }
 

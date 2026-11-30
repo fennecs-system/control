@@ -1,15 +1,19 @@
 //! The vault: one sealed file per secret generation plus an index that
 //! records, per name, the generation and digest of the only file that may be
-//! opened. The index is MACed with a key derived from the root key, so
-//! sealing (which needs only public keys) cannot forge, swap or roll back an
-//! entry; replacing the index file is the single commit point of every write.
+//! opened. The index carries two MACs, one under a key derived from the root
+//! key and one under a key derived from the recovery key, so either holder
+//! can authenticate it while sealing (which needs only public keys) cannot
+//! forge, swap or roll back an entry. Replacing the index is the single
+//! commit point of every write, and each commit raises the index's epoch,
+//! which an anchor kept outside the directory checks against restores.
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
+use chacha20poly1305::aead::AeadInOut;
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hmac::{Hmac, KeyInit, Mac};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Backend, Error, Generation, Metadata, RootKey, Sealed, Secret, SecretName, UnixSeconds};
 
@@ -18,7 +22,7 @@ const INDEX_LIMIT: usize = 1 << 20;
 const SEALED_LIMIT: usize = crate::VALUE_LIMIT + 64 * 1024;
 const FORMAT: u32 = 1;
 
-/// The index MAC key, derived from the root key; zeroed on drop.
+/// An index MAC key, derived from a root or recovery key; zeroed on drop.
 pub struct IndexKey([u8; 32]);
 
 impl IndexKey {
@@ -28,9 +32,9 @@ impl IndexKey {
         Self(key)
     }
 
-    fn mac(&self) -> Hmac<Sha256> {
+    fn mac(&self, domain: &[u8]) -> Hmac<Sha256> {
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.0).expect("HMAC takes any key length");
-        mac.update(b"control-secrets index v1\0");
+        mac.update(domain);
         mac
     }
 }
@@ -39,6 +43,43 @@ impl Drop for IndexKey {
     fn drop(&mut self) {
         self.0.zeroize();
     }
+}
+
+/// The recovery MAC key travels in the index wrapped under this key, so a
+/// root-key holder can keep the recovery MAC current without the offline key.
+fn wrap_key(root: &RootKey) -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0; 32]);
+    crate::derive(&root.0, b"control-secrets v1 recovery mac wrap", &mut key[..]);
+    key
+}
+
+const WRAP_AAD: &[u8] = b"control-secrets v1 recovery index key";
+
+fn wrap_recovery<R: CryptoRng + ?Sized>(root: &RootKey, recovery: &IndexKey, rng: &mut R) -> String {
+    let mut nonce = [0; 24];
+    rng.fill_bytes(&mut nonce);
+    let mut buffer = Vec::with_capacity(32 + 16);
+    buffer.extend_from_slice(&recovery.0);
+    XChaCha20Poly1305::new_from_slice(&wrap_key(root)[..])
+        .expect("32-byte key")
+        .encrypt_in_place(&XNonce::from(nonce), WRAP_AAD, &mut buffer)
+        .expect("short input");
+    base64(&[&nonce[..], &buffer].concat())
+}
+
+fn unwrap_recovery(root: &RootKey, wrapped: &str) -> Result<IndexKey, Error> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(wrapped)
+        .map_err(|_| Error::Malformed)?;
+    let (nonce, sealed) = bytes.split_first_chunk::<24>().ok_or(Error::Malformed)?;
+    let mut buffer = Zeroizing::new(sealed.to_vec());
+    XChaCha20Poly1305::new_from_slice(&wrap_key(root)[..])
+        .expect("32-byte key")
+        .decrypt_in_place(&XNonce::from(*nonce), WRAP_AAD, &mut *buffer)
+        .map_err(|_| Error::Tampered)?;
+    let key: [u8; 32] = buffer.as_slice().try_into().map_err(|_| Error::Malformed)?;
+    Ok(IndexKey(key))
 }
 
 /// Why a recipient is listed.
@@ -68,10 +109,30 @@ pub struct Entry {
     sha256: String,
 }
 
+/// What a write expects to find, so concurrent rotations (an OAuth refresh
+/// token replaced by two refreshes at once) cannot silently overwrite each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expect {
+    /// The name must be new.
+    Absent,
+    /// The name must be at exactly this generation.
+    Current(Generation),
+    /// Create or replace whatever is there.
+    Any,
+}
+
+/// How many commits the index has seen; checked against an anchor kept
+/// outside the vault directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Epoch(pub u64);
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Body {
     format: u32,
+    epoch: Epoch,
     recipients: Vec<RecipientEntry>,
+    /// The recovery MAC key, wrapped under the root key.
+    recovery_mac_key: String,
     secrets: BTreeMap<SecretName, Entry>,
 }
 
@@ -79,7 +140,8 @@ struct Body {
 struct Stored {
     /// The body exactly as MACed, so verification never depends on re-encoding.
     body: String,
-    mac: String,
+    root_mac: String,
+    recovery_mac: String,
 }
 
 impl serde::Serialize for SecretName {
@@ -108,20 +170,46 @@ fn digest(sealed: &Sealed) -> String {
     base64(&Sha256::digest(&sealed.0))
 }
 
-fn encode_index(body: &Body, key: &IndexKey) -> Result<Vec<u8>, Error> {
-    let body = serde_json::to_string(body).map_err(|_| Error::Malformed)?;
-    let mac = base64(&key.mac().chain_update(body.as_bytes()).finalize().into_bytes());
-    serde_json::to_vec_pretty(&Stored { body, mac }).map_err(|_| Error::Malformed)
+const ROOT_DOMAIN: &[u8] = b"control-secrets index v1 root\0";
+const RECOVERY_DOMAIN: &[u8] = b"control-secrets index v1 recovery\0";
+
+/// Both MAC keys: whoever writes the index must keep both MACs valid.
+struct MacKeys {
+    root: IndexKey,
+    recovery: IndexKey,
 }
 
-fn decode_index(bytes: &[u8], key: &IndexKey) -> Result<Body, Error> {
+fn encode_index(body: &Body, keys: &MacKeys) -> Result<Vec<u8>, Error> {
+    let body = serde_json::to_string(body).map_err(|_| Error::Malformed)?;
+    let tag = |key: &IndexKey, domain| base64(&key.mac(domain).chain_update(body.as_bytes()).finalize().into_bytes());
+    let (root_mac, recovery_mac) = (tag(&keys.root, ROOT_DOMAIN), tag(&keys.recovery, RECOVERY_DOMAIN));
+    serde_json::to_vec_pretty(&Stored {
+        body,
+        root_mac,
+        recovery_mac,
+    })
+    .map_err(|_| Error::Malformed)
+}
+
+/// Which key authenticates the index on open.
+#[derive(Clone, Copy)]
+enum Holder {
+    Root,
+    Recovery,
+}
+
+fn decode_index(bytes: &[u8], key: &IndexKey, holder: Holder) -> Result<Body, Error> {
     use base64::Engine;
     let stored: Stored = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+    let (mac, domain) = match holder {
+        Holder::Root => (&stored.root_mac, ROOT_DOMAIN),
+        Holder::Recovery => (&stored.recovery_mac, RECOVERY_DOMAIN),
+    };
     let mac = base64::engine::general_purpose::STANDARD
-        .decode(&stored.mac)
+        .decode(mac)
         .map_err(|_| Error::Malformed)?;
     // Constant-time comparison; nothing in the body is trusted before this.
-    key.mac()
+    key.mac(domain)
         .chain_update(stored.body.as_bytes())
         .verify_slice(&mac)
         .map_err(|_| Error::Tampered)?;
@@ -129,11 +217,56 @@ fn decode_index(bytes: &[u8], key: &IndexKey) -> Result<Body, Error> {
     (body.format == FORMAT).then_some(body).ok_or(Error::Malformed)
 }
 
-/// The directory capability the vault writes through, so the vault logic runs
-/// the same over a real directory or an in-memory one.
+/// The anchor: the highest epoch this node has committed, MACed with the
+/// root key and kept outside the vault directory. An index older than its
+/// anchor was restored from an earlier copy.
+pub fn encode_anchor(epoch: Epoch, root: &RootKey) -> Vec<u8> {
+    format!("{} {}\n", epoch.0, base64(&anchor_mac(epoch, root))).into_bytes()
+}
+
+fn anchor_hmac(epoch: Epoch, root: &RootKey) -> Hmac<Sha256> {
+    let mut key = Zeroizing::new([0; 32]);
+    crate::derive(&root.0, b"control-secrets v1 anchor mac", &mut key[..]);
+    <Hmac<Sha256> as KeyInit>::new_from_slice(&key[..])
+        .expect("HMAC takes any key length")
+        .chain_update(epoch.0.to_be_bytes())
+}
+
+fn anchor_mac(epoch: Epoch, root: &RootKey) -> Vec<u8> {
+    anchor_hmac(epoch, root).finalize().into_bytes().to_vec()
+}
+
+/// Refuses an index whose epoch is below the anchor's, an altered anchor, or
+/// a missing one (a vault always has one from `init` on).
+pub fn check_anchor(anchor: Option<&[u8]>, root: &RootKey, index: Epoch) -> Result<(), Error> {
+    use base64::Engine;
+    let text = std::str::from_utf8(anchor.ok_or(Error::AnchorMissing)?).map_err(|_| Error::Malformed)?;
+    let (epoch, mac) = text.trim_end().split_once(' ').ok_or(Error::Malformed)?;
+    let epoch = Epoch(epoch.parse().map_err(|_| Error::Malformed)?);
+    let mac = base64::engine::general_purpose::STANDARD
+        .decode(mac)
+        .map_err(|_| Error::Malformed)?;
+    anchor_hmac(epoch, root)
+        .verify_slice(&mac)
+        .map_err(|_| Error::Tampered)?;
+    if epoch > index {
+        return Err(Error::RolledBack {
+            index: index.0,
+            anchor: epoch.0,
+        });
+    }
+    Ok(())
+}
+
+/// Reading the directory the vault lives in.
 pub trait Dir {
     /// The file's bytes, or `None` if it does not exist; refuses past `limit`.
     fn read(&self, file: &str, limit: usize) -> Result<Option<Vec<u8>>, Error>;
+}
+
+/// Writing it. Only a directory held under an exclusive lock implements
+/// this, so no two writers can interleave.
+pub trait DirMut: Dir {
     /// Writes a file that must not exist yet, durably.
     fn create(&self, file: &str, bytes: &[u8]) -> Result<(), Error>;
     /// Replaces a file atomically: readers see the old or the new bytes.
@@ -146,78 +279,78 @@ pub trait Dir {
 pub struct Vault<B, D> {
     dir: D,
     backend: B,
-    key: IndexKey,
+    keys: MacKeys,
     body: Body,
 }
 
-impl<B: Backend, D: Dir> Vault<B, D> {
+/// A vault opened with the recovery key: readable, and able only to move
+/// everything to a new root key.
+pub struct Recovered<B, D> {
+    dir: D,
+    backend: B,
+    recovery: IndexKey,
+    body: Body,
+}
+
+impl<B: Backend, D: DirMut> Vault<B, D> {
     /// Starts an empty vault in `dir`; refuses if one exists.
-    pub fn create(dir: D, backend: B, key: IndexKey, recipients: Vec<RecipientEntry>) -> Result<Self, Error> {
+    pub fn create<R: CryptoRng + ?Sized>(
+        dir: D,
+        backend: B,
+        root: &RootKey,
+        recovery: IndexKey,
+        recipients: Vec<RecipientEntry>,
+        rng: &mut R,
+    ) -> Result<Self, Error> {
         if dir.read(INDEX, INDEX_LIMIT)?.is_some() {
             return Err(Error::AlreadyInitialized);
         }
         let body = Body {
             format: FORMAT,
+            epoch: Epoch(1),
             recipients,
+            recovery_mac_key: wrap_recovery(root, &recovery, rng),
             secrets: BTreeMap::new(),
         };
-        dir.create(INDEX, &encode_index(&body, &key)?)?;
+        let keys = MacKeys {
+            root: IndexKey::derive(root),
+            recovery,
+        };
+        dir.create(INDEX, &encode_index(&body, &keys)?)?;
         Ok(Self {
             dir,
             backend,
-            key,
+            keys,
             body,
         })
     }
 
-    /// Opens the vault in `dir`, authenticating its index with `key`, then
-    /// building the backend from the recipients the index lists.
-    pub fn open(
-        dir: D,
-        key: IndexKey,
-        backend: impl FnOnce(&[RecipientEntry]) -> Result<B, Error>,
-    ) -> Result<Self, Error> {
-        let bytes = dir.read(INDEX, INDEX_LIMIT)?.ok_or(Error::NoVault)?;
-        let body = decode_index(&bytes, &key)?;
-        let backend = backend(&body.recipients)?;
-        Ok(Self {
-            dir,
-            backend,
-            key,
-            body,
-        })
-    }
-
-    /// Names and metadata only.
-    pub fn list(&self) -> impl Iterator<Item = (&SecretName, &Entry)> {
-        self.body.secrets.iter()
-    }
-
-    pub fn recipients(&self) -> &[RecipientEntry] {
-        &self.body.recipients
-    }
-
-    /// Seals `value` under `name`. An existing name is refused unless
-    /// `replace`, which writes the next generation and retires the old file.
-    pub fn add<R: CryptoRng + ?Sized>(
+    /// Seals `value` under `name` if `expect` holds, as the next generation,
+    /// and retires the previous file.
+    pub fn put<R: CryptoRng + ?Sized>(
         &mut self,
         name: SecretName,
         value: &Secret,
-        replace: bool,
+        expect: Expect,
         now: UnixSeconds,
         rng: &mut R,
     ) -> Result<Entry, Error> {
         let previous = self.body.secrets.get(&name).cloned();
-        if previous.is_some() && !replace {
-            return Err(Error::Exists(name));
+        let found = previous.as_ref().map(|entry| entry.generation);
+        match (expect, found) {
+            (Expect::Absent, Some(_)) => return Err(Error::Exists(name)),
+            (Expect::Current(expected), found) if found != Some(expected) => {
+                return Err(Error::Conflict { name, expected, found });
+            }
+            _ => {}
         }
         let meta = Metadata {
             name: name.clone(),
-            generation: Generation(previous.as_ref().map_or(1, |entry| entry.generation.0 + 1)),
+            generation: Generation(found.map_or(1, |generation| generation.0 + 1)),
             created: previous.as_ref().map_or(now, |entry| entry.created),
         };
         let sealed = self.backend.seal(&meta, value, rng)?;
-        let entry = self.write(&meta, &sealed, now)?;
+        let entry = write(&self.dir, &meta, &sealed, now)?;
         let mut body = self.body.clone();
         body.secrets.insert(name.clone(), entry.clone());
         self.commit(body)?;
@@ -225,12 +358,6 @@ impl<B: Backend, D: Dir> Vault<B, D> {
             self.dir.remove(&file_name(&name, previous.generation))?;
         }
         Ok(entry)
-    }
-
-    /// Opens `name`, refusing a file that is not exactly the indexed one.
-    pub fn open_secret(&self, name: &SecretName) -> Result<Secret, Error> {
-        let (meta, sealed) = self.sealed(name)?;
-        self.backend.open(&meta, &sealed)
     }
 
     /// Forgets `name` in the backend, drops it from the index, removes its file.
@@ -248,94 +375,224 @@ impl<B: Backend, D: Dir> Vault<B, D> {
         self.dir.remove(&file_name(name, entry.generation))
     }
 
-    /// Reseals every secret for `backend` (fresh data keys, next generation)
-    /// and authenticates the new index with `key`. The new index is the commit
-    /// point: until it is written the old vault is intact and `committed` is
-    /// not called; right after it, `committed` puts the new key in place
-    /// (from then on only the new key opens the index), then the old files
-    /// are removed and nothing the old key opens remains.
+    /// Reseals every secret for `backend` under `root`; see [`reseal`].
     pub fn rekey<B2: Backend, R: CryptoRng + ?Sized>(
         self,
         backend: B2,
-        key: IndexKey,
+        root: &RootKey,
         recipients: Vec<RecipientEntry>,
         now: UnixSeconds,
         rng: &mut R,
         committed: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Vault<B2, D>, Error> {
-        let secrets = self
-            .body
-            .secrets
-            .iter()
-            .map(|(name, entry)| {
-                let value = self.open_secret(name)?;
-                let next = Metadata {
-                    name: name.clone(),
-                    generation: Generation(entry.generation.0 + 1),
-                    created: entry.created,
-                };
-                let sealed = backend.seal(&next, &value, rng)?;
-                let entry = self.write(&next, &sealed, now)?;
-                Ok((name.clone(), entry))
-            })
-            .collect::<Result<BTreeMap<_, _>, Error>>()?;
-        let body = Body {
-            format: FORMAT,
-            recipients,
-            secrets,
-        };
-        self.dir.replace(INDEX, &encode_index(&body, &key)?)?;
-        committed()?;
-        self.body
-            .secrets
-            .iter()
-            .try_for_each(|(name, entry)| self.dir.remove(&file_name(name, entry.generation)))?;
-        Ok(Vault {
-            dir: self.dir,
+        let Self {
+            dir,
+            backend: old,
+            keys,
+            body,
+        } = self;
+        reseal(
+            dir,
+            &old,
+            &body,
             backend,
-            key,
+            root,
+            keys.recovery,
+            recipients,
+            now,
+            rng,
+            committed,
+        )
+    }
+
+    fn commit(&mut self, mut body: Body) -> Result<(), Error> {
+        body.epoch = Epoch(self.body.epoch.0 + 1);
+        self.dir.replace(INDEX, &encode_index(&body, &self.keys)?)?;
+        self.body = body;
+        Ok(())
+    }
+}
+
+impl<B: Backend, D: Dir> Vault<B, D> {
+    /// Opens the vault in `dir`, authenticating its index with `root`, then
+    /// building the backend from the recipients the index lists.
+    pub fn open(
+        dir: D,
+        root: &RootKey,
+        backend: impl FnOnce(&[RecipientEntry]) -> Result<B, Error>,
+    ) -> Result<Self, Error> {
+        let bytes = dir.read(INDEX, INDEX_LIMIT)?.ok_or(Error::NoVault)?;
+        let own = IndexKey::derive(root);
+        let body = decode_index(&bytes, &own, Holder::Root)?;
+        let keys = MacKeys {
+            root: own,
+            recovery: unwrap_recovery(root, &body.recovery_mac_key)?,
+        };
+        let backend = backend(&body.recipients)?;
+        Ok(Self {
+            dir,
+            backend,
+            keys,
             body,
         })
     }
 
-    fn sealed(&self, name: &SecretName) -> Result<(Metadata, Sealed), Error> {
-        let entry = self
-            .body
-            .secrets
-            .get(name)
-            .ok_or_else(|| Error::Missing(name.clone()))?;
-        let expected = meta(name, entry);
-        let sealed = self
-            .dir
-            .read(&file_name(name, entry.generation), SEALED_LIMIT)?
-            .map(Sealed)
-            .ok_or_else(|| Error::Missing(name.clone()))?;
-        // Header first, for a precise error on a swapped or restored file; the
-        // digest then pins the exact bytes, and the backend authenticates them.
-        expected.expect(&self.backend.inspect(&sealed)?)?;
-        if digest(&sealed) != entry.sha256 {
-            return Err(Error::NotIndexed(name.clone()));
-        }
-        Ok((expected, sealed))
+    /// Names and metadata only.
+    pub fn list(&self) -> impl Iterator<Item = (&SecretName, &Entry)> {
+        self.body.secrets.iter()
     }
 
-    fn write(&self, meta: &Metadata, sealed: &Sealed, now: UnixSeconds) -> Result<Entry, Error> {
-        // Replace, not create: a file left by an interrupted write is unindexed
-        // and safe to overwrite.
-        self.dir.replace(&file_name(&meta.name, meta.generation), &sealed.0)?;
-        Ok(Entry {
-            generation: meta.generation,
-            created: meta.created,
-            updated: now,
-            sha256: digest(sealed),
+    pub fn recipients(&self) -> &[RecipientEntry] {
+        &self.body.recipients
+    }
+
+    pub fn epoch(&self) -> Epoch {
+        self.body.epoch
+    }
+
+    /// Opens `name` with its generation, refusing a file that is not exactly the indexed one.
+    pub fn open_secret(&self, name: &SecretName) -> Result<(Secret, Generation), Error> {
+        open_indexed(&self.dir, &self.backend, &self.body, name)
+    }
+}
+
+impl<B: Backend, D: DirMut> Recovered<B, D> {
+    /// Authenticates the index with the recovery key alone.
+    pub fn open(
+        dir: D,
+        recovery: &RootKey,
+        backend: impl FnOnce(&[RecipientEntry]) -> Result<B, Error>,
+    ) -> Result<Self, Error> {
+        let bytes = dir.read(INDEX, INDEX_LIMIT)?.ok_or(Error::NoVault)?;
+        let key = IndexKey::derive(recovery);
+        let body = decode_index(&bytes, &key, Holder::Recovery)?;
+        let backend = backend(&body.recipients)?;
+        Ok(Self {
+            dir,
+            backend,
+            recovery: key,
+            body,
         })
     }
 
-    fn commit(&mut self, body: Body) -> Result<(), Error> {
-        self.dir.replace(INDEX, &encode_index(&body, &self.key)?)?;
-        self.body = body;
-        Ok(())
+    pub fn list(&self) -> impl Iterator<Item = (&SecretName, &Entry)> {
+        self.body.secrets.iter()
     }
+
+    pub fn recipients(&self) -> &[RecipientEntry] {
+        &self.body.recipients
+    }
+
+    /// Reseals everything under a new root key; see [`reseal`].
+    pub fn rekey<B2: Backend, R: CryptoRng + ?Sized>(
+        self,
+        backend: B2,
+        root: &RootKey,
+        recipients: Vec<RecipientEntry>,
+        now: UnixSeconds,
+        rng: &mut R,
+        committed: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<Vault<B2, D>, Error> {
+        let Self {
+            dir,
+            backend: old,
+            recovery,
+            body,
+        } = self;
+        reseal(
+            dir, &old, &body, backend, root, recovery, recipients, now, rng, committed,
+        )
+    }
+}
+
+fn open_indexed<B: Backend, D: Dir>(
+    dir: &D,
+    backend: &B,
+    body: &Body,
+    name: &SecretName,
+) -> Result<(Secret, Generation), Error> {
+    let entry = body.secrets.get(name).ok_or_else(|| Error::Missing(name.clone()))?;
+    let expected = meta(name, entry);
+    let sealed = dir
+        .read(&file_name(name, entry.generation), SEALED_LIMIT)?
+        .map(Sealed)
+        .ok_or_else(|| Error::Missing(name.clone()))?;
+    // Header first, for a precise error on a swapped or restored file; the
+    // digest then pins the exact bytes, and the backend authenticates them.
+    expected.expect(&backend.inspect(&sealed)?)?;
+    if digest(&sealed) != entry.sha256 {
+        return Err(Error::NotIndexed(name.clone()));
+    }
+    Ok((backend.open(&expected, &sealed)?, entry.generation))
+}
+
+/// Reseals every secret for `backend` (fresh data keys, next generation) and
+/// authenticates the new index with `root` (the recovery MAC key carried
+/// over). The new index is the commit point: until it is written the old
+/// vault is intact and `committed` is not called; right after it, `committed`
+/// puts the new key in place (from then on only the new key opens the
+/// index), then the old files are removed and nothing the old key opens remains.
+#[allow(clippy::too_many_arguments)]
+fn reseal<B1: Backend, B2: Backend, D: DirMut, R: CryptoRng + ?Sized>(
+    dir: D,
+    old_backend: &B1,
+    old: &Body,
+    backend: B2,
+    root: &RootKey,
+    recovery: IndexKey,
+    recipients: Vec<RecipientEntry>,
+    now: UnixSeconds,
+    rng: &mut R,
+    committed: impl FnOnce() -> Result<(), Error>,
+) -> Result<Vault<B2, D>, Error> {
+    let secrets = old
+        .secrets
+        .iter()
+        .map(|(name, entry)| {
+            let (value, _) = open_indexed(&dir, old_backend, old, name)?;
+            let next = Metadata {
+                name: name.clone(),
+                generation: Generation(entry.generation.0 + 1),
+                created: entry.created,
+            };
+            let sealed = backend.seal(&next, &value, rng)?;
+            Ok((name.clone(), write(&dir, &next, &sealed, now)?))
+        })
+        .collect::<Result<BTreeMap<_, _>, Error>>()?;
+    let body = Body {
+        format: FORMAT,
+        epoch: Epoch(old.epoch.0 + 1),
+        recipients,
+        recovery_mac_key: wrap_recovery(root, &recovery, rng),
+        secrets,
+    };
+    let keys = MacKeys {
+        root: IndexKey::derive(root),
+        recovery,
+    };
+    dir.replace(INDEX, &encode_index(&body, &keys)?)?;
+    committed()?;
+    old.secrets
+        .iter()
+        .try_for_each(|(name, entry)| dir.remove(&file_name(name, entry.generation)))?;
+    Ok(Vault {
+        dir,
+        backend,
+        keys,
+        body,
+    })
+}
+
+fn write<D: DirMut>(dir: &D, meta: &Metadata, sealed: &Sealed, now: UnixSeconds) -> Result<Entry, Error> {
+    // Replace, not create: a file left by an interrupted write is unindexed
+    // and safe to overwrite.
+    dir.replace(&file_name(&meta.name, meta.generation), &sealed.0)?;
+    Ok(Entry {
+        generation: meta.generation,
+        created: meta.created,
+        updated: now,
+        sha256: digest(sealed),
+    })
 }
 
 fn meta(name: &SecretName, entry: &Entry) -> Metadata {
@@ -343,102 +600,5 @@ fn meta(name: &SecretName, entry: &Entry) -> Metadata {
         name: name.clone(),
         generation: entry.generation,
         created: entry.created,
-    }
-}
-
-/// A private directory on disk (0700, files 0600).
-pub struct FsDir(PathBuf);
-
-impl FsDir {
-    /// Creates `path` if needed and makes it owner-only.
-    pub fn private(path: &Path) -> Result<Self, Error> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(path).map_err(io("create the vault directory"))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-            .map_err(io("restrict the vault directory"))?;
-        Ok(Self(path.to_owned()))
-    }
-
-    /// An existing directory, never created; a missing one is [`Error::NoVault`].
-    pub fn existing(path: &Path) -> Result<Self, Error> {
-        path.is_dir().then(|| Self(path.to_owned())).ok_or(Error::NoVault)
-    }
-}
-
-fn io(action: &'static str) -> impl Fn(std::io::Error) -> Error {
-    move |error| Error::Io {
-        action,
-        kind: error.kind(),
-    }
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::AlreadyExists => Error::AlreadyInitialized,
-            kind => Error::Io {
-                action: "create a vault file",
-                kind,
-            },
-        })?;
-    file.write_all(bytes).map_err(io("write a vault file"))?;
-    file.sync_all().map_err(io("sync a vault file"))
-}
-
-impl Dir for FsDir {
-    fn read(&self, file: &str, limit: usize) -> Result<Option<Vec<u8>>, Error> {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.0.join(file));
-        let file = match opened {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(Error::Io {
-                    action: "open a vault file",
-                    kind: error.kind(),
-                });
-            }
-        };
-        let mut bytes = Vec::new();
-        file.take(limit as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(io("read a vault file"))?;
-        (bytes.len() <= limit).then_some(Some(bytes)).ok_or(Error::Malformed)
-    }
-
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        write_new(&self.0.join(file), bytes)
-    }
-
-    fn replace(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        let temporary = self.0.join(format!(".{file}.new"));
-        self.remove(&format!(".{file}.new"))?;
-        write_new(&temporary, bytes)?;
-        std::fs::rename(&temporary, self.0.join(file)).map_err(io("replace a vault file"))?;
-        // The rename is durable only once the directory entry is synced.
-        std::fs::File::open(&self.0)
-            .and_then(|dir| dir.sync_all())
-            .map_err(io("sync the vault directory"))
-    }
-
-    fn remove(&self, file: &str) -> Result<(), Error> {
-        match std::fs::remove_file(self.0.join(file)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Error::Io {
-                action: "remove a vault file",
-                kind: error.kind(),
-            }),
-            _ => Ok(()),
-        }
     }
 }
