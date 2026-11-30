@@ -47,8 +47,8 @@ impl<'a> Call<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Handler {
-    /// Needs no state; runs after the lock is released.
-    Pure(fn(&Call<'_>) -> Value),
+    /// Needs no state, only the server's integrations; runs after the lock is released.
+    Pure(fn(&crate::integrations::Integrations, &Call<'_>) -> Value),
     /// Copies a view in one critical section; the reply is built after release.
     Read(&'static dyn ReadTool),
     /// Changes state and stages its checkpoint under the lock (`Save`);
@@ -74,7 +74,7 @@ impl Handler {
         match self {
             Handler::Pure(run) => {
                 drop(state);
-                run(call)
+                run(shared.integrations(), call)
             }
             Handler::Read(tool) => tool.answer(state, caller, call),
             Handler::Write(apply) => shared

@@ -49,7 +49,7 @@ const fn entry(fence: Fence, handler: Handler) -> Entry {
 
 static NOT_ALLOWED: Entry = entry(
     Fence::Design,
-    Handler::Pure(|_| {
+    Handler::Pure(|_, _| {
         failure(
             "Tool is not allowed for this worker. Next: call control_tool_search {} to list the tools this session may call.",
         )
@@ -360,8 +360,12 @@ fn rooms(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_,
 }
 
 /// Network requests and compilation run without the lock.
-fn toolbox(call: &Call<'_>) -> Value {
-    crate::toolbox::result(crate::toolbox::call(toolbox_name(call.name), call.arguments))
+fn toolbox(integrations: &crate::integrations::Integrations, call: &Call<'_>) -> Value {
+    crate::toolbox::result(crate::toolbox::call(
+        integrations,
+        toolbox_name(call.name),
+        call.arguments,
+    ))
 }
 /// A worker spelling of a toolbox tool resolves to its registered name.
 fn toolbox_name(name: &str) -> &str {
@@ -371,7 +375,7 @@ fn toolbox_name(name: &str) -> &str {
         })
         .unwrap_or(name)
 }
-fn browser_capture(call: &Call<'_>) -> Value {
+fn browser_capture(_: &crate::integrations::Integrations, call: &Call<'_>) -> Value {
     crate::web_access::capture_tool(call.arguments).unwrap_or_else(|error| crate::toolbox::result(Err(error)))
 }
 
@@ -388,7 +392,13 @@ static MODEL_GENERATE: External<String> = External {
 /// Searches are charged to the attempt; the request is sent after release.
 static WEB_SEARCH: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),
-    run: |run, _, call| crate::toolbox::result(crate::toolbox::search::worker(&run, call.arguments)),
+    run: |run, shared, call| {
+        crate::toolbox::result(crate::toolbox::search::worker(
+            shared.integrations().search(),
+            &run,
+            call.arguments,
+        ))
+    },
 };
 static WEB_FETCH: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),

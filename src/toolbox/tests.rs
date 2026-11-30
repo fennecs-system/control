@@ -1,8 +1,16 @@
 use super::*;
 #[test]
 fn toolbox_tools_reject_unknown_arguments() {
-    assert!(call("control.rust.run", &json!({"code":"", "mount":"/"})).is_err());
-    assert!(call("control.web.search", &json!({"query":"", "url":"http://localhost"})).is_err());
+    let integrations = crate::integrations::Integrations::new();
+    assert!(call(&integrations, "control.rust.run", &json!({"code":"", "mount":"/"})).is_err());
+    assert!(
+        call(
+            &integrations,
+            "control.web.search",
+            &json!({"query":"", "url":"http://localhost"})
+        )
+        .is_err()
+    );
 }
 #[test]
 #[ignore = "requires the pinned Nix development image; no model calls"]
