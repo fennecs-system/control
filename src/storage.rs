@@ -244,7 +244,7 @@ fn adopt(directory: &Path, recovered: Recovered) -> bool {
         .filter_map(|i| log.read(i).ok().flatten())
         .map(|line| line.len() + 1)
         .sum();
-    let writer = Writer::new(Files::new(directory, Some(log)), writer::retry_then_degrade);
+    let writer = writer(Files::new(directory, Some(log)));
     published().lock().unwrap_or_else(PoisonError::into_inner).insert(
         directory.to_owned(),
         Published {
@@ -644,7 +644,7 @@ fn stage<T>(
     let current = match all.entry(directory.to_owned()) {
         Entry::Occupied(current) => current.into_mut(),
         Entry::Vacant(vacant) => vacant.insert(Published {
-            writer: Writer::new(Files::new(directory, None), writer::retry_then_degrade),
+            writer: writer(Files::new(directory, None)),
             log_bytes: 0,
             base: None,
         }),
@@ -653,6 +653,15 @@ fn stage<T>(
     current.log_bytes = log_bytes;
     current.base = Some(encoded);
     Ok(staged)
+}
+
+/// A writer for `files`. Writers live in the process-wide `published()` map
+/// and are created on first save, where no spawner is passed in, so the
+/// store core builds the thread runtime for its prober here; this moves to
+/// the one spawner once storage is passed in instead of reached globally.
+fn writer(files: Files) -> Writer {
+    let spawner = control_effect::spawn::Spawner::new(Arc::new(control_effect::threads::Threads));
+    Writer::new(&spawner, files, writer::retry_then_degrade)
 }
 
 /// The files a writer owns: `state.json`, replaced whole by a compaction, and

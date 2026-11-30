@@ -36,8 +36,11 @@ fn egress(state: &mut State, run: &str, nonce: &str, host: &str, port: u16) -> S
 /// Runs the policy with the service check passing and `host` pinned to `ip`.
 fn decide(shared: &Store, id: &str, policy: &AutoApproval, ip: &str) -> Option<Value> {
     let ip: IpAddr = ip.parse().unwrap();
-    let writer =
-        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
+    let writer = control_journal::writer::Writer::new(
+        &crate::test_support::threads(),
+        crate::store::scripted::Disk::default(),
+        crate::store::scripted::quick,
+    );
     auto_approve(
         shared,
         id,

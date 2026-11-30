@@ -553,7 +553,7 @@ fn a_publication_reaches_github_only_once_its_intent_is_durable() {
         "{error}"
     );
     assert!(store.read(|state| state.github_publications.is_empty()).unwrap());
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = intend(&store, &chat, second, "a-fixture", &config, BASE, stage(&writer));
     let Err(error) = kept else {
         panic!("no publication to continue before its intent is durable")

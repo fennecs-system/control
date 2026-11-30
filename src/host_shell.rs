@@ -16,11 +16,22 @@ fn fail(message: &str) -> io::Error {
 }
 #[cfg(test)]
 fn shell(image: &str, name: &str, node: &str, workspace: &Path, command: &str) -> io::Result<Value> {
-    shell_scoped(crate::engine::isolation(), image, name, node, workspace, command, false)
+    shell_scoped(
+        &crate::test_support::threads(),
+        crate::engine::isolation(),
+        image,
+        name,
+        node,
+        workspace,
+        command,
+        false,
+    )
 }
 /// A credential-free shell is the only workspace execution capability Claude receives.
 /// The caller supplies persisted attempt inputs, never Docker options from the model.
+#[allow(clippy::too_many_arguments)]
 pub fn shell_scoped(
+    spawner: &control_effect::spawn::Spawner,
     isolation: &dyn Isolation,
     image: &str,
     name: &str,
@@ -30,6 +41,7 @@ pub fn shell_scoped(
     readonly: bool,
 ) -> io::Result<Value> {
     shell_bounded(
+        spawner,
         isolation,
         image,
         name,
@@ -43,6 +55,7 @@ pub fn shell_scoped(
 /// A command stopped at `deadline` fails with [`io::ErrorKind::TimedOut`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shell_bounded(
+    spawner: &control_effect::spawn::Spawner,
     isolation: &dyn Isolation,
     image: &str,
     name: &str,
@@ -77,8 +90,8 @@ pub(crate) fn shell_bounded(
         },
     )?;
     let mut child = isolation.spawn(&spec, Streams::new(Stream::Null, Stream::Piped, Stream::Piped))?;
-    let stdout = drain(child.stdout.take().unwrap(), 12000);
-    let stderr = drain(child.stderr.take().unwrap(), 4000);
+    let stdout = drain(spawner, child.stdout.take().unwrap(), 12000);
+    let stderr = drain(spawner, child.stderr.take().unwrap(), 4000);
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {

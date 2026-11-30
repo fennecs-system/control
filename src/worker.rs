@@ -1529,7 +1529,7 @@ fn execute(
         owner: early.as_ref().map(|(granted, _)| granted.owner()),
     };
     let (probed, prepared) = spawner.alongside(
-        || turns.probe(&probing, &crate::agent_host::NODE),
+        || turns.probe(&probing, &crate::agent_host::ThisNode(spawner)),
         || prepare_attempt(spawner, scope, attempt, bridge, id, &baseline, &workspace),
     );
     let probed = probed.unwrap_or_else(|_| {
@@ -1624,7 +1624,7 @@ fn execute(
                 .ok()
                 .flatten()
         }),
-        spawner,
+        node: crate::agent_host::ThisNode(spawner),
     };
     // A proxied key's relay serves the turn's container while it runs.
     let container = format!("control-{id}");

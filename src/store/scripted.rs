@@ -78,7 +78,8 @@ pub(crate) fn stage(writer: &Writer) -> impl Fn(&mut State, Staging) -> std::io:
 /// Stages one line on a writer whose disk never fails, shared by the tests
 /// that only need their saves to become durable.
 pub(crate) fn durable(state: &mut State, staging: Staging) -> std::io::Result<Saving> {
-    static WRITER: LazyLock<Writer> = LazyLock::new(|| Writer::new(Disk::default(), quick));
+    static WRITER: LazyLock<Writer> =
+        LazyLock::new(|| Writer::new(&crate::test_support::threads(), Disk::default(), quick));
     stage(&WRITER)(state, staging)
 }
 /// Refuses before staging, as `storage::submit` does while storage is unavailable.

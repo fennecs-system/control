@@ -1,6 +1,9 @@
 use super::*;
 use std::{process::Command, time::Duration};
 
+fn threads() -> Spawner {
+    Spawner::new(std::sync::Arc::new(control_effect::threads::Threads))
+}
 fn soon() -> Option<Instant> {
     Some(Instant::now() + Duration::from_secs(10))
 }
@@ -13,7 +16,7 @@ fn status(watched: &Watched) -> io::Result<ExitStatus> {
 
 #[test]
 fn exit_is_delivered_without_polling_and_kill_after_exit_is_a_no_op() {
-    let watched = watch(Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap()).unwrap();
+    let watched = watch(&threads(), Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap()).unwrap();
     assert_eq!(status(&watched).unwrap().code(), Some(7));
     watched.kill();
     assert!(*watched.exited.lock().unwrap());
@@ -21,7 +24,7 @@ fn exit_is_delivered_without_polling_and_kill_after_exit_is_a_no_op() {
 
 #[test]
 fn kill_stops_a_running_child_and_deadlines_and_cancellation_end_waits() {
-    let watched = watch(Command::new("sleep").arg("30").spawn().unwrap()).unwrap();
+    let watched = watch(&threads(), Command::new("sleep").arg("30").spawn().unwrap()).unwrap();
     assert!(matches!(
         watched.wait(Some(Instant::now() + Duration::from_millis(20)), &CancelToken::new()),
         Recv::Elapsed
@@ -66,7 +69,7 @@ fn dropping_a_watch_while_unwinding_kills_and_reaps_the_child() {
     let child = Command::new("sleep").arg("30").spawn().unwrap();
     let pid = child.id() as libc::pid_t;
     let unwound = std::panic::catch_unwind(move || {
-        let _watched = watch(child).unwrap();
+        let _watched = watch(&threads(), child).unwrap();
         panic!("supervisor failed");
     });
     assert!(unwound.is_err());
@@ -100,4 +103,11 @@ fn other_observation_errors_still_stop_reap_and_release_output() {
     reader.join().unwrap().unwrap();
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "child must be stopped and reaped");
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[test]
+fn a_refused_waiter_kills_and_reaps_the_child() {
+    let refusing = Spawner::new(std::sync::Arc::new(control_effect::spawn::Inline::refusing()));
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    assert!(watch(&refusing, child).is_err());
 }

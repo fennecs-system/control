@@ -60,7 +60,7 @@ pub(super) fn call(
         .map(|_| crate::logins::locate(&crate::accounts::default_for(backend)))
         .transpose()?;
     let spec = backend.agent().text_run(
-        &crate::agent_host::NODE,
+        &crate::agent_host::ThisNode(spawner),
         isolation,
         &crate::backend::TextCall {
             image: &image,

@@ -1479,6 +1479,7 @@ fn an_approval_lost_after_the_release_keeps_its_grant() {
     fn lost(state: &mut State, staging: crate::store::Staging) -> io::Result<crate::storage::Saving> {
         static WRITER: std::sync::LazyLock<control_journal::writer::Writer> = std::sync::LazyLock::new(|| {
             control_journal::writer::Writer::new(
+                &crate::test_support::threads(),
                 crate::store::scripted::Disk::failing(3),
                 crate::store::scripted::quick,
             )

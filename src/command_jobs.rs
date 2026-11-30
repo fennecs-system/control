@@ -626,7 +626,7 @@ fn logs(spawner: &Spawner, isolation: &dyn Isolation, job: &Job) -> io::Result<S
             text
         }
     };
-    let (text, success) = spawner.alongside(drain, || match crate::child::watch(child) {
+    let (text, success) = spawner.alongside(drain, || match crate::child::watch(spawner, child) {
         Ok(watched) => match watched.wait(Some(Instant::now() + Duration::from_secs(5)), &CancelToken::new()) {
             Recv::Item(status) => status.is_ok_and(|status| status.success()),
             _ => {
@@ -776,7 +776,7 @@ fn supervise(spawner: &Spawner, shared: Store, run: String, mut job: Job) {
     activity(&shared, &run, &job, true);
     let mut persisted = Instant::now();
     let shutdown = crate::shutdown::token();
-    let mut exited = exit_waiter(isolation, &job);
+    let mut exited = exit_waiter(spawner, isolation, &job);
     loop {
         let inspection = inspect(isolation, &job);
         if let Ok(text) = logs(spawner, isolation, &job) {
@@ -834,9 +834,9 @@ fn supervise(spawner: &Spawner, shared: Store, run: String, mut job: Job) {
     }
 }
 /// Wakes the supervisor as soon as the container exits, instead of at the next tick.
-fn exit_waiter(isolation: &dyn Isolation, job: &Job) -> Option<crate::child::Watched> {
+fn exit_waiter(spawner: &Spawner, isolation: &dyn Isolation, job: &Job) -> Option<crate::child::Watched> {
     let child = isolation.wait(&job.container_id.as_deref()?.into()).ok()?;
-    crate::child::watch(child).ok()
+    crate::child::watch(spawner, child).ok()
 }
 
 /// Before any checkpoint, wait for admitted launches and cancel every writer.

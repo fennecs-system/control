@@ -13,10 +13,9 @@ use std::{
     time::Duration,
 };
 
-/// This node.
-pub(crate) struct ThisNode;
-pub(crate) const NODE: ThisNode = ThisNode;
-impl Node for ThisNode {
+/// This node, with the spawner its child processes' readers run on.
+pub(crate) struct ThisNode<'a>(pub &'a Spawner);
+impl Node for ThisNode<'_> {
     fn id(&self) -> Result<String, String> {
         crate::config::node_id().map_err(str::to_owned)
     }
@@ -29,6 +28,9 @@ impl Node for ThisNode {
     fn stop_token(&self) -> CancelToken {
         crate::shutdown::token()
     }
+    fn spawner(&self) -> &Spawner {
+        self.0
+    }
     fn shell(
         &self,
         isolation: &dyn Isolation,
@@ -39,7 +41,9 @@ impl Node for ThisNode {
         command: &str,
         deadline: Duration,
     ) -> io::Result<serde_json::Value> {
-        crate::host_shell::shell_bounded(isolation, image, name, node, workspace, command, false, deadline)
+        crate::host_shell::shell_bounded(
+            self.0, isolation, image, name, node, workspace, command, false, deadline,
+        )
     }
     fn stop_container(
         &self,
@@ -68,13 +72,13 @@ pub(crate) struct Attempted<'a> {
     pub compactor: Option<crate::model_calls::Endpoint>,
     /// The provider session's opening answers, captured at launch.
     pub session: Option<crate::worker_tools::Session>,
-    /// Starts the work tool calls return once their replies have left, and
-    /// the observation probes a turn waits on.
-    pub spawner: &'a Spawner,
+    /// This node; its spawner starts the work tool calls return once their
+    /// replies have left, and the observation probes a turn waits on.
+    pub node: ThisNode<'a>,
 }
 impl Host for Attempted<'_> {
     fn node(&self) -> &dyn Node {
-        &NODE
+        &self.node
     }
     fn cancelled(&self) -> bool {
         crate::lifecycle::cancelled(self.bridge)
@@ -88,7 +92,7 @@ impl Host for Attempted<'_> {
     fn pump(&mut self, mailbox: &Path) {
         if let Some((state, run)) = self.bridge {
             crate::worker_tools::pump_at(
-                self.spawner,
+                self.node.0,
                 state,
                 run,
                 mailbox,
@@ -116,21 +120,21 @@ impl Host for Attempted<'_> {
         .map_err(str::to_owned)
     }
     fn observed(&mut self, prompt: String) -> String {
-        crate::observe::append(self.spawner, self.bridge, prompt)
+        crate::observe::append(self.node.0, self.bridge, prompt)
     }
     fn serve(&mut self, nonce: &str, request: serde_json::Value) -> serde_json::Value {
         let envelope = serde_json::json!({"nonce":nonce,"request":request});
         match self.bridge {
             Some((state, run)) => {
                 let (response, starts) = crate::worker_tools::local_rpc(
-                    self.spawner,
+                    self.node.0,
                     state,
                     run,
                     &envelope,
                     self.workspace,
                     self.attempt.context_trace.is_some(),
                 );
-                self.spawner.run_all(starts);
+                self.node.0.run_all(starts);
                 response
             }
             None => control_mcp::error(
@@ -142,7 +146,7 @@ impl Host for Attempted<'_> {
     }
     fn observation(&mut self, first: bool) -> Option<String> {
         self.bridge
-            .and_then(|(state, run)| crate::observe::step(self.spawner, state, run, first))
+            .and_then(|(state, run)| crate::observe::step(self.node.0, state, run, first))
     }
     fn inbox(&mut self) -> Option<String> {
         // Same transport choice as the CLI mailboxes: managed turns get callbacks.
@@ -167,7 +171,7 @@ impl Host for Attempted<'_> {
     fn summarize(&mut self, evidence: &str, words: usize) -> io::Result<String> {
         let compactor = self.compactor.as_ref().ok_or_else(|| io::Error::other(NO_COMPACTOR))?;
         crate::model_calls::call(
-            self.spawner,
+            self.node.0,
             compactor,
             &crate::compaction::system_within(words),
             evidence,

@@ -6,6 +6,7 @@ use crate::{
     Cancelled, Control, Failure, Host, Node, Outcome, SANDBOX_PROBE_WAIT, Stop, Turn, mailbox_wake::MailboxWake,
 };
 use control_ai::{Activity, Tokens, Usage};
+use control_effect::spawn::{Kind, Spawner, Task};
 use control_isolation::{Isolation, Limits, RunSpec, Size, Stream, Streams, Tmpfs, User};
 use std::{
     fs,
@@ -103,9 +104,10 @@ pub fn secrets_private(spec: &RunSpec) -> Result<(), String> {
         .map_or(Ok(()), |secret| Err(secret.name.clone()))
 }
 
-/// Reads `reader` to its end on a thread, keeping at most `max` bytes.
-pub fn drain(mut reader: impl Read + Send + 'static, max: usize) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
+/// Reads `reader` to its end on a job `spawner` starts, keeping at most
+/// `max` bytes. Like `thread::spawn`, a start the spawner refuses panics.
+pub fn drain(spawner: &Spawner, mut reader: impl Read + Send + 'static, max: usize) -> Task<Vec<u8>> {
+    started(spawner, move || {
         let mut kept = Vec::new();
         let mut buf = [0; 8192];
         while let Ok(n) = reader.read(&mut buf) {
@@ -117,6 +119,11 @@ pub fn drain(mut reader: impl Read + Send + 'static, max: usize) -> std::thread:
         }
         kept
     })
+}
+
+/// A reader job beside a child process.
+fn started<T: Send + 'static>(spawner: &Spawner, job: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+    spawner.spawn(Kind::Job, None, job).expect("failed to spawn thread")
 }
 
 /// A private file beside the workspace for the container to read.
@@ -408,13 +415,14 @@ pub fn supervise(
     host: &mut dyn Host,
 ) -> Outcome {
     let name = cli.name;
-    let diagnostics = drain(child.stderr.take().unwrap(), 64000);
+    let spawner = host.node().spawner().clone();
+    let diagnostics = drain(&spawner, child.stderr.take().unwrap(), 64000);
     let bad_tools = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&bad_tools);
     let stdout = child.stdout.take().unwrap();
     let events = host.events();
     let capture = cli.capture;
-    let output = std::thread::spawn(move || {
+    let output = started(&spawner, move || {
         let mut stdout = stdout;
         capture(
             &mut stdout,

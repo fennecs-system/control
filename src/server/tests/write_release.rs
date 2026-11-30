@@ -34,7 +34,7 @@ fn a_chat_send_whose_save_fails_after_release_is_kept_and_saved_on_recovery_with
         ..Disk::default()
     };
     let written = disk.written.clone();
-    let writer = Writer::new(disk, quick);
+    let writer = Writer::new(&crate::test_support::threads(), disk, quick);
     let woke = AtomicBool::new(false);
     let committed = session_http::send_commit(&store, &id, "", None, &message("Keep this"), stage(&writer), || {
         woke.store(true, Ordering::SeqCst)
@@ -76,6 +76,7 @@ fn a_chat_send_wakes_the_dispatcher_only_once_it_is_durable() {
     let (entered, entered_rx) = mpsc::channel();
     let (open, open_rx) = mpsc::channel();
     let writer = Writer::new(
+        &crate::test_support::threads(),
         Disk {
             gate: Some((entered, open_rx)),
             ..Disk::default()
@@ -153,7 +154,7 @@ fn a_retry_storage_refuses_is_undone_and_one_it_kept_says_not_saved_yet() {
         ..Disk::default()
     };
     let written = disk.written.clone();
-    let writer = Writer::new(disk, quick);
+    let writer = Writer::new(&crate::test_support::threads(), disk, quick);
     let committed = posts::commit(&store, posts::Post::Retry, &retry, stage(&writer), || {}).unwrap();
     assert!(matches!(committed, Commit::NotYet((), _)));
     store
@@ -180,6 +181,7 @@ fn a_reply_that_showed_a_pending_change_waits_until_it_is_durable() {
     let (entered, entered_rx) = mpsc::channel();
     let (open, open_rx) = mpsc::channel();
     let writer = Writer::new(
+        &crate::test_support::threads(),
         Disk {
             gate: Some((entered, open_rx)),
             ..Disk::default()

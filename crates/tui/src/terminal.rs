@@ -975,7 +975,8 @@ fn resume_selection(args: &[String]) -> io::Result<Option<&str>> {
 /// How long the loop waits for input before it checks for a live-update hint:
 /// about one frame, so a streamed reply is drawn as soon as it arrives.
 const UPDATE_WAIT: Duration = Duration::from_millis(16);
-pub fn run() -> io::Result<()> {
+/// `spawner` starts the live update stream's reader.
+pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|s| s == "--help") {
         println!(
@@ -1023,7 +1024,7 @@ pub fn run() -> io::Result<()> {
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut refreshed = Instant::now();
-    let mut updates = hive.updates()?;
+    let mut updates = hive.updates(spawner)?;
     let mut dirty = true;
     loop {
         if app.load_lenses(&mut hive) {

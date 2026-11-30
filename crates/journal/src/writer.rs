@@ -17,13 +17,13 @@
 //! queued and a prober thread, alive only while degraded, writes them in order
 //! once the disk takes writes again. Records whose callers still hold the lock
 //! they staged under are refused instead, and their callers roll back.
+use control_effect::spawn::{Kind, Spawner, Task};
 use std::{
     fmt, io,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -268,7 +268,7 @@ struct Queue {
     refused: Vec<(u64, io::ErrorKind, String)>,
     degraded: Option<Unavailable>,
     /// The thread that tries the store again while degraded; none otherwise.
-    prober: Option<JoinHandle<()>>,
+    prober: Option<Task<()>>,
     halted: Option<Halted>,
     stale: bool,
     /// The last record queued by a caller that released its lock first:
@@ -285,6 +285,8 @@ struct Shared {
     /// Signalled whenever records settle, the files come free or the state
     /// changes; waiters, the prober and a closing writer wait on it.
     changed: Condvar,
+    /// Starts the prober.
+    spawner: Spawner,
 }
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Queue> {
@@ -379,15 +381,17 @@ fn refusal(queue: &Queue, seq: u64) -> Option<io::Error> {
         .map(|(_, kind, message)| io::Error::new(*kind, message.clone()))
 }
 
-/// Starts the thread that tries the store again while degraded: it writes
+/// Starts the job that tries the store again while degraded: it writes
 /// the retained records (or, with none, asks the sink whether it takes writes)
 /// with the policy's backoff until that succeeds, then ends. It exists only
 /// while degraded.
-fn probe(shared: &Arc<Shared>, failures: u32, pause: Duration) -> Option<JoinHandle<()>> {
-    let shared = shared.clone();
-    std::thread::Builder::new()
-        .name("state-prober".into())
-        .spawn(move || prober(&shared, failures, pause))
+fn probe(shared: &Arc<Shared>, failures: u32, pause: Duration) -> Option<Task<()>> {
+    let held = shared.clone();
+    shared
+        .spawner
+        .spawn(Kind::Job, Some("state-prober".into()), move || {
+            prober(&held, failures, pause)
+        })
         .inspect_err(|error| eprintln!("state writer: could not start the prober ({error}); restart to save again"))
         .ok()
 }
@@ -555,7 +559,8 @@ pub struct Writer {
     shared: Arc<Shared>,
 }
 impl Writer {
-    pub fn new(sink: impl Sink, policy: Policy) -> Self {
+    /// `spawner` starts the prober while the store is degraded.
+    pub fn new(spawner: &Spawner, sink: impl Sink, policy: Policy) -> Self {
         Self {
             shared: Arc::new(Shared {
                 queue: Mutex::new(Queue {
@@ -575,6 +580,7 @@ impl Writer {
                 }),
                 changed: Condvar::new(),
                 durable: AtomicU64::new(0),
+                spawner: spawner.clone(),
             }),
         }
     }

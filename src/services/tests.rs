@@ -1945,7 +1945,7 @@ fn a_creation_waits_until_its_transition_is_durable() {
     admit_fixture(&mut s, &run, time, |_| Ok(())).unwrap();
     let shared = crate::store::Store::new(s);
     let engine = Fake::default();
-    let writer = control_journal::writer::Writer::new(Disk::failing(3), quick);
+    let writer = control_journal::writer::Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let error = drive(&shared, &threads(), &engine, "node-a", time, stage(&writer)).unwrap_err();
     assert!(error.to_string().contains("not saved yet"), "{error}");
     assert_eq!(

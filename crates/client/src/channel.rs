@@ -17,6 +17,7 @@
 use super::chats::{self, Navigation, navigation};
 use super::operator::{self, Kind, Pending};
 use super::{Hive, updates::Updates};
+use control_effect::spawn::Spawner;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -559,6 +560,8 @@ pub fn reply_text(title: &str, status: &str, link: &str, reply: &str, max: usize
 pub struct Channel {
     name: String,
     hive: Option<(Hive, Updates)>,
+    /// Starts the update stream's reader.
+    spawner: Spawner,
     refreshed: Option<Instant>,
     revisions: Value,
     /// The "still open" summary was considered since this process started.
@@ -570,7 +573,7 @@ impl Channel {
         control_config::state(&format!("channels/{name}.json"))
     }
     /// Channel `name` with its saved routing table.
-    pub fn open(name: &str) -> Self {
+    pub fn open(name: &str, spawner: &Spawner) -> Self {
         let ledger = Self::path(name)
             .ok()
             .and_then(|path| std::fs::read(path).ok())
@@ -579,6 +582,7 @@ impl Channel {
         Self {
             name: name.into(),
             hive: None,
+            spawner: spawner.clone(),
             refreshed: None,
             revisions: Value::Null,
             reopened: false,
@@ -602,7 +606,9 @@ impl Channel {
         if self.hive.is_none() {
             let hive =
                 Hive::connect_configured().map_err(|_| "Operator interface unavailable; is control serve running?")?;
-            let updates = hive.updates().map_err(|_| "Operator update stream unavailable.")?;
+            let updates = hive
+                .updates(&self.spawner)
+                .map_err(|_| "Operator update stream unavailable.")?;
             self.hive = Some((hive, updates));
             self.refreshed = None;
         }

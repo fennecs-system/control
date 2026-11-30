@@ -162,9 +162,12 @@ fn a_failed_sandbox_probe_reports_its_exit_result_file_and_stderr_tail() {
         "{detail}"
     );
     let long = vec![b'y'; 10_000];
-    let kept = tail_reader(Some(std::io::Cursor::new([b"head".as_slice(), &long].concat())))
-        .recv()
-        .unwrap();
+    let kept = tail_reader(
+        &crate::test_support::threads(),
+        Some(std::io::Cursor::new([b"head".as_slice(), &long].concat())),
+    )
+    .recv()
+    .unwrap();
     assert_eq!(kept, vec![b'y'; 4096]);
     assert_ne!(
         probe_nonce().unwrap(),
@@ -1949,8 +1952,12 @@ fn live_offline_probe_passes_on_consecutive_runs() {
     // other one while each probe recreated the same result name.
     let image = std::env::var("CONTROL_QA_IMAGE").expect("Set CONTROL_QA_IMAGE to a pinned image ID");
     for run in 0..6 {
-        offline_probe(&crate::agent_host::NODE, crate::engine::isolation(), &image)
-            .unwrap_or_else(|reason| panic!("probe {run}: {reason}"));
+        offline_probe(
+            &crate::agent_host::ThisNode(&crate::test_support::threads()),
+            crate::engine::isolation(),
+            &image,
+        )
+        .unwrap_or_else(|reason| panic!("probe {run}: {reason}"));
     }
 }
 
@@ -2009,7 +2016,7 @@ fn live_judge_source_is_readonly_in_both_execution_adapters() {
     );
     assert_eq!(fs::read_to_string(source.join("code.txt")).unwrap(), "immutable-source");
     assert_eq!(fs::read_to_string(scratch.join("result")).unwrap(), "scratch-ok");
-    let result=crate::host_shell::shell_scoped(crate::engine::isolation(), &image,&crate::test_support::unique("control-judge-claude-qa"),"synthetic-qa-node",&source,"set -eu; if printf poisoned > /workspace/code.txt 2>/dev/null; then exit 42; fi; printf tmp-ok > /tmp/result; cat /workspace/code.txt",true).unwrap();
+    let result=crate::host_shell::shell_scoped(&crate::test_support::threads(), crate::engine::isolation(), &image,&crate::test_support::unique("control-judge-claude-qa"),"synthetic-qa-node",&source,"set -eu; if printf poisoned > /workspace/code.txt 2>/dev/null; then exit 42; fi; printf tmp-ok > /tmp/result; cat /workspace/code.txt",true).unwrap();
     assert_eq!(result["exit_code"], 0);
     assert_eq!(result["stdout"], "immutable-source");
     assert_eq!(fs::read_to_string(source.join("code.txt")).unwrap(), "immutable-source");
@@ -2327,7 +2334,7 @@ fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
     assert_eq!(refusal, None, "nothing to launch");
     assert_eq!(status(&store), (RunStatus::Queued, 0));
 
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let (admitted, saved) = store.staged_with(admit, stage(&writer)).unwrap().kept();
     assert_eq!(admitted, Some(0), "admitted under the lock");
     assert!(saved.is_err(), "its checkpoint is not durable");
@@ -2336,7 +2343,7 @@ fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
     store.write(|s| unlaunched(s, &id)).unwrap();
     assert_eq!(status(&store), (RunStatus::Queued, 0), "queued again for the next pass");
 
-    let writer = Writer::new(Disk::default(), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
     let launched = store.staged_with(admit, stage(&writer)).unwrap().wait().unwrap();
     assert_eq!(launched, Some(0));
     assert_eq!(status(&store), (RunStatus::Running, 1));

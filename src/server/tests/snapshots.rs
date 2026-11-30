@@ -93,6 +93,7 @@ fn a_snapshot_shows_no_change_newer_than_the_mark_its_reply_waits_for() {
     let (entered, entered_rx) = mpsc::channel();
     let (open, open_rx) = mpsc::channel();
     let writer = Writer::new(
+        &crate::test_support::threads(),
         Disk {
             gate: Some((entered, open_rx)),
             ..Disk::default()
@@ -133,7 +134,7 @@ fn a_request_that_wrote_reads_its_write() {
     guard.chats[0].title = "Guarded".into();
     drop(guard);
     assert_eq!(title(&store), "Guarded");
-    let writer = Writer::new(Disk::default(), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
     let message = HashMap::from([("message".to_owned(), "Committed".to_owned())]);
     let committed = session_http::send_commit(&store, &id, "", None, &message, stage(&writer), || {}).unwrap();
     assert!(matches!(committed, Commit::Saved(_)));

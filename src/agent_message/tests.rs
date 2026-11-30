@@ -797,7 +797,7 @@ fn a_staged_message_wakes_the_dispatcher_only_once_durable() {
     assert!(refusal.wait_with(|| panic!("nothing to wake")).unwrap().is_err());
     assert_eq!(runs(&store), before, "a refused message queues nothing");
 
-    let writer = Writer::new(Disk::default(), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
     let woke = AtomicBool::new(false);
     let delivered = store
         .staged_with(deliver("n2"), stage(&writer))
@@ -806,7 +806,7 @@ fn a_staged_message_wakes_the_dispatcher_only_once_durable() {
     assert!(delivered.unwrap().is_ok());
     assert!(woke.load(Ordering::SeqCst), "woken once durable");
 
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = store
         .staged_with(deliver("n3"), stage(&writer))
         .unwrap()

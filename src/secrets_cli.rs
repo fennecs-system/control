@@ -29,7 +29,13 @@ fn node_paths() -> io::Result<Paths> {
 /// Runs `use_factor` with the hardware factor this machine can offer.
 fn with_factor<T>(use_factor: impl FnOnce(Option<&dyn HardwareFactor>) -> T) -> T {
     #[cfg(target_os = "macos")]
-    let enclave = control_secrets::enclave::SecureEnclave::default();
+    let enclave = control_secrets::enclave::SecureEnclave::new(Box::new(|job| {
+        // The vault is reached through `Vault::node` from integrations and
+        // tools, where no spawner is passed in, so this edge builds the thread
+        // runtime for the Touch ID wait until the vault is passed in instead.
+        let spawner = control_effect::spawn::Spawner::new(std::sync::Arc::new(control_effect::threads::Threads));
+        spawner.run(control_effect::spawn::Start::job(None, job))
+    }));
     #[cfg(target_os = "macos")]
     let factor: Option<&dyn HardwareFactor> = Some(&enclave);
     #[cfg(not(target_os = "macos"))]

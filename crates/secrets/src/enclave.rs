@@ -59,14 +59,21 @@ enum Presence {
 }
 
 /// The Secure Enclave as a [`HardwareFactor`].
+/// Starts a job beside the caller, or says why it could not. The caller's
+/// runtime supplies it, so this crate starts no threads of its own.
+pub type Start = Box<dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + Sync>;
+
 pub struct SecureEnclave {
     presence: Presence,
+    /// Runs the Touch ID wait, which blocks inside Security.framework.
+    start: Start,
 }
 
-impl Default for SecureEnclave {
-    fn default() -> Self {
+impl SecureEnclave {
+    pub fn new(start: Start) -> Self {
         Self {
             presence: Presence::Required,
+            start,
         }
     }
 }
@@ -261,15 +268,16 @@ impl HardwareFactor for SecureEnclave {
         let key = Self::reload(&record)?;
         let ephemeral = key_from(&record.ephemeral, unsafe { kSecAttrKeyClassPublic }, None)
             .ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
-        // The prompt blocks inside Security.framework; wait for it on another
-        // thread so an unanswered prompt ends in a refusal, not a hang.
+        // The prompt blocks inside Security.framework; wait for it on a
+        // started job so an unanswered prompt ends in a refusal, not a hang.
         let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        (self.start)(Box::new(move || {
             let _ = send.send(
                 key.key_exchange(Algorithm::ECDHKeyExchangeStandard, &ephemeral, 32, None)
                     .map_err(drop),
             );
-        });
+        }))
+        .map_err(|_| Error::Enclave("the confirmation wait could not start"))?;
         let mut shared = receive
             .recv_timeout(PRESENCE_WAIT)
             .map_err(|_| Error::Enclave("no confirmation within 60 seconds"))?
@@ -282,12 +290,18 @@ impl HardwareFactor for SecureEnclave {
 mod tests {
     use super::*;
 
+    /// Tests start the wait on a plain thread; Control passes its spawner.
+    fn threads() -> SecureEnclave {
+        SecureEnclave::new(Box::new(|job| std::thread::Builder::new().spawn(job).map(drop)))
+    }
+
     /// Runs where an enclave exists, without a touch: enrolment, reload in
     /// the same way a new process does, and the fail-closed self-check.
     #[test]
     fn enrols_reloads_and_fails_closed() {
         let enclave = SecureEnclave {
             presence: Presence::NotRequired,
+            ..threads()
         };
         let (record, output) = match enclave.enroll() {
             Ok(enrolled) => enrolled,
@@ -320,7 +334,7 @@ mod tests {
     #[test]
     #[ignore = "needs a Touch ID touch"]
     fn touch_id_round_trip() {
-        let enclave = SecureEnclave::default();
+        let enclave = threads();
         eprintln!("Touch the sensor (enrolment check)…");
         let (record, output) = enclave.enroll().unwrap();
         eprintln!("Touch the sensor again (unlock)…");

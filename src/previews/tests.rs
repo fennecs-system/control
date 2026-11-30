@@ -406,7 +406,7 @@ fn a_preview_launches_only_once_its_intent_is_durable() {
     );
     assert!(store.read(|state| state.previews.is_empty()).unwrap());
 
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = start_with(&store, &run, input(), crate::store::scripted::stage(&writer), |_, _| {
         panic!("no launch before the intent is durable")
     });

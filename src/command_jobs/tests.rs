@@ -675,7 +675,7 @@ fn a_job_starts_and_cancels_only_once_durable() {
     assert!(refusal.err().unwrap().to_string().contains("disk full"));
     assert!(jobs().is_empty(), "a refused job leaves nothing");
 
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let kept = start_with(&shared, request("kept"), input(), lite, stage(&writer));
     let error = kept.err().unwrap().to_string();
     assert!(error.contains("not saved yet"), "{error}");
@@ -691,7 +691,7 @@ fn a_job_starts_and_cancels_only_once_durable() {
         [JobStatus::Preparing],
         "a refused cancel asks nothing of the supervisor"
     );
-    let writer = Writer::new(Disk::failing(3), quick);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(3), quick);
     let cancelled = status_with(&shared, &run, &generation, true, &job, stage(&writer));
     assert!(cancelled.unwrap_err().to_string().contains("not saved yet"));
     assert_eq!(jobs(), [JobStatus::Stopping], "kept, saved once storage recovers");

@@ -6,7 +6,7 @@ fn private(path: &Path, directory: bool) -> bool {
         .is_ok_and(|m| m.permissions().mode() & 0o077 == 0 && if directory { m.is_dir() } else { m.is_file() })
 }
 
-pub fn run() -> io::Result<()> {
+pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
     let config = crate::config::directory().map_err(io::Error::other)?;
     let state = crate::config::state_directory().map_err(io::Error::other)?;
     let mut failures = 0;
@@ -107,7 +107,7 @@ pub fn run() -> io::Result<()> {
             );
             if installed {
                 // Offline isolation probe with an empty canary credential: no account is mounted and no model is called.
-                let probe = agent.probe(&crate::agent_host::NODE, isolation, image);
+                let probe = agent.probe(&crate::agent_host::ThisNode(spawner), isolation, image);
                 match probe {
                     Ok(()) => check(&format!("{name}: offline sandbox probe"), true, ""),
                     Err(reason) => check(&format!("{name}: offline sandbox probe"), false, &reason),

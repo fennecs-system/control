@@ -927,8 +927,11 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
     assert!(decide(&mut state, id, true, Some(&parent), Now(0)).is_err());
     state.chats[parent_index].actor = identity::Actor::LocalOperator;
     let shared = crate::store::Store::new(state);
-    let writer =
-        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
+    let writer = control_journal::writer::Writer::new(
+        &crate::test_support::threads(),
+        crate::store::scripted::Disk::default(),
+        crate::store::scripted::quick,
+    );
     let payload = format!("id={id}&return_chat={parent}&allow=yes&response=json");
     let mut response = Vec::new();
     http_with_save(
@@ -1179,8 +1182,11 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         .unwrap()
         .to_owned();
     let shared = crate::store::Store::new(state);
-    let writer =
-        control_journal::writer::Writer::new(crate::store::scripted::Disk::default(), crate::store::scripted::quick);
+    let writer = control_journal::writer::Writer::new(
+        &crate::test_support::threads(),
+        crate::store::scripted::Disk::default(),
+        crate::store::scripted::quick,
+    );
     let body = format!("id={id}&return_chat={parent}&allow=yes&response=json");
     let mut out = Vec::new();
     assert!(http_with_save(

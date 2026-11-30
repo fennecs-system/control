@@ -365,6 +365,7 @@ dependencies = [
  "control-context",
  "control-delivery",
  "control-diff",
+ "control-effect",
  "control-identity",
  "control-ingress",
  "control-journal",
@@ -454,6 +455,7 @@ name = "control-journal"
 version = "0.1.0"
 dependencies = [
  "control-comonad",
+ "control-effect",
  "serde",
  "serde_json",
 ]
@@ -523,6 +525,7 @@ dependencies = [
  "control-config",
  "control-context",
  "control-diff",
+ "control-effect",
  "control-http",
  "control-url-names",
  "crossterm",

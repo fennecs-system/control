@@ -8,6 +8,7 @@
 //! backoff and never resumes: a press during a reconnect fails visibly in
 //! Discord and can be repeated.
 use super::components::{self, Press};
+use control_effect::spawn::{Spawner, Start};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -28,38 +29,36 @@ enum End {
     Stop(&'static str),
 }
 
-/// Starts the gateway thread; presses arrive on the returned receiver.
-pub(super) fn spawn(token: String, tag: String) -> mpsc::Receiver<Press> {
+/// Starts the gateway service; presses arrive on the returned receiver.
+pub(super) fn spawn(spawner: &Spawner, token: String, tag: String) -> mpsc::Receiver<Press> {
     let (sender, receiver) = mpsc::channel();
-    let started = std::thread::Builder::new()
-        .name("discord-gateway".into())
-        .spawn(move || {
-            let Ok(client) = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-            else {
-                eprintln!("Could not construct the Discord interaction client; buttons are unavailable.");
-                return;
-            };
-            let mut backoff = 2u64;
-            loop {
-                match session(&token, &tag, &client, &sender) {
-                    End::Reconnect => backoff = 2,
-                    End::Failed(message) => {
-                        eprintln!("{message} Buttons reconnect in {backoff} s.");
-                        std::thread::sleep(Duration::from_secs(backoff));
-                        backoff = (backoff * 2).min(300);
+    let started = spawner.run(Start::service(Some("discord-gateway".into()), move || {
+        let Ok(client) = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        else {
+            eprintln!("Could not construct the Discord interaction client; buttons are unavailable.");
+            return;
+        };
+        let mut backoff = 2u64;
+        loop {
+            match session(&token, &tag, &client, &sender) {
+                End::Reconnect => backoff = 2,
+                End::Failed(message) => {
+                    eprintln!("{message} Buttons reconnect in {backoff} s.");
+                    std::thread::sleep(Duration::from_secs(backoff));
+                    backoff = (backoff * 2).min(300);
+                }
+                End::Stop(message) => {
+                    if !message.is_empty() {
+                        eprintln!("{message}");
                     }
-                    End::Stop(message) => {
-                        if !message.is_empty() {
-                            eprintln!("{message}");
-                        }
-                        return;
-                    }
+                    return;
                 }
             }
-        });
+        }
+    }));
     if started.is_err() {
         eprintln!("Could not start the Discord gateway; buttons are unavailable.");
     }
