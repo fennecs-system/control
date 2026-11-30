@@ -1,6 +1,8 @@
 //! Credential-free worker tools are authorized against the active run on the host.
 use crate::store::Store;
 use crate::{State, rooms};
+use control_effect::spawn::Spawner;
+use kinds::Reply;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -21,18 +23,25 @@ fn direct(envelope: &Value) -> Result<std::borrow::Cow<'_, Value>, Value> {
         Err(message) => Err(control_mcp::tool_error(&envelope["request"]["id"], &message)),
     }
 }
-fn rpc_at(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Value {
-    rpc_for(shared, run_id, envelope, workspace, false)
+fn rpc_at(spawner: &Spawner, shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Reply {
+    rpc_for(spawner, shared, run_id, envelope, workspace, false)
 }
 /// `local`: Control's own loop ends each model request with the inbox, so
 /// its tool results carry neither the inbox nor a conversation hint.
-fn rpc_for(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>, local: bool) -> Value {
+fn rpc_for(
+    spawner: &Spawner,
+    shared: &Store,
+    run_id: &str,
+    envelope: &Value,
+    workspace: Option<&Path>,
+    local: bool,
+) -> Reply {
     let envelope = match direct(envelope) {
         Ok(envelope) => envelope,
-        Err(refused) => return refused,
+        Err(refused) => return (refused, Vec::new()),
     };
     let envelope = envelope.as_ref();
-    let mut response = dispatch_at(shared, run_id, envelope, workspace);
+    let (mut response, starts) = dispatch_at(spawner, shared, run_id, envelope, workspace);
     let name = envelope["request"]["params"]["name"].as_str().unwrap_or("");
     // A refused call changes no state, so it neither counts nor carries notes.
     let refused = response["result"]["isError"] == true;
@@ -50,12 +59,12 @@ fn rpc_for(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Pa
         *text = json!(fixes::actionable(name, message));
     }
     if envelope["request"]["method"] != "tools/call" {
-        return response;
+        return (response, starts);
     }
     // get_mut, not IndexMut: indexing would insert "result":null into an
     // error reply, which clients reject as an invalid JSON-RPC response.
     let Some(result) = response.get_mut("result").filter(|result| result["content"].is_array()) else {
-        return response;
+        return (response, starts);
     };
     media_visible(result);
     if name != "control_turn_handoff" {
@@ -101,7 +110,7 @@ fn rpc_for(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Pa
             attach_notes(result, &staged.kept().0);
         }
     }
-    response
+    (response, starts)
 }
 /// Adds host `notes` to the tool `result` so every MCP client shows them to
 /// its model. Clients that find `structuredContent` show only that JSON in
@@ -144,8 +153,8 @@ fn media_visible(result: &mut Value) {
 }
 /// Dispatches one request; a successful tool result leaves in the shared
 /// compact shape ([`compact`]), whichever tool family produced it.
-fn dispatch_at(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Value {
-    let mut response = dispatch_raw(shared, run_id, envelope, workspace);
+fn dispatch_at(spawner: &Spawner, shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Reply {
+    let (mut response, starts) = dispatch_raw(spawner, shared, run_id, envelope, workspace);
     if let Ok(envelope) = direct(envelope)
         && envelope["request"]["method"] == "tools/call"
     {
@@ -156,65 +165,81 @@ fn dispatch_at(shared: &Store, run_id: &str, envelope: &Value, workspace: Option
             &mut response,
         );
     }
-    response
+    (response, starts)
 }
-fn dispatch_raw(shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Value {
-    dispatch_raw_at(shared, run_id, envelope, workspace, crate::design::UnixSeconds::now())
+fn dispatch_raw(spawner: &Spawner, shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Reply {
+    dispatch_raw_at(
+        spawner,
+        shared,
+        run_id,
+        envelope,
+        workspace,
+        crate::design::UnixSeconds::now(),
+    )
 }
-/// `dispatch_raw` at clock reading `now`, which tests fix.
+/// `dispatch_raw` at clock reading `now`, which tests fix. Only a tool call
+/// may start work; every other request answers alone.
 fn dispatch_raw_at(
+    spawner: &Spawner,
     shared: &Store,
     run_id: &str,
     envelope: &Value,
     workspace: Option<&Path>,
     now: crate::design::UnixSeconds,
-) -> Value {
+) -> Reply {
+    let alone = |reply: Value| (reply, Vec::new());
     let envelope = match direct(envelope) {
         Ok(envelope) => envelope,
-        Err(refused) => return refused,
+        Err(refused) => return alone(refused),
     };
     let envelope = envelope.as_ref();
     let request = &envelope["request"];
     if control_mcp::is_notification(request) {
-        return Value::Null;
+        return alone(Value::Null);
     }
     let id = control_mcp::id(request);
     if let Some(fault) = control_mcp::request_fault(request) {
-        return fault;
+        return alone(fault);
     }
     // Every tools/call failure past the protocol checks is a tool result.
     let error = |message: &str| control_mcp::refusal(request, message);
     if crate::shutdown::requested() {
-        return error("Control is stopping; no new tools may run.");
+        return alone(error("Control is stopping; no new tools may run."));
     }
     let Ok(state) = shared.guard() else {
-        return error("State unavailable; tools are disabled until Control is checked and restarted");
+        return alone(error(
+            "State unavailable; tools are disabled until Control is checked and restarted",
+        ));
     };
     if crate::shutdown::requested() {
-        return error("Control is stopping; no new tools may run.");
+        return alone(error("Control is stopping; no new tools may run."));
     }
     let caller = match authority::admit(&state, run_id, workspace) {
         Ok(caller) => caller.connected(shared.integrations().connected()),
-        Err(message) => return error(message),
+        Err(message) => return alone(error(message)),
     };
     let method = control_mcp::method(request);
-    let result = match (Opening::of(&method), method) {
-        (Some(opening), _) => opening.result(|| deferred::listed(caller.facts())),
+    let (result, starts) = match (Opening::of(&method), method) {
+        (Some(opening), _) => alone(opening.result(|| deferred::listed(caller.facts()))),
         (None, control_mcp::Method::ToolsCall) => {
             let call = kinds::Call::of(envelope, workspace, now);
             let entry = table::lookup(call.name);
             match fence(&state, &caller, &call, entry) {
                 Ok(()) => entry
                     .handler
-                    .answer(state, shared, &caller, &call, crate::storage::submit),
-                Err(refusal) => control_mcp::failure(refusal),
+                    .answer(state, shared, &caller, &call, spawner, crate::storage::submit),
+                Err(refusal) => alone(control_mcp::failure(refusal)),
             }
         }
         (None, _) => {
-            return control_mcp::error(id, control_mcp::METHOD_NOT_FOUND, "Unsupported worker method");
+            return alone(control_mcp::error(
+                id,
+                control_mcp::METHOD_NOT_FOUND,
+                "Unsupported worker method",
+            ));
         }
     };
-    control_mcp::reply(id, result)
+    (control_mcp::reply(id, result), starts)
 }
 /// The requests a provider sends before its first tool call. Their answers
 /// depend only on the session's admission facts, never on live run state.
@@ -356,21 +381,29 @@ pub(crate) fn prompt_index(state: &State, run: &crate::runtime::Run) -> String {
     ))
 }
 /// The in-process equivalent of one mailbox request, for Control's own tool
-/// loop: identical fencing, policy, nudges and idempotency nonces.
-pub(crate) fn local_rpc(state: &Store, run: &str, envelope: &Value, workspace: &Path, managed: bool) -> Value {
-    let mut response = if managed {
-        rpc_for(state, run, envelope, Some(workspace), true)
+/// loop: identical fencing, policy, nudges and idempotency nonces. The caller
+/// starts the returned work once it has the reply.
+pub(crate) fn local_rpc(
+    spawner: &Spawner,
+    state: &Store,
+    run: &str,
+    envelope: &Value,
+    workspace: &Path,
+    managed: bool,
+) -> Reply {
+    let (mut response, starts) = if managed {
+        rpc_for(spawner, state, run, envelope, Some(workspace), true)
     } else {
-        dispatch_at(state, run, envelope, Some(workspace))
+        dispatch_at(spawner, state, run, envelope, Some(workspace))
     };
     // The loop itself ends each request with the observation, so results do not repeat it.
-    observed(state, run, envelope, &mut response, false);
-    response
+    observed(spawner, state, run, envelope, &mut response, false);
+    (response, starts)
 }
 /// The chat's fresh observation (when `attach`) and the once-per-attempt
 /// polling nudge on a tool result. Both come after the result's own notes, so
 /// the observation is always the last text item.
-fn observed(shared: &Store, run_id: &str, envelope: &Value, response: &mut Value, attach: bool) {
+fn observed(spawner: &Spawner, shared: &Store, run_id: &str, envelope: &Value, response: &mut Value, attach: bool) {
     let Ok(envelope) = direct(envelope) else { return };
     let request = &envelope["request"];
     if request["method"] != "tools/call" {
@@ -388,7 +421,7 @@ fn observed(shared: &Store, run_id: &str, envelope: &Value, response: &mut Value
     // A handoff ends the turn, and a declaration shows its own preview.
     if attach
         && !matches!(name, "control_turn_handoff" | "control_observe_set")
-        && let Some(block) = crate::observe::for_result(shared, run_id)
+        && let Some(block) = crate::observe::for_result(spawner, shared, run_id)
     {
         attach_observation(result, block);
     }
@@ -403,24 +436,34 @@ fn attach_observation(result: &mut Value, block: String) {
         content.push(json!({"type":"text","text":block}));
     }
 }
-pub fn pump_at(state: &Store, run: &str, mailbox: &Path, workspace: &Path, managed: bool, session: Option<&Session>) {
+/// Answers one mailbox request, then starts the work it asked for once the
+/// reply is in the mailbox.
+pub fn pump_at(
+    spawner: &Spawner,
+    state: &Store,
+    run: &str,
+    mailbox: &Path,
+    workspace: &Path,
+    managed: bool,
+    session: Option<&Session>,
+) {
     let Ok(envelope) = rooms::take_request(mailbox) else {
         return;
     };
-    let response = answer(&envelope, |envelope| {
+    let (response, starts) = answer(&envelope, |envelope| {
         if let Some(reply) = session
             .filter(|_| !crate::shutdown::requested())
             .and_then(|session| session.answer(envelope))
         {
-            return reply;
+            return (reply, Vec::new());
         }
-        let mut response = if managed {
-            rpc_at(state, run, envelope, Some(workspace))
+        let (mut response, starts) = if managed {
+            rpc_at(spawner, state, run, envelope, Some(workspace))
         } else {
-            dispatch_at(state, run, envelope, Some(workspace))
+            dispatch_at(spawner, state, run, envelope, Some(workspace))
         };
-        observed(state, run, envelope, &mut response, true);
-        response
+        observed(spawner, state, run, envelope, &mut response, true);
+        (response, starts)
     });
     // Versioned only at this transport boundary: old pinned bridges still receive
     // raw JSON-RPC, while new bridges correlate every reply by delivery nonce.
@@ -430,18 +473,24 @@ pub fn pump_at(state: &Store, run: &str, mailbox: &Path, workspace: &Path, manag
         response
     };
     rooms::reply(mailbox, &response);
+    spawner.run_all(starts);
 }
 /// A JSON-RPC batch is answered element by element, as one array of the
 /// non-notification replies. Each element gets its own nonce, so idempotent
-/// tools such as room posts do not collapse two calls into one.
-fn answer(envelope: &Value, single: impl Fn(&Value) -> Value) -> Value {
+/// tools such as room posts do not collapse two calls into one. The work
+/// every element asks for is gathered in order.
+fn answer(envelope: &Value, single: impl Fn(&Value) -> Reply) -> Reply {
     let Some(batch) = envelope["request"].as_array() else {
         return single(envelope);
     };
     let nonce = envelope["nonce"].as_str().unwrap_or_default();
-    control_mcp::batch(batch, |index, request| {
-        single(&json!({"nonce":format!("{nonce}-{index}"),"request":request}))
-    })
+    let mut starts = Vec::new();
+    let replies = control_mcp::batch(batch, |index, request| {
+        let (reply, started) = single(&json!({"nonce":format!("{nonce}-{index}"),"request":request}));
+        starts.extend(started);
+        reply
+    });
+    (replies, starts)
 }
 
 #[cfg(test)]

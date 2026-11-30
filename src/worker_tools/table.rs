@@ -4,7 +4,7 @@
 use super::{
     authority::Caller,
     deferred,
-    kinds::{Call, External, Handler, Read, Refusal, Save, Shared},
+    kinds::{Call, External, Handler, Read, Refusal, Reply, Save, Shared},
 };
 use crate::{State, identity};
 use control_mcp::{data, failure, text};
@@ -471,7 +471,8 @@ struct PreviewStart {
     run: String,
     input: crate::previews::Input,
 }
-static PREVIEW_START: External<PreviewStart> = External {
+/// The reply names the preview's address; its proxy starts once it has left.
+static PREVIEW_START: External<PreviewStart, Reply> = External {
     prepare: |_, caller, call| {
         let input = serde_json::from_value(call.arguments.clone())
             .map_err(|_| Refusal::from("Expected a preview command and port"))?;
@@ -480,11 +481,9 @@ static PREVIEW_START: External<PreviewStart> = External {
             input,
         })
     },
-    run: |start, shared, _| {
-        outcome(
-            crate::previews::start(shared, &start.run, start.input).map_err(|e| e.to_string()),
-            as_text,
-        )
+    run: |start, shared, _| match crate::previews::start(shared, &start.run, start.input) {
+        Ok((reply, proxy)) => (as_text(&reply), proxy.into_iter().collect()),
+        Err(error) => (failure(&error.to_string()), Vec::new()),
     },
 };
 /// The chat and this attempt's preview container.

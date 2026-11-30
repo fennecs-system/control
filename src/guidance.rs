@@ -3,7 +3,7 @@
 //! lens; this read-only tool returns the full text of the revision the run
 //! captured, never the current editable library, scoped to the run's role.
 use crate::runtime::RunStatus;
-use crate::tool_registry::{AttemptCall, AttemptTools};
+use crate::tool_registry::{Answer, AttemptCall, AttemptTools};
 use control_context::{Audience, Resolved, agent_policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -81,16 +81,21 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &[NAME]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
-        cx.host.0.read(|state| {
-            let run = state
-                .runtime
-                .runs
-                .get(cx.attempt.run)
-                .filter(|r| r.status == RunStatus::Running)
-                .ok_or_else(|| io::Error::other("Attempt is not active"))?;
-            answer(run, args)
-        })?
+    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> Answer {
+        cx.host
+            .0
+            .read(|state| {
+                let run = state
+                    .runtime
+                    .runs
+                    .get(cx.attempt.run)
+                    .filter(|r| r.status == RunStatus::Running)
+                    .ok_or_else(|| io::Error::other("Attempt is not active"))?;
+                answer(run, args)
+            })
+            .map_err(io::Error::from)
+            .and_then(|answered| answered)
+            .into()
     }
 }
 /// Answer a call from the active `run`; a pure read of its captured context.

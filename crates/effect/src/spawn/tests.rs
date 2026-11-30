@@ -75,3 +75,16 @@ fn scoped_work_borrows_and_reports_each_outcome() {
     let (beside, here) = threads().alongside(|| -> u8 { panic!("expected test panic") }, || 1);
     assert_eq!((beside, here), (Err(Stopped::Panicked), 1));
 }
+
+#[test]
+fn a_spawning_service_starts_its_own_work_on_the_spawner_that_started_it() {
+    let spawner = threads();
+    let (sender, received) = std::sync::mpsc::channel();
+    let start = Start::service_spawning(Some("accept".into()), move |spawner| {
+        let task = spawner.spawn(Kind::Job, None, || 5).unwrap();
+        let _ = sender.send(task.join());
+    });
+    assert_eq!(start.kind(), Kind::Service);
+    spawner.run(start).unwrap();
+    assert_eq!(received.recv().unwrap(), Ok(5));
+}

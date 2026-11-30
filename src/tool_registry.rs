@@ -4,6 +4,7 @@ use std::{io, sync::OnceLock};
 
 pub use crate::application::AttemptRef;
 pub use control_context::tool_policy::{Bridge, Route};
+use control_effect::spawn::{Spawner, Start};
 /// Application state as seen by tool families. Each family defines its own
 /// operations trait and implements it for `LocalHost` in its module, where it
 /// meets `State`; adding a family only lists its tools below.
@@ -11,6 +12,9 @@ pub struct LocalHost<'a>(pub &'a crate::store::Store);
 pub struct AttemptCall<'a> {
     pub attempt: AttemptRef<'a>,
     pub host: &'a LocalHost<'a>,
+    /// Only for work the call waits on within a deadline (an observation's
+    /// probe); other concurrent work leaves as the answer's `starts`.
+    pub spawner: &'a Spawner,
     /// The clock reading the call is answered at, taken by the dispatcher.
     pub now: crate::design::UnixSeconds,
 }
@@ -24,7 +28,21 @@ pub trait AttemptTools: Sync {
     fn known(&self, name: &str) -> bool {
         self.names().contains(&name)
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value>;
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer;
+}
+/// A family's result and the concurrent work the call asks for, which the
+/// dispatcher starts once the reply has left.
+pub struct Answer {
+    pub result: io::Result<Value>,
+    pub starts: Vec<Start>,
+}
+impl From<io::Result<Value>> for Answer {
+    fn from(result: io::Result<Value>) -> Self {
+        Self {
+            result,
+            starts: Vec::new(),
+        }
+    }
 }
 static ATTEMPT_TOOLS: [&dyn AttemptTools; 16] = [
     &crate::github::inspection::Tools,

@@ -1,6 +1,6 @@
 //! Bot tool schemas and input decoding. Authority, approval and persistence stay
 //! behind `BotOps`; a model can request a bot or pause itself, never start one.
-use crate::tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost};
+use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io;
@@ -75,8 +75,8 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_bot_request", "control_bot_status", "control_bot_pause"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
-        run(cx.host, &cx.attempt, name, args)
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        run(cx.host, &cx.attempt, name, args).into()
     }
 }
 impl BotOps for LocalHost<'_> {

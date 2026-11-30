@@ -2,8 +2,15 @@
 mod tools;
 use crate::runtime::RunStatus;
 use crate::store::Store;
-use crate::{State, tool_registry::AttemptRef, usage::Attempt};
-use control_effect::sync::{CancelToken, Recv};
+use crate::{
+    State,
+    tool_registry::{Answer, AttemptRef},
+    usage::Attempt,
+};
+use control_effect::{
+    spawn::Start,
+    sync::{CancelToken, Recv},
+};
 use control_isolation::{
     Access, Exec, Isolation, Limits, Logs, Network, Observed, RunSpec, Select, Size, States, Target, Tmpfs, User,
 };
@@ -167,14 +174,24 @@ fn current<'a>(state: &'a mut State, run: &str, generation: &str) -> io::Result<
         .filter(|a| a.workspace_id.as_deref() == Some(generation))
         .ok_or_else(|| fail("Command belongs to an inactive attempt"))
 }
-pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: JobCall) -> io::Result<Value> {
+/// A start answers with the requested job and returns its supervisor as the
+/// work to start; status and cancel start nothing.
+pub(crate) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: JobCall) -> Answer {
     let (run, generation) = (attempt.run, attempt.generation);
     let (cancel, job_id) = match call {
-        JobCall::Start(input) => return start(shared, run, generation, attempt.nonce, input),
+        JobCall::Start(input) => {
+            return match start(shared, run, generation, attempt.nonce, input) {
+                Ok((summary, supervisor)) => Answer {
+                    result: Ok(summary),
+                    starts: supervisor.into_iter().collect(),
+                },
+                Err(error) => Answer::from(Err(error)),
+            };
+        }
         JobCall::Status(job_id) => (false, job_id),
         JobCall::Cancel(job_id) => (true, job_id),
     };
-    status_with(shared, run, generation, cancel, &job_id, crate::storage::submit)
+    status_with(shared, run, generation, cancel, &job_id, crate::storage::submit).into()
 }
 /// A job's status, after asking it to stop when `cancel`: the supervisor
 /// stops it only once that request is durable (tests script the disk).
@@ -222,20 +239,13 @@ enum Admitted {
     Existing(Value),
     New(Box<Job>, u64),
 }
-fn start(shared: &Store, run: &str, generation: &str, nonce: &str, input: Input) -> io::Result<Value> {
+fn start(shared: &Store, run: &str, generation: &str, nonce: &str, input: Input) -> io::Result<(Value, Option<Start>)> {
     start_with(
         shared,
         Request { run, generation, nonce },
         input,
         |image| crate::worker_profile::Profile::inspect(crate::engine::isolation(), image),
         crate::storage::submit,
-        |job| {
-            let (thread_state, thread_run) = (shared.clone(), run.to_owned());
-            std::thread::Builder::new()
-                .name("workspace-command".into())
-                .spawn(move || supervise(thread_state, thread_run, job))
-                .map(drop)
-        },
     )
 }
 /// Who asks for a job: the run, its attempt and the request's nonce.
@@ -245,16 +255,16 @@ struct Request<'a> {
     generation: &'a str,
     nonce: &'a str,
 }
-/// `start` with the engine's profile read, the stage and the supervisor's
-/// launch passed in (tests script the disk and see whether it launches).
+/// `start` with the engine's profile read and the stage passed in (tests
+/// script the disk). The reply is the requested job; its supervisor is
+/// returned to start, `None` when the same job was already admitted.
 fn start_with(
     shared: &Store,
     Request { run, generation, nonce }: Request<'_>,
     input: Input,
     profile: impl FnOnce(&str) -> io::Result<crate::worker_profile::Profile>,
     submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
-    launch: impl FnOnce(Job) -> io::Result<()>,
-) -> io::Result<Value> {
+) -> io::Result<(Value, Option<Start>)> {
     if crate::shutdown::requested() {
         return Err(fail("Control is stopping"));
     }
@@ -279,7 +289,7 @@ fn start_with(
         environment_image(attempt, &input.environment).map(std::ops::ControlFlow::Continue)
     })?? {
         std::ops::ControlFlow::Continue(image) => image,
-        std::ops::ControlFlow::Break(existing) => return Ok(existing),
+        std::ops::ControlFlow::Break(existing) => return Ok((existing, None)),
     };
     let profile = if input.environment != "worker" {
         crate::worker_profile::Profile::Lite
@@ -343,21 +353,27 @@ fn start_with(
         submit,
     )?;
     let (job, started) = match admitted.wait()?? {
-        Admitted::Existing(summary) => return Ok(summary),
+        Admitted::Existing(summary) => return Ok((summary, None)),
         Admitted::New(job, started) => (*job, started),
     };
     let deadline_unix = job.deadline_unix;
     let mut summary = job.summary();
     summary["requested_timeout_seconds"] = json!(timeout_seconds);
     summary["effective_timeout_seconds"] = json!(deadline_unix.saturating_sub(started));
-    if let Err(e) = launch(job.clone()) {
-        let mut job = job;
+    // The supervisor is the work to start; if it cannot start, the job is
+    // recorded Failed and no command is launched.
+    let (supervised, owner, unstarted) = (shared.clone(), run.to_owned(), job.clone());
+    let (failed, failed_run) = (shared.clone(), run.to_owned());
+    let supervisor = Start::job(Some("workspace-command".into()), move || {
+        supervise(supervised, owner, job)
+    })
+    .or_else(move |_| {
+        let mut job = unstarted;
         job.status = JobStatus::Failed;
         job.output = "Could not start command supervisor; no command was launched.".into();
-        activity(shared, run, &job, true);
-        return Err(e);
-    }
-    Ok(summary)
+        activity(&failed, &failed_run, &job, true);
+    });
+    Ok((summary, Some(supervisor)))
 }
 fn effective_deadline(now: u64, requested: u64, owner: Option<u64>) -> io::Result<u64> {
     let deadline = owner.map_or(now.saturating_add(requested), |end| {

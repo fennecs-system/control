@@ -362,6 +362,7 @@ fn workers_discover_only_captured_packages_and_read_them_as_evidence() {
     let host = crate::tool_registry::LocalHost(&shared);
     let call = |run: &str, name: &str, args: Value| {
         let cx = AttemptCall {
+            spawner: &crate::test_support::threads(),
             attempt: crate::tool_registry::AttemptRef {
                 run,
                 generation: "g",
@@ -370,7 +371,7 @@ fn workers_discover_only_captured_packages_and_read_them_as_evidence() {
             host: &host,
             now: crate::design::UnixSeconds::now(),
         };
-        Tools.call(&cx, name, &args)
+        Tools.call(&cx, name, &args).result
     };
     let found = call(&opted, "control_packages_search", json!({"query":"minecraft"})).unwrap();
     assert_eq!(found["packages"][0]["mount"], "/workspace/.control-tools/mc263-client");

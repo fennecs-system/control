@@ -126,6 +126,7 @@ fn recovery_tool_never_crosses_chat_scope_or_restores_a_changed_base() {
     let shared = crate::store::Store::new(state);
     let host = crate::tool_registry::LocalHost(&shared);
     let cx = AttemptCall {
+        spawner: &crate::test_support::threads(),
         host: &host,
         now: crate::design::UnixSeconds::now(),
         attempt: crate::tool_registry::AttemptRef {
@@ -137,16 +138,18 @@ fn recovery_tool_never_crosses_chat_scope_or_restores_a_changed_base() {
     assert!(
         Tools
             .call(&cx, "control_recovery", &json!({"generation":"foreign"}))
+            .result
             .is_err()
     );
     assert!(
         Tools
             .call(&cx, "control_recovery", &json!({"generation":"old","restore":true}))
+            .result
             .unwrap_err()
             .to_string()
             .contains("base")
     );
-    let page = Tools.call(&cx, "control_recovery", &json!({})).unwrap();
+    let page = Tools.call(&cx, "control_recovery", &json!({})).result.unwrap();
     assert_eq!(page["total"], 1);
     assert_eq!(page["candidates"][0]["generation"], "old");
 }

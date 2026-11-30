@@ -4,6 +4,7 @@ use crate::runtime::RunStatus;
 use crate::store::{Staged, Store};
 use crate::{State, usage::Attempt};
 use control_context::preview_view::{Address, Endpoint, State as View};
+use control_effect::spawn::{Spawner, Start};
 use control_isolation::{
     Access, Exec, ExecSpec, Isolation, Limits, Logs, MountKind, Network, Observed, Pid1, RunSpec, Size, Stream,
     Streams, Target, Tmpfs, User,
@@ -223,7 +224,9 @@ pub fn stop_resource(isolation: &dyn Isolation, preview: &Preview) -> io::Result
     )
     .map_err(fail)
 }
-pub fn start(shared: &Store, run_id: &str, input: Input) -> io::Result<Value> {
+/// The reply names the preview's address; its proxy is returned to start
+/// (`None` when the same preview is already running).
+pub fn start(shared: &Store, run_id: &str, input: Input) -> io::Result<(Value, Option<Start>)> {
     start_with(shared, run_id, input, crate::storage::submit, |preview, command| {
         let workspace = crate::runtime::workspace(preview.attempt.workspace_id.as_deref().unwrap())
             .map_err(fail)?
@@ -239,7 +242,7 @@ fn start_with(
     input: Input,
     mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
     launch: impl FnOnce(&Preview, &str) -> io::Result<String>,
-) -> io::Result<Value> {
+) -> io::Result<(Value, Option<Start>)> {
     if input.command.trim().is_empty() || input.command.len() > 16000 || input.port == 0 {
         return Err(fail("Expected a server command and container port 1–65535"));
     }
@@ -312,7 +315,7 @@ fn start_with(
         &mut submit,
     )?;
     let (mut preview, listener) = match staged.wait()?? {
-        Admitted::Running(value) => return Ok(value),
+        Admitted::Running(value) => return Ok((value, None)),
         Admitted::Prepared(preview, listener) => (*preview, listener),
     };
     let result = launch(&preview, &input.command);
@@ -342,11 +345,16 @@ fn start_with(
         return Err(error);
     }
     result?;
-    if let Err(error) = proxy(shared.clone(), preview.clone(), listener) {
-        fence_launch(shared, &preview);
-        return Err(error);
-    }
-    Ok(json!({"id":preview.id,"url":preview.url}))
+    let serve = match proxy(preview.clone(), listener) {
+        Ok(serve) => serve,
+        Err(error) => {
+            fence_launch(shared, &preview);
+            return Err(error);
+        }
+    };
+    let reply = json!({"id":preview.id,"url":preview.url});
+    let unstarted = shared.clone();
+    Ok((reply, Some(serve.or_else(move |_| fence_launch(&unstarted, &preview)))))
 }
 
 /// Preview `id`'s own browser origin: a host Control's operator pages never
@@ -428,7 +436,7 @@ fn fence_launch(shared: &Store, preview: &Preview) {
     });
     let _ = fenced.map(Staged::wait);
 }
-fn forward(mut stream: TcpStream, preview: &Preview) -> io::Result<()> {
+fn forward(spawner: &Spawner, mut stream: TcpStream, preview: &Preview) -> io::Result<()> {
     // macOS inherits the listener's nonblocking flag on accepted sockets.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -471,18 +479,21 @@ fn forward(mut stream: TcpStream, preview: &Preview) -> io::Result<()> {
     let mut output = child.stdout.take().ok_or_else(|| fail("Missing proxy output"))?;
     let child = Arc::new(Mutex::new(child));
     let writing = child.clone();
-    let writer = std::thread::spawn(move || {
-        let result = io::copy(&mut reader, &mut input);
-        drop(input);
-        if result.is_err()
-            && let Ok(mut child) = writing.lock()
-        {
-            let _ = child.kill();
-        }
-    });
-    let _ = io::copy(&mut output, &mut stream);
-    let _ = stream.shutdown(Shutdown::Both);
-    let _ = writer.join();
+    let _ = spawner.alongside(
+        move || {
+            let result = io::copy(&mut reader, &mut input);
+            drop(input);
+            if result.is_err()
+                && let Ok(mut child) = writing.lock()
+            {
+                let _ = child.kill();
+            }
+        },
+        || {
+            let _ = io::copy(&mut output, &mut stream);
+            let _ = stream.shutdown(Shutdown::Both);
+        },
+    );
     let mut child = child.lock().map_err(|_| fail("Proxy process unavailable"))?;
     let _ = child.kill();
     let _ = child.wait();
@@ -521,11 +532,13 @@ fn allowed_header(header: &[u8], url: &str) -> bool {
     }
     hosts == 1
 }
-fn proxy(_shared: Store, preview: Preview, listener: TcpListener) -> io::Result<()> {
+/// The preview's proxy, as a service to start: it accepts until shutdown or
+/// the preview stops, each connection as its own job.
+fn proxy(preview: Preview, listener: TcpListener) -> io::Result<Start> {
     listener.set_nonblocking(true)?;
-    std::thread::Builder::new()
-        .name("control-preview-proxy".into())
-        .spawn(move || {
+    Ok(Start::service_spawning(
+        Some("control-preview-proxy".into()),
+        move |spawner| {
             let connections = Arc::new(AtomicUsize::new(0));
             while !crate::shutdown::requested() && !preview.stopped.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -536,10 +549,13 @@ fn proxy(_shared: Store, preview: Preview, listener: TcpListener) -> io::Result<
                         }
                         let count = connections.clone();
                         let target = preview.clone();
-                        std::thread::spawn(move || {
-                            let _ = forward(stream, &target);
-                            count.fetch_sub(1, Ordering::Relaxed);
-                        });
+                        let forwarding = spawner.clone();
+                        spawner
+                            .run(Start::job(None, move || {
+                                let _ = forward(&forwarding, stream, &target);
+                                count.fetch_sub(1, Ordering::Relaxed);
+                            }))
+                            .expect("failed to spawn thread");
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(50))
@@ -547,10 +563,10 @@ fn proxy(_shared: Store, preview: Preview, listener: TcpListener) -> io::Result<
                     Err(_) => break,
                 }
             }
-        })?;
-    Ok(())
+        },
+    ))
 }
-pub fn restore(shared: Store) {
+pub fn restore(shared: Store, spawner: &Spawner) {
     let records = shared.read(|s| s.previews.clone()).unwrap_or_default();
     for preview in records.into_iter().filter(|p| p.status == PreviewStatus::Running) {
         if crate::shutdown::requested() {
@@ -569,7 +585,7 @@ pub fn restore(shared: Store) {
                 return Err(fail("Invalid preview origin"));
             }
             let listener = TcpListener::bind(("127.0.0.1", url.port().ok_or_else(|| fail("Missing preview port"))?))?;
-            proxy(shared.clone(), preview.clone(), listener)
+            proxy(preview.clone(), listener).and_then(|serve| spawner.run(serve))
         })();
         if result.is_err() {
             let unavailable = shared.staged(|state, stage| {

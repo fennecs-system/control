@@ -1,7 +1,7 @@
 //! Service tool schemas and input decoding. Ownership, the resource reducer,
 //! container checks and checkpoints stay behind `ServiceOps`.
 use super::{Input, commands, copy};
-use crate::tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost};
+use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost};
 use serde_json::{Value, json};
 use std::io;
 
@@ -143,8 +143,8 @@ impl AttemptTools for Tools {
             "control_service_copy",
         ]
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
-        run(cx.host, &cx.attempt, name, args)
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        run(cx.host, &cx.attempt, name, args).into()
     }
 }
 impl ServiceOps for LocalHost<'_> {

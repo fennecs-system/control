@@ -10,7 +10,7 @@ use crate::runtime::RunStatus;
 use crate::store::Store;
 use crate::{
     State,
-    tool_registry::{AttemptCall, AttemptTools},
+    tool_registry::{Answer, AttemptCall, AttemptTools},
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, io};
@@ -206,7 +206,12 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_chat"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _name: &str, args: &Value) -> io::Result<Value> {
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        self.reply(cx, name, args).into()
+    }
+}
+impl Tools {
+    fn reply(&self, cx: &AttemptCall<'_>, _name: &str, args: &Value) -> io::Result<Value> {
         if !crate::permissions::read().agent_chat_tools {
             return Err(io::Error::other(
                 "The operator has not enabled chat tools for agents (Manage → Permissions).",

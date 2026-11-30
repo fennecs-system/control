@@ -22,8 +22,9 @@ use crate::{
     bots::now_ms,
     identity,
     services::{ProbeOutput, Service},
-    tool_registry::{AttemptCall, AttemptRef, AttemptTools},
+    tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools},
 };
+use control_effect::spawn::{Spawner, Start};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -240,8 +241,10 @@ fn record(state: &mut State, chat: &str, source: &Source, text: Option<String>, 
     }
 }
 /// Starts a refresh of a stale command source, unless one is running. Returns
-/// a receiver that fires when it finishes; the caller decides how long to wait.
+/// a receiver that fires when it finishes; the caller decides how long to
+/// wait, so the probe takes the spawner rather than leaving as an effect.
 fn refresh(
+    spawner: &Spawner,
     shared: &Store,
     state: &mut State,
     chat: &str,
@@ -279,41 +282,39 @@ fn refresh(
         declaration.source.clone(),
         Duration::from_secs(declaration.timeout_seconds),
     );
-    let spawned = std::thread::Builder::new()
-        .name("control-observe".into())
-        .spawn(move || {
-            let chat = owner;
-            let outcome = probe(&service, &command, &chat, timeout);
-            let _ = shared.write(|state| {
-                state.observations.refreshing.remove(&chat);
-                let (text, note) = match outcome {
-                    Ok(ProbeOutput { timed_out: true, .. }) => (
-                        None,
-                        Some(format!("last refresh timed out after {} s", timeout.as_secs())),
-                    ),
-                    Ok(ProbeOutput {
-                        text,
-                        exit_code: Some(0),
-                        ..
-                    }) => (Some(text), None),
-                    Ok(output) => {
-                        let note = format!("exit {}", output.status());
-                        (Some(output.text), Some(note))
-                    }
-                    Err(error) => (None, Some(format!("last refresh failed: {error}"))),
-                };
-                // A declaration replaced meanwhile keeps its own value.
-                if state
-                    .observations
-                    .declared
-                    .get(&chat)
-                    .is_some_and(|d| d.source == source)
-                {
-                    record(state, &chat, &source, text, note, now_ms());
+    let spawned = spawner.run(Start::job(Some("control-observe".into()), move || {
+        let chat = owner;
+        let outcome = probe(&service, &command, &chat, timeout);
+        let _ = shared.write(|state| {
+            state.observations.refreshing.remove(&chat);
+            let (text, note) = match outcome {
+                Ok(ProbeOutput { timed_out: true, .. }) => (
+                    None,
+                    Some(format!("last refresh timed out after {} s", timeout.as_secs())),
+                ),
+                Ok(ProbeOutput {
+                    text,
+                    exit_code: Some(0),
+                    ..
+                }) => (Some(text), None),
+                Ok(output) => {
+                    let note = format!("exit {}", output.status());
+                    (Some(output.text), Some(note))
                 }
-            });
-            let _ = sender.send(());
+                Err(error) => (None, Some(format!("last refresh failed: {error}"))),
+            };
+            // A declaration replaced meanwhile keeps its own value.
+            if state
+                .observations
+                .declared
+                .get(&chat)
+                .is_some_and(|d| d.source == source)
+            {
+                record(state, &chat, &source, text, note, now_ms());
+            }
         });
+        let _ = sender.send(());
+    }));
     if spawned.is_err() {
         state.observations.refreshing.remove(chat);
         return None;
@@ -397,7 +398,13 @@ fn prune<T>(state_runs: &crate::runtime::Runs, map: &mut BTreeMap<String, T>) {
 /// The current observation for `run`'s chat, refreshing a stale command and
 /// waiting at most `wait` for it; otherwise the last value with its age.
 /// Also returns the attempt it is shown to.
-fn block_with(shared: &Store, run: &str, wait: Duration, probe: Prober) -> Option<(Rendered, Option<String>)> {
+fn block_with(
+    spawner: &Spawner,
+    shared: &Store,
+    run: &str,
+    wait: Duration,
+    probe: Prober,
+) -> Option<(Rendered, Option<String>)> {
     let (chat, declaration, receiver) = shared
         .write(|state| {
             let (chat, declaration) = declared(&state.runtime.runs, &state.observations, run)?;
@@ -411,7 +418,7 @@ fn block_with(shared: &Store, run: &str, wait: Duration, probe: Prober) -> Optio
                     record(state, &chat, &declaration.source, text, note, now);
                     None
                 }
-                Source::Command { .. } => refresh(shared, state, &chat, &declaration, now, probe),
+                Source::Command { .. } => refresh(spawner, shared, state, &chat, &declaration, now, probe),
             };
             Some((chat, declaration, receiver))
         })
@@ -439,14 +446,14 @@ fn shown(shared: &Store, attempt: Option<String>, hash: u64) {
 }
 /// Places the chat's observation after a turn's input. Called at launch with
 /// the exact durable input already persisted, so the block never enters it.
-pub(crate) fn append(bridge: Option<(&Store, &str)>, prompt: String) -> String {
+pub(crate) fn append(spawner: &Spawner, bridge: Option<(&Store, &str)>, prompt: String) -> String {
     match bridge {
-        Some((shared, run)) => append_with(shared, run, prompt, crate::services::probe),
+        Some((shared, run)) => append_with(spawner, shared, run, prompt, crate::services::probe),
         None => prompt,
     }
 }
-fn append_with(shared: &Store, run: &str, prompt: String, probe: Prober) -> String {
-    match block_with(shared, run, WAKE_WAIT, probe) {
+fn append_with(spawner: &Spawner, shared: &Store, run: &str, prompt: String, probe: Prober) -> String {
+    match block_with(spawner, shared, run, WAKE_WAIT, probe) {
         Some((block, attempt)) => {
             shown(shared, attempt, block.hash);
             place(&block.text, prompt)
@@ -466,22 +473,22 @@ pub(crate) fn place(block: &str, prompt: String) -> String {
 /// The observation for one local model request: always the whole block, since
 /// the request is rebuilt each step and carries no earlier copy. The first
 /// step waits like a turn start; later steps wait briefly.
-pub(crate) fn step(shared: &Store, run: &str, first: bool) -> Option<String> {
-    step_with(shared, run, first, crate::services::probe)
+pub(crate) fn step(spawner: &Spawner, shared: &Store, run: &str, first: bool) -> Option<String> {
+    step_with(spawner, shared, run, first, crate::services::probe)
 }
-fn step_with(shared: &Store, run: &str, first: bool, probe: Prober) -> Option<String> {
-    block_with(shared, run, if first { WAKE_WAIT } else { STEP_WAIT }, probe).map(|(block, _)| block.text)
+fn step_with(spawner: &Spawner, shared: &Store, run: &str, first: bool, probe: Prober) -> Option<String> {
+    block_with(spawner, shared, run, if first { WAKE_WAIT } else { STEP_WAIT }, probe).map(|(block, _)| block.text)
 }
 /// The observation for a Control tool result returned to a CLI agent, whose
 /// transcript keeps earlier results: the whole block when it differs from the
 /// one last shown to this attempt, otherwise a short unchanged marker.
-pub(crate) fn for_result(shared: &Store, run: &str) -> Option<String> {
-    for_result_with(shared, run, crate::services::probe)
+pub(crate) fn for_result(spawner: &Spawner, shared: &Store, run: &str) -> Option<String> {
+    for_result_with(spawner, shared, run, crate::services::probe)
 }
-fn for_result_with(shared: &Store, run: &str, probe: Prober) -> Option<String> {
-    result_within(shared, run, STEP_WAIT, probe)
+fn for_result_with(spawner: &Spawner, shared: &Store, run: &str, probe: Prober) -> Option<String> {
+    result_within(spawner, shared, run, STEP_WAIT, probe)
 }
-fn result_within(shared: &Store, run: &str, wait: Duration, probe: Prober) -> Option<String> {
+fn result_within(spawner: &Spawner, shared: &Store, run: &str, wait: Duration, probe: Prober) -> Option<String> {
     if !shared
         .read(|state| {
             state
@@ -494,7 +501,7 @@ fn result_within(shared: &Store, run: &str, wait: Duration, probe: Prober) -> Op
     {
         return None;
     }
-    let (block, attempt) = block_with(shared, run, wait, probe)?;
+    let (block, attempt) = block_with(spawner, shared, run, wait, probe)?;
     shared
         .write(|state| {
             let previous = attempt
@@ -672,6 +679,7 @@ fn summary(declaration: Option<&Declaration>) -> Value {
 }
 /// Declares, shows or clears the active attempt's chat observation.
 fn set_with(
+    spawner: &Spawner,
     shared: &Store,
     attempt: &AttemptRef<'_>,
     input: Input,
@@ -804,6 +812,7 @@ fn set_with(
     };
     // Show the first value now, so a broken command is visible at once.
     let preview = block_with(
+        spawner,
         shared,
         attempt.run,
         Duration::from_secs(declaration.timeout_seconds),
@@ -869,16 +878,20 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_observe_set"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
-        let input = serde_json::from_value::<Input>(args.clone())
-            .map_err(|_| io::Error::other("Expected service_id and command, watch_id, or clear"))?;
-        set_with(
-            cx.host.0,
-            &cx.attempt,
-            input,
-            crate::storage::submit,
-            crate::services::probe,
-        )
+    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> Answer {
+        serde_json::from_value::<Input>(args.clone())
+            .map_err(|_| io::Error::other("Expected service_id and command, watch_id, or clear"))
+            .and_then(|input| {
+                set_with(
+                    cx.spawner,
+                    cx.host.0,
+                    &cx.attempt,
+                    input,
+                    crate::storage::submit,
+                    crate::services::probe,
+                )
+            })
+            .into()
     }
 }
 

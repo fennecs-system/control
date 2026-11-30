@@ -13,7 +13,7 @@ use crate::runtime::RunStatus;
 use crate::store::Store;
 use crate::{
     State,
-    tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost},
+    tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost},
 };
 use control_effect::spawn::{Kind, Spawner, Task};
 use control_journal::snapshot::Part;
@@ -515,8 +515,8 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_score_probe"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _name: &str, args: &Value) -> io::Result<Value> {
-        execute(cx.host, &cx.attempt, decode(args)?)
+    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> Answer {
+        decode(args).and_then(|call| execute(cx.host, &cx.attempt, call)).into()
     }
 }
 pub fn decode(args: &Value) -> io::Result<ScoreCall> {

@@ -9,7 +9,7 @@ use crate::store::Store;
 mod drivers;
 use crate::{
     State, identity,
-    tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost},
+    tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost},
 };
 #[cfg(test)]
 use control_core::resources::Phase;
@@ -81,8 +81,8 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_agent_message"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> io::Result<Value> {
-        run(cx.host, &cx.attempt, args)
+    fn call(&self, cx: &AttemptCall<'_>, _: &str, args: &Value) -> Answer {
+        run(cx.host, &cx.attempt, args).into()
     }
 }
 impl MessageOps for LocalHost<'_> {

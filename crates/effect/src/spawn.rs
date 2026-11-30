@@ -14,6 +14,14 @@ pub type Job = Box<dyn FnOnce() + Send + 'static>;
 /// `Spawner::parallel` returns.
 pub type Scoped<'a> = Box<dyn FnOnce() + Send + 'a>;
 type Unstarted = Box<dyn FnOnce(io::Error) + Send + 'static>;
+/// Work that starts more work as it runs, given the spawner that started it.
+type Spawning = Box<dyn FnOnce(&Spawner) + Send + 'static>;
+
+/// What a `Start` runs: a plain job, or one handed the spawner.
+enum Work {
+    Plain(Job),
+    Spawning(Spawning),
+}
 
 /// How long the work lives, so a spawner can place it: a `Job` ends by
 /// itself; a `Service` loops until shutdown or its own cancellation.
@@ -37,7 +45,7 @@ pub enum Stopped {
 pub struct Start {
     kind: Kind,
     name: Option<String>,
-    job: Job,
+    work: Work,
     unstarted: Option<Unstarted>,
 }
 impl Start {
@@ -46,6 +54,16 @@ impl Start {
     }
     pub fn service(name: Option<String>, job: impl FnOnce() + Send + 'static) -> Self {
         Self::new(Kind::Service, name, Box::new(job))
+    }
+    /// A service that starts more work as it runs (an accept loop's
+    /// connections): it is handed the spawner that starts it.
+    pub fn service_spawning(name: Option<String>, job: impl FnOnce(&Spawner) + Send + 'static) -> Self {
+        Self {
+            kind: Kind::Service,
+            name,
+            work: Work::Spawning(Box::new(job)),
+            unstarted: None,
+        }
     }
     /// The effect and a handle to its outcome.
     pub fn joined<T: Send + 'static>(
@@ -72,7 +90,7 @@ impl Start {
         Self {
             kind,
             name,
-            job,
+            work: Work::Plain(job),
             unstarted: None,
         }
     }
@@ -111,14 +129,27 @@ impl Spawner {
         let Start {
             kind,
             name,
-            job,
+            work,
             unstarted,
         } = start;
+        let job = match work {
+            Work::Plain(job) => job,
+            Work::Spawning(job) => {
+                let spawner = self.clone();
+                Box::new(move || job(&spawner)) as Job
+            }
+        };
         self.0.start(kind, name.as_deref(), job).inspect_err(|error| {
             if let Some(unstarted) = unstarted {
                 unstarted(io::Error::new(error.kind(), error.to_string()));
             }
         })
+    }
+    /// Runs each effect; a refused one has run its own compensation.
+    pub fn run_all(&self, starts: impl IntoIterator<Item = Start>) {
+        starts.into_iter().for_each(|start| {
+            let _ = self.run(start);
+        });
     }
     /// Starts a job and hands back its outcome.
     pub fn spawn<T: Send + 'static>(

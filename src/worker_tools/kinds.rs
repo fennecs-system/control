@@ -8,9 +8,13 @@
 use super::authority::Caller;
 use crate::store::{Guard, Store};
 use crate::{State, tool_registry::AttemptTools};
+use control_effect::spawn::{Spawner, Start};
 use serde_json::Value;
 use std::{borrow::Cow, path::Path};
 
+/// A tool result and the concurrent work its call asks for, which the
+/// dispatcher starts once the reply has left.
+pub(super) type Reply = (Value, Vec<Start>);
 /// A refusal the model reads as a failed tool result.
 pub(super) type Refusal = Cow<'static, str>;
 /// The stage a write persists through.
@@ -69,18 +73,22 @@ impl Handler {
         shared: &Shared,
         caller: &Caller<'_>,
         call: &Call<'_>,
+        spawner: &Spawner,
         submit: impl FnMut(&mut State, crate::store::Staging) -> std::io::Result<crate::storage::Saving>,
-    ) -> Value {
+    ) -> Reply {
         match self {
             Handler::Pure(run) => {
                 drop(state);
-                run(shared.integrations(), call)
+                (run(shared.integrations(), call), Vec::new())
             }
-            Handler::Read(tool) => tool.answer(state, caller, call),
-            Handler::Write(apply) => shared
-                .staged_in(state, |state, stage| apply(state, caller, call, stage), submit)
-                .wait()
-                .unwrap_or_else(|unsaved| control_mcp::failure(&unsaved.to_string())),
+            Handler::Read(tool) => (tool.answer(state, caller, call), Vec::new()),
+            Handler::Write(apply) => (
+                shared
+                    .staged_in(state, |state, stage| apply(state, caller, call, stage), submit)
+                    .wait()
+                    .unwrap_or_else(|unsaved| control_mcp::failure(&unsaved.to_string())),
+                Vec::new(),
+            ),
             Handler::External(tool) => tool.answer(state, shared, caller, call),
             Handler::Family(tools) => {
                 let generation = caller.generation(&state).unwrap_or_default().to_owned();
@@ -93,9 +101,11 @@ impl Handler {
                         nonce: call.nonce.unwrap_or(""),
                     },
                     host: &host,
+                    spawner,
                     now: call.now,
                 };
-                crate::toolbox::result(tools.call(&cx, call.name, call.arguments))
+                let answer = tools.call(&cx, call.name, call.arguments);
+                (crate::toolbox::result(answer.result), answer.starts)
             }
         }
     }
@@ -110,7 +120,7 @@ pub(super) trait ReadTool: sealed::Sealed + Sync {
 }
 /// Implemented only by [`External`].
 pub(super) trait ExternalTool: sealed::Sealed + Sync {
-    fn answer(&self, state: Guard<'_>, shared: &Shared, caller: &Caller<'_>, call: &Call<'_>) -> Value;
+    fn answer(&self, state: Guard<'_>, shared: &Shared, caller: &Caller<'_>, call: &Call<'_>) -> Reply;
 }
 
 /// `view` reads under the lock; `reply` gets only that `'static` copy, so
@@ -130,19 +140,31 @@ impl<V: 'static> ReadTool for Read<V> {
 
 /// `prepare` checks and parses under the lock into an owned plan; `run`
 /// gets the plan and the shared handle after release. A refusal from
-/// `prepare` ends the call.
-pub(super) struct External<P: 'static> {
+/// `prepare` ends the call. `R` is what `run` answers: a tool result, or a
+/// [`Reply`] when the call starts work.
+pub(super) struct External<P: 'static, R: 'static = Value> {
     pub prepare: fn(&State, &Caller<'_>, &Call<'_>) -> Result<P, Refusal>,
-    pub run: fn(P, &Shared, &Call<'_>) -> Value,
+    pub run: fn(P, &Shared, &Call<'_>) -> R,
 }
-impl<P: 'static> sealed::Sealed for External<P> {}
-impl<P: 'static> ExternalTool for External<P> {
-    fn answer(&self, state: Guard<'_>, shared: &Shared, caller: &Caller<'_>, call: &Call<'_>) -> Value {
+impl<P: 'static, R: 'static> External<P, R> {
+    fn answered(&self, state: Guard<'_>, shared: &Shared, caller: &Caller<'_>, call: &Call<'_>) -> Result<R, Refusal> {
         let plan = (self.prepare)(&state, caller, call);
         drop(state);
-        match plan {
-            Ok(plan) => (self.run)(plan, shared, call),
-            Err(refusal) => control_mcp::failure(&refusal),
-        }
+        plan.map(|plan| (self.run)(plan, shared, call))
+    }
+}
+impl<P: 'static, R: 'static> sealed::Sealed for External<P, R> {}
+impl<P: 'static> ExternalTool for External<P> {
+    fn answer(&self, state: Guard<'_>, shared: &Shared, caller: &Caller<'_>, call: &Call<'_>) -> Reply {
+        let value = self
+            .answered(state, shared, caller, call)
+            .unwrap_or_else(|refusal| control_mcp::failure(&refusal));
+        (value, Vec::new())
+    }
+}
+impl<P: 'static> ExternalTool for External<P, Reply> {
+    fn answer(&self, state: Guard<'_>, shared: &Shared, caller: &Caller<'_>, call: &Call<'_>) -> Reply {
+        self.answered(state, shared, caller, call)
+            .unwrap_or_else(|refusal| (control_mcp::failure(&refusal), Vec::new()))
     }
 }

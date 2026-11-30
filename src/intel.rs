@@ -22,7 +22,7 @@
 use crate::runtime::RunStatus;
 use crate::{
     State,
-    tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost},
+    tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -694,8 +694,8 @@ impl AttemptTools for Tools {
     fn names(&self) -> &'static [&'static str] {
         &["control_intel_brief", "control_operator_notify"]
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
-        execute(cx.host, &cx.attempt, name, args)
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
+        execute(cx.host, &cx.attempt, name, args).into()
     }
 }
 

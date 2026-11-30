@@ -1,7 +1,7 @@
 //! Workspace job tool schemas and input decoding. Attempt fencing, jobs and
 //! checkpoints stay behind `JobOps`.
 use super::Input;
-use crate::tool_registry::{AttemptCall, AttemptRef, AttemptTools, LocalHost};
+use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io;
@@ -12,7 +12,7 @@ pub enum JobCall {
     Cancel(String),
 }
 pub trait JobOps {
-    fn job(&self, attempt: &AttemptRef<'_>, call: JobCall) -> io::Result<Value>;
+    fn job(&self, attempt: &AttemptRef<'_>, call: JobCall) -> Answer;
 }
 pub struct Tools;
 impl AttemptTools for Tools {
@@ -78,18 +78,21 @@ impl AttemptTools for Tools {
             "control_workspace_cancel",
         ]
     }
-    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> io::Result<Value> {
+    fn call(&self, cx: &AttemptCall<'_>, name: &str, args: &Value) -> Answer {
         run(cx.host, &cx.attempt, name, args)
     }
 }
 impl JobOps for LocalHost<'_> {
-    fn job(&self, attempt: &AttemptRef<'_>, call: JobCall) -> io::Result<Value> {
+    fn job(&self, attempt: &AttemptRef<'_>, call: JobCall) -> Answer {
         super::execute(self.0, attempt, call)
     }
 }
 /// Decodes a call and runs it on whatever provides `JobOps`.
-fn run(ops: &dyn JobOps, attempt: &AttemptRef<'_>, name: &str, args: &Value) -> io::Result<Value> {
-    ops.job(attempt, decode(name, args)?)
+fn run(ops: &dyn JobOps, attempt: &AttemptRef<'_>, name: &str, args: &Value) -> Answer {
+    match decode(name, args) {
+        Ok(call) => ops.job(attempt, call),
+        Err(error) => Answer::from(Err(error)),
+    }
 }
 fn decode(name: &str, args: &Value) -> io::Result<JobCall> {
     #[derive(Deserialize)]
