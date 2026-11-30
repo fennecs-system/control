@@ -3,8 +3,9 @@
 use super::*;
 use crate::runtime::RunStatus;
 use crate::store::Store;
+use control_effect::spawn::{Kind, Spawner, Task};
 use control_effect::sync::{CancelToken, Changes, Recv};
-use std::{io::Read, ops::ControlFlow, process::Child, thread::JoinHandle, time::Instant};
+use std::{io::Read, ops::ControlFlow, process::Child, time::Instant};
 mod routine;
 
 /// Finished command outputs retained per service. Active commands are bounded
@@ -1474,7 +1475,7 @@ fn launchable(executions: &[Execution]) -> Vec<&Execution> {
     }
     ready
 }
-pub(super) fn dispatch(shared: &Store, threads: &mut Vec<JoinHandle<()>>) -> io::Result<()> {
+pub(super) fn dispatch(spawner: &Spawner, shared: &Store, threads: &mut Vec<Task<()>>) -> io::Result<()> {
     let mut index = 0;
     while index < threads.len() {
         if threads[index].is_finished() {
@@ -1538,10 +1539,9 @@ pub(super) fn dispatch(shared: &Store, threads: &mut Vec<JoinHandle<()>>) -> io:
         let worker = shared.clone();
         let snapshot = service.clone();
         let request = execution.clone();
-        match std::thread::Builder::new()
-            .name("control-service-command".into())
-            .spawn(move || execute(worker, snapshot, request))
-        {
+        match spawner.spawn(Kind::Job, Some("control-service-command".into()), move || {
+            execute(worker, snapshot, request)
+        }) {
             Ok(thread) => threads.push(thread),
             Err(error) => {
                 update(

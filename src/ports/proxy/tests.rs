@@ -1,5 +1,6 @@
 use super::*;
 use crate::ports::tests::fixture;
+use std::thread::JoinHandle;
 
 /// A plain TCP echo upstream standing in for an approved TLS host.
 fn echo() -> SocketAddr {
@@ -54,7 +55,13 @@ fn proxy(shared: &Store, key: &Key, request: &str) -> (TcpStream, JoinHandle<()>
     let (mut client, server) = pair().unwrap();
     let (shared, key) = (shared.clone(), key.clone());
     let task = thread::spawn(move || {
-        let _ = handle(&shared, &key, &AtomicBool::new(false), server);
+        let _ = handle(
+            &crate::test_support::threads(),
+            &shared,
+            &key,
+            &AtomicBool::new(false),
+            server,
+        );
     });
     client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     client.write_all(request.as_bytes()).unwrap();
@@ -279,8 +286,16 @@ impl Drop for Relay {
 /// A client through the proxy session, tunnelled to `upstream`.
 fn tunnelled(relay: &Relay, shared: &Store, key: &Key, upstream: SocketAddr) -> TcpStream {
     let (shared, key) = (shared.clone(), key.clone());
-    let mut client =
-        relay.connect(move |incoming, link| session(&shared, &key, &AtomicBool::new(false), incoming, link));
+    let mut client = relay.connect(move |incoming, link| {
+        session(
+            &crate::test_support::threads(),
+            &shared,
+            &key,
+            &AtomicBool::new(false),
+            incoming,
+            link,
+        )
+    });
     client
         .write_all(format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", upstream.port()).as_bytes())
         .unwrap();
@@ -304,8 +319,16 @@ fn relayed_streams_reach_the_proxy_and_tunnel_through_the_multiplex_transport() 
     client.write_all(b"through the relay").unwrap();
     assert_eq!(read_exactly(&mut client, 17), "through the relay");
     let (shared2, key2) = (shared.clone(), key.clone());
-    let mut denied =
-        relay.connect(move |incoming, link| session(&shared2, &key2, &AtomicBool::new(false), incoming, link));
+    let mut denied = relay.connect(move |incoming, link| {
+        session(
+            &crate::test_support::threads(),
+            &shared2,
+            &key2,
+            &AtomicBool::new(false),
+            incoming,
+            link,
+        )
+    });
     denied.write_all(b"CONNECT github.com:443 HTTP/1.1\r\n\r\n").unwrap();
     assert!(response(&mut denied).contains("Request an egress port for github.com:443"));
 }

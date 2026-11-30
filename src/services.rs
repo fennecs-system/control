@@ -1376,6 +1376,7 @@ fn diagnose(
         .wait()?
 }
 pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
+    let launcher = spawner.clone();
     spawner
         .spawn(Kind::Service, None, move || {
             let Ok(node) = crate::config::node_id() else {
@@ -1404,7 +1405,7 @@ pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
                     }
                 },
                 |executions: &mut Vec<_>| {
-                    if let Err(error) = commands::dispatch(&shared, executions) {
+                    if let Err(error) = commands::dispatch(&launcher, &shared, executions) {
                         let _ = diagnose(&shared, None, &error, &crate::storage::submit);
                     }
                 },

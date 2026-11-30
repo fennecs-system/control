@@ -158,7 +158,9 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                     crate::github::refresh_availability();
                 }
                 if triggered {
-                    crate::watches::reconcile(&state);
+                    for follower in crate::watches::reconcile(&state) {
+                        let _ = runs.run(follower);
+                    }
                 }
                 if triggered {
                     loop {
@@ -1621,7 +1623,8 @@ fn execute(
     };
     // A proxied key's relay serves the turn's container while it runs.
     let container = format!("control-{id}");
-    let outcome = crate::ports::key_relay::during(relay, isolation, &container, || turns.turn(turn, &mut host));
+    let outcome =
+        crate::ports::key_relay::during(spawner, relay, isolation, &container, || turns.turn(turn, &mut host));
     let output = crate::agent_host::finish(outcome, attempt, bridge, id, &sign_in)?;
     if let Some((state, run)) = bridge {
         crate::command_jobs::quiesce(state, run, id).map_err(|e| failed(&e.to_string()))?;

@@ -109,13 +109,13 @@ fn grant(authority: PortAuthority<'_>, key: &Key, host: &str, port: u16, time: u
 
 struct Active {
     cancel: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
+    handle: Task<()>,
 }
 /// Running proxies, reconciled by the port supervisor on every pass.
 #[derive(Default)]
 pub(super) struct Proxies(Vec<(Key, Active)>);
 impl Proxies {
-    pub(super) fn sync(&mut self, shared: &Store, wanted: &[Key]) {
+    pub(super) fn sync(&mut self, spawner: &Spawner, shared: &Store, wanted: &[Key]) {
         for (_, active) in self
             .0
             .extract_if(.., |(key, active)| !wanted.contains(key) || active.handle.is_finished())
@@ -129,7 +129,8 @@ impl Proxies {
             }
             let cancel = Arc::new(AtomicBool::new(false));
             let (shared, signal, id) = (shared.clone(), cancel.clone(), key.clone());
-            let handle = thread::spawn(move || run(&shared, &id, &signal));
+            let proxies = spawner.clone();
+            let handle = started(spawner, Kind::Service, move || run(&proxies, &shared, &id, &signal));
             self.0.push((key.clone(), Active { cancel, handle }));
         }
     }
@@ -140,7 +141,7 @@ impl Proxies {
         }
     }
 }
-fn run(shared: &Store, key: &Key, cancel: &Arc<AtomicBool>) {
+fn run(spawner: &Spawner, shared: &Store, key: &Key, cancel: &Arc<AtomicBool>) {
     let alive = || {
         !cancel.load(Ordering::Acquire)
             && !crate::shutdown::requested()
@@ -149,7 +150,7 @@ fn run(shared: &Store, key: &Key, cancel: &Arc<AtomicBool>) {
                 .unwrap_or(false)
     };
     while alive() {
-        let _ = listen(shared, key, cancel, &alive);
+        let _ = listen(spawner, shared, key, cancel, &alive);
         for _ in 0..10 {
             if !alive() {
                 break;
@@ -158,7 +159,13 @@ fn run(shared: &Store, key: &Key, cancel: &Arc<AtomicBool>) {
         }
     }
 }
-fn listen(shared: &Store, key: &Key, cancel: &Arc<AtomicBool>, alive: &dyn Fn() -> bool) -> io::Result<()> {
+fn listen(
+    spawner: &Spawner,
+    shared: &Store,
+    key: &Key,
+    cancel: &Arc<AtomicBool>,
+    alive: &dyn Fn() -> bool,
+) -> io::Result<()> {
     let (service, expires) = shared.read(|state| -> io::Result<_> {
         let time = now();
         let ports = grants(PortAuthority::of(state), key, time).collect::<Vec<_>>();
@@ -171,18 +178,26 @@ fn listen(shared: &Store, key: &Key, cancel: &Arc<AtomicBool>, alive: &dyn Fn() 
         Ok((authorized(PortAuthority::of(state), first, time)?, expires))
     })??;
     let binding = crate::services::port_binding(crate::engine::isolation(), &service, &key.container)?;
-    let (shared, key, cancel) = (shared.clone(), key.clone(), cancel.clone());
+    let (shared, key, cancel, pumps) = (shared.clone(), key.clone(), cancel.clone(), spawner.clone());
     multiplex::serve(
+        spawner,
         || binding.spawn(crate::engine::isolation(), RelayMode::Multiplex, PROXY_PORT, expires),
         alive,
         &|| {},
-        move |connection, link| session(&shared, &key, &cancel, connection, link),
+        move |connection, link| session(&pumps, &shared, &key, &cancel, connection, link),
     )
 }
 /// Hands one relayed stream to [`handle`].
-fn session(shared: &Store, key: &Key, cancel: &AtomicBool, connection: Incoming, link: Arc<Transport>) {
+fn session(
+    spawner: &Spawner,
+    shared: &Store,
+    key: &Key,
+    cancel: &AtomicBool,
+    connection: Incoming,
+    link: Arc<Transport>,
+) {
     bridge(connection, link, |client| {
-        let _ = handle(shared, key, cancel, client);
+        let _ = handle(spawner, shared, key, cancel, client);
     });
 }
 /// Hands one relayed stream to `serve` through a private loopback pair, so a
@@ -311,7 +326,13 @@ fn denied(host: &str, port: u16) -> String {
     )
 }
 /// Serves one proxy request read from `client`. Test seam: needs no relay.
-pub(super) fn handle(shared: &Store, key: &Key, cancel: &AtomicBool, mut client: TcpStream) -> io::Result<()> {
+pub(super) fn handle(
+    spawner: &Spawner,
+    shared: &Store,
+    key: &Key,
+    cancel: &AtomicBool,
+    mut client: TcpStream,
+) -> io::Result<()> {
     client.set_read_timeout(Some(HEAD_TIMEOUT))?;
     let (head, rest) = read_head(&mut client)?;
     let request = match parse(&head) {
@@ -363,14 +384,14 @@ pub(super) fn handle(shared: &Store, key: &Key, cancel: &AtomicBool, mut client:
         Some(head) => upstream.write_all(&head)?,
     }
     upstream.write_all(&rest)?;
-    pump(client, upstream, || live(&grant))
+    pump(spawner, client, upstream, || live(&grant))
 }
 /// Copies both directions until each ends, or closes both once `live` fails.
-fn pump(client: TcpStream, upstream: TcpStream, live: impl Fn() -> bool) -> io::Result<()> {
+fn pump(spawner: &Spawner, client: TcpStream, upstream: TcpStream, live: impl Fn() -> bool) -> io::Result<()> {
     let done = Arc::new(AtomicUsize::new(0));
     let copy = |mut from: TcpStream, mut to: TcpStream| {
         let done = done.clone();
-        thread::spawn(move || {
+        started(spawner, Kind::Job, move || {
             if io::copy(&mut from, &mut to).is_ok() {
                 let _ = to.shutdown(Shutdown::Write);
             } else {

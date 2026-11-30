@@ -64,7 +64,7 @@ fn dispatch_profile() {
             for batch in 0..11 {
                 let start = Instant::now();
                 for _ in 0..rounds {
-                    dispatch(black_box(&shared), &mut threads).unwrap();
+                    dispatch(&crate::test_support::threads(), black_box(&shared), &mut threads).unwrap();
                 }
                 if batch > 0 {
                     samples.push(start.elapsed().as_nanos() / rounds as u128);

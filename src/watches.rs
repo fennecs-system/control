@@ -10,6 +10,7 @@ pub(crate) mod salience;
 mod tools;
 use crate::store::Store;
 use crate::watch_frame::{Event, Frame};
+use control_effect::spawn::Start;
 pub use policy::WakePolicy;
 pub use salience::Salience;
 use serde::{Deserialize, Serialize};
@@ -335,9 +336,10 @@ fn followers() -> &'static Mutex<HashMap<String, Follower>> {
 }
 
 /// Keeps one follower per active watch on a running service and stops the
-/// rest. Called from the worker loop; spawning and engine calls happen off the
-/// state lock.
-pub(crate) fn reconcile(shared: &Store) {
+/// rest. Called from the worker loop, which starts the returned followers;
+/// engine calls happen off the state lock. A follower that cannot start is
+/// forgotten, so the next pass tries it again.
+pub(crate) fn reconcile(shared: &Store) -> Vec<Start> {
     let Ok(wanted) = shared.read(|state| {
         state
             .watches
@@ -353,9 +355,11 @@ pub(crate) fn reconcile(shared: &Store) {
             .map(|watch| watch.id.clone())
             .collect::<Vec<_>>()
     }) else {
-        return;
+        return Vec::new();
     };
-    let Ok(mut running) = followers().lock() else { return };
+    let Ok(mut running) = followers().lock() else {
+        return Vec::new();
+    };
     running.retain(|id, follower| {
         let keep = wanted.contains(id) && !follower.cancel.load(Ordering::Relaxed);
         if !keep {
@@ -368,28 +372,33 @@ pub(crate) fn reconcile(shared: &Store) {
         }
         keep
     });
-    for id in wanted {
-        if running.contains_key(&id) {
-            continue;
-        }
-        let follower = Follower {
-            cancel: Arc::new(AtomicBool::new(false)),
-            child: Arc::new(Mutex::new(None)),
-        };
-        let (cancel, child, state, watch) = (
-            follower.cancel.clone(),
-            follower.child.clone(),
-            shared.clone(),
-            id.clone(),
-        );
-        if std::thread::Builder::new()
-            .name(format!("watch-{id}"))
-            .spawn(move || follow(&state, &watch, &cancel, &child))
-            .is_ok()
-        {
-            running.insert(id, follower);
-        }
-    }
+    wanted
+        .into_iter()
+        .filter_map(|id| {
+            if running.contains_key(&id) {
+                return None;
+            }
+            let follower = Follower {
+                cancel: Arc::new(AtomicBool::new(false)),
+                child: Arc::new(Mutex::new(None)),
+            };
+            let (cancel, child, state, watch) = (
+                follower.cancel.clone(),
+                follower.child.clone(),
+                shared.clone(),
+                id.clone(),
+            );
+            let name = format!("watch-{id}");
+            running.insert(id.clone(), follower);
+            Some(
+                Start::service(Some(name), move || follow(&state, &watch, &cancel, &child)).or_else(move |_| {
+                    if let Ok(mut running) = followers().lock() {
+                        running.remove(&id);
+                    }
+                }),
+            )
+        })
+        .collect()
 }
 
 fn stop(slot: &Mutex<Option<Child>>) {

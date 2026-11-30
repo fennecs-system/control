@@ -7,8 +7,8 @@ const _: () = assert!(MAX_CONNECTIONS == super::multiplex_transport::CONNECTIONS
 struct Process {
     child: Child,
     transport: Arc<Transport>,
-    reader: Option<JoinHandle<()>>,
-    heartbeat: Option<JoinHandle<()>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    heartbeat: Option<Task<()>>,
 }
 impl Drop for Process {
     fn drop(&mut self) {
@@ -27,13 +27,20 @@ impl Drop for Process {
 /// container, until it fails or `alive` turns false, handing every stream the
 /// container opens to `session` on its own thread. Returns once all sessions end.
 pub(super) fn serve(
+    spawner: &Spawner,
     spawn: impl FnOnce() -> io::Result<Child>,
     alive: &dyn Fn() -> bool,
     ready: &dyn Fn(),
     session: impl Fn(Incoming, Arc<Transport>) + Clone + Send + 'static,
 ) -> io::Result<()> {
     let mut child = spawn()?;
-    let output = handshake(&mut child, b"CONTROL_RELAY_V3_READY\n", Duration::from_secs(3), alive)?;
+    let output = handshake(
+        spawner,
+        &mut child,
+        b"CONTROL_RELAY_V3_READY\n",
+        Duration::from_secs(3),
+        alive,
+    )?;
     let Some(input) = child.stdin.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -41,7 +48,7 @@ pub(super) fn serve(
     };
     let (transport, incoming, reader) = Transport::start(output, input, true);
     let ping = transport.clone();
-    let heartbeat = thread::spawn(move || {
+    let heartbeat = started(spawner, Kind::Service, move || {
         while ping.alive() {
             if ping.send(0, protocol::Kind::Ping, &[]).is_err() {
                 ping.stop();
@@ -57,13 +64,13 @@ pub(super) fn serve(
         heartbeat: Some(heartbeat),
     };
     ready();
-    let mut sessions: Vec<JoinHandle<()>> = Vec::new();
+    let mut sessions: Vec<Task<()>> = Vec::new();
     while process.transport.alive() && alive() {
         sessions.retain(|task| !task.is_finished());
         match incoming.recv_timeout(Duration::from_millis(50)) {
             Ok(connection) => {
                 let (session, link) = (session.clone(), process.transport.clone());
-                sessions.push(thread::spawn(move || session(connection, link)));
+                sessions.push(started(spawner, Kind::Job, move || session(connection, link)));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break,
@@ -75,13 +82,14 @@ pub(super) fn serve(
     }
     Err(io::Error::other("Relay stopped or lost its host connection"))
 }
-fn listen(shared: &Store, port: &Port, cancel: &Arc<AtomicBool>) -> io::Result<()> {
+fn listen(spawner: &Spawner, shared: &Store, port: &Port, cancel: &Arc<AtomicBool>) -> io::Result<()> {
     let service = live_service(shared, port, cancel)?;
     let binding = crate::services::port_binding(crate::engine::isolation(), &service, &port.container)?;
     live_service(shared, port, cancel)?;
     let (owner, route, stop) = (shared.clone(), port.clone(), cancel.clone());
     let expires = port.approval.as_ref().unwrap().expires;
     serve(
+        spawner,
         || {
             binding.spawn(
                 crate::engine::isolation(),
@@ -122,9 +130,9 @@ fn listen(shared: &Store, port: &Port, cancel: &Arc<AtomicBool>) -> io::Result<(
         },
     )
 }
-pub(super) fn egress(shared: Store, port: Port, cancel: Arc<AtomicBool>) -> io::Result<()> {
+pub(super) fn egress(shared: Store, port: Port, cancel: Arc<AtomicBool>, spawner: &Spawner) -> io::Result<()> {
     while live_service(&shared, &port, &cancel).is_ok() {
-        if let Err(error) = listen(&shared, &port, &cancel) {
+        if let Err(error) = listen(spawner, &shared, &port, &cancel) {
             receipt(&shared, &port, false, &error.to_string());
         }
         for _ in 0..10 {
