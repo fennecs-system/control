@@ -157,6 +157,7 @@ dependencies = [
  "control-diff",
  "control-discord",
  "control-effect",
+ "control-google",
  "control-grok",
  "control-http",
  "control-identity",
@@ -333,6 +334,16 @@ dependencies = [
 [[package]]
 name = "control-effect"
 version = "0.1.0"
+
+[[package]]
+name = "control-google"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "control-grok"

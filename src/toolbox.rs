@@ -31,6 +31,9 @@ pub fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
     ]
+    .into_iter()
+    .chain(google::definitions())
+    .collect()
 }
 pub fn known(name: &str) -> bool {
     crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Toolbox)
@@ -53,7 +56,9 @@ pub fn call(name: &str, args: &Value) -> io::Result<Value> {
                 serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Expected Rust source code"))?;
             playground(&input.code)
         }
-        _ => Err(io::Error::other("Unknown tool")),
+        _ => control_google::Tool::from_name(name)
+            .ok_or_else(|| io::Error::other("Unknown tool"))
+            .and_then(|tool| google::call(tool, args)),
     }
 }
 pub fn result(value: io::Result<Value>) -> Value {
@@ -143,6 +148,7 @@ pub(crate) fn playground_mode(code: &str, optimized: bool) -> io::Result<Value> 
     Ok(json!({"status":status,"success":status=="run 0","output":output,"truncated":truncated,"image":image}))
 }
 
+pub(crate) mod google;
 pub(crate) mod search;
 #[cfg(test)]
 mod tests;
