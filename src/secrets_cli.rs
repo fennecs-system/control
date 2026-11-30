@@ -68,6 +68,11 @@ pub fn run(
         }
         (Some("add"), Some(name), replace, None) if replace.is_none() || replace == Some("--replace") => {
             let name = SecretName::try_from(name).map_err(fail)?;
+            if name.as_str() == crate::google_connect::REFRESH_TOKEN {
+                return Err(io::Error::other(
+                    "Control writes google-refresh-token itself when you connect Google; it cannot be added by hand.",
+                ));
+            }
             let mut vault = open(paths, &key)?;
             let value = read_value(input, terminal)?;
             let entry = vault
@@ -116,6 +121,12 @@ pub fn run(
         }
         _ => Err(io::Error::other(USAGE)),
     }
+}
+
+/// The node's vault, as the server opens it for an integration.
+pub(crate) type NodeVault = control_secrets::Vault<xwing::XWing, FsDir>;
+pub(crate) fn open_node(paths: &Paths) -> io::Result<NodeVault> {
+    open(paths, &KeyFile::new(paths.key.clone()))
 }
 
 fn open(paths: &Paths, key: &KeyFile) -> io::Result<control_secrets::Vault<xwing::XWing, FsDir>> {

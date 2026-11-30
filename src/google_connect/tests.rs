@@ -1,0 +1,238 @@
+use super::*;
+use crate::server::routes::{Admission, Request, admit};
+use std::cell::RefCell;
+
+const SESSION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CLIENT: &str = "123456789012-abcdefghijklmnop.apps.googleusercontent.com";
+const REDIRECT: &str = "http://127.0.0.1:8080/google/callback";
+const REFRESH: &str = "1//CANARY-refresh-token-6b11";
+const NOW: UnixSeconds = UnixSeconds(1_800_000_000);
+
+/// The `state` in an authorization URL (base64url, so never percent-encoded).
+fn state_of(url: &str) -> String {
+    url.split(['?', '&'])
+        .find_map(|pair| pair.strip_prefix("state="))
+        .unwrap()
+        .to_owned()
+}
+
+fn head(method: &str, target: &str, extra: &str) -> String {
+    format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n{extra}Content-Length: 0\r\n\r\n")
+}
+/// Whether the request head gets past admission (operator gate included).
+fn admitted(method: &str, target: &str, extra: &str) -> bool {
+    let header = head(method, target, extra);
+    matches!(
+        admit(&Request::parse(&header), &crate::access::Access::for_tests(SESSION)),
+        Admission::Body(_)
+    )
+}
+
+#[test]
+fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
+    let cookie = format!("Cookie: control_operator={SESSION}\r\n");
+    assert!(admitted("GET", "/google/callback?state=x&code=y", ""));
+    for (method, target) in [
+        ("POST", "/google/callback"),
+        ("PUT", "/google/callback?state=x"),
+        ("GET", "/google/callback/extra"),
+        ("GET", "/google/callbacks?state=x"),
+        ("GET", "/google"),
+        ("POST", "/google/connect"),
+        ("POST", "/google/client"),
+        ("GET", "/"),
+    ] {
+        assert!(!admitted(method, target, ""), "{method} {target} needs the cookie");
+        assert!(admitted(method, target, &cookie), "{method} {target} with the cookie");
+    }
+    // Another site cannot start a sign-in, even riding the operator's cookie.
+    let foreign = format!("{cookie}Origin: http://evil.example\r\n");
+    assert!(!admitted("POST", "/google/connect", &foreign));
+    // Nor reach the callback from anywhere but loopback.
+    let remote = "GET /google/callback?state=x HTTP/1.1\r\nHost: 100.64.0.1:8080\r\nContent-Length: 0\r\n\r\n";
+    assert!(matches!(
+        admit(&Request::parse(remote), &crate::access::Access::for_tests(SESSION)),
+        Admission::Answer(_)
+    ));
+}
+
+/// The callback route itself: what an unstarted, forged or replayed sign-in gets.
+fn callback(connection: &Connection, target: &str) -> String {
+    match http(connection, "GET", target, b"") {
+        Some(Response::Built(bytes)) => String::from_utf8(bytes).unwrap(),
+        _ => panic!("the callback route answers with a built page"),
+    }
+}
+
+#[test]
+fn the_callback_route_completes_nothing_it_did_not_start() {
+    let connection = Connection::default();
+    // Nothing started.
+    let page = callback(&connection, "/google/callback?state=anything&code=c");
+    assert!(page.starts_with("HTTP/1.1 400"), "{page}");
+    assert!(page.contains("not started here or was already used"));
+    // Started, but the callback is forged or has no state.
+    let url = connection.begin(
+        ClientId::try_from(CLIENT).unwrap(),
+        RedirectUri::try_from(REDIRECT).unwrap(),
+        &Entropy([7; 64]),
+        UnixSeconds(crate::config::unix_seconds()),
+    );
+    for target in ["/google/callback?state=forged&code=c", "/google/callback?code=c"] {
+        let page = callback(&connection, target);
+        assert!(page.starts_with("HTTP/1.1 400"), "{target}: {page}");
+        assert!(page.contains("not started here or was already used"), "{target}");
+    }
+    // The real state completes the sign-in once; here the code exchange
+    // cannot store a token (no vault), and a replay finds nothing.
+    let state = state_of(&url);
+    let replay = format!("/google/callback?state={state}&error=access_denied");
+    assert!(callback(&connection, &replay).contains("Google access was not granted"));
+    assert!(callback(&connection, &replay).contains("not started here or was already used"));
+}
+
+/// Answers the token endpoint from a script, recording what it was sent.
+struct Google {
+    answer: Result<HttpResponse, TransportError>,
+    sent: RefCell<usize>,
+}
+impl Transport for Google {
+    fn send(&self, request: &HttpRequest, bearer: Option<&AccessToken>) -> Result<HttpResponse, TransportError> {
+        assert!(bearer.is_none());
+        assert_eq!(request.url, "https://oauth2.googleapis.com/token");
+        *self.sent.borrow_mut() += 1;
+        self.answer.clone()
+    }
+}
+/// The vault as the sign-in sees it.
+#[derive(Default)]
+struct Scripted {
+    stored: RefCell<Option<String>>,
+}
+impl Credentials for Scripted {
+    fn refresh_token(&self) -> Result<RefreshToken, TokenError> {
+        Err(TokenError::NotConnected)
+    }
+    fn client_secret(&self) -> Result<Option<ClientSecret>, TokenError> {
+        Ok(None)
+    }
+    fn replace_refresh_token(&self, token: &RefreshToken) -> Result<(), TokenError> {
+        *self.stored.borrow_mut() = Some(token.expose().to_owned());
+        Ok(())
+    }
+}
+fn started(connection: &Connection) -> String {
+    let url = connection.begin(
+        ClientId::try_from(CLIENT).unwrap(),
+        RedirectUri::try_from(REDIRECT).unwrap(),
+        &Entropy([3; 64]),
+        NOW,
+    );
+    state_of(&url)
+}
+fn ok_token() -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        body: serde_json::json!({
+            "access_token": "ya29.CANARY", "expires_in": 3599, "refresh_token": REFRESH,
+            "scope": "https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/spreadsheets"
+        })
+        .to_string()
+        .into_bytes(),
+    }
+}
+
+#[test]
+fn a_started_sign_in_stores_the_refresh_token_in_the_vault_once() {
+    let connection = Connection::default();
+    let state = started(&connection);
+    let (google, vault) = (
+        Google {
+            answer: Ok(ok_token()),
+            sent: RefCell::new(0),
+        },
+        Scripted::default(),
+    );
+    let target = format!("{CALLBACK}?state={state}&code=4/abc");
+    assert_eq!(
+        connection.complete(&target, NOW, &google, &vault),
+        Ok(vec![Scope::Documents, Scope::Spreadsheets])
+    );
+    assert_eq!(vault.stored.borrow().as_deref(), Some(REFRESH));
+    // A replay reaches neither Google nor the vault.
+    *vault.stored.borrow_mut() = None;
+    assert_eq!(
+        connection.complete(&target, NOW, &google, &vault),
+        Err(Failure::Callback(CallbackError::NoSignIn))
+    );
+    assert_eq!((*google.sent.borrow(), vault.stored.borrow().is_none()), (1, true));
+}
+
+#[test]
+fn refused_callbacks_never_reach_google_or_the_vault() {
+    let connection = Connection::default();
+    let state = started(&connection);
+    let (google, vault) = (
+        Google {
+            answer: Ok(ok_token()),
+            sent: RefCell::new(0),
+        },
+        Scripted::default(),
+    );
+    for (target, expected) in [
+        (format!("{CALLBACK}?code=c"), CallbackError::MissingState),
+        (format!("{CALLBACK}?state=forged&code=c"), CallbackError::NoSignIn),
+    ] {
+        assert_eq!(
+            connection.complete(&target, NOW, &google, &vault),
+            Err(Failure::Callback(expected))
+        );
+    }
+    // Late: the sign-in is used up even so.
+    let late = format!("{CALLBACK}?state={state}&code=c");
+    assert_eq!(
+        connection.complete(&late, UnixSeconds(NOW.0 + 601), &google, &vault),
+        Err(Failure::Callback(CallbackError::Expired))
+    );
+    assert_eq!((*google.sent.borrow(), vault.stored.borrow().is_none()), (0, true));
+    // Failures name nothing from the request.
+    let shown = [
+        Failure::Callback(CallbackError::NoSignIn),
+        Failure::Token(TokenError::Unavailable),
+        Failure::Unreachable,
+    ]
+    .map(|f| f.to_string())
+    .join(" ");
+    assert!(!shown.contains("forged") && !shown.contains(REFRESH));
+}
+
+#[test]
+fn no_agent_tool_can_start_or_finish_a_sign_in() {
+    let names = crate::tool_registry::worker_definitions(true)
+        .into_iter()
+        .chain(crate::tool_registry::http_definitions())
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    assert!(
+        names
+            .iter()
+            .all(|name| !name.contains("google") && !name.contains("sign_in")),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn the_refresh_token_is_written_only_by_the_sign_in() {
+    let root = std::env::temp_dir().join(format!("control-google-cli-{}", std::process::id()));
+    let paths = crate::secrets_cli::Paths {
+        vault: root.join("vault"),
+        key: root.join("root.key"),
+    };
+    let args = ["add".to_owned(), REFRESH_TOKEN.to_owned()];
+    let refused = crate::secrets_cli::run(&args, &paths, &mut REFRESH.as_bytes(), false, &mut Vec::new())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("cannot be added by hand"), "{refused}");
+    assert!(!refused.contains(REFRESH));
+    let _ = std::fs::remove_dir_all(root);
+}

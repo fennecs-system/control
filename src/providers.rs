@@ -463,7 +463,7 @@ impl Checked {
             ""
         };
         let mut html = format!(
-            "<div class='providers-page'{live}><h2>Models &amp; providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><section class='provider-section' aria-labelledby='agent-models-heading'><h3 id='agent-models-heading'>Agent models</h3><p class='provider-description'>Select the default for new DMs and spawned agents.</p><h4 class='model-group'>Integrations</h4><div class='model-list' aria-label='Integration models'>"
+            "<div class='providers-page'{live}><h2>Models &amp; providers</h2><p class='provider-description'><a href='/google'>Google Docs and Sheets</a></p><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><section class='provider-section' aria-labelledby='agent-models-heading'><h3 id='agent-models-heading'>Agent models</h3><p class='provider-description'>Select the default for new DMs and spawned agents.</p><h4 class='model-group'>Integrations</h4><div class='model-list' aria-label='Integration models'>"
         );
         for (entry, account) in &page.saved {
             let model = crate::escape(&entry.model);

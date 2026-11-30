@@ -428,3 +428,36 @@ pub(crate) fn grant_requests(pending: &[serde_json::Value], chat: &str) -> Strin
         })
         .collect()
 }
+
+/// What the Google page shows: no secret, only whether one is stored.
+pub(crate) struct GoogleView {
+    pub client_id: Option<String>,
+    /// `None` when the secrets vault is not set up or cannot be opened.
+    pub connected: Option<bool>,
+    pub note: &'static str,
+}
+/// Accounts → Google: the client id, then Connect Google.
+pub(crate) fn google(view: &GoogleView) -> String {
+    let status = match view.connected {
+        Some(true) => "Connected. Agents reach only the documents you allow per chat.",
+        Some(false) => "Not connected.",
+        None => "The secrets vault is not set up. Run control secrets init, then add google-client-secret.",
+    };
+    let client = view.client_id.as_deref().map(escape).unwrap_or_default();
+    let connect = if view.client_id.is_some() && view.connected.is_some() {
+        "<form method='post' action='/google/connect'><button class='primary'>Connect Google</button></form>"
+    } else {
+        ""
+    };
+    let note = if view.note.is_empty() {
+        String::new()
+    } else {
+        format!("<p class='save-confirmation' role='status'>{}</p>", escape(view.note))
+    };
+    shell(
+        "providers",
+        &format!(
+            "<h2>Google Docs and Sheets</h2>{note}<p>{status}</p><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md). Its secret goes in the vault: <code>control secrets add google-client-secret</code>.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{connect}"
+        ),
+    )
+}

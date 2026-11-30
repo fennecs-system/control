@@ -55,6 +55,11 @@ impl std::error::Error for BadSetting {}
 /// Not a secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientId(String);
+impl ClientId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 impl TryFrom<&str> for ClientId {
     type Error = BadSetting;
     fn try_from(text: &str) -> Result<Self, BadSetting> {
