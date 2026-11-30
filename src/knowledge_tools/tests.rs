@@ -170,8 +170,12 @@ fn proposal_checkpoint_retries_provenance_and_operator_admission() {
     assert_eq!(accepted["evidence"], "artifact:checked-result");
     assert_eq!(accepted["source"]["run"], id);
     assert!(
-        crate::knowledge::render(&restored.documents, &restored.collective, "review", None)
-            .contains("artifact:checked-result")
+        crate::knowledge::render(
+            &restored.documents,
+            &restored.collective,
+            crate::knowledge::Request::from(&crate::fields("mode=review"))
+        )
+        .contains("artifact:checked-result")
     );
 }
 #[test]

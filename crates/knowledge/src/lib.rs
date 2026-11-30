@@ -7,6 +7,7 @@
 //! rendering. The page, the operator MCP tools, the chat MCP adapter and the
 //! worker tools all read knowledge through these functions.
 pub mod graph;
+pub mod markdown;
 pub mod note;
 pub mod search;
 

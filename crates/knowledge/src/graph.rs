@@ -99,7 +99,7 @@ pub fn layout(count: usize, edges: &[(usize, usize)]) -> Vec<Point> {
             }
         })
         .collect();
-    let k = (1.0 / count as f64).sqrt() * 0.8;
+    let k = (1.0 / count as f64).sqrt();
     let settled = (0..ITERATIONS).fold(start, |points, step| {
         let heat = 0.1 * (1.0 - step as f64 / ITERATIONS as f64) + 0.002;
         let mut push: Vec<Point> = points
@@ -160,7 +160,8 @@ fn separation(p: &Point, q: &Point, i: usize, j: usize) -> (f64, f64) {
         (nudge, nudge / 2.0)
     }
 }
-/// Scales points into [0.06, 0.94] on both axes.
+/// Scales points into [0.1, 0.9] across and [0.05, 0.92] down, leaving room
+/// for labels.
 fn fit(points: &[Point]) -> Vec<Point> {
     let bound = |f: fn(&Point) -> f64| {
         points
@@ -170,18 +171,18 @@ fn fit(points: &[Point]) -> Vec<Point> {
     };
     let (x0, x1) = bound(|p| p.x);
     let (y0, y1) = bound(|p| p.y);
-    let scale = |v: f64, lo: f64, hi: f64| {
+    let scale = |v: f64, lo: f64, hi: f64, from: f64, to: f64| {
         if hi - lo < 1e-9 {
-            0.5
+            (from + to) / 2.0
         } else {
-            0.06 + 0.88 * (v - lo) / (hi - lo)
+            from + (to - from) * (v - lo) / (hi - lo)
         }
     };
     points
         .iter()
         .map(|p| Point {
-            x: scale(p.x, x0, x1),
-            y: scale(p.y, y0, y1),
+            x: scale(p.x, x0, x1, 0.1, 0.9),
+            y: scale(p.y, y0, y1, 0.05, 0.92),
         })
         .collect()
 }

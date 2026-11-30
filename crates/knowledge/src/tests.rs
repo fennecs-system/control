@@ -142,3 +142,41 @@ fn drawing_caps_nodes_by_links_and_adds_ghosts() {
     );
     assert!(capped.edges.iter().all(|&(a, b)| a < 3 && b < 3));
 }
+
+#[test]
+fn markdown_reads_a_safe_subset_into_typed_blocks() {
+    use markdown::{Block, Inline, blocks};
+    let parsed = blocks(
+        "# Title\n\nSome **bold** and `code` with [[Other|label]] and [[]].\nSame paragraph.\n\n- item\n  - nested [[b]]\n1. first\n> quoted\n\n```\n<raw> & **not bold**\n```\n---\n<script>",
+    );
+    assert_eq!(parsed[0], Block::Heading(1, vec![Inline::Text("Title".into())]));
+    assert_eq!(
+        parsed[1],
+        Block::Paragraph(vec![
+            Inline::Text("Some ".into()),
+            Inline::Strong("bold".into()),
+            Inline::Text(" and ".into()),
+            Inline::Code("code".into()),
+            Inline::Text(" with ".into()),
+            Inline::Link(name("other"), "label".into()),
+            Inline::Text(" and ".into()),
+            Inline::Text("[[]]".into()),
+            Inline::Text(". Same paragraph.".into()),
+        ])
+    );
+    assert_eq!(parsed[2], Block::Item(0, vec![Inline::Text("item".into())]));
+    assert_eq!(
+        parsed[3],
+        Block::Item(
+            1,
+            vec![Inline::Text("nested ".into()), Inline::Link(name("b"), "b".into())]
+        )
+    );
+    assert_eq!(parsed[4], Block::Item(0, vec![Inline::Text("first".into())]));
+    assert_eq!(parsed[5], Block::Quote(vec![Inline::Text("quoted".into())]));
+    assert_eq!(parsed[6], Block::Code("<raw> & **not bold**".into()));
+    assert_eq!(parsed[7], Block::Rule);
+    assert_eq!(parsed[8], Block::Paragraph(vec![Inline::Text("<script>".into())]));
+    assert_eq!(blocks("```\nunclosed"), [Block::Code("unclosed".into())]);
+    assert!(blocks("").is_empty());
+}

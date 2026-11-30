@@ -94,6 +94,27 @@ fn ui_previews() {
         "landing.html",
         &crate::render(&state, "session-list", "none", &landing),
     );
+    let mut vault = State::default();
+    knowledge(&mut vault);
+    for (file, query) in [
+        ("knowledge_graph.html", ""),
+        ("knowledge_note.html", "doc=note-1"),
+        ("knowledge_focus.html", "doc=note-15&mode=graph"),
+        ("knowledge_search.html", "q=merge checks"),
+        ("knowledge_review.html", "mode=review"),
+        ("knowledge_edit.html", "doc=note-0&mode=edit"),
+    ] {
+        let page = crate::knowledge::render(
+            &vault.documents,
+            &vault.collective,
+            crate::knowledge::Request::from(&crate::fields(query)),
+        );
+        write(
+            &directory,
+            file,
+            &crate::render(&vault, "knowledge-page", "none", &page),
+        );
+    }
     write(
         &directory,
         "bots.html",
@@ -103,4 +124,221 @@ fn ui_previews() {
             "none",
         ),
     );
+}
+
+/// About thirty linked notes of every type, a few unresolved links and a
+/// pending note proposal, as the Knowledge page shows them.
+pub(crate) fn knowledge(state: &mut State) {
+    let topics = [
+        (
+            "design-philosophy",
+            "user",
+            "Small core, thin plugins, no duplicated features",
+            &["pr-merge-workflow", "four-interfaces", "runtime-agnostic-core"][..],
+        ),
+        (
+            "pr-merge-workflow",
+            "feedback",
+            "Local checks before push; merge only when named",
+            &["merge-on-local-green", "design-philosophy"],
+        ),
+        (
+            "merge-on-local-green",
+            "feedback",
+            "Merge if tests pass and the page was checked",
+            &["pr-merge-workflow", "stack-then-measure"],
+        ),
+        (
+            "four-interfaces",
+            "project",
+            "One core; TUI, chat apps, web and MCP are adapters",
+            &["design-philosophy", "bots-page-flows"],
+        ),
+        (
+            "runtime-agnostic-core",
+            "project",
+            "Logic liftable into threads, tokio or a passed-in Io",
+            &["design-philosophy", "backend-efficiency-bar"],
+        ),
+        (
+            "backend-efficiency-bar",
+            "project",
+            "A backend costs only its own I/O",
+            &["runtime-agnostic-core"],
+        ),
+        (
+            "stack-then-measure",
+            "feedback",
+            "Decoupling PRs land on checks; measure once",
+            &["merge-on-local-green", "benchmark-with-control"],
+        ),
+        (
+            "benchmark-with-control",
+            "reference",
+            "Bench through control.rust.bench",
+            &["stack-then-measure", "dev-scripts"],
+        ),
+        (
+            "dev-scripts",
+            "reference",
+            "land.sh, deploy and perf scripts live in control-tools",
+            &["benchmark-with-control"],
+        ),
+        (
+            "castle-30min-loop",
+            "project",
+            "Iterate with 30-minute castle runs",
+            &["minecraft-swarm-runs", "civilisation-north-star"],
+        ),
+        (
+            "minecraft-swarm-runs",
+            "project",
+            "Runs A to T and their scores",
+            &["castle-30min-loop", "memory-tree-entropy"],
+        ),
+        (
+            "civilisation-north-star",
+            "project",
+            "One swarm per provider as factions",
+            &["castle-30min-loop", "swarm-not-hierarchy"],
+        ),
+        (
+            "swarm-not-hierarchy",
+            "feedback",
+            "Peers collaborate; the lead is not a relay",
+            &["civilisation-north-star", "observers-one-gene-each"],
+        ),
+        (
+            "observers-one-gene-each",
+            "feedback",
+            "Advisor, monitor, acceptance and antibodies are separate genes",
+            &["swarm-not-hierarchy"],
+        ),
+        (
+            "memory-tree-entropy",
+            "project",
+            "Compress to facts; restart from objectives",
+            &["minecraft-swarm-runs", "knowledge-review-human"],
+        ),
+        (
+            "knowledge-review-human",
+            "feedback",
+            "Agents propose; the operator decides",
+            &["decisions-via-control", "memory-tree-entropy"],
+        ),
+        (
+            "decisions-via-control",
+            "feedback",
+            "Raise decisions through Control's question mechanism",
+            &["knowledge-review-human", "approval-policy"],
+        ),
+        (
+            "approval-policy",
+            "project",
+            "Auto-approve in-scope ports, bots and spawns",
+            &["decisions-via-control", "secrets-encrypted"],
+        ),
+        (
+            "secrets-encrypted",
+            "project",
+            "age first, behind a backend trait",
+            &["approval-policy", "pluggable-isolation"],
+        ),
+        (
+            "pluggable-isolation",
+            "project",
+            "Docker is one backend among several",
+            &["secrets-encrypted", "machine-memory-limits"],
+        ),
+        (
+            "machine-memory-limits",
+            "reference",
+            "No local-model turns alongside builds",
+            &["pluggable-isolation", "local-models"],
+        ),
+        (
+            "local-models",
+            "reference",
+            "Small teams on the 64 GB Mac",
+            &["machine-memory-limits"],
+        ),
+        (
+            "ui-vocabulary",
+            "user",
+            "DNA, genes, DMs, Antibodies; greys and purples",
+            &["bots-page-flows", "four-interfaces"],
+        ),
+        (
+            "bots-page-flows",
+            "project",
+            "Show bot-to-bot messages, rooms and ports",
+            &["ui-vocabulary", "services-decoupled"],
+        ),
+        (
+            "services-decoupled",
+            "project",
+            "Services outlive the chat that started them",
+            &["bots-page-flows", "remote-server"],
+        ),
+        (
+            "remote-server",
+            "reference",
+            "Run headless on the desktop over Tailscale",
+            &["services-decoupled", "federation-later"],
+        ),
+        (
+            "feature-freeze",
+            "project",
+            "Cleanup, UX and the crate split first",
+            &["work-queue"],
+        ),
+        (
+            "work-queue",
+            "project",
+            "State narrowing, isolation, backend crates",
+            &["feature-freeze", "named-accounts"],
+        ),
+        (
+            "provider-logins",
+            "user",
+            "Vendor CLIs on subscription logins are fine",
+            &[],
+        ),
+        (
+            "self-authored-tools",
+            "feedback",
+            "Swarms save reusable tools locally",
+            &["dev-scripts"],
+        ),
+    ];
+    for (index, (name, kind, description, links)) in topics.iter().enumerate() {
+        let body = format!(
+            "---\ndescription: \"{description}\"\ntype: {kind}\n---\n\n## Why\n\nStanding direction recorded **{index}** turns ago; see `docs/`.\n\n{}\n\n- applies to every chat\n- revisit when the core changes\n",
+            links.iter().map(|l| format!("[[{l}]]")).collect::<Vec<_>>().join(" · ")
+        );
+        state.documents.push(crate::knowledge::Document {
+            id: format!("note-{index}"),
+            title: format!("{name}.md"),
+            body,
+            revision: 1 + index as u64 % 3,
+            saved_at: Some(1_795_000_000 + index as u64 * 3600),
+        });
+    }
+    let chat = crate::chat::create(state);
+    crate::knowledge_tools::local(
+        state,
+        "control.knowledge.propose",
+        &serde_json::json!({"chat":chat,"reason":"New standing direction from today",
+            "note":{"name":"artifact-pane","type":"feedback","description":"Show artifacts beside Preview","body":"Keep the count slot. See [[ui-vocabulary]]."}}),
+        |_| Ok(()),
+    )
+    .unwrap();
+    crate::knowledge_tools::local(
+        state,
+        "control.knowledge.propose",
+        &serde_json::json!({"chat":chat,"reason":"Clarified wording","base_revision":2,
+            "note":{"name":"pr-merge-workflow","body":"---\ntype: feedback\n---\nUpdated."}}),
+        |_| Ok(()),
+    )
+    .unwrap();
 }

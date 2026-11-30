@@ -288,7 +288,7 @@ impl Page {
                     h.push_str("<div class='empty'>No entries to review.</div>");
                 }
                 for (id, p) in proposals.iter().enumerate() {
-                    h.push_str(&format!("<article class='record'><span class='tag'>{}</span><h3>{}</h3><dl><dt>{}</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>", escape(p.status.as_str()), escape(&p.claim), if p.note.is_some() { "Reason" } else { "Evidence" }, escape(&p.evidence), escape(&p.scope), escape(&p.validity)));
+                    h.push_str(&format!("<article class='record' id='proposal-{id}'><span class='tag'>{}</span><h3>{}</h3><dl><dt>{}</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>", escape(p.status.as_str()), escape(&p.claim), if p.note.is_some() { "Reason" } else { "Evidence" }, escape(&p.evidence), escape(&p.scope), escape(&p.validity)));
                     if let Some(body) = &p.note {
                         h.push_str(&crate::knowledge_tools::note_preview(body));
                     }

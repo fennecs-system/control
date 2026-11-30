@@ -1,6 +1,10 @@
 //! Local documents and explicit links. Writing does not confer evidence-review status.
 use crate::{State, escape};
-use control_knowledge::{Entry, Index, Name, Target};
+use control_knowledge::{
+    Entry, Index, Kind, Name, Note, Query, Target,
+    graph::Node,
+    markdown::{Block, Inline},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -256,184 +260,523 @@ fn editor(doc: Option<&Document>, submitted: Option<&HashMap<String, String>>) -
         escape(&body)
     )
 }
-fn graph(docs: &[Document]) -> String {
-    if docs.is_empty() {
-        return "<div class='empty'>Create a note to begin.</div>".into();
-    }
-    // A deterministic SVG keeps the graph keyboard accessible and works without scripts.
-    let height = (docs.len().div_ceil(5) * 120 + 200).max(420);
-    let positions: Vec<(f64, f64)> = if docs.len() <= 12 {
-        (0..docs.len())
-            .map(|i| {
-                let angle = i as f64 * std::f64::consts::TAU / docs.len() as f64;
-                (400.0 + 250.0 * angle.cos(), height as f64 / 2.0 + 140.0 * angle.sin())
-            })
-            .collect()
-    } else {
-        (0..docs.len())
-            .map(|i| (100.0 + (i % 5) as f64 * 150.0, 100.0 + (i / 5) as f64 * 120.0))
-            .collect()
-    };
-    let mut html = format!(
-        "<p class='muted graph-hint'>Connections come from [[note links]]. Select a node to edit it.</p><svg class='knowledge-graph' viewBox='0 0 800 {height}' role='img' aria-label='Knowledge connections'>"
-    );
-    for (from, to) in Index::of(&entries(docs)).edges() {
-        let (x, y) = positions[from];
-        let (xx, yy) = positions[to];
-        html.push_str(&format!("<line x1='{x}' y1='{y}' x2='{xx}' y2='{yy}'/>"));
-    }
-    for (i, doc) in docs.iter().enumerate() {
-        let (x, y) = positions[i];
-        let label: String = doc.title.chars().take(22).collect();
-        html.push_str(&format!("<a href='/knowledge?doc={}' aria-label='Open {}'><title>{}</title><circle cx='{x}' cy='{y}' r='9'/><text x='{x}' y='{}' text-anchor='middle'>{}</text></a>",escape(&doc.id),escape(&doc.title),escape(&doc.title),y+30.0,escape(&label)));
-    }
-    html.push_str("</svg>");
-    html
+/// Graph nodes drawn at most; the rest stay in the explorer.
+const GRAPH_NODES: usize = 150;
+const GRAPH_WIDTH: f64 = 1000.0;
+const GRAPH_HEIGHT: f64 = 640.0;
+/// Explorer search results at most.
+const SEARCH_RESULTS: usize = 50;
+
+/// What the main area shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum View {
+    Graph,
+    Read,
+    Edit,
+    Review,
+    New,
 }
-pub fn render(
-    documents: &[Document],
-    collective: &crate::collective::Collective,
-    selection: &str,
+/// `GET /knowledge`: the selected note, the main view, the explorer search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Request {
+    doc: Option<String>,
+    view: View,
+    query: String,
     saved: Option<u64>,
-) -> String {
-    Page::of(documents, collective, selection, saved).render()
+}
+impl Default for Request {
+    fn default() -> Self {
+        Self {
+            doc: None,
+            view: View::Graph,
+            query: String::new(),
+            saved: None,
+        }
+    }
+}
+impl Request {
+    /// One note in the editor, as the legacy draft view opens it.
+    pub(crate) fn edit(doc: &str) -> Self {
+        Self {
+            doc: Some(doc.to_owned()),
+            view: View::Edit,
+            ..Self::default()
+        }
+    }
+}
+impl From<&HashMap<String, String>> for Request {
+    fn from(query: &HashMap<String, String>) -> Self {
+        let doc = query.get("doc").filter(|d| !d.is_empty()).cloned();
+        let saved = query.get("saved").and_then(|s| s.parse().ok());
+        let view = match (query.get("mode").map(String::as_str), &doc, saved) {
+            (Some("review"), ..) => View::Review,
+            (Some("new"), ..) => View::New,
+            (Some("graph"), ..) => View::Graph,
+            (Some("edit"), Some(_), _) | (_, Some(_), Some(_)) => View::Edit,
+            (_, Some(_), None) => View::Read,
+            (_, None, _) => View::Graph,
+        };
+        Self {
+            doc,
+            view,
+            query: query.get("q").map(|q| q.trim().to_owned()).unwrap_or_default(),
+            saved,
+        }
+    }
+}
+/// A pending note proposal, as the explorer marks it.
+struct Pending {
+    index: usize,
+    name: Name,
+    update: bool,
+    kind: Option<Kind>,
 }
 /// A Knowledge page, copied out of state so it renders after the state lock.
 pub(crate) struct Page {
     documents: Vec<Document>,
-    /// A document id, or a mode: `graph`, `review` or `new`.
-    selection: String,
-    /// The revision a save just confirmed.
-    saved: Option<u64>,
-    /// The review page, when that is the selection.
+    request: Request,
+    /// The review page, when that is the view.
     review: Option<crate::collective::Page>,
+    pending: Vec<Pending>,
+    /// Pending proposals of any kind, for the Review count.
+    waiting: usize,
+}
+fn link(doc: &Document, view: &str) -> String {
+    format!("/knowledge?doc={}{view}", escape(&doc.id))
 }
 impl Page {
-    pub(crate) fn of(
-        documents: &[Document],
-        collective: &crate::collective::Collective,
-        selection: &str,
-        saved: Option<u64>,
-    ) -> Self {
+    pub(crate) fn of(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> Self {
+        let pending = collective
+            .proposals
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.status == crate::collective::ProposalStatus::Pending)
+            .filter_map(|(index, p)| {
+                let note = p.note.as_ref()?;
+                Some(Pending {
+                    index,
+                    name: Name::of(&note.title)?,
+                    update: note.base != Base::New,
+                    kind: Note::parse(&note.body).kind,
+                })
+            })
+            .collect();
         Self {
             documents: documents.to_vec(),
-            selection: selection.to_owned(),
-            saved,
-            review: (selection == "review").then(|| collective.review()),
+            review: (request.view == View::Review).then(|| collective.review()),
+            waiting: collective
+                .proposals
+                .iter()
+                .filter(|p| p.status == crate::collective::ProposalStatus::Pending)
+                .count(),
+            request,
+            pending,
         }
     }
     pub(crate) fn render(&self) -> String {
-        let (documents, selection, saved) = (self.documents.as_slice(), self.selection.as_str(), self.saved);
-        let doc = documents.iter().find(|d| d.id == selection).or_else(|| {
-            if ["", "general"].contains(&selection) {
-                documents.first()
-            } else {
-                None
-            }
-        });
-        let mut html = String::from(
-            "<div class='section-heading knowledge-heading'><h2>Knowledge</h2><a class='primary add-note' href='/knowledge?mode=new' aria-label='Create a note'>＋ <span>New note</span></a></div><div class='tabs knowledge-tabs'><a href='/knowledge'>Documents</a><a href='/knowledge?mode=graph'>Graph</a><a href='/knowledge?mode=review'>Review</a></div><div class='knowledge-workspace'><aside class='note-files' aria-label='Notes'><span class='eyebrow'>DOCUMENTS</span>",
-        );
-        for note in documents {
-            html.push_str(&format!(
-                "<a href='/knowledge?doc={}'{}><span>▤</span> {}</a>",
-                escape(&note.id),
-                if doc.is_some_and(|d| d.id == note.id) {
-                    " aria-current='page'"
-                } else {
-                    ""
-                },
-                escape(&note.title)
-            ));
-        }
-        if documents.is_empty() {
-            html.push_str("<p class='muted'>No notes yet.</p>");
-        }
-        html.push_str("</aside><section class='knowledge-content'>");
-        if selection == "graph" {
-            html.push_str(&graph(documents));
-        } else if selection == "review" {
-            html.push_str(
-                &self
-                    .review
+        let documents = self.documents.as_slice();
+        let entries = entries(documents);
+        let index = Index::of(&entries);
+        let selected = self
+            .request
+            .doc
+            .as_ref()
+            .and_then(|id| documents.iter().position(|d| &d.id == id));
+        let main = match self.request.view {
+            View::Graph => graph(documents, &index, selected),
+            View::Review => format!(
+                "<div class='vault-pad'>{}</div>",
+                self.review
                     .as_ref()
                     .map(crate::collective::Page::render)
-                    .unwrap_or_default(),
-            );
-        } else if selection == "new" || doc.is_some() || documents.is_empty() {
-            if let Some(doc) = doc
-                && saved == Some(doc.revision)
-            {
+                    .unwrap_or_default()
+            ),
+            View::New => format!("<div class='vault-pad'>{}</div>", editor(None, None)),
+            View::Read | View::Edit => match selected {
+                Some(at) => self.note(documents, &index, at),
+                None => "<div class='vault-pad'><div class='empty'>Note not found. Choose one from the explorer.</div></div>".into(),
+            },
+        };
+        format!(
+            "<div class='section-heading knowledge-heading'><h2>Knowledge</h2><a class='primary add-note' href='/knowledge?mode=new' aria-label='Create a note'>＋ <span>New note</span></a></div><div class='vault'>{}<section class='vault-main'>{}{main}</section></div>",
+            self.explorer(documents, &entries, selected),
+            self.bar(documents, selected)
+        )
+    }
+    /// The left pane: search, views and the notes by type.
+    fn explorer(&self, documents: &[Document], entries: &[Entry<'_>], selected: Option<usize>) -> String {
+        let query = &self.request.query;
+        let hits = Query::parse(query)
+            .ok()
+            .map(|q| control_knowledge::search::search(entries, &q, SEARCH_RESULTS));
+        let snippet = |at: usize| {
+            hits.as_ref()
+                .and_then(|hits| hits.iter().find(|h| h.index == at))
+                .map(|h| format!("<small>{}</small>", escape(&h.snippet)))
+        };
+        let shown = |at: usize| hits.is_none() || snippet(at).is_some();
+        let current = |view: View| {
+            if self.request.view == view {
+                " aria-current='page'"
+            } else {
+                ""
+            }
+        };
+        let mut html = format!(
+            "<aside class='vault-explorer' aria-label='Notes'><form class='vault-search' method='get' action='/knowledge' role='search'><input type='search' name='q' value='{}' maxlength='200' placeholder='Search notes' aria-label='Search notes'></form><div class='vault-views'><a href='/knowledge?mode=graph'{}>◎ Graph</a><a href='/knowledge?mode=review'{}>✓ Review{}</a></div>",
+            escape(query),
+            current(View::Graph),
+            current(View::Review),
+            if self.waiting > 0 {
+                format!(" <span class='count'>{}</span>", self.waiting)
+            } else {
+                String::new()
+            }
+        );
+        if let Some(hits) = &hits {
+            html.push_str(&format!(
+                "<p class='vault-found'>{} {} for “{}” · <a href='/knowledge'>clear</a></p>",
+                hits.len(),
+                if hits.len() == 1 { "note" } else { "notes" },
+                escape(query)
+            ));
+        } else if !query.is_empty() {
+            html.push_str("<p class='vault-found'>Use 1–8 words, at most 200 characters.</p>");
+        }
+        let kinds = Kind::ALL.map(Some).into_iter().chain([None]);
+        for kind in kinds {
+            let mut notes: Vec<(usize, &Document)> = documents
+                .iter()
+                .enumerate()
+                .filter(|(at, d)| Note::parse(&d.body).kind == kind && shown(*at))
+                .collect();
+            notes.sort_by_key(|(_, d)| d.title.to_lowercase());
+            let proposed: Vec<&Pending> = self
+                .pending
+                .iter()
+                .filter(|p| !p.update && hits.is_none() && p.kind == kind)
+                .collect();
+            if notes.is_empty() && proposed.is_empty() {
+                continue;
+            }
+            html.push_str(&format!(
+                "<details class='vault-folder' open><summary>{} <small>{}</small></summary>",
+                kind.map_or("Notes", label),
+                notes.len()
+            ));
+            for (at, doc) in notes {
+                let name = Name::of(&doc.title);
+                let marked = self.pending.iter().any(|p| p.update && Some(&p.name) == name.as_ref());
                 html.push_str(&format!(
+                    "<a href='{}'{}{}><span class='file'>{}</span>{}{}</a>",
+                    link(doc, ""),
+                    if selected == Some(at) {
+                        " aria-current='page'"
+                    } else {
+                        ""
+                    },
+                    Note::parse(&doc.body)
+                        .description
+                        .map(|d| format!(" title='{}'", escape(d)))
+                        .unwrap_or_default(),
+                    escape(doc.title.strip_suffix(".md").unwrap_or(&doc.title)),
+                    if marked {
+                        "<span class='pending-mark' title='Update proposed'>●</span>"
+                    } else {
+                        ""
+                    },
+                    snippet(at).unwrap_or_default()
+                ));
+            }
+            for p in proposed {
+                html.push_str(&format!(
+                    "<a class='proposed' href='/knowledge?mode=review#proposal-{}'><span class='file'>{}</span><span class='pending-mark'>proposed</span></a>",
+                    p.index,
+                    escape(p.name.as_str())
+                ));
+            }
+            html.push_str("</details>");
+        }
+        if documents.is_empty() && self.pending.is_empty() {
+            html.push_str("<p class='muted'>No notes yet.</p>");
+        }
+        html.push_str("<p class='vault-foot'>Each DM keeps its own Memory Tree: open a <a href='/dms'>DM</a> → Memory.</p></aside>");
+        html
+    }
+    /// The main area's path and view toggle.
+    fn bar(&self, documents: &[Document], selected: Option<usize>) -> String {
+        let doc = selected.map(|at| &documents[at]);
+        let crumbs = match (self.request.view, doc) {
+            (View::Review, _) => "Review".to_owned(),
+            (View::New, _) => "New note".to_owned(),
+            (_, Some(doc)) => format!(
+                "{} / <b>{}</b>",
+                Note::parse(&doc.body).kind.map_or("notes", Kind::as_str),
+                escape(doc.title.strip_suffix(".md").unwrap_or(&doc.title))
+            ),
+            (_, None) => format!("Graph · {} notes", documents.len()),
+        };
+        let toggle = doc.map_or_else(String::new, |doc| {
+            [
+                (View::Graph, "Graph", "&mode=graph"),
+                (View::Read, "Note", ""),
+                (View::Edit, "Edit", "&mode=edit"),
+            ]
+            .iter()
+            .map(|(view, name, query)| {
+                format!(
+                    "<a href='{}'{}>{name}</a>",
+                    link(doc, query),
+                    if self.request.view == *view {
+                        " aria-current='page'"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect::<String>()
+        });
+        format!(
+            "<div class='vault-bar'><span class='crumbs'>{crumbs}</span><nav class='vault-toggle' aria-label='View'>{toggle}</nav></div>"
+        )
+    }
+    /// A note read or edited, beside its links.
+    fn note(&self, documents: &[Document], index: &Index, at: usize) -> String {
+        let doc = &documents[at];
+        let main = if self.request.view == View::Edit {
+            let saved = (self.request.saved == Some(doc.revision)).then(|| {
+                format!(
                     "<div id='saved' class='save-confirmation' role='status'>✓ Saved {} · revision {}</div>",
                     escape(&doc.title),
                     doc.revision
-                ));
-            }
-            html.push_str(&editor(doc, None));
-            if let Some(at) = doc.and_then(|doc| documents.iter().position(|d| d.id == doc.id)) {
-                let index = Index::of(&entries(documents));
-                let outgoing = index.links(at);
-                let incoming: Vec<_> = index.backlinks(at).map(|i| &documents[i]).collect();
-                if !outgoing.is_empty() || !incoming.is_empty() {
-                    html.push_str("<div class='note-connections'><h3>Connections</h3>");
-                    for target in outgoing {
-                        match target {
-                            Target::Entry(to) => html.push_str(&format!(
-                                "<a href='/knowledge?doc={}'>↗ {}</a>",
-                                escape(&documents[*to].id),
-                                escape(&documents[*to].title)
-                            )),
-                            Target::Unresolved(name) => html.push_str(&format!(
-                                "<span class='muted'>Unresolved · {}</span>",
-                                escape(name.as_str())
-                            )),
-                        }
-                    }
-                    for note in incoming {
-                        html.push_str(&format!(
-                            "<a href='/knowledge?doc={}'>↙ Linked from {}</a>",
-                            escape(&note.id),
-                            escape(&note.title)
-                        ));
-                    }
-                    html.push_str("</div>");
-                }
-            }
+                )
+            });
+            format!("{}{}", saved.unwrap_or_default(), editor(Some(doc), None))
         } else {
-            html.push_str("<div class='empty'>Note not found. Choose one from the list.</div>");
-        }
-        html.push_str("</section></div>");
-        let active = match selection {
-            "graph" => "/knowledge?mode=graph",
-            "review" => "/knowledge?mode=review",
-            _ => "/knowledge",
+            read(documents, index, doc)
         };
-        html.replace(
-            &format!("<a href='{active}'>"),
-            &format!("<a href='{active}' aria-current='page'>"),
+        format!(
+            "<div class='note-pane'><div class='note-main'>{main}</div>{}</div>",
+            self.links(documents, index, at)
+        )
+    }
+    /// The selected note's outgoing links, backlinks and pending proposals.
+    fn links(&self, documents: &[Document], index: &Index, at: usize) -> String {
+        let outgoing: String = index
+            .links(at)
+            .iter()
+            .map(|target| match target {
+                Target::Entry(to) => format!(
+                    "<a href='{}'>↗ {}</a>",
+                    link(&documents[*to], ""),
+                    escape(&documents[*to].title)
+                ),
+                Target::Unresolved(name) => {
+                    format!(
+                        "<span class='unresolved' title='No note has this name yet'>◌ {}</span>",
+                        escape(name.as_str())
+                    )
+                }
+            })
+            .collect();
+        let incoming: String = index
+            .backlinks(at)
+            .map(|from| {
+                format!(
+                    "<a href='{}'>↙ {}</a>",
+                    link(&documents[from], ""),
+                    escape(&documents[from].title)
+                )
+            })
+            .collect();
+        let name = Name::of(&documents[at].title);
+        let pending: String = self
+            .pending
+            .iter()
+            .filter(|p| Some(&p.name) == name.as_ref())
+            .map(|p| {
+                format!(
+                    "<a href='/knowledge?mode=review#proposal-{}'>● Update proposed · review</a>",
+                    p.index
+                )
+            })
+            .collect();
+        let section = |title: &str, body: String| {
+            if body.is_empty() {
+                format!("<h3>{title}</h3><p class='muted'>None</p>")
+            } else {
+                format!("<h3>{title}</h3>{body}")
+            }
+        };
+        format!(
+            "<aside class='note-links' aria-label='Links'>{}{}{}</aside>",
+            section("Links", outgoing),
+            section("Backlinks", incoming),
+            if pending.is_empty() {
+                String::new()
+            } else {
+                format!("<h3>Pending</h3>{pending}")
+            }
         )
     }
 }
-/// `GET /knowledge`: a note, the graph, the review or a new note.
-pub(crate) struct Request {
-    selection: String,
-    saved: Option<u64>,
-}
-impl From<&HashMap<String, String>> for Request {
-    fn from(query: &HashMap<String, String>) -> Self {
-        Self {
-            selection: query
-                .get("doc")
-                .or_else(|| query.get("mode"))
-                .cloned()
-                .unwrap_or_default(),
-            saved: query.get("saved").and_then(|s| s.parse().ok()),
-        }
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::User => "User",
+        Kind::Feedback => "Feedback",
+        Kind::Project => "Project",
+        Kind::Reference => "Reference",
     }
 }
+/// A note's rendered reading view.
+fn read(documents: &[Document], index: &Index, doc: &Document) -> String {
+    let note = Note::parse(&doc.body);
+    let saved = doc
+        .saved_at
+        .map(|stamp| format!(" · saved {}", crate::usage::day_label(stamp)))
+        .unwrap_or_default();
+    let props = format!(
+        "<p class='note-props'>{}{}<span>revision {}{saved}</span></p>",
+        note.kind
+            .map(|k| format!("<span class='tag'>{}</span>", k.as_str()))
+            .unwrap_or_default(),
+        note.description
+            .map(|d| format!("<span class='description'>{}</span>", escape(d)))
+            .unwrap_or_default(),
+        doc.revision
+    );
+    let body: String = control_knowledge::markdown::blocks(note.content)
+        .iter()
+        .map(|block| render_block(documents, index, block))
+        .collect();
+    format!(
+        "<article class='note-view'><h1 class='note-title'>{}</h1>{props}<div class='note-body'>{}</div></article>",
+        escape(doc.title.strip_suffix(".md").unwrap_or(&doc.title)),
+        if body.is_empty() {
+            "<p class='muted'>Empty note.</p>".to_owned()
+        } else {
+            body
+        }
+    )
+}
+fn render_block(documents: &[Document], index: &Index, block: &Block) -> String {
+    let spans = |inlines: &[Inline]| render_inline(documents, index, inlines);
+    match block {
+        Block::Heading(level, text) => {
+            let tag = (level + 1).min(6);
+            format!("<h{tag}>{}</h{tag}>", spans(text))
+        }
+        Block::Paragraph(text) => format!("<p>{}</p>", spans(text)),
+        Block::Item(depth, text) => format!("<p class='md-item d{}'>{}</p>", depth.min(&3), spans(text)),
+        Block::Quote(text) => format!("<blockquote>{}</blockquote>", spans(text)),
+        Block::Code(code) => format!("<pre><code>{}</code></pre>", escape(code)),
+        Block::Rule => "<hr>".into(),
+    }
+}
+fn render_inline(documents: &[Document], index: &Index, inlines: &[Inline]) -> String {
+    inlines
+        .iter()
+        .map(|inline| match inline {
+            Inline::Text(text) => escape(text),
+            Inline::Code(code) => format!("<code>{}</code>", escape(code)),
+            Inline::Strong(text) => format!("<strong>{}</strong>", escape(text)),
+            Inline::Link(name, label) => match index.find(name) {
+                Some(at) => format!(
+                    "<a class='wikilink' href='{}'>{}</a>",
+                    link(&documents[at], ""),
+                    escape(label)
+                ),
+                None => format!(
+                    "<span class='wikilink unresolved' title='No note has this name yet'>{}</span>",
+                    escape(label)
+                ),
+            },
+        })
+        .collect()
+}
+/// The whole graph, the selected note and its neighbours highlighted.
+fn graph(documents: &[Document], index: &Index, selected: Option<usize>) -> String {
+    if documents.is_empty() {
+        return "<div class='vault-pad'><div class='empty'>Create a note to begin. Connect notes with [[note name]].</div></div>".into();
+    }
+    let drawing = control_knowledge::graph::draw(index, GRAPH_NODES);
+    let at = |p: &control_knowledge::graph::Point| (p.x * GRAPH_WIDTH, p.y * GRAPH_HEIGHT);
+    let focus = selected.and_then(|s| drawing.nodes.iter().position(|(n, _)| *n == Node::Entry(s)));
+    let near =
+        |i: usize| focus.is_some_and(|f| drawing.edges.iter().any(|&(a, b)| (a, b) == (f, i) || (a, b) == (i, f)));
+    let degree = |i: usize| drawing.edges.iter().filter(|&&(a, b)| a == i || b == i).count();
+    let edges: String = drawing
+        .edges
+        .iter()
+        .map(|&(a, b)| {
+            let ((x1, y1), (x2, y2)) = (at(&drawing.nodes[a].1), at(&drawing.nodes[b].1));
+            let class = if focus.is_some_and(|f| f == a || f == b) {
+                " class='lit'"
+            } else {
+                ""
+            };
+            format!("<line{class} x1='{x1:.1}' y1='{y1:.1}' x2='{x2:.1}' y2='{y2:.1}'/>")
+        })
+        .collect();
+    let nodes: String = drawing
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (node, point))| {
+            let (x, y) = at(point);
+            let r = 5.0 + 1.5 * degree(i).min(8) as f64;
+            match node {
+                Node::Entry(e) => {
+                    let doc = &documents[*e];
+                    let name = doc.title.strip_suffix(".md").unwrap_or(&doc.title);
+                    let class = if focus == Some(i) {
+                        " class='selected'"
+                    } else if near(i) {
+                        " class='near'"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<a href='{}'{class}><title>{}</title><circle cx='{x:.1}' cy='{y:.1}' r='{r:.1}'/><text x='{x:.1}' y='{:.1}'>{}</text></a>",
+                        link(doc, ""),
+                        escape(&Note::parse(&doc.body).description.map_or_else(|| name.to_owned(), |d| format!("{name} — {d}"))),
+                        y + r + 14.0,
+                        escape(&name.chars().take(28).collect::<String>())
+                    )
+                }
+                Node::Ghost(name) => format!(
+                    "<g class='ghost'><title>{} · no note yet</title><circle cx='{x:.1}' cy='{y:.1}' r='4.5'/><text x='{x:.1}' y='{:.1}'>{}</text></g>",
+                    escape(name.as_str()),
+                    y + 18.0,
+                    escape(&name.as_str().chars().take(28).collect::<String>())
+                ),
+            }
+        })
+        .collect();
+    let ghosts = drawing
+        .nodes
+        .iter()
+        .filter(|(n, _)| matches!(n, Node::Ghost(_)))
+        .count();
+    let hidden = if drawing.hidden > 0 {
+        format!(
+            " · the {GRAPH_NODES} most linked are drawn; {} more are in the explorer",
+            drawing.hidden
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<div class='graph-frame'><svg class='knowledge-graph' viewBox='0 0 {GRAPH_WIDTH} {GRAPH_HEIGHT}' role='img' aria-label='Knowledge graph'><g class='edges'>{edges}</g><g class='nodes'>{nodes}</g></svg></div><p class='graph-hint'>{} notes · {} links · {ghosts} unresolved{hidden}. Select a note to read it.</p>",
+        documents.len(),
+        drawing.edges.len()
+    )
+}
+pub(crate) fn render(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> String {
+    Page::of(documents, collective, request).render()
+}
 pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
-    view: |state, Request { selection, saved }| Page::of(&state.documents, &state.collective, &selection, saved),
+    view: |state, request| Page::of(&state.documents, &state.collective, request),
     render: |page| crate::Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",

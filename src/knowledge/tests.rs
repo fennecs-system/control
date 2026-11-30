@@ -58,17 +58,35 @@ fn graph_uses_real_links_and_escapes_notes() {
     .unwrap();
     save_with(&mut s, &fields("", "Two", "", 0), |_| Ok(())).unwrap();
     assert_eq!(Index::of(&entries(&s.documents)).edges().collect::<Vec<_>>(), [(0, 1)]);
-    let html = render(&s.documents, &s.collective, &a, Some(1));
-    assert!(html.contains("Unresolved · missing"));
+    let html = render(
+        &s.documents,
+        &s.collective,
+        Request::from(&crate::fields(&format!("doc={a}&saved=1"))),
+    );
+    assert!(html.contains("◌ missing"));
+    let read = render(
+        &s.documents,
+        &s.collective,
+        Request::from(&crate::fields(&format!("doc={a}"))),
+    );
+    assert!(read.contains("<span class='wikilink unresolved' title='No note has this name yet'>missing</span>"));
+    assert!(read.contains(">a label</a>") && !read.contains("<script>"));
     assert!(html.contains("&lt;script&gt;"));
     assert!(!html.contains("<script>"));
     assert!(html.contains("✓ Saved One.md"));
-    assert!(render(&s.documents, &s.collective, "graph", None).contains("<line"));
+    assert!(render(&s.documents, &s.collective, Request::default()).contains("<line"));
     if let Ok(directory) = std::env::var("CONTROL_KNOWLEDGE_PREVIEW") {
         std::fs::create_dir_all(&directory).unwrap();
         for (file, content) in [
-            ("documents.html", render(&s.documents, &s.collective, &a, Some(1))),
-            ("graph.html", render(&s.documents, &s.collective, "graph", None)),
+            (
+                "documents.html",
+                render(
+                    &s.documents,
+                    &s.collective,
+                    Request::from(&crate::fields(&format!("doc={a}&saved=1"))),
+                ),
+            ),
+            ("graph.html", render(&s.documents, &s.collective, Request::default())),
         ] {
             let page = crate::render(&s, "knowledge-page", "research", &content)
                 .replace(
@@ -108,4 +126,46 @@ fn refused_save_response_bytes_are_pinned() {
         String::from_utf8(out).unwrap(),
         "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 17\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\nNo draft to save."
     );
+}
+#[test]
+fn the_explorer_groups_notes_by_type_and_marks_proposals_beside_the_graph() {
+    let mut s = State::default();
+    crate::ui_previews::knowledge(&mut s);
+    let page = |s: &State, query: &str| render(&s.documents, &s.collective, Request::from(&crate::fields(query)));
+    let graph = page(&s, "");
+    for folder in [
+        "User <small>3</small>",
+        "Feedback <small>8</small>",
+        "Project <small>14</small>",
+        "Reference <small>5</small>",
+    ] {
+        assert!(graph.contains(folder), "{folder}");
+    }
+    // A pending update marks its note; a pending new note sits in its folder.
+    assert!(graph.contains("pr-merge-workflow</span><span class='pending-mark'"));
+    assert!(graph.contains("href='/knowledge?mode=review#proposal-0'><span class='file'>artifact-pane"));
+    assert!(graph.contains("Review <span class='count'>2</span>"));
+    // Unresolved links are ghost nodes; every note is drawn.
+    assert!(graph.contains("<g class='ghost'><title>named-accounts · no note yet"));
+    assert_eq!(graph.matches("<a href='/knowledge?doc=note-").count(), 30 * 2);
+    assert!(graph.contains("30 notes · 53 links · 2 unresolved."));
+    // The same request draws the same graph.
+    assert_eq!(graph, page(&s, ""));
+    let note = page(&s, "doc=note-1");
+    assert!(note.contains("<h1 class='note-title'>pr-merge-workflow</h1>"));
+    assert!(note.contains("<a class='wikilink' href='/knowledge?doc=note-2'>merge-on-local-green</a>"));
+    assert!(note.contains("● Update proposed · review"));
+    let found = page(&s, "q=merge%20checks");
+    assert!(found.contains("2 notes for “merge checks”") && !found.contains("<span class='file'>approval-policy<"));
+    // Review stays the existing form.
+    assert!(page(&s, "mode=review").contains("action='/review'"));
+    // Beyond the cap, the most linked notes are drawn and the rest counted.
+    s.documents.extend((0..GRAPH_NODES).map(|i| Document {
+        id: format!("extra-{i}"),
+        title: format!("extra-{i}.md"),
+        body: String::new(),
+        revision: 1,
+        saved_at: None,
+    }));
+    assert!(page(&s, "").contains(&format!("{} more are in the explorer", 30)));
 }
