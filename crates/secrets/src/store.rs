@@ -43,7 +43,9 @@ pub struct Store {
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("paths", &self.paths).finish_non_exhaustive()
+        f.debug_struct("Store")
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
     }
 }
 
@@ -61,7 +63,10 @@ fn with_root(recipients: &[RecipientEntry], root: &RootKey) -> Vec<RecipientEntr
     recipients
         .iter()
         .map(|entry| match entry.role {
-            Role::Root => RecipientEntry { role: Role::Root, key: own.clone() },
+            Role::Root => RecipientEntry {
+                role: Role::Root,
+                key: own.clone(),
+            },
             Role::Recovery => entry.clone(),
         })
         .collect()
@@ -87,7 +92,11 @@ impl Undo {
 impl Drop for Undo {
     fn drop(&mut self) {
         self.0.iter().rev().for_each(|(path, dir)| {
-            let _ = if *dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+            let _ = if *dir {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
         });
     }
 }
@@ -102,7 +111,10 @@ impl Store {
         factor: Option<&dyn HardwareFactor>,
         rng: &mut R,
     ) -> Result<Self, Error> {
-        if [&paths.key, &paths.anchor, &paths.vault, &recovery_out.to_owned()].iter().any(|path| path.exists()) {
+        if [&paths.key, &paths.anchor, &paths.vault, &recovery_out.to_owned()]
+            .iter()
+            .any(|path| path.exists())
+        {
             return Err(Error::AlreadyInitialized);
         }
         [&paths.key, &paths.anchor]
@@ -120,8 +132,14 @@ impl Store {
         let identity = Identity::derive(&root);
         let recovery_identity = Identity::derive(&recovery);
         let recipients = vec![
-            RecipientEntry { role: Role::Root, key: identity.recipient().encode() },
-            RecipientEntry { role: Role::Recovery, key: recovery_identity.recipient().encode() },
+            RecipientEntry {
+                role: Role::Root,
+                key: identity.recipient().encode(),
+            },
+            RecipientEntry {
+                role: Role::Recovery,
+                key: recovery_identity.recipient().encode(),
+            },
         ];
         let backend = XWing::new(identity, parse(&recipients)?)?;
         let dir = FsDir::exclusive(&paths.vault, WRITER_WAIT)?;
@@ -129,7 +147,11 @@ impl Store {
         crate::fs::write_new(&paths.anchor, &crate::encode_anchor(vault.epoch(), &root), 0o600)?;
         undo.file(&paths.anchor);
         undo.finish();
-        Ok(Self { paths, root, factor: factor.map(|factor| factor.name()) })
+        Ok(Self {
+            paths,
+            root,
+            factor: factor.map(|factor| factor.name()),
+        })
     }
 
     /// Unlocks with the key file (and its factor, if it has one), checking
@@ -148,7 +170,11 @@ impl Store {
     }
 
     fn write(&self) -> Result<Vault<XWing, FsDir<Exclusive>>, Error> {
-        let vault = Vault::open(FsDir::exclusive(&self.paths.vault, WRITER_WAIT)?, &self.root, backend(&self.root))?;
+        let vault = Vault::open(
+            FsDir::exclusive(&self.paths.vault, WRITER_WAIT)?,
+            &self.root,
+            backend(&self.root),
+        )?;
         self.check_anchor(&vault)?;
         Ok(vault)
     }
@@ -159,13 +185,21 @@ impl Store {
     }
 
     fn advance_anchor<D: crate::Dir>(&self, vault: &Vault<XWing, D>) -> Result<(), Error> {
-        crate::fs::replace(&self.paths.anchor, &crate::encode_anchor(vault.epoch(), &self.root), 0o600)
-            .map_err(|_| Error::AnchorNotAdvanced)
+        crate::fs::replace(
+            &self.paths.anchor,
+            &crate::encode_anchor(vault.epoch(), &self.root),
+            0o600,
+        )
+        .map_err(|_| Error::AnchorNotAdvanced)
     }
 
     /// Opens `name`, runs `use_value` with it, and zeroizes it before
     /// returning `use_value`'s result and the generation that was read.
-    pub fn with_secret<T>(&self, name: &SecretName, use_value: impl FnOnce(&Secret) -> T) -> Result<(T, Generation), Error> {
+    pub fn with_secret<T>(
+        &self,
+        name: &SecretName,
+        use_value: impl FnOnce(&Secret) -> T,
+    ) -> Result<(T, Generation), Error> {
         let (secret, generation) = self.read()?.open_secret(name)?;
         Ok((use_value(&secret), generation))
     }
@@ -195,7 +229,11 @@ impl Store {
 
     /// Names and metadata only.
     pub fn list(&self) -> Result<Vec<(SecretName, Entry)>, Error> {
-        Ok(self.read()?.list().map(|(name, entry)| (name.clone(), entry.clone())).collect())
+        Ok(self
+            .read()?
+            .list()
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect())
     }
 
     pub fn remove(&self, name: &SecretName) -> Result<(), Error> {
@@ -213,10 +251,16 @@ impl Store {
         rng: &mut R,
     ) -> Result<Self, Error> {
         let vault = self.write()?;
-        let (root, staged) = KeyFile::new(self.paths.key.clone(), factor).stage(rng).map_err(staged_error)?;
+        let (root, staged) = KeyFile::new(self.paths.key.clone(), factor)
+            .stage(rng)
+            .map_err(staged_error)?;
         let recipients = with_root(vault.recipients(), &root);
         let backend = XWing::new(Identity::derive(&root), parse(&recipients)?)?;
-        let next = Store { paths: self.paths.clone(), root, factor: factor.map(|factor| factor.name()) };
+        let next = Store {
+            paths: self.paths.clone(),
+            root,
+            factor: factor.map(|factor| factor.name()),
+        };
         let staged = std::cell::Cell::new(Some(staged));
         let result = vault.rekey(backend, &next.root, recipients, now, rng, || {
             staged.take().map_or(Ok(()), crate::Staged::commit)
@@ -239,10 +283,16 @@ impl Store {
         let recovery = KeyFile::new(recovery_key.to_owned(), None).unlock()?;
         let dir = FsDir::exclusive(&paths.vault, WRITER_WAIT)?;
         let recovered = Recovered::open(dir, &recovery, backend(&recovery))?;
-        let (root, staged) = KeyFile::new(paths.key.clone(), factor).stage(rng).map_err(staged_error)?;
+        let (root, staged) = KeyFile::new(paths.key.clone(), factor)
+            .stage(rng)
+            .map_err(staged_error)?;
         let recipients = with_root(recovered.recipients(), &root);
         let backend = XWing::new(Identity::derive(&root), parse(&recipients)?)?;
-        let next = Store { paths, root, factor: factor.map(|factor| factor.name()) };
+        let next = Store {
+            paths,
+            root,
+            factor: factor.map(|factor| factor.name()),
+        };
         let staged = std::cell::Cell::new(Some(staged));
         let result = recovered.rekey(backend, &next.root, recipients, now, rng, || {
             staged.take().map_or(Ok(()), crate::Staged::commit)

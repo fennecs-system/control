@@ -25,7 +25,10 @@ pub struct FsDir<M> {
 }
 
 pub(crate) fn io(action: &'static str) -> impl Fn(std::io::Error) -> Error {
-    move |error| Error::Io { action, kind: error.kind() }
+    move |error| Error::Io {
+        action,
+        kind: error.kind(),
+    }
 }
 
 fn lock_file(path: &Path) -> Result<File, Error> {
@@ -56,7 +59,11 @@ impl FsDir<Shared> {
     pub fn shared(path: &Path) -> Result<Self, Error> {
         let lock = lock_file(path)?;
         flock(&lock, libc::LOCK_SH).map_err(io("lock the vault for reading"))?;
-        Ok(Self { path: path.to_owned(), _lock: lock, mode: PhantomData })
+        Ok(Self {
+            path: path.to_owned(),
+            _lock: lock,
+            mode: PhantomData,
+        })
     }
 }
 
@@ -68,12 +75,23 @@ impl FsDir<Exclusive> {
         let deadline = Instant::now() + wait;
         loop {
             match flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
-                Ok(()) => return Ok(Self { path: path.to_owned(), _lock: lock, mode: PhantomData }),
+                Ok(()) => {
+                    return Ok(Self {
+                        path: path.to_owned(),
+                        _lock: lock,
+                        mode: PhantomData,
+                    });
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Err(Error::Busy),
-                Err(error) => return Err(Error::Io { action: "lock the vault for writing", kind: error.kind() }),
+                Err(error) => {
+                    return Err(Error::Io {
+                        action: "lock the vault for writing",
+                        kind: error.kind(),
+                    });
+                }
             }
         }
     }
@@ -86,7 +104,10 @@ pub(crate) fn create_private_dir(path: &Path) -> Result<(), Error> {
     }
     std::fs::create_dir(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => Error::AlreadyInitialized,
-        kind => Error::Io { action: "create the vault directory", kind },
+        kind => Error::Io {
+            action: "create the vault directory",
+            kind,
+        },
     })?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(io("restrict the vault directory"))
 }
@@ -101,7 +122,10 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Erro
         .open(path)
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => Error::AlreadyInitialized,
-            kind => Error::Io { action: "create a file", kind },
+            kind => Error::Io {
+                action: "create a file",
+                kind,
+            },
         })?;
     file.write_all(bytes).map_err(io("write a file"))?;
     file.sync_all().map_err(io("sync a file"))
@@ -109,7 +133,10 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Erro
 
 /// Replaces `path` atomically (temporary file, rename, directory sync).
 pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
-    let parent = path.parent().ok_or(Error::Io { action: "find a parent directory", kind: std::io::ErrorKind::NotFound })?;
+    let parent = path.parent().ok_or(Error::Io {
+        action: "find a parent directory",
+        kind: std::io::ErrorKind::NotFound,
+    })?;
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".new");
     let temporary = PathBuf::from(temporary);
@@ -117,27 +144,40 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error>
     write_new(&temporary, bytes, mode)?;
     std::fs::rename(&temporary, path).map_err(io("replace a file"))?;
     // The rename is durable only once the directory entry is synced.
-    File::open(parent).and_then(|dir| dir.sync_all()).map_err(io("sync a directory"))
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(io("sync a directory"))
 }
 
 /// Reads at most `limit` bytes, refusing symlinks; `None` if missing.
 pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
-    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path);
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path);
     let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::Io { action: "open a file", kind: error.kind() }),
+        Err(error) => {
+            return Err(Error::Io {
+                action: "open a file",
+                kind: error.kind(),
+            });
+        }
     };
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(io("read a file"))?;
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io("read a file"))?;
     (bytes.len() <= limit).then_some(Some(bytes)).ok_or(Error::Malformed)
 }
 
 pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(Error::Io { action: "remove a file", kind: error.kind() })
-        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Error::Io {
+            action: "remove a file",
+            kind: error.kind(),
+        }),
         _ => Ok(()),
     }
 }

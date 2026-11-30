@@ -69,7 +69,9 @@ fn wrap_recovery<R: CryptoRng + ?Sized>(root: &RootKey, recovery: &IndexKey, rng
 
 fn unwrap_recovery(root: &RootKey, wrapped: &str) -> Result<IndexKey, Error> {
     use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(wrapped).map_err(|_| Error::Malformed)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(wrapped)
+        .map_err(|_| Error::Malformed)?;
     let (nonce, sealed) = bytes.split_first_chunk::<24>().ok_or(Error::Malformed)?;
     let mut buffer = Zeroizing::new(sealed.to_vec());
     XChaCha20Poly1305::new_from_slice(&wrap_key(root)[..])
@@ -181,7 +183,12 @@ fn encode_index(body: &Body, keys: &MacKeys) -> Result<Vec<u8>, Error> {
     let body = serde_json::to_string(body).map_err(|_| Error::Malformed)?;
     let tag = |key: &IndexKey, domain| base64(&key.mac(domain).chain_update(body.as_bytes()).finalize().into_bytes());
     let (root_mac, recovery_mac) = (tag(&keys.root, ROOT_DOMAIN), tag(&keys.recovery, RECOVERY_DOMAIN));
-    serde_json::to_vec_pretty(&Stored { body, root_mac, recovery_mac }).map_err(|_| Error::Malformed)
+    serde_json::to_vec_pretty(&Stored {
+        body,
+        root_mac,
+        recovery_mac,
+    })
+    .map_err(|_| Error::Malformed)
 }
 
 /// Which key authenticates the index on open.
@@ -198,9 +205,14 @@ fn decode_index(bytes: &[u8], key: &IndexKey, holder: Holder) -> Result<Body, Er
         Holder::Root => (&stored.root_mac, ROOT_DOMAIN),
         Holder::Recovery => (&stored.recovery_mac, RECOVERY_DOMAIN),
     };
-    let mac = base64::engine::general_purpose::STANDARD.decode(mac).map_err(|_| Error::Malformed)?;
+    let mac = base64::engine::general_purpose::STANDARD
+        .decode(mac)
+        .map_err(|_| Error::Malformed)?;
     // Constant-time comparison; nothing in the body is trusted before this.
-    key.mac(domain).chain_update(stored.body.as_bytes()).verify_slice(&mac).map_err(|_| Error::Tampered)?;
+    key.mac(domain)
+        .chain_update(stored.body.as_bytes())
+        .verify_slice(&mac)
+        .map_err(|_| Error::Tampered)?;
     let body: Body = serde_json::from_str(&stored.body).map_err(|_| Error::Malformed)?;
     (body.format == FORMAT).then_some(body).ok_or(Error::Malformed)
 }
@@ -231,10 +243,17 @@ pub fn check_anchor(anchor: Option<&[u8]>, root: &RootKey, index: Epoch) -> Resu
     let text = std::str::from_utf8(anchor.ok_or(Error::AnchorMissing)?).map_err(|_| Error::Malformed)?;
     let (epoch, mac) = text.trim_end().split_once(' ').ok_or(Error::Malformed)?;
     let epoch = Epoch(epoch.parse().map_err(|_| Error::Malformed)?);
-    let mac = base64::engine::general_purpose::STANDARD.decode(mac).map_err(|_| Error::Malformed)?;
-    anchor_hmac(epoch, root).verify_slice(&mac).map_err(|_| Error::Tampered)?;
+    let mac = base64::engine::general_purpose::STANDARD
+        .decode(mac)
+        .map_err(|_| Error::Malformed)?;
+    anchor_hmac(epoch, root)
+        .verify_slice(&mac)
+        .map_err(|_| Error::Tampered)?;
     if epoch > index {
-        return Err(Error::RolledBack { index: index.0, anchor: epoch.0 });
+        return Err(Error::RolledBack {
+            index: index.0,
+            anchor: epoch.0,
+        });
     }
     Ok(())
 }
@@ -293,9 +312,17 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
             recovery_mac_key: wrap_recovery(root, &recovery, rng),
             secrets: BTreeMap::new(),
         };
-        let keys = MacKeys { root: IndexKey::derive(root), recovery };
+        let keys = MacKeys {
+            root: IndexKey::derive(root),
+            recovery,
+        };
         dir.create(INDEX, &encode_index(&body, &keys)?)?;
-        Ok(Self { dir, backend, keys, body })
+        Ok(Self {
+            dir,
+            backend,
+            keys,
+            body,
+        })
     }
 
     /// Seals `value` under `name` if `expect` holds, as the next generation,
@@ -335,7 +362,12 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
 
     /// Forgets `name` in the backend, drops it from the index, removes its file.
     pub fn remove(&mut self, name: &SecretName) -> Result<(), Error> {
-        let entry = self.body.secrets.get(name).cloned().ok_or_else(|| Error::Missing(name.clone()))?;
+        let entry = self
+            .body
+            .secrets
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error::Missing(name.clone()))?;
         self.backend.forget(&meta(name, &entry))?;
         let mut body = self.body.clone();
         body.secrets.remove(name);
@@ -353,8 +385,24 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
         rng: &mut R,
         committed: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Vault<B2, D>, Error> {
-        let Self { dir, backend: old, keys, body } = self;
-        reseal(dir, &old, &body, backend, root, keys.recovery, recipients, now, rng, committed)
+        let Self {
+            dir,
+            backend: old,
+            keys,
+            body,
+        } = self;
+        reseal(
+            dir,
+            &old,
+            &body,
+            backend,
+            root,
+            keys.recovery,
+            recipients,
+            now,
+            rng,
+            committed,
+        )
     }
 
     fn commit(&mut self, mut body: Body) -> Result<(), Error> {
@@ -376,9 +424,17 @@ impl<B: Backend, D: Dir> Vault<B, D> {
         let bytes = dir.read(INDEX, INDEX_LIMIT)?.ok_or(Error::NoVault)?;
         let own = IndexKey::derive(root);
         let body = decode_index(&bytes, &own, Holder::Root)?;
-        let keys = MacKeys { root: own, recovery: unwrap_recovery(root, &body.recovery_mac_key)? };
+        let keys = MacKeys {
+            root: own,
+            recovery: unwrap_recovery(root, &body.recovery_mac_key)?,
+        };
         let backend = backend(&body.recipients)?;
-        Ok(Self { dir, backend, keys, body })
+        Ok(Self {
+            dir,
+            backend,
+            keys,
+            body,
+        })
     }
 
     /// Names and metadata only.
@@ -411,7 +467,12 @@ impl<B: Backend, D: DirMut> Recovered<B, D> {
         let key = IndexKey::derive(recovery);
         let body = decode_index(&bytes, &key, Holder::Recovery)?;
         let backend = backend(&body.recipients)?;
-        Ok(Self { dir, backend, recovery: key, body })
+        Ok(Self {
+            dir,
+            backend,
+            recovery: key,
+            body,
+        })
     }
 
     pub fn list(&self) -> impl Iterator<Item = (&SecretName, &Entry)> {
@@ -432,8 +493,15 @@ impl<B: Backend, D: DirMut> Recovered<B, D> {
         rng: &mut R,
         committed: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Vault<B2, D>, Error> {
-        let Self { dir, backend: old, recovery, body } = self;
-        reseal(dir, &old, &body, backend, root, recovery, recipients, now, rng, committed)
+        let Self {
+            dir,
+            backend: old,
+            recovery,
+            body,
+        } = self;
+        reseal(
+            dir, &old, &body, backend, root, recovery, recipients, now, rng, committed,
+        )
     }
 }
 
@@ -482,7 +550,11 @@ fn reseal<B1: Backend, B2: Backend, D: DirMut, R: CryptoRng + ?Sized>(
         .iter()
         .map(|(name, entry)| {
             let (value, _) = open_indexed(&dir, old_backend, old, name)?;
-            let next = Metadata { name: name.clone(), generation: Generation(entry.generation.0 + 1), created: entry.created };
+            let next = Metadata {
+                name: name.clone(),
+                generation: Generation(entry.generation.0 + 1),
+                created: entry.created,
+            };
             let sealed = backend.seal(&next, &value, rng)?;
             Ok((name.clone(), write(&dir, &next, &sealed, now)?))
         })
@@ -494,20 +566,39 @@ fn reseal<B1: Backend, B2: Backend, D: DirMut, R: CryptoRng + ?Sized>(
         recovery_mac_key: wrap_recovery(root, &recovery, rng),
         secrets,
     };
-    let keys = MacKeys { root: IndexKey::derive(root), recovery };
+    let keys = MacKeys {
+        root: IndexKey::derive(root),
+        recovery,
+    };
     dir.replace(INDEX, &encode_index(&body, &keys)?)?;
     committed()?;
-    old.secrets.iter().try_for_each(|(name, entry)| dir.remove(&file_name(name, entry.generation)))?;
-    Ok(Vault { dir, backend, keys, body })
+    old.secrets
+        .iter()
+        .try_for_each(|(name, entry)| dir.remove(&file_name(name, entry.generation)))?;
+    Ok(Vault {
+        dir,
+        backend,
+        keys,
+        body,
+    })
 }
 
 fn write<D: DirMut>(dir: &D, meta: &Metadata, sealed: &Sealed, now: UnixSeconds) -> Result<Entry, Error> {
     // Replace, not create: a file left by an interrupted write is unindexed
     // and safe to overwrite.
     dir.replace(&file_name(&meta.name, meta.generation), &sealed.0)?;
-    Ok(Entry { generation: meta.generation, created: meta.created, updated: now, sha256: digest(sealed) })
+    Ok(Entry {
+        generation: meta.generation,
+        created: meta.created,
+        updated: now,
+        sha256: digest(sealed),
+    })
 }
 
 fn meta(name: &SecretName, entry: &Entry) -> Metadata {
-    Metadata { name: name.clone(), generation: entry.generation, created: entry.created }
+    Metadata {
+        name: name.clone(),
+        generation: entry.generation,
+        created: entry.created,
+    }
 }

@@ -35,8 +35,8 @@ use security_framework::access_control::{ProtectionMode, SecAccessControl};
 use security_framework::key::{Algorithm, GenerateKeyOptions, KeyType, SecKey, Token};
 use security_framework_sys::access_control::{kSecAccessControlPrivateKeyUsage, kSecAccessControlUserPresence};
 use security_framework_sys::item::{
-    kSecAttrKeyClass, kSecAttrKeyClassPrivate, kSecAttrKeyClassPublic, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom,
-    kSecAttrTokenID, kSecAttrTokenIDSecureEnclave,
+    kSecAttrKeyClass, kSecAttrKeyClassPrivate, kSecAttrKeyClassPublic, kSecAttrKeyType,
+    kSecAttrKeyTypeECSECPrimeRandom, kSecAttrTokenID, kSecAttrTokenIDSecureEnclave,
 };
 use security_framework_sys::key::SecKeyCreateWithData;
 use zeroize::{Zeroize, Zeroizing};
@@ -65,7 +65,9 @@ pub struct SecureEnclave {
 
 impl Default for SecureEnclave {
     fn default() -> Self {
-        Self { presence: Presence::Required }
+        Self {
+            presence: Presence::Required,
+        }
     }
 }
 
@@ -86,7 +88,9 @@ fn has_desktop_session() -> bool {
 }
 
 fn public_bytes(key: &SecKey) -> Option<Vec<u8>> {
-    key.public_key()?.external_representation().map(|data| data.bytes().to_vec())
+    key.public_key()?
+        .external_representation()
+        .map(|data| data.bytes().to_vec())
 }
 
 fn key_from(data: &[u8], class: core_foundation::string::CFStringRef, token: Option<&CFData>) -> Option<SecKey> {
@@ -98,7 +102,10 @@ fn key_from(data: &[u8], class: core_foundation::string::CFStringRef, token: Opt
             CFString::wrap_under_get_rule(kSecAttrKeyType).as_CFType(),
             CFString::wrap_under_get_rule(kSecAttrKeyTypeECSECPrimeRandom).as_CFType(),
         );
-        attributes.set(CFString::wrap_under_get_rule(kSecAttrKeyClass).as_CFType(), CFString::wrap_under_get_rule(class).as_CFType());
+        attributes.set(
+            CFString::wrap_under_get_rule(kSecAttrKeyClass).as_CFType(),
+            CFString::wrap_under_get_rule(class).as_CFType(),
+        );
         if let Some(token) = token {
             attributes.set(
                 CFString::wrap_under_get_rule(kSecAttrTokenID).as_CFType(),
@@ -107,7 +114,11 @@ fn key_from(data: &[u8], class: core_foundation::string::CFStringRef, token: Opt
             attributes.set(CFString::from_static_string(TOKEN_DATA).as_CFType(), token.as_CFType());
         }
         let mut error = std::ptr::null_mut();
-        let key = SecKeyCreateWithData(CFData::from_buffer(data).as_concrete_TypeRef(), attributes.as_concrete_TypeRef() as _, &mut error);
+        let key = SecKeyCreateWithData(
+            CFData::from_buffer(data).as_concrete_TypeRef(),
+            attributes.as_concrete_TypeRef() as _,
+            &mut error,
+        );
         if key.is_null() {
             if !error.is_null() {
                 drop(core_foundation::error::CFError::wrap_under_create_rule(error));
@@ -133,18 +144,33 @@ impl Record {
 
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let malformed = Error::Enclave("the key file's enclave record is malformed");
-        let (length, rest) = bytes.split_first_chunk::<2>().ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
-        let (token, rest) = rest.split_at_checked(usize::from(u16::from_be_bytes(*length))).ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
-        let (enclave, ephemeral) = rest.split_at_checked(PUBLIC).ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
+        let (length, rest) = bytes
+            .split_first_chunk::<2>()
+            .ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
+        let (token, rest) = rest
+            .split_at_checked(usize::from(u16::from_be_bytes(*length)))
+            .ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
+        let (enclave, ephemeral) = rest
+            .split_at_checked(PUBLIC)
+            .ok_or(Error::Enclave("the key file's enclave record is malformed"))?;
         (ephemeral.len() == PUBLIC)
-            .then(|| Self { token: token.to_vec(), enclave: enclave.to_vec(), ephemeral: ephemeral.to_vec() })
+            .then(|| Self {
+                token: token.to_vec(),
+                enclave: enclave.to_vec(),
+                ephemeral: ephemeral.to_vec(),
+            })
             .ok_or(malformed)
     }
 }
 
 fn output(shared: &mut [u8], record: &Record) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0; 32]);
-    let label = [&b"control-secrets v1 secure-enclave "[..], &record.enclave, &record.ephemeral].concat();
+    let label = [
+        &b"control-secrets v1 secure-enclave "[..],
+        &record.enclave,
+        &record.ephemeral,
+    ]
+    .concat();
     crate::derive(shared, &label, &mut out[..]);
     shared.zeroize();
     out
@@ -162,9 +188,15 @@ impl SecureEnclave {
     /// Recreates the enclave key from its token data and checks it is the
     /// enrolled one; any failure is [`RELOAD_FAILED`], never a fallback.
     fn reload(record: &Record) -> Result<SecKey, Error> {
-        let key = key_from(&[], unsafe { kSecAttrKeyClassPrivate }, Some(&CFData::from_buffer(&record.token)))
-            .ok_or(Error::Enclave(RELOAD_FAILED))?;
-        (public_bytes(&key).as_deref() == Some(&record.enclave[..])).then_some(key).ok_or(Error::Enclave(RELOAD_FAILED))
+        let key = key_from(
+            &[],
+            unsafe { kSecAttrKeyClassPrivate },
+            Some(&CFData::from_buffer(&record.token)),
+        )
+        .ok_or(Error::Enclave(RELOAD_FAILED))?;
+        (public_bytes(&key).as_deref() == Some(&record.enclave[..]))
+            .then_some(key)
+            .ok_or(Error::Enclave(RELOAD_FAILED))
     }
 }
 
@@ -174,8 +206,11 @@ impl HardwareFactor for SecureEnclave {
     }
 
     fn enroll(&self) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), Error> {
-        let access = SecAccessControl::create_with_protection(Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly), self.flags())
-            .map_err(|_| Error::Enclave("could not create the access control"))?;
+        let access = SecAccessControl::create_with_protection(
+            Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
+            self.flags(),
+        )
+        .map_err(|_| Error::Enclave("could not create the access control"))?;
         let mut options = GenerateKeyOptions::default();
         options
             .set_key_type(KeyType::ec_sec_prime_random())
@@ -191,9 +226,13 @@ impl HardwareFactor for SecureEnclave {
             .and_then(|value| value.downcast::<CFData>())
             .ok_or(Error::Enclave(RELOAD_FAILED))?;
         let mut software = GenerateKeyOptions::default();
-        software.set_key_type(KeyType::ec_sec_prime_random()).set_size_in_bits(256);
+        software
+            .set_key_type(KeyType::ec_sec_prime_random())
+            .set_size_in_bits(256);
         let ephemeral = SecKey::new(&software).map_err(|_| Error::Enclave("could not create an ephemeral key"))?;
-        let enclave_public = enclave.public_key().ok_or(Error::Enclave("the enclave key has no public key"))?;
+        let enclave_public = enclave
+            .public_key()
+            .ok_or(Error::Enclave("the enclave key has no public key"))?;
         let mut shared = ephemeral
             .key_exchange(Algorithm::ECDHKeyExchangeStandard, &enclave_public, 32, None)
             .map_err(|_| Error::Enclave("key agreement failed"))?;
@@ -226,7 +265,10 @@ impl HardwareFactor for SecureEnclave {
         // thread so an unanswered prompt ends in a refusal, not a hang.
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(key.key_exchange(Algorithm::ECDHKeyExchangeStandard, &ephemeral, 32, None).map_err(drop));
+            let _ = send.send(
+                key.key_exchange(Algorithm::ECDHKeyExchangeStandard, &ephemeral, 32, None)
+                    .map_err(drop),
+            );
         });
         let mut shared = receive
             .recv_timeout(PRESENCE_WAIT)
@@ -244,7 +286,9 @@ mod tests {
     /// the same way a new process does, and the fail-closed self-check.
     #[test]
     fn enrols_reloads_and_fails_closed() {
-        let enclave = SecureEnclave { presence: Presence::NotRequired };
+        let enclave = SecureEnclave {
+            presence: Presence::NotRequired,
+        };
         let (record, output) = match enclave.enroll() {
             Ok(enrolled) => enrolled,
             Err(Error::Enclave("this Mac has no usable Secure Enclave")) => {
@@ -256,10 +300,16 @@ mod tests {
         assert_eq!(enclave.derive(&record).unwrap()[..], output[..]);
         let mut wrong_key = Record::decode(&record).unwrap();
         wrong_key.enclave[10] ^= 1;
-        assert_eq!(enclave.derive(&wrong_key.encode()).err(), Some(Error::Enclave(RELOAD_FAILED)));
+        assert_eq!(
+            enclave.derive(&wrong_key.encode()).err(),
+            Some(Error::Enclave(RELOAD_FAILED))
+        );
         let mut bad_token = Record::decode(&record).unwrap();
         bad_token.token.iter_mut().for_each(|byte| *byte = 0);
-        assert_eq!(enclave.derive(&bad_token.encode()).err(), Some(Error::Enclave(RELOAD_FAILED)));
+        assert_eq!(
+            enclave.derive(&bad_token.encode()).err(),
+            Some(Error::Enclave(RELOAD_FAILED))
+        );
         let mut other_ephemeral = Record::decode(&record).unwrap();
         other_ephemeral.ephemeral = Record::decode(&enclave.enroll().unwrap().0).unwrap().ephemeral;
         assert_ne!(enclave.derive(&other_ephemeral.encode()).unwrap()[..], output[..]);

@@ -78,7 +78,13 @@ impl<'a> KeyFile<'a> {
         let next = self.next_path();
         let (root, text) = self.generate(rng)?;
         crate::fs::write_new(&next, text.as_bytes(), 0o400)?;
-        Ok((root, Staged { path: self.path.clone(), next }))
+        Ok((
+            root,
+            Staged {
+                path: self.path.clone(),
+                next,
+            },
+        ))
     }
 
     fn generate<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<(RootKey, Zeroizing<String>), Error> {
@@ -116,7 +122,11 @@ fn combine(secret: &RootKey, factor: &str, output: &[u8; 32]) -> RootKey {
     input[..32].copy_from_slice(&secret.0);
     input[32..].copy_from_slice(output);
     let mut root = RootKey([0; 32]);
-    crate::derive(&input[..], format!("control-secrets v1 all-of {factor}").as_bytes(), &mut root.0);
+    crate::derive(
+        &input[..],
+        format!("control-secrets v1 all-of {factor}").as_bytes(),
+        &mut root.0,
+    );
     root
 }
 
@@ -157,15 +167,23 @@ impl KeyFile<'_> {
             .open(&self.path)
             .map_err(|error| match error.raw_os_error() {
                 Some(libc::ELOOP) => Error::UnsafeKeyFile("it is a symbolic link"),
-                _ => Error::Io { action: "open the key file", kind: error.kind() },
+                _ => Error::Io {
+                    action: "open the key file",
+                    kind: error.kind(),
+                },
             })?;
         let metadata = file.metadata().map_err(crate::fs::io("inspect the key file"))?;
         check_metadata(metadata.is_file(), metadata.uid(), metadata.mode())?;
         let mut text = Zeroizing::new(Vec::with_capacity(KEY_FILE_LIMIT + 1));
-        file.take(KEY_FILE_LIMIT as u64).read_to_end(&mut text).map_err(crate::fs::io("read the key file"))?;
+        file.take(KEY_FILE_LIMIT as u64)
+            .read_to_end(&mut text)
+            .map_err(crate::fs::io("read the key file"))?;
         let text = std::str::from_utf8(&text).map_err(|_| Error::UnsafeKeyFile("it is not a vault key file"))?;
         let mut lines = text.lines();
-        let encoded = lines.next().and_then(|line| line.strip_prefix(PREFIX)).ok_or(not_a_key)?;
+        let encoded = lines
+            .next()
+            .and_then(|line| line.strip_prefix(PREFIX))
+            .ok_or(not_a_key)?;
         let decoded = Zeroizing::new(
             base64::engine::general_purpose::STANDARD
                 .decode(encoded)
@@ -180,14 +198,23 @@ impl KeyFile<'_> {
             None => Ok((secret, None)),
             Some(None) => Err(Error::UnsafeKeyFile("it is not a vault key file")),
             Some(Some(line)) => {
-                let (name, record) = line.split_once(':').ok_or(Error::UnsafeKeyFile("it is not a vault key file"))?;
+                let (name, record) = line
+                    .split_once(':')
+                    .ok_or(Error::UnsafeKeyFile("it is not a vault key file"))?;
                 let factor = self.factor.filter(|factor| factor.name() == name).ok_or_else(|| {
-                    Error::FactorRequired(if name == "secure-enclave" { "secure-enclave" } else { "an unknown factor" })
+                    Error::FactorRequired(if name == "secure-enclave" {
+                        "secure-enclave"
+                    } else {
+                        "an unknown factor"
+                    })
                 })?;
                 let record = base64::engine::general_purpose::STANDARD
                     .decode(record)
                     .map_err(|_| Error::UnsafeKeyFile("it is not a vault key file"))?;
-                Ok((combine(&secret, factor.name(), &*factor.derive(&record)?), Some(factor.name())))
+                Ok((
+                    combine(&secret, factor.name(), &*factor.derive(&record)?),
+                    Some(factor.name()),
+                ))
             }
         }
     }

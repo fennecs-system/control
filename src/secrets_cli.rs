@@ -2,7 +2,7 @@
 //! arguments, reads values from stdin or a no-echo prompt (never argv), and
 //! prints names and metadata. No subcommand prints a value.
 use std::io::{self, BufRead, IsTerminal, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use control_secrets::{Error, Expect, HardwareFactor, Paths, Secret, SecretName, Store, UnixSeconds};
 
@@ -19,7 +19,11 @@ recover: when the key file or its Mac is lost, move the vault to a new key file 
 fn node_paths() -> io::Result<Paths> {
     let vault = crate::config::directory().map_err(io::Error::other)?.join("secrets");
     let state = crate::config::state_directory().map_err(io::Error::other)?;
-    Ok(Paths { vault, key: state.join("secrets.key"), anchor: state.join("secrets.anchor") })
+    Ok(Paths {
+        vault,
+        key: state.join("secrets.key"),
+        anchor: state.join("secrets.anchor"),
+    })
 }
 
 pub fn command(args: &[String]) -> io::Result<()> {
@@ -32,7 +36,14 @@ pub fn command(args: &[String]) -> io::Result<()> {
     let factor: Option<&dyn HardwareFactor> = Some(&enclave);
     #[cfg(not(target_os = "macos"))]
     let factor: Option<&dyn HardwareFactor> = None;
-    run(args, node_paths()?, factor, &mut stdin.lock(), terminal, &mut io::stdout())
+    run(
+        args,
+        node_paths()?,
+        factor,
+        &mut stdin.lock(),
+        terminal,
+        &mut io::stdout(),
+    )
 }
 
 /// Runs one subcommand with its paths, the hardware factor this machine can
@@ -51,7 +62,9 @@ pub fn run(
     // Enrol the factor only when asked; offering it to unlock is harmless.
     let enrol = |flag: Option<&str>| match flag {
         None => Ok(None),
-        Some("--secure-enclave") => factor.map(Some).ok_or_else(|| io::Error::other("this machine has no Secure Enclave")),
+        Some("--secure-enclave") => factor
+            .map(Some)
+            .ok_or_else(|| io::Error::other("this machine has no Secure Enclave")),
         Some(_) => Err(io::Error::other(USAGE)),
     };
     match (arg(0), arg(1), arg(2), arg(3), arg(4)) {
@@ -77,11 +90,17 @@ pub fn run(
             .map_err(fail)?
             .iter()
             .try_for_each(|(name, entry)| {
-                writeln!(out, "{name}\tgeneration {}\tcreated {}\tupdated {}", entry.generation.0, entry.created.0, entry.updated.0)
+                writeln!(
+                    out,
+                    "{name}\tgeneration {}\tcreated {}\tupdated {}",
+                    entry.generation.0, entry.created.0, entry.updated.0
+                )
             }),
         (Some("remove"), Some(name), None, None, None) => {
             let name = SecretName::try_from(name).map_err(fail)?;
-            Store::unlock(paths, factor).and_then(|store| store.remove(&name)).map_err(fail)?;
+            Store::unlock(paths, factor)
+                .and_then(|store| store.remove(&name))
+                .map_err(fail)?;
             writeln!(out, "Removed {name}")
         }
         (Some("rekey"), flag, None, None, None) => {
@@ -89,11 +108,17 @@ pub fn run(
             let keep = store.factor().is_some().then_some(factor).flatten();
             let next = enrol(flag)?.or(keep);
             store.rekey(next, now, &mut rng).map_err(fail)?;
-            writeln!(out, "Rekeyed: every secret resealed; the previous key file opens nothing")
+            writeln!(
+                out,
+                "Rekeyed: every secret resealed; the previous key file opens nothing"
+            )
         }
         (Some("recover"), Some("--recovery-key"), Some(recovery), flag, None) => {
             Store::recover(paths, Path::new(recovery), enrol(flag)?, now, &mut rng).map_err(fail)?;
-            writeln!(out, "Recovered: a new key file opens the vault; the lost one opens nothing")
+            writeln!(
+                out,
+                "Recovered: a new key file opens the vault; the lost one opens nothing"
+            )
         }
         _ => Err(io::Error::other(USAGE)),
     }
@@ -102,7 +127,6 @@ pub fn run(
 fn fail(error: Error) -> io::Error {
     io::Error::other(error.to_string())
 }
-
 
 /// On a terminal: a prompt on stderr, echo off, one line. Otherwise all of stdin.
 fn read_value(input: &mut dyn BufRead, terminal: bool) -> io::Result<Secret> {
@@ -185,6 +209,7 @@ fn disable_core_dumps() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const CANARY: &str = "CANARY-5500-0000-0000-0004";
 
@@ -208,7 +233,11 @@ mod tests {
     fn the_command_line_never_shows_a_value() {
         let root = std::env::temp_dir().join(format!("control-secrets-cli-{}", std::process::id()));
         let scratch = Scratch(root.clone());
-        let paths = Paths { vault: root.join("config/secrets"), key: root.join("state/secrets.key"), anchor: root.join("state/secrets.anchor") };
+        let paths = Paths {
+            vault: root.join("config/secrets"),
+            key: root.join("state/secrets.key"),
+            anchor: root.join("state/secrets.anchor"),
+        };
         std::fs::create_dir_all(&scratch.0).unwrap();
         let recovery = root.join("recovery.key");
         let recovery = recovery.to_str().unwrap();
