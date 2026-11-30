@@ -40,10 +40,6 @@ use std::{
 fn inline_spawner() -> Spawner {
     Spawner::new(Arc::new(control_effect::spawn::Inline::default()))
 }
-/// Real threads: the dispatcher and inbox are services the scripted runtime does not run.
-fn thread_spawner() -> Spawner {
-    Spawner::new(Arc::new(control_effect::threads::Threads))
-}
 /// Test builds enable the `test-isolation` feature (`Cargo.toml`), so
 /// with no `CONTROL_*_DIR` set every node directory is under the test root, and
 /// no helper ever resolves the operator's real configuration or state.
@@ -1026,7 +1022,12 @@ fn isolated_supervisor_retains_intent_after_worker_panic() {
     crate::chat::send(&mut initial, &chat, "Work", "test").unwrap();
     storage::save(&mut initial).unwrap();
     let state = crate::store::Store::new(initial);
-    let threads = start_with(state, crate::engine::isolation(), panic_worker, &thread_spawner());
+    let threads = start_with(
+        state,
+        crate::engine::isolation(),
+        panic_worker,
+        &crate::test_support::threads(),
+    );
     let start = Instant::now();
     while !crate::shutdown::requested() {
         assert!(start.elapsed() < Duration::from_secs(10), "Panic was not supervised");
@@ -1149,7 +1150,12 @@ fn isolated_supervisor_overlaps_cancels_orders_and_joins() {
         .map(|r| r.id().as_str().to_owned())
         .collect();
     let state = crate::store::Store::new(initial);
-    let threads = start_with(state.clone(), crate::engine::isolation(), execute, &thread_spawner());
+    let threads = start_with(
+        state.clone(),
+        crate::engine::isolation(),
+        execute,
+        &crate::test_support::threads(),
+    );
     let wait = |expected: &[(usize, &str, Option<&str>)]| {
         let start = Instant::now();
         loop {

@@ -9,6 +9,7 @@ use super::inject_keys::{AccountKeys, KeyAccount};
 use crate::accounts::Store;
 use crate::backend::Backend;
 use control_agent::{Granted, KeyDelivery, Proxied};
+use control_effect::spawn::{Spawner, Stopped};
 use control_isolation::{ExecSpec, Input, Isolation, Stream, Streams, User};
 use std::{
     fmt, io,
@@ -137,6 +138,7 @@ fn port() -> io::Result<NonZeroU16> {
 /// Runs `turn` with `relay`, if any, served inside `container` until `turn`
 /// returns; the relay and its placeholder end with it.
 pub(crate) fn during<R>(
+    spawner: &Spawner,
     relay: Option<KeyRelay>,
     isolation: &dyn Isolation,
     container: &str,
@@ -146,27 +148,36 @@ pub(crate) fn during<R>(
         return turn();
     };
     let stop = AtomicBool::new(false);
-    thread::scope(|scope| {
-        scope.spawn(|| {
+    let (relayed, result) = spawner.alongside(
+        || {
             #[cfg(test)]
             if let Some(provider) = fakes::provider(&relay.cap.account().to_string()) {
-                return serve(relay, provider, isolation, container, &stop);
+                return serve(spawner, relay, provider, isolation, container, &stop);
             }
             // Without TLS every request would fail; the CLI reports its own error.
             if let Ok(tls) = Tls::new() {
-                serve(relay, tls, isolation, container, &stop);
+                serve(spawner, relay, tls, isolation, container, &stop);
             }
-        });
-        let result = turn();
-        stop.store(true, Ordering::Release);
-        result
-    })
+        },
+        || {
+            let result = turn();
+            stop.store(true, Ordering::Release);
+            result
+        },
+    );
+    // As a scoped thread did, a relay that did not start or panicked fails the turn.
+    match relayed {
+        Ok(()) => result,
+        Err(Stopped::Unstarted) => panic!("failed to spawn thread"),
+        Err(Stopped::Panicked) => panic!("a scoped thread panicked"),
+    }
 }
 /// Execs `control-tcp-relay listen-multi` into `container` as its user and
 /// hands each stream to the edge, starting it again if it stops, until `stop`.
 /// Before the container runs the exec fails at once, so the first rounds
 /// only wait for it.
 fn serve<U: Upstream + Send + Sync + 'static>(
+    spawner: &Spawner,
     relay: KeyRelay,
     upstream: U,
     isolation: &dyn Isolation,
@@ -211,6 +222,7 @@ fn serve<U: Upstream + Send + Sync + 'static>(
     while running() {
         let edge = edge.clone();
         let _ = super::multiplex::serve(
+            spawner,
             || isolation.exec(&exec, Streams::new(Stream::Piped, Stream::Piped, Stream::Null)),
             &running,
             &|| {},

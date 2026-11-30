@@ -110,7 +110,12 @@ fn live_cancel_all_profile() {
     storage::save(&mut initial).unwrap();
     let bytes = fs::metadata(crate::config::state("state.json").unwrap()).unwrap().len();
     let state = crate::store::Store::new(initial);
-    let threads = start_with(state.clone(), crate::engine::isolation(), execute, &thread_spawner());
+    let threads = start_with(
+        state.clone(),
+        crate::engine::isolation(),
+        execute,
+        &crate::test_support::threads(),
+    );
     let active = |s: &State| s.runtime.runs.iter().filter(|r| r.status.occupies_slot()).count();
     let started = Instant::now();
     while active(&state.guard().unwrap()) < 7 {

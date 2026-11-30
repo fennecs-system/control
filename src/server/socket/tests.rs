@@ -10,9 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn threads() -> Spawner {
-    Spawner::new(Arc::new(control_effect::threads::Threads))
-}
+use crate::test_support::threads;
 
 fn connection() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

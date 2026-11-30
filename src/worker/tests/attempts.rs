@@ -269,7 +269,7 @@ fn attempt_in(
     let shared = crate::store::Store::new(state);
     let outcome = execute(
         engine,
-        &inline_spawner(),
+        &crate::test_support::threads(), // a proxied key's relay serves while the turn runs
         &generation,
         &objective,
         &actor,

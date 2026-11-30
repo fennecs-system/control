@@ -1,9 +1,7 @@
 use super::*;
 use std::process::Command;
 
-fn threads() -> Spawner {
-    Spawner::new(std::sync::Arc::new(control_effect::threads::Threads))
-}
+use crate::test_support::threads;
 fn soon() -> Option<Instant> {
     Some(Instant::now() + Duration::from_secs(5))
 }

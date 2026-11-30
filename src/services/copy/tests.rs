@@ -611,7 +611,7 @@ fn live_copy_streams_a_tree_into_a_real_service_as_its_user() {
 
     let shared = crate::store::Store::new(state);
     let mut threads = Vec::new();
-    let copy = |nonce: &str, from: &str, to: &str, threads: &mut Vec<std::thread::JoinHandle<()>>| {
+    let copy = |nonce: &str, from: &str, to: &str, threads: &mut Vec<control_effect::spawn::Task<()>>| {
         let admitted = request(
             &shared,
             &at(&run, "attempt-a", nonce),
@@ -619,7 +619,7 @@ fn live_copy_streams_a_tree_into_a_real_service_as_its_user() {
             input(service.resource.id.as_str(), from, to),
         )
         .unwrap();
-        commands::dispatch(&shared, threads).unwrap();
+        commands::dispatch(&crate::test_support::threads(), &shared, threads).unwrap();
         for thread in threads.drain(..) {
             thread.join().unwrap();
         }
@@ -715,7 +715,7 @@ fn live_copy_streams_a_tree_into_a_real_service_as_its_user() {
         "for _ in $(seq 100); do test -f /workspace/peer && { echo saw-peer; exit 0; }; sleep 0.1; done; exit 9",
     );
     let peer = exec("peer", "sleep 1; touch /workspace/peer; echo peer-done");
-    commands::dispatch(&shared, &mut threads).unwrap();
+    commands::dispatch(&crate::test_support::threads(), &shared, &mut threads).unwrap();
     assert_eq!(threads.len(), 2, "both commands launch in one pass");
     for thread in threads.drain(..) {
         thread.join().unwrap();
@@ -734,7 +734,7 @@ fn live_copy_streams_a_tree_into_a_real_service_as_its_user() {
 
     // A copy waits for a running command and launches alone after it.
     let slow = exec("slow", "sleep 2; echo slow-done");
-    commands::dispatch(&shared, &mut threads).unwrap();
+    commands::dispatch(&crate::test_support::threads(), &shared, &mut threads).unwrap();
     let queued = request(
         &shared,
         &at(&run, "attempt-a", "copy-after"),
@@ -746,11 +746,11 @@ fn live_copy_streams_a_tree_into_a_real_service_as_its_user() {
         queued["diagnostic"].as_str().unwrap().contains("Waiting for 1 running"),
         "{queued}"
     );
-    commands::dispatch(&shared, &mut threads).unwrap();
+    commands::dispatch(&crate::test_support::threads(), &shared, &mut threads).unwrap();
     assert_eq!(threads.len(), 1, "the copy does not launch beside a running command");
     threads.drain(..).for_each(|thread| thread.join().unwrap());
     assert_eq!(status(&slow)["status"], "completed");
-    commands::dispatch(&shared, &mut threads).unwrap();
+    commands::dispatch(&crate::test_support::threads(), &shared, &mut threads).unwrap();
     threads.drain(..).for_each(|thread| thread.join().unwrap());
     assert_eq!(status(queued["execution_id"].as_str().unwrap())["status"], "completed");
     assert_eq!(check("cat /workspace/after.md").trim(), "v2");

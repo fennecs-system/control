@@ -38,7 +38,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 pub use tools::{PortCall, PortOps, Selection, Tools};
@@ -1216,6 +1216,7 @@ fn receipt(shared: &Store, port: &Port, ready: bool, diagnostic: &str) {
     let _ = receipt.map(Staged::wait);
 }
 fn handshake(
+    spawner: &Spawner,
     child: &mut Child,
     expected: &'static [u8],
     wait: Duration,
@@ -1226,47 +1227,57 @@ fn handshake(
         .take()
         .ok_or_else(|| io::Error::other("Relay output unavailable"))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
-        let mut bytes = vec![0; expected.len()];
-        let result = stdout.read_exact(&mut bytes).and_then(|()| {
-            if bytes == expected {
-                Ok(stdout)
-            } else {
-                Err(io::Error::other("Unexpected relay handshake"))
+    // A failed wait kills the child, which ends the read; the scope then
+    // returns once the reader has.
+    let (_, result) = spawner.alongside(
+        move || {
+            let mut bytes = vec![0; expected.len()];
+            let result = stdout.read_exact(&mut bytes).and_then(|()| {
+                if bytes == expected {
+                    Ok(stdout)
+                } else {
+                    Err(io::Error::other("Unexpected relay handshake"))
+                }
+            });
+            let _ = tx.send(result);
+        },
+        || {
+            let started = Instant::now();
+            let result = loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        break Err(io::Error::other("Relay handshake closed"));
+                    }
+                    Err(_) => {}
+                }
+                if started.elapsed() >= wait || !alive() {
+                    break Err(io::Error::other("Relay handshake expired or was revoked"));
+                }
+            };
+            if result.is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
             }
-        });
-        let _ = tx.send(result);
-    });
-    let started = Instant::now();
-    let result = loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(result) => break result,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                break Err(io::Error::other("Relay handshake closed"));
-            }
-            Err(_) => {}
-        }
-        if started.elapsed() >= wait || !alive() {
-            break Err(io::Error::other("Relay handshake expired or was revoked"));
-        }
-    };
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let _ = reader.join();
+            result
+        },
+    );
     result
+}
+/// A port thread. Like `thread::spawn`, a start the runtime refuses panics.
+fn started<T: Send + 'static>(spawner: &Spawner, kind: Kind, job: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+    spawner.spawn(kind, None, job).expect("failed to spawn thread")
 }
 struct Relay {
     child: Child,
     input: Arc<Mutex<std::process::ChildStdin>>,
     alive: Arc<AtomicBool>,
-    heartbeat: Option<JoinHandle<()>>,
+    heartbeat: Option<Task<()>>,
     credit: Arc<protocol::Credit>,
     may_receive: Arc<AtomicBool>,
 }
 impl Relay {
-    fn new(mut child: Child) -> io::Result<Self> {
+    fn new(spawner: &Spawner, mut child: Child) -> io::Result<Self> {
         let input = Arc::new(Mutex::new(
             child
                 .stdin
@@ -1285,20 +1296,22 @@ impl Relay {
         }
         let writer = input.clone();
         let signal = alive.clone();
-        let heartbeat = thread::spawn(move || {
-            while signal.load(Ordering::Acquire) {
-                if writer
-                    .lock()
-                    .map_err(|_| io::Error::other("Relay unavailable"))
-                    .and_then(|mut w| protocol::write(&mut *w, protocol::Kind::Ping, &[]))
-                    .is_err()
-                {
-                    signal.store(false, Ordering::Release);
-                    break;
+        let heartbeat = spawner
+            .spawn(Kind::Service, None, move || {
+                while signal.load(Ordering::Acquire) {
+                    if writer
+                        .lock()
+                        .map_err(|_| io::Error::other("Relay unavailable"))
+                        .and_then(|mut w| protocol::write(&mut *w, protocol::Kind::Ping, &[]))
+                        .is_err()
+                    {
+                        signal.store(false, Ordering::Release);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
                 }
-                thread::sleep(Duration::from_millis(250));
-            }
-        });
+            })
+            .expect("failed to spawn thread");
         Ok(Self {
             child,
             input,
@@ -1331,6 +1344,7 @@ impl Drop for Relay {
     }
 }
 fn bridge(
+    spawner: &Spawner,
     mut socket: TcpStream,
     child: Relay,
     mut output: ChildStdout,
@@ -1353,7 +1367,7 @@ fn bridge(
     let a = done_write.clone();
     let port_direction = port.direction;
     let failure = failed.clone();
-    let writer = thread::spawn(move || {
+    let writer = started(spawner, Kind::Job, move || {
         let mut buffer = [0; protocol::LIMIT];
         if port_direction == Direction::Ingress {
             match ingress_guard::first_chunk(&mut reading) {
@@ -1412,7 +1426,7 @@ fn bridge(
     let input = child.input.clone();
     let permission = child.may_receive.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Vec<u8>>>(1);
-    let delivery = thread::spawn(move || {
+    let delivery = started(spawner, Kind::Job, move || {
         for data in rx {
             match data {
                 Some(data) => {
@@ -1444,7 +1458,7 @@ fn bridge(
     let permission = child.may_receive.clone();
     let output_closed = Arc::new(AtomicBool::new(false));
     let closed = output_closed.clone();
-    let reader = thread::spawn(move || {
+    let reader = started(spawner, Kind::Job, move || {
         let mut buffer = [0; protocol::LIMIT];
         let mut fin = false;
         loop {
@@ -1493,22 +1507,34 @@ fn bridge(
     let _ = delivery.join();
     Ok(())
 }
-fn connect_relay(shared: &Store, port: &Port, cancel: &AtomicBool) -> io::Result<(Relay, ChildStdout)> {
+fn connect_relay(
+    spawner: &Spawner,
+    shared: &Store,
+    port: &Port,
+    cancel: &AtomicBool,
+) -> io::Result<(Relay, ChildStdout)> {
     let service = live_service(shared, port, cancel)?;
     let binding = crate::services::port_binding(crate::engine::isolation(), &service, &port.container)?;
     live_service(shared, port, cancel)?;
-    let mut child = Relay::new(binding.spawn(
-        crate::engine::isolation(),
-        RelayMode::Connect,
-        port.service_port,
-        port.approval.as_ref().unwrap().expires,
-    )?)?;
-    let output = handshake(&mut child, b"CONTROL_RELAY_V2_READY\n", Duration::from_secs(3), &|| {
-        live_service(shared, port, cancel).is_ok()
-    })?;
+    let mut child = Relay::new(
+        spawner,
+        binding.spawn(
+            crate::engine::isolation(),
+            RelayMode::Connect,
+            port.service_port,
+            port.approval.as_ref().unwrap().expires,
+        )?,
+    )?;
+    let output = handshake(
+        spawner,
+        &mut child,
+        b"CONTROL_RELAY_V2_READY\n",
+        Duration::from_secs(3),
+        &|| live_service(shared, port, cancel).is_ok(),
+    )?;
     Ok((child, output))
 }
-fn ingress(shared: Store, mut port: Port, cancel: Arc<AtomicBool>) -> io::Result<()> {
+fn ingress(shared: Store, mut port: Port, cancel: Arc<AtomicBool>, spawner: &Spawner) -> io::Result<()> {
     let service = live_service(&shared, &port, &cancel)?;
     crate::services::port_binding(crate::engine::isolation(), &service, &port.container)?;
     let listener = TcpListener::bind(("127.0.0.1", port.approval.as_ref().unwrap().host_port))?;
@@ -1532,7 +1558,7 @@ fn ingress(shared: Store, mut port: Port, cancel: Arc<AtomicBool>) -> io::Result
     }
     receipt(&shared, &port, true, "");
     let active = Arc::new(AtomicUsize::new(0));
-    let mut sessions: Vec<JoinHandle<()>> = Vec::new();
+    let mut sessions: Vec<Task<()>> = Vec::new();
     while live_service(&shared, &port, &cancel).is_ok() {
         sessions.retain(|s| !s.is_finished());
         if active.load(Ordering::Acquire) >= MAX_CONNECTIONS {
@@ -1546,9 +1572,10 @@ fn ingress(shared: Store, mut port: Port, cancel: Arc<AtomicBool>) -> io::Result
                 let shared = shared.clone();
                 let port = port.clone();
                 let cancel = cancel.clone();
-                sessions.push(thread::spawn(move || {
-                    let result = connect_relay(&shared, &port, &cancel)
-                        .and_then(|(child, output)| bridge(socket, child, output, &shared, &port, &cancel));
+                let relays = spawner.clone();
+                sessions.push(started(spawner, Kind::Job, move || {
+                    let result = connect_relay(&relays, &shared, &port, &cancel)
+                        .and_then(|(child, output)| bridge(&relays, socket, child, output, &shared, &port, &cancel));
                     if let Err(error) = result {
                         receipt(&shared, &port, true, &error.to_string());
                     }
@@ -1568,12 +1595,12 @@ fn ingress(shared: Store, mut port: Port, cancel: Arc<AtomicBool>) -> io::Result
     receipt(&shared, &port, false, "");
     Ok(())
 }
-fn egress(shared: Store, port: Port, cancel: Arc<AtomicBool>) -> io::Result<()> {
-    multiplex::egress(shared, port, cancel)
+fn egress(shared: Store, port: Port, cancel: Arc<AtomicBool>, spawner: &Spawner) -> io::Result<()> {
+    multiplex::egress(shared, port, cancel, spawner)
 }
 struct Active {
     cancel: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
+    handle: Task<()>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Intent {
@@ -1605,6 +1632,7 @@ fn stop_record(shared: &Store, id: &ResourceId) {
     let _ = stopped.map(Staged::wait);
 }
 pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
+    let ports = spawner.clone();
     spawner
         .spawn(Kind::Service, None, move || {
             let Ok(node) = crate::config::node_id().and_then(|s| NodeId::try_from(s).map_err(|_| "Invalid node ID"))
@@ -1672,11 +1700,12 @@ pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
                         let signal = cancel.clone();
                         let state = shared.clone();
                         let id = port.id.clone();
-                        let handle = thread::spawn(move || {
+                        let relays = ports.clone();
+                        let handle = started(&ports, Kind::Service, move || {
                             let copy = port.clone();
                             let result = match port.direction {
-                                Direction::Ingress => ingress(state.clone(), port, signal),
-                                Direction::Egress => egress(state.clone(), port, signal),
+                                Direction::Ingress => ingress(state.clone(), port, signal, &relays),
+                                Direction::Egress => egress(state.clone(), port, signal, &relays),
                             };
                             if let Err(error) = result {
                                 receipt(&state, &copy, false, &error.to_string());
@@ -1686,7 +1715,7 @@ pub fn supervise(shared: Store, spawner: &Spawner) -> Task<()> {
                         active.insert(id, Active { cancel, handle });
                     }
                 }
-                proxies.sync(&shared, &proxied);
+                proxies.sync(&ports, &shared, &proxied);
                 // Approvals, revocations and service changes are saved and wake this
                 // loop at once; the bound covers time-based expiry and relay restarts.
                 let _ = changes.wait_newer(seen, Some(Instant::now() + Duration::from_secs(1)), &shutdown);

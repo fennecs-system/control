@@ -12,3 +12,9 @@ pub fn unique(prefix: &str) -> String {
 pub fn scratch(prefix: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(unique(prefix))
 }
+
+/// The thread runtime, for tests whose jobs block on each other (pipes,
+/// sockets, service loops) and so need real concurrency.
+pub fn threads() -> control_effect::spawn::Spawner {
+    control_effect::spawn::Spawner::new(std::sync::Arc::new(control_effect::threads::Threads))
+}

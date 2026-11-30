@@ -106,7 +106,7 @@ fn live_exec_latency_before_and_after_wake_and_inline_wait() {
                     || {},
                     |threads: &mut Vec<_>| {
                         count += 1;
-                        dispatch(&shared, threads).unwrap();
+                        dispatch(&crate::test_support::threads(), &shared, threads).unwrap();
                     },
                     &mut threads,
                 );
