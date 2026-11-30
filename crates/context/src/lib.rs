@@ -521,9 +521,13 @@ pub const TOOLS: [Tool; 37] = [
         mcp_names: &[
             op("control.knowledge.search"),
             op("control.knowledge.read"),
+            op("control.knowledge.lookup"),
+            op("control.knowledge.list"),
+            op("control.knowledge.proposals"),
             op("control.knowledge.propose"),
             w("control_knowledge_search", "search documents").judge(),
             w("control_knowledge_read", "read a document").judge(),
+            w("control_knowledge_lookup", "find a note and its backlinks").judge(),
             w("control_knowledge_propose", "propose for review"),
         ],
         execution: "local Rust server",

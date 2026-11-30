@@ -394,12 +394,17 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
         .map(|e| e.definition.clone())
         .collect::<Vec<_>>();
     tools.push(crate::design::definition());
-    tools.extend(crate::knowledge_tools::definitions().into_iter().map(|mut definition| {
-        let name = definition["name"].as_str().unwrap();
-        definition["name"] =
-            json!(control_context::worker_name(name).expect("Knowledge tools have catalogued worker spellings"));
-        definition
-    }));
+    tools.extend(
+        crate::knowledge_tools::worker_definitions()
+            .into_iter()
+            .map(|mut definition| {
+                let name = definition["name"].as_str().unwrap();
+                definition["name"] = json!(
+                    control_context::worker_name(name).expect("Knowledge tools have catalogued worker spellings")
+                );
+                definition
+            }),
+    );
     tools.push(crate::web_access::definition());
     tools.push(crate::web_access::capture_definition());
     tools.push(crate::projects::definition(true));

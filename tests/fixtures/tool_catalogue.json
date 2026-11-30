@@ -117,6 +117,155 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List Control's knowledge notes as a tree: path (type/name), title, description, revision, last saved and link counts, sorted by path, in pages (offset/limit), plus pending note proposals. type filters to user, feedback, project, reference or none.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "user",
+              "feedback",
+              "project",
+              "reference",
+              "none"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "knowledge_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one note (by name or by id, as knowledge_list or knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "limit": {
+            "default": 4000,
+            "maximum": 4000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "offset": {
+            "maximum": 32000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "knowledge_read"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Full-text search over note titles, descriptions and bodies and admitted claims, best match first (title words weigh most). Every word must appear. At most 10 results with snippets.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 10,
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "knowledge_search"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Look a note up by exact name (name, name.md or type/name): its summary, its [[links]] (unresolved ones marked), its backlinks (notes linking to it, even before it exists) and pending proposals for it.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "knowledge_lookup"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List this caller's knowledge proposals, newest first, with the operator's decision: pending, accepted or rejected.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "knowledge_proposals"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Create a DM as the local operator, optionally with a title, model (as /model accepts, e.g. codex:MODEL, codex+ACCOUNT:MODEL or claude:opus), genes (lens IDs; its DNA) and persona. Returns its ID. Send the prompt with chat_send.",
@@ -349,6 +498,65 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Propose a knowledge note for the operator's review: a new note, or an update of one with base_revision set to the revision you read (a stale base is refused). body is Markdown; link notes with [[name]] (unresolved links are fine). It lands as a pending request in the given operator DM or the Decisions DM; nothing is written until the operator accepts it in Control. Returns at once; follow it with knowledge_proposals.",
+      "inputSchema": {
+        "properties": {
+          "base_revision": {
+            "description": "The revision an update replaces; omit for a new note.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "body": {
+            "maxLength": 32000,
+            "type": "string"
+          },
+          "chat": {
+            "description": "Operator DM to raise it in (default: the Decisions DM).",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "description": {
+            "description": "One line saying what the note holds.",
+            "maxLength": 300,
+            "type": "string"
+          },
+          "name": {
+            "description": "Note name (slug); .md is added.",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the operator should accept it.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "user",
+              "feedback",
+              "project",
+              "reference"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "body",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "name": "knowledge_propose"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "The decision tool Control's agents use, for this caller: ask the operator a consequential choice with 2–4 options and optionally a recommended index. The question is listed by chat_requests, shown in the web UI and TUI and forwarded to Discord; the operator answers it there. Asking approves nothing and pauses nothing. With id it is asked in that DM, which must be an idle operator DM; otherwise in the operator's Decisions DM. The answer is appended to that DM: read it with chat_read.",
       "inputSchema": {
         "additionalProperties": false,
@@ -472,7 +680,12 @@
     "chats_list",
     "chat_read",
     "chat_team",
-    "chat_requests"
+    "chat_requests",
+    "knowledge_list",
+    "knowledge_read",
+    "knowledge_search",
+    "knowledge_lookup",
+    "knowledge_proposals"
   ],
   "context_guidance": [
     "Control's own source stays Rust/WASM, Haskell, Lean and Nix; other languages (Node, Python) are fine inside granted tool containers, never as host services or in shared images.",
@@ -503,6 +716,9 @@
     "Policy { name: \"control.lenses.resolve\", route: Lens, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.knowledge.search\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.knowledge.read\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.knowledge.lookup\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.knowledge.list\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.knowledge.proposals\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.knowledge.propose\", route: Knowledge, checkpoint: true, bridge: Forward, http: true }",
     "Policy { name: \"control.rooms.list\", route: Room, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.room.read\", route: Room, checkpoint: false, bridge: Read, http: true }",
@@ -548,7 +764,7 @@
     "Tool { name: \"design.ask\", execution: \"local Rust / durable task pause\", surface: \"chat / TUI / Discord\", available: true, title: \"Design decision\", description: \"Agent question · pauses for your answer\", href: None, aliases: \"architecture options recommendation\", mcp_names: [Mcp { name: \"control_design_ask\", phrase: \"ask the user; pauses task\", core: 2, judge: Denied, brief: \"Ask the user a consequential choice (scope, new access, giving up, irreversible); 2-4 options. Pauses the task: stop after asking.\" }] }",
     "Tool { name: \"artifacts.read\", execution: \"local Rust / published files\", surface: \"chat viewer / MCP\", available: true, title: \"Artifacts\", description: \"Published files · read only\", href: None, aliases: \"files outputs viewer\", mcp_names: [Mcp { name: \"control.artifacts.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.artifact.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"context.inspect\", execution: \"pure Rust\", surface: \"embedded window / WASM\", available: true, title: \"Context inspector\", description: \"Pure context preview\", href: Some(\"/tool-window/\"), aliases: \"wasm lens context\", mcp_names: [] }",
-    "Tool { name: \"knowledge.propose\", execution: \"local Rust server\", surface: \"MCP / operator review\", available: true, title: \"Knowledge\", description: \"Documents and evidence\", href: Some(\"/knowledge\"), aliases: \"notes files\", mcp_names: [Mcp { name: \"control.knowledge.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.propose\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_knowledge_search\", phrase: \"search documents\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_read\", phrase: \"read a document\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_propose\", phrase: \"propose for review\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"knowledge.propose\", execution: \"local Rust server\", surface: \"MCP / operator review\", available: true, title: \"Knowledge\", description: \"Documents and evidence\", href: Some(\"/knowledge\"), aliases: \"notes files\", mcp_names: [Mcp { name: \"control.knowledge.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.lookup\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.proposals\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.propose\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_knowledge_search\", phrase: \"search documents\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_read\", phrase: \"read a document\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_lookup\", phrase: \"find a note and its backlinks\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_propose\", phrase: \"propose for review\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"packages.reuse\", execution: \"local Rust / node Git store / per-attempt copy\", surface: \"lens / worker MCP / operator CLI\", available: true, title: \"Tool packages\", description: \"Operator-admitted reusable tools · lens opt-in\", href: None, aliases: \"tool package reuse version client library install\", mcp_names: [Mcp { name: \"control.packages.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.package.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.package.import\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.package.revoke\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_packages_search\", phrase: \"search packages\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_package_read\", phrase: \"read one\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"repo.read\", execution: \"Codex container\", surface: \"artifact viewer\", available: false, title: \"Repository read\", description: \"Planned\", href: None, aliases: \"\", mcp_names: [] }",
     "Tool { name: \"repo.patch\", execution: \"Codex container\", surface: \"patch review\", available: false, title: \"Repository patch\", description: \"Planned\", href: None, aliases: \"\", mcp_names: [] }",
@@ -1067,7 +1283,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Search admitted claims and documents. Workers see their captured lens documents; ordinary notes are not verified facts. At most 10 concise results.",
+      "description": "Search admitted claims and notes, best match first: every word must appear in the title, description or body. Workers see their captured lens documents; ordinary notes are not verified facts. At most 10 results, each with a snippet.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1093,7 +1309,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Read an admitted claim or selected document by search result ID. Text is paged in Unicode characters, at most 4000 per call. Notes are not verified facts.",
+      "description": "Read an admitted claim or note by search result ID, or a note by name. Text is paged in Unicode characters, at most 4000 per call. Notes are not verified facts.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1106,27 +1322,115 @@
             "minimum": 1,
             "type": "integer"
           },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "offset": {
             "minimum": 0,
             "type": "integer"
           }
         },
-        "required": [
-          "id"
-        ],
         "type": "object"
       },
       "name": "control.knowledge.read"
     },
     {
       "annotations": {
-        "destructiveHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": true
       },
-      "description": "Propose one concise claim with evidence, scope and recheck condition. Propose only a verified finding other tasks can reuse. Pending until the operator reviews it; returns at once, so carry on. Does not edit documents or accepted facts. Local MCP callers supply their own local operator chat ID; workers use their bound chat.",
+      "description": "Find a note by exact name (name, name.md, type/name or document:ID) with its [[links]] (unresolved ones marked) and backlinks: the notes that link to it, even before it exists.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "control.knowledge.lookup"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List notes as a tree path (type/name) with title, type, description, revision, last saved time and link counts, in pages of up to 200, plus pending note proposals.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "user",
+              "feedback",
+              "project",
+              "reference",
+              "none"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "control.knowledge.list"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List the local operator caller's knowledge proposals, newest first, with the operator's decision (pending, accepted or rejected).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "control.knowledge.proposals"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) or a note (note: name, body in Markdown with [[name]] links, optional description and type; reason; base_revision to update an existing note, which must be current). Pending until the operator reviews it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted update of a note that changed meanwhile is refused. Local MCP callers may name their own local operator chat ID (default: the Decisions DM); workers use their bound chat.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "chat": {
             "maxLength": 128,
             "type": "string"
@@ -1137,6 +1441,43 @@
             "type": "string"
           },
           "evidence": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "additionalProperties": false,
+            "properties": {
+              "body": {
+                "maxLength": 32000,
+                "type": "string"
+              },
+              "description": {
+                "maxLength": 300,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "user",
+                  "feedback",
+                  "project",
+                  "reference"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "body"
+            ],
+            "type": "object"
+          },
+          "reason": {
             "maxLength": 1000,
             "minLength": 1,
             "type": "string"
@@ -1152,12 +1493,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "claim",
-          "evidence",
-          "scope",
-          "validity"
-        ],
         "type": "object"
       },
       "name": "control.knowledge.propose"
@@ -1935,6 +2270,9 @@
     "control.project.request",
     "control.knowledge.search",
     "control.knowledge.read",
+    "control.knowledge.lookup",
+    "control.knowledge.list",
+    "control.knowledge.proposals",
     "control.knowledge.propose",
     "control_github_open_pr",
     "control_github_read",
@@ -1975,6 +2313,7 @@
     "control_design_ask",
     "control_knowledge_search",
     "control_knowledge_read",
+    "control_knowledge_lookup",
     "control_knowledge_propose",
     "control_web_fetch",
     "control_browser_capture",
@@ -2366,7 +2705,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Search admitted claims and documents. Workers see their captured lens documents; ordinary notes are not verified facts. At most 10 concise results.",
+      "description": "Search admitted claims and notes, best match first: every word must appear in the title, description or body. Workers see their captured lens documents; ordinary notes are not verified facts. At most 10 results, each with a snippet.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2392,7 +2731,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Read an admitted claim or selected document by search result ID. Text is paged in Unicode characters, at most 4000 per call. Notes are not verified facts.",
+      "description": "Read an admitted claim or note by search result ID, or a note by name. Text is paged in Unicode characters, at most 4000 per call. Notes are not verified facts.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2405,27 +2744,53 @@
             "minimum": 1,
             "type": "integer"
           },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "offset": {
             "minimum": 0,
             "type": "integer"
           }
         },
-        "required": [
-          "id"
-        ],
         "type": "object"
       },
       "name": "control_knowledge_read"
     },
     {
       "annotations": {
-        "destructiveHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": true
       },
-      "description": "Propose one concise claim with evidence, scope and recheck condition. Propose only a verified finding other tasks can reuse. Pending until the operator reviews it; returns at once, so carry on. Does not edit documents or accepted facts. Local MCP callers supply their own local operator chat ID; workers use their bound chat.",
+      "description": "Find a note by exact name (name, name.md, type/name or document:ID) with its [[links]] (unresolved ones marked) and backlinks: the notes that link to it, even before it exists.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "control_knowledge_lookup"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) or a note (note: name, body in Markdown with [[name]] links, optional description and type; reason; base_revision to update an existing note, which must be current). Pending until the operator reviews it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted update of a note that changed meanwhile is refused. Local MCP callers may name their own local operator chat ID (default: the Decisions DM); workers use their bound chat.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "chat": {
             "maxLength": 128,
             "type": "string"
@@ -2436,6 +2801,43 @@
             "type": "string"
           },
           "evidence": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "additionalProperties": false,
+            "properties": {
+              "body": {
+                "maxLength": 32000,
+                "type": "string"
+              },
+              "description": {
+                "maxLength": 300,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "user",
+                  "feedback",
+                  "project",
+                  "reference"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "body"
+            ],
+            "type": "object"
+          },
+          "reason": {
             "maxLength": 1000,
             "minLength": 1,
             "type": "string"
@@ -2451,12 +2853,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "claim",
-          "evidence",
-          "scope",
-          "validity"
-        ],
         "type": "object"
       },
       "name": "control_knowledge_propose"

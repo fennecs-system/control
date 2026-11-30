@@ -46,6 +46,7 @@ control-local = { path = "crates/local" }
 control-inject = { path = "crates/inject" }
 control-search = { path = "crates/search" }
 control-secrets = { path = "crates/secrets" }
+control-knowledge = { path = "crates/knowledge" }
 control-tui = { path = "crates/tui", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 ring = "0.17.14"
@@ -67,7 +68,7 @@ control-isolation = { path = "crates/isolation", features = ["testing"] }
 
 
 [workspace]
-members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/client", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google"]
+members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/client", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google", "crates/knowledge"]
 exclude = ["web"]
 
 [workspace.package]
