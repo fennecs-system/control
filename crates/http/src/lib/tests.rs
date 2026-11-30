@@ -1,7 +1,7 @@
 use super::*;
 const PREVIEW: &str = "http://control-w1-preview.localhost:41001";
 /// Every policy, the DM page's with no preview and with one.
-fn policies() -> [Policy; 11] {
+fn policies() -> [Policy; 12] {
     [
         Policy::Page,
         Policy::Embedded,
@@ -14,7 +14,11 @@ fn policies() -> [Policy; 11] {
         Policy::Access,
         Policy::Asset,
         Policy::ToolWindow,
+        artifact(),
     ]
+}
+fn artifact() -> Policy {
+    Policy::Artifact(Within::new("127.0.0.1:8080", "/dm/c-1/artifacts/render/ab12/o-1/").unwrap())
 }
 fn frame_src(policy: &Policy) -> Option<String> {
     policy
@@ -42,7 +46,10 @@ fn response_policy_and_binary_lengths_are_independent_of_routes() {
         assert!(header.contains("Content-Length: 3\r\n") && header.contains("Cache-Control: no-store"));
         assert!(header.contains(&*policy.csp()));
         assert_eq!(header.matches("set-cookie:").count(), 2);
-        assert_eq!(header.contains("'unsafe-inline'"), policy == Policy::ToolWindow);
+        assert_eq!(
+            header.contains("'unsafe-inline'"),
+            matches!(policy, Policy::ToolWindow | Policy::Artifact(_))
+        );
         assert_eq!(
             header.contains("'wasm-unsafe-eval'"),
             matches!(
@@ -154,4 +161,60 @@ fn malformed_or_conflicting_headers_are_rejected_before_writing() {
     .unwrap();
     let header = String::from_utf8(bytes).unwrap();
     assert!(!header.contains("Content-Length:"));
+}
+#[test]
+fn a_rendered_artifact_is_sandboxed_and_never_reaches_control() {
+    let csp = artifact().csp().into_owned();
+    let directives = csp.split("; ").collect::<Vec<_>>();
+    // An opaque origin: scripts run, but no same-origin, top navigation,
+    // popups, forms or modals.
+    assert_eq!(directives[0], "sandbox allow-scripts");
+    assert_eq!(directives[1], "default-src 'none'");
+    let own = "http://127.0.0.1:8080/dm/c-1/artifacts/render/ab12/o-1/";
+    for directive in &directives[2..] {
+        let sources = directive.split(' ').skip(1).collect::<Vec<_>>();
+        // Control is reachable only below the artifact's own files, never as 'self'.
+        assert!(
+            !sources.contains(&"'self'") || directive.starts_with("frame-ancestors"),
+            "{directive}"
+        );
+        assert!(
+            sources.iter().all(|s| !s.starts_with("http:") || *s == own),
+            "{directive}"
+        );
+    }
+    assert!(
+        directives.contains(&"connect-src https:"),
+        "no fetch, XHR or socket to Control"
+    );
+    assert!(directives.contains(&"form-action 'none'"));
+    assert!(directives.contains(&"base-uri 'none'"));
+    assert!(directives.contains(&"frame-ancestors 'self'"));
+    let mut bytes = Vec::new();
+    respond(&mut bytes, "200 OK", "text/html", b"", "", artifact()).unwrap();
+    let header = String::from_utf8(bytes).unwrap();
+    assert!(header.contains("Referrer-Policy: no-referrer\r\n"));
+    assert!(header.contains("X-Content-Type-Options: nosniff\r\n"));
+}
+#[test]
+fn an_artifact_scope_is_an_exact_loopback_path() {
+    for (host, path) in [("127.0.0.1:8080", "/a/b-1/"), ("localhost", "/a/"), ("[::1]:9", "/a/")] {
+        assert!(Within::new(host, path).is_some(), "{host}{path}");
+    }
+    for (host, path) in [
+        ("example.com", "/a/"),
+        ("127.0.0.1:0", "/a/"),
+        ("127.0.0.1:08", "/a/"),
+        ("127.0.0.1:1 https:", "/a/"),
+        ("127.0.0.1", "/"),
+        ("127.0.0.1", "/a"),
+        ("127.0.0.1", "/a//"),
+        ("127.0.0.1", "/a;b/"),
+        ("127.0.0.1", "/a b/"),
+        ("127.0.0.1", "/a*/"),
+        ("127.0.0.1", "/a%2e/"),
+        ("127.0.0.1", "/'self'/"),
+    ] {
+        assert!(Within::new(host, path).is_none(), "{host}{path}");
+    }
 }

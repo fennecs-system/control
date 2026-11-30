@@ -10,9 +10,7 @@ fn open_options_preserve_default_browser_and_reject_ambiguous_flags() {
 }
 #[test]
 fn operator_access_cannot_be_claimed_by_host_header_or_role() {
-    let a = Access {
-        session: "a".repeat(64),
-    };
+    let a = Access::for_tests(&"a".repeat(64));
     assert!(!a.authorized("Host: 127.0.0.1:8080\r\nX-Role: architect\r\n"));
     assert!(!a.authorized("Cookie: control_operator=wrong"));
     assert!(a.authorized(&format!("Cookie: other=1; control_operator={}", "a".repeat(64))));
@@ -27,9 +25,7 @@ fn public_build_probe_reports_the_compiled_binary_without_operator_state() {
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .unwrap();
     let (mut server, _) = listener.accept().unwrap();
-    let access = Access {
-        session: "not-an-operator-credential".into(),
-    };
+    let access = Access::for_tests("not-an-operator-credential");
     assert!(access.gate(&mut server, "GET", "/health/build", ""));
     drop(server);
     let mut response = String::new();
@@ -57,9 +53,7 @@ fn gate_response(access: &Access, target: &str, header: &str) -> (bool, String) 
 
 #[test]
 fn used_or_malformed_sign_in_links_never_fall_through_to_a_404() {
-    let access = Access {
-        session: "b".repeat(64),
-    };
+    let access = Access::for_tests(&"b".repeat(64));
     let signed_in = format!("Cookie: control_operator={}", "b".repeat(64));
     for target in [
         format!("/unlock/{}", "0".repeat(64)),
