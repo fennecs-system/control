@@ -234,9 +234,11 @@ pub(crate) fn apply_to_root(
         .is_some_and(|s| s.model.is_some());
     let run = &state.runtime.runs[run_index];
     let body = if !explicit && !bundle.model.is_empty() {
+        // The operator selected this persona on the root DM.
         Some(crate::providers::selection::resolve(
             &state.runtime,
             &run.target,
+            crate::accounts::Chooser::Operator,
             Some(&bundle.model),
         )?)
     } else {

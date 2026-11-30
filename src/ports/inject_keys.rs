@@ -67,6 +67,7 @@ mod tests {
             cap: None,
             enabled: true,
             label: None,
+            agents: Default::default(),
         };
         let store = Store::default()
             .add(entry(Backend::Claude, AccountKind::ApiKey))

@@ -720,3 +720,63 @@ fn a_staged_spawn_wakes_the_dispatcher_only_once_its_children_are_durable() {
         "others may have seen the children, so they stay queued"
     );
 }
+
+/// A node with one API-key account the operator has not opened to agents.
+const METERED: &str = r#"{"accounts":[{"backend":"codex","name":"metered","kind":"api_key"}]}"#;
+#[test]
+fn an_agent_on_a_subscription_cannot_spawn_onto_an_api_key_account_the_operator_did_not_open() {
+    let metered = |json: &str| {
+        let (mut state, id) = active();
+        state
+            .runtime
+            .models
+            .push(crate::providers::Model::captured(Backend::Codex, "gpt".into()));
+        state.runtime.accounts = crate::accounts::Store::parse(json.as_bytes()).unwrap();
+        (state, id)
+    };
+    let spawn = |state: &mut State, id: &str, model: &str| {
+        let mut task = input(1);
+        task.model = Some(model.into());
+        let nonce: String = model
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        request(state, id, "parent-attempt", &nonce, task, |_| Ok(()))
+    };
+    // Named, and through the default when the operator made the key the default.
+    for (json, model) in [
+        (METERED, "codex+metered:gpt"),
+        (
+            &*METERED.replacen('{', r#"{"defaults":{"codex":"metered"},"#, 1),
+            "codex:gpt",
+        ),
+    ] {
+        let (mut state, id) = metered(json);
+        let refused = spawn(&mut state, &id, model).unwrap_err();
+        assert!(
+            refused.contains("agents may use") && refused.contains("control accounts agents codex metered on"),
+            "{model}: {refused}"
+        );
+        assert_eq!(state.runtime.runs.len(), 1, "{model}: nothing was spawned");
+    }
+    // Opened to agents by the operator: allowed.
+    let (mut state, id) = metered(&METERED.replace(r#""api_key""#, r#""api_key","agents_may_use":true"#));
+    spawn(&mut state, &id, "codex+metered:gpt").unwrap();
+    assert_eq!(state.runtime.runs.last().unwrap().target.account.as_str(), "metered");
+    // A run the operator started on the key may keep working from it.
+    let (mut state, id) = metered(METERED);
+    state.runtime.runs[0].target.account = crate::accounts::AccountName::try_from("metered").unwrap();
+    spawn(&mut state, &id, "codex+metered:gpt").unwrap();
+    let mut task = input(1);
+    task.model = None;
+    request(&mut state, &id, "parent-attempt", "inherit", task, |_| Ok(())).unwrap();
+    assert!(
+        state
+            .runtime
+            .runs
+            .range(1..)
+            .unwrap()
+            .all(|run| run.target.account.as_str() == "metered"),
+        "same-account spawns stay on the key"
+    );
+}

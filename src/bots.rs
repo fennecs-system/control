@@ -1361,7 +1361,14 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
     };
     let mut follow_up = crate::chat::FollowUp::from(state, latest);
     if let Some(selected) = &session.model {
-        follow_up.target = crate::providers::selection::admit(&state.runtime, selected)
+        // A named account is what the operator chose for this chat, or what
+        // the policy passed when an agent spawned it; the default and a pool
+        // are decided now, by no one but this wake, so as for its agent.
+        let chooser = match selected.account {
+            crate::accounts::AccountChoice::Named(_) => crate::accounts::Chooser::Operator,
+            crate::accounts::AccountChoice::Default | crate::accounts::AccountChoice::Pool => latest.target.agent(),
+        };
+        follow_up.target = crate::providers::selection::admit(&state.runtime, chooser, selected)
             .map_err(|_| "This bot's account is no longer available; choose another with /model.")?;
     }
     let recovery = (latest.kind.prompt_role() == control_context::agent_policy::PromptRole::Wake
