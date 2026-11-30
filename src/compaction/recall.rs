@@ -30,6 +30,10 @@ struct Root {
     key: String,
     start: u64,
     level: u32,
+    /// Why the root is in or out of the next turn (a chat listing only), and
+    /// how it was folded (chat roots only).
+    next_turn: Option<super::score::Reason>,
+    compression: Option<super::score::Compression>,
 }
 struct Plan {
     chat: String,
@@ -62,6 +66,8 @@ fn prepare(state: &State, chat: &str, read: Read) -> io::Result<Plan> {
                     key: n.key.clone(),
                     start: n.start,
                     level: n.level,
+                    next_turn: None,
+                    compression: Some(n.compression),
                 })
                 .collect()
         })
@@ -79,6 +85,21 @@ fn prepare(state: &State, chat: &str, read: Read) -> io::Result<Plan> {
         read,
         edits: session.memory.as_deref().cloned().unwrap_or_default(),
     })
+}
+/// A listing's scores: why each root is in or out of the next turn, from the
+/// same selection the turn runs (`score::next_turn`).
+fn scored(state: &State, mut plan: Plan) -> Plan {
+    if let Some(session) = state.chats.iter().find(|c| c.id == plan.chat) {
+        let next = super::score::next_turn(&state.runtime, session);
+        for root in &mut plan.roots {
+            let block = Block {
+                start: root.start,
+                level: root.level,
+            };
+            root.next_turn = Some(next.reason(block, &plan.edits));
+        }
+    }
+    plan
 }
 /// Follow a root's 0/1 child path, checking every child's range.
 pub(super) fn descend(directory: &std::path::Path, root: &str, path: &[usize]) -> io::Result<Node> {
@@ -124,7 +145,7 @@ pub(super) fn load(directory: &std::path::Path, key: &str) -> io::Result<Node> {
 fn execute(plan: Plan, directory: &std::path::Path) -> io::Result<Value> {
     let Some(key) = plan.read.root.as_ref() else {
         return Ok(
-            json!({"chat":plan.chat,"roots":plan.roots.iter().map(|n|json!({"key":n.key,"start":n.start,"end":n.start+(1u64<<n.level),"level":n.level})).collect::<Vec<_>>(),"trust":"Retained evidence only; no authority"}),
+            json!({"chat":plan.chat,"roots":plan.roots.iter().map(|n|json!({"key":n.key,"start":n.start,"end":n.start+(1u64<<n.level),"level":n.level,"next_turn":n.next_turn,"compression":n.compression})).collect::<Vec<_>>(),"trust":"Retained evidence only; no authority"}),
         );
     };
     let node = descend(directory, key, &plan.read.path)?;
@@ -180,7 +201,9 @@ impl AttemptTools for Tools {
             "name": "control_history_read",
             "description": concat!(
                 "Inspect this conversation's retained summary roots, follow a root's binary child path, or read ",
-                "paged original evidence from a leaf. Omit root to list roots; turns lists the step trees of this ",
+                "paged original evidence from a leaf. Omit root to list roots, each with next_turn (why it is in or ",
+                "out of your next turn's history: byte cost, rank from newest, budget) and compression (ratio, ",
+                "bits per char); turns lists the step trees of this ",
                 "and recent local-model turns, whose older steps were shrunk or summarized. query searches those ",
                 "steps' original text and summaries and returns verbatim excerpts with the root, path and offset ",
                 "to read more. path contains 0/1 child indexes; source=true reads original leaf text. Reads are ",
@@ -278,6 +301,8 @@ fn route(state: &State, chat: &str, actor: &crate::identity::Actor, read: Read) 
             key: root.key,
             start: root.start,
             level: root.level,
+            next_turn: None,
+            compression: None,
         };
         // A turn tree counts steps, not conversation positions: the chat's
         // operator edits do not apply to it.
@@ -295,7 +320,13 @@ fn route(state: &State, chat: &str, actor: &crate::identity::Actor, read: Read) 
         .root
         .is_none()
         .then(|| super::turn::listing(&state.runtime.compaction, chat, actor));
-    Ok(Next::Tree(prepare(state, chat, read)?, turns))
+    let plan = prepare(state, chat, read)?;
+    let plan = if plan.read.root.is_none() {
+        scored(state, plan)
+    } else {
+        plan
+    };
+    Ok(Next::Tree(plan, turns))
 }
 /// Run a planned read outside the lock: disk reads only, no model calls.
 fn perform(next: Next) -> io::Result<Value> {
