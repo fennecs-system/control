@@ -680,6 +680,7 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         review_only,
         started_unix,
         tools,
+        connected,
         login,
         probed,
         ..
@@ -719,7 +720,7 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         node,
         review_only.then_some(review_source.as_path()),
         model,
-        tools,
+        tools.then_some(connected),
     ) {
         Ok(spec) => spec,
         Err(message) => return blocked(message).into(),
@@ -875,7 +876,7 @@ fn turn_container(
     node: &str,
     review: Option<&Path>,
     model: &str,
-    tools: bool,
+    tools: Option<control_context::Connected>,
 ) -> Result<RunSpec, &'static str> {
     let spec = container_spec_scoped(image, container, absolute, auth, policy, node, review)?.args([
         "codex",
@@ -892,8 +893,8 @@ fn turn_container(
         "/workspace/.control-result",
     ]);
     let spec = permissions(spec);
-    let names = control_context::worker_mcp_names();
-    let rooms = tools.then(|| {
+    let rooms = tools.map(|connected| {
+        let names = control_context::worker_mcp_names(connected);
         [
             "mcp_servers.control_rooms.command=\"/bin/control-room-mcp\"".to_owned(),
             "mcp_servers.control_rooms.required=true".to_owned(),
@@ -1034,18 +1035,14 @@ fn canary(node: &dyn Node, isolation: &dyn Isolation, image: &str) -> std::io::R
     .try_for_each(|login| {
         canary_check(isolation, &root, login, AUTH, |granted| {
             let auth = Credentials::from(granted);
-            turn_container(
-                image, &name, &workspace, &auth, &policy, &node_id, None, "canary", false,
-            )
-            .map_err(std::io::Error::other)
+            turn_container(image, &name, &workspace, &auth, &policy, &node_id, None, "canary", None)
+                .map_err(std::io::Error::other)
         })
     })?;
     control_agent::cli::proxied_canary_check(isolation, &root, AUTH, |granted| {
         let auth = Credentials::granted(granted, &root)?;
-        turn_container(
-            image, &name, &workspace, &auth, &policy, &node_id, None, "canary", false,
-        )
-        .map_err(std::io::Error::other)
+        turn_container(image, &name, &workspace, &auth, &policy, &node_id, None, "canary", None)
+            .map_err(std::io::Error::other)
     })
 }
 /// How `control codex` signs an account in.

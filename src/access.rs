@@ -151,12 +151,19 @@ impl Access {
         }
         // A rendered artifact runs in an opaque origin that sends no cookie;
         // its sealed path is the grant, and opens only that output's files.
-        if self.authorized(header) || self.sealed(method, target) {
+        if self.authorized(header) || self.sealed(method, target) || sign_in_callback(method, target) {
             return false;
         }
         denied(stream, "");
         true
     }
+}
+/// The one route outside the operator cookie: Google sends the browser back
+/// cross-site, so the `SameSite=Strict` cookie is absent. A GET to exactly
+/// this path completes only a sign-in the operator started from a gated
+/// page, by its one-shot `state`; nothing else is reachable through it.
+fn sign_in_callback(method: &str, target: &str) -> bool {
+    method == "GET" && target.split_once('?').map_or(target, |(path, _)| path) == crate::google_connect::CALLBACK
 }
 fn denied(stream: &mut impl Write, reason: &str) {
     let reason = if reason.is_empty() {

@@ -93,13 +93,13 @@ impl Turns for Antigravity {
     /// local models receive.
     fn turn(&self, turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         let model = turn.model.to_owned();
-        let (node, image) = (turn.node.to_owned(), turn.image.to_owned());
+        let (node, image, connected) = (turn.node.to_owned(), turn.image.to_owned(), turn.connected);
         cli::turn(&CLI, turn, host, |prepared| {
             let blocked = |message: &str| Failure::Blocked(message.to_owned());
             let private = prepare(
                 prepared.root,
                 prepared.login,
-                Some(&mcp_config(prepared.login.form())),
+                Some(&mcp_config(prepared.login.form(), connected)),
                 prepared.prompt.as_deref(),
             )
             .map_err(|_| Failure::Failed("Cannot prepare Antigravity configuration".into()))?;
@@ -212,8 +212,8 @@ fn settings(login: Form, tools: bool) -> Value {
 /// Control's tools as the one MCP server. Each is loaded eagerly: a lazy tool
 /// is found by reading its schema file, which the deny list forbids
 /// (https://antigravity.google/docs/mcp#tool-loading-lazy-vs-eager).
-fn mcp_config(login: Form) -> Value {
-    let tools: serde_json::Map<String, Value> = control_context::worker_mcp_names()
+fn mcp_config(login: Form, connected: control_context::Connected) -> Value {
+    let tools: serde_json::Map<String, Value> = control_context::worker_mcp_names(connected)
         .into_iter()
         .map(|name| (name.to_owned(), json!({"eager": true})))
         .collect();
@@ -334,12 +334,22 @@ fn canary(isolation: &dyn Isolation, node: &str, root: &Path, image: &str) -> io
     .into_iter()
     .try_for_each(|(login, target)| {
         cli::canary_check(isolation, root, login, target, |login| {
-            let private = prepare(root, login, Some(&mcp_config(login.form())), Some(""))?;
+            let private = prepare(
+                root,
+                login,
+                Some(&mcp_config(login.form(), control_context::Connected::default())),
+                Some(""),
+            )?;
             turn_container(&name, node, login, &private, &mailbox, image, "canary")
         })
     })?;
     cli::proxied_canary_check(isolation, root, KEY, |login| {
-        let private = prepare(root, login, Some(&mcp_config(login.form())), Some(""))?;
+        let private = prepare(
+            root,
+            login,
+            Some(&mcp_config(login.form(), control_context::Connected::default())),
+            Some(""),
+        )?;
         turn_container(&name, node, login, &private, &mailbox, image, "canary")
     })
 }

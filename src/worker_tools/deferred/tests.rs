@@ -14,6 +14,7 @@ fn facts(role: Audience) -> Facts {
         local: false,
         rooms: true,
         standing: crate::personas::Effective::builtin("worker", false),
+        connected: control_context::Connected::default(),
     }
 }
 fn names(tools: &[Value]) -> Vec<&str> {
@@ -103,7 +104,7 @@ fn role_core_sets_follow_catalog_metadata_and_stay_below_ten_kilobytes() {
     assert!(
         [SEARCH, CALL]
             .iter()
-            .all(|n| control_context::worker_mcp_names().contains(n))
+            .all(|n| control_context::worker_mcp_names(control_context::Connected::ALL).contains(n))
     );
     // A judge's list is exactly what judge policy lets it call.
     assert!(
@@ -516,4 +517,57 @@ fn a_member_turn_needs_few_lookups() {
         json!({"tools_used":turn.len(),"deferred":deferred,"lookups_one_per_tool":deferred.len(),"lookups_batched":1})
     );
     assert_eq!(deferred, [&"control_watch_status", &"control_score_probe"]);
+}
+
+/// Google's tools are listed only while Google is connected, and never in
+/// the deferred index (built from state, which knows nothing of the vault).
+#[test]
+fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
+    for role in [Audience::Member, Audience::Lead] {
+        let off = facts(role);
+        let on = Facts {
+            connected: control_context::Connected { google: true },
+            ..facts(role)
+        };
+        for tool in ["control_google_doc", "control_google_sheet"] {
+            assert!(!names(&offered(&off)).contains(&tool), "{role:?} {tool}");
+            assert!(names(&offered(&on)).contains(&tool), "{role:?} {tool}");
+            // The CLI's tools/list carries them as ordinary tools when connected.
+            assert!(!names(&listed(&off)).contains(&tool));
+            assert!(names(&listed(&on)).contains(&tool));
+        }
+        for facts in [&off, &on] {
+            assert!(!index(facts).contains("google"), "{}", index(facts));
+            assert!(!names(&deferred(facts)).iter().any(|n| n.contains("google")));
+        }
+        for query in ["google", "doc", "sheet"] {
+            let found = |facts: &Facts| search(facts, &json!({"query": query})).unwrap().to_string();
+            assert!(
+                found(&on).contains("control_google_doc") || found(&on).contains("control_google_sheet"),
+                "{query}: {}",
+                found(&on)
+            );
+            assert!(!found(&off).contains("control_google"), "{query}: {}", found(&off));
+        }
+        let named = search(&on, &json!({"names": ["control_google_doc"]}))
+            .unwrap()
+            .to_string();
+        assert!(named.contains("control_google_doc"));
+        assert!(
+            !search(&off, &json!({"names": ["control_google_doc"]}))
+                .unwrap()
+                .to_string()
+                .contains("\"name\":\"control_google_doc\"")
+        );
+    }
+    // An advisor (read-only judge) never gets them.
+    let advisor = Facts {
+        connected: control_context::Connected { google: true },
+        ..facts(Audience::Advisor)
+    };
+    assert!(!names(&offered(&advisor)).iter().any(|n| n.contains("google")));
+    // Provider allow lists follow the same predicate.
+    let off = control_context::worker_mcp_names(control_context::Connected::default());
+    let on = control_context::worker_mcp_names(control_context::Connected { google: true });
+    assert!(!off.contains(&"control_google_doc") && on.contains(&"control_google_doc"));
 }

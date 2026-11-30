@@ -105,17 +105,6 @@ impl RunStatusCheckpoint {
         }
         runtime.notice = self.notice;
     }
-    pub(crate) fn save(
-        self,
-        state: &mut crate::State,
-        save: impl FnOnce(&mut crate::State) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        if let Err(error) = save(state) {
-            self.restore(&mut state.runtime);
-            return Err(error);
-        }
-        Ok(())
-    }
 }
 
 pub fn worker_image() -> Option<String> {
@@ -212,7 +201,8 @@ impl Runtime {
         self.notice.clear();
         self.task(field(f, "objective"), RunKind::Task, "website", tx)
     }
-    fn retry(&mut self, id: &str) {
+    /// `POST /retry-run`: the dispatcher picks the run up on its next scan.
+    pub(crate) fn retry(&mut self, id: &str) {
         if let Err(message) = crate::scheduler::admit(self) {
             self.notice = message.into();
             return;
@@ -237,21 +227,6 @@ impl Runtime {
             run.queue_order = order;
             run.result.clear();
         }
-    }
-    /// `POST /cancel-run` and `POST /retry-run`. A retried run is picked up
-    /// by the dispatcher's next scan, as before.
-    pub fn action(&mut self, path: &str, f: &HashMap<String, String>) -> &'static str {
-        self.notice.clear();
-        if path == "/cancel-run" {
-            let id = field(f, "id");
-            self.notice = crate::lifecycle::request_cancel(self, &id, &Actor::LocalOperator)
-                .map(|()| "Cancellation requested.".to_owned())
-                .unwrap_or_else(str::to_owned);
-        }
-        if path == "/retry-run" {
-            self.retry(&field(f, "id"));
-        }
-        crate::history_view::AFTER_ACTION
     }
     pub fn render(&self, view: &str, _lens: &str) -> Option<String> {
         match view {

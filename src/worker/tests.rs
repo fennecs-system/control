@@ -1750,9 +1750,7 @@ fn followups_capture_workspace_at_dispatch_and_retries_keep_their_parent() {
     state.runtime.runs[1].status = RunStatus::Failed;
     crate::chat::send(&mut state, &chat, "Third", "test").unwrap();
     let retry = state.runtime.runs[1].id().as_str().to_owned();
-    state
-        .runtime
-        .action("/retry-run", &std::collections::HashMap::from([("id".into(), retry)]));
+    state.runtime.retry(&retry);
     assert_eq!(checkpoint_next(&mut state, |_| Ok(())), Some(2));
     state.runtime.runs[2].status = RunStatus::Completed;
     state.chats[0].workspace = Some("third-artifact".into());
@@ -1797,10 +1795,7 @@ fn activity_updates_keep_attempt_identity_and_bounded_history() {
     }
     assert_eq!(state.runtime.runs[0].attempts[0].activity.len(), 64);
     state.runtime.runs[0].status = RunStatus::Failed;
-    state.runtime.action(
-        "/retry-run",
-        &std::collections::HashMap::from([("id".into(), run.clone())]),
-    );
+    state.runtime.retry(&run);
     assert!(!record_activity_for(
         &mut state,
         &run,

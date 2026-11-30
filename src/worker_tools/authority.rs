@@ -31,6 +31,12 @@ impl Caller<'_> {
     pub(super) fn facts(&self) -> &Facts {
         &self.facts
     }
+    /// The caller with the node's connected integrations, which the
+    /// dispatcher reads from the server, not from state.
+    pub(super) fn connected(mut self, connected: control_context::Connected) -> Self {
+        self.facts.connected = connected;
+        self
+    }
     /// The current attempt's identity (its workspace id), if it has one.
     pub(super) fn generation<'s>(&self, state: &'s State) -> Option<&'s str> {
         self.run(state).attempts.last()?.workspace_id.as_deref()

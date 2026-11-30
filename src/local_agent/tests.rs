@@ -19,6 +19,7 @@ fn worker_tool_schemas_fit_the_declared_overhead_reserve() {
                 local: true,
                 rooms: true,
                 standing: crate::personas::Effective::builtin("worker", false),
+                connected: control_context::Connected::default(),
             };
             let definitions = listed(&facts);
             let tools = functions(&definitions);

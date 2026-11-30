@@ -114,7 +114,7 @@ impl Mcp {
     }
 }
 use roles::{ALL, JUDGE, LEAD, WORKERS};
-pub const TOOLS: [Tool; 37] = [
+pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "tools.search",
         title: "Tool search",
@@ -586,6 +586,22 @@ pub const TOOLS: [Tool; 37] = [
         available: true,
     },
     Tool {
+        name: "google.docs",
+        title: "Google Docs",
+        description: "Docs · Sheets · per-chat grants",
+        href: Some("/google"),
+        aliases: "google docs sheets spreadsheet document",
+        mcp_names: &[
+            // Loaded at start while Google is connected, so they are ordinary
+            // tools; never in the deferred index, which is built from state.
+            w("control_google_doc", "read/edit a Doc").core(WORKERS),
+            w("control_google_sheet", "read/edit a Sheet").core(WORKERS),
+        ],
+        execution: "host Google broker",
+        surface: "worker MCP",
+        available: true,
+    },
+    Tool {
         name: "rust.run",
         title: "Rust playground",
         description: "Offline · standard library",
@@ -776,13 +792,47 @@ pub const TOOLS: [Tool; 37] = [
         available: true,
     },
 ];
+/// An outside service a worker tool needs. Such a tool is listed only while
+/// the service is connected on the node, so no prompt carries a dead tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integration {
+    Google,
+}
+/// What is connected on the node, as a turn's tool listing sees it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connected {
+    pub google: bool,
+}
+impl Connected {
+    /// Every integration: for checks that must know every possible name.
+    pub const ALL: Self = Self { google: true };
+    pub fn has(self, integration: Integration) -> bool {
+        match integration {
+            Integration::Google => self.google,
+        }
+    }
+}
+/// The worker tools that need an integration.
+const NEEDS: [(&str, Integration); 2] = [
+    ("control_google_doc", Integration::Google),
+    ("control_google_sheet", Integration::Google),
+];
+/// Whether worker tool `name` is listed given what is connected: the one
+/// check every listing (schemas, the deferred index, provider allow lists)
+/// goes through.
+pub fn listed(name: &str, connected: Connected) -> bool {
+    NEEDS
+        .iter()
+        .find(|(needs, _)| *needs == name)
+        .is_none_or(|(_, integration)| connected.has(*integration))
+}
 /// Managed-adapter tool names; advertising a name never grants execution authority.
-pub fn worker_mcp_names() -> Vec<&'static str> {
+pub fn worker_mcp_names(connected: Connected) -> Vec<&'static str> {
     TOOLS
         .iter()
         .filter(|tool| tool.available)
         .flat_map(|tool| tool.mcp_names.iter().map(|m| m.name))
-        .filter(|name| name.starts_with("control_"))
+        .filter(|name| name.starts_with("control_") && listed(name, connected))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()

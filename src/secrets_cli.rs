@@ -26,24 +26,30 @@ fn node_paths() -> io::Result<Paths> {
     })
 }
 
-pub fn command(args: &[String]) -> io::Result<()> {
-    disable_core_dumps();
-    let stdin = io::stdin();
-    let terminal = stdin.is_terminal();
+/// Runs `use_factor` with the hardware factor this machine can offer.
+fn with_factor<T>(use_factor: impl FnOnce(Option<&dyn HardwareFactor>) -> T) -> T {
     #[cfg(target_os = "macos")]
     let enclave = control_secrets::enclave::SecureEnclave::default();
     #[cfg(target_os = "macos")]
     let factor: Option<&dyn HardwareFactor> = Some(&enclave);
     #[cfg(not(target_os = "macos"))]
     let factor: Option<&dyn HardwareFactor> = None;
-    run(
-        args,
-        node_paths()?,
-        factor,
-        &mut stdin.lock(),
-        terminal,
-        &mut io::stdout(),
-    )
+    use_factor(factor)
+}
+
+/// The node's vault, unlocked as this command unlocks it, for the server's
+/// integrations.
+pub(crate) fn node_store() -> io::Result<Store> {
+    let paths = node_paths()?;
+    with_factor(|factor| Store::unlock(paths, factor)).map_err(fail)
+}
+
+pub fn command(args: &[String]) -> io::Result<()> {
+    disable_core_dumps();
+    let stdin = io::stdin();
+    let terminal = stdin.is_terminal();
+    let paths = node_paths()?;
+    with_factor(|factor| run(args, paths, factor, &mut stdin.lock(), terminal, &mut io::stdout()))
 }
 
 /// Runs one subcommand with its paths, the hardware factor this machine can
@@ -79,6 +85,11 @@ pub fn run(
         }
         (Some("add"), Some(name), replace, None, None) if replace.is_none() || replace == Some("--replace") => {
             let name = SecretName::try_from(name).map_err(fail)?;
+            if name.as_str() == crate::google_connect::REFRESH_TOKEN {
+                return Err(io::Error::other(
+                    "Control writes google-refresh-token itself when you connect Google; it cannot be added by hand.",
+                ));
+            }
             let store = Store::unlock(paths, factor).map_err(fail)?;
             let value = read_value(input, terminal)?;
             let expect = if replace.is_some() { Expect::Any } else { Expect::Absent };

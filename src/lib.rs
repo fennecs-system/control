@@ -51,6 +51,8 @@ mod engine;
 mod federation;
 mod github;
 mod goal;
+mod google_connect;
+mod google_tools;
 mod grants;
 mod graph_search;
 mod graveyard;
@@ -134,6 +136,9 @@ mod url_names_tests;
 #[path = "server/tests/ui_previews.rs"]
 mod ui_previews;
 
+#[cfg(test)]
+#[path = "server/tests/cancel.rs"]
+mod cancel_tests;
 #[cfg(test)]
 #[path = "server/tests/page_bytes.rs"]
 mod page_bytes;

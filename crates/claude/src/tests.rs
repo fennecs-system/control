@@ -4,7 +4,7 @@ use control_ai::Tokens;
 fn capture(reader: impl Read, update: impl FnMut(control_ai::Activity)) -> io::Result<(String, Option<Tokens>)> {
     cli::capture_with(
         reader,
-        control_ai::claude::Claude::new(&control_context::worker_mcp_names()),
+        control_ai::claude::Claude::new(&control_context::worker_mcp_names(control_context::Connected::ALL)),
         "Claude",
         update,
         |_| {},
@@ -28,7 +28,7 @@ fn failures_name_the_result_subtype_and_bad_tools_abort_early() {
     assert!(
         cli::capture_with(
             bad.as_bytes(),
-            control_ai::claude::Claude::new(&control_context::worker_mcp_names()),
+            control_ai::claude::Claude::new(&control_context::worker_mcp_names(control_context::Connected::ALL)),
             "Claude",
             |_| {},
             |_| {},
@@ -87,7 +87,7 @@ fn claude_launch_vectors_are_pinned() {
         "/golden/auth/.credentials.json".into(),
         User { uid: 501, gid: 20 },
     );
-    let tools = control_context::worker_mcp_names()
+    let tools = control_context::worker_mcp_names(control_context::Connected::default())
         .into_iter()
         .map(|name| format!("mcp__control__{name}"))
         .collect::<Vec<_>>()
@@ -111,6 +111,7 @@ fn claude_launch_vectors_are_pinned() {
         &root.join("claude-mailbox"),
         "sha256:img",
         "opus",
+        control_context::Connected::default(),
     )
     .unwrap();
     pin_equivalent(&run(&turn), &fill(TURN, &values));
@@ -302,6 +303,7 @@ fn the_login_is_read_only_beneath_the_private_home_of_the_cli_uid() {
             &root.join("m"),
             "sha256:img",
             "opus",
+            control_context::Connected::default(),
         )
         .unwrap();
         let text = text_container(
@@ -341,7 +343,17 @@ fn an_api_key_is_mounted_and_read_by_claudes_own_helper() {
     );
     assert_eq!(KEY_SETTINGS, format!(r#"{{"apiKeyHelper":"cat {KEY}"}}"#));
     let specs = [
-        turn_container("control-run-1", "node", &granted, &root, &root, "sha256:img", "sonnet").unwrap(),
+        turn_container(
+            "control-run-1",
+            "node",
+            &granted,
+            &root,
+            &root,
+            "sha256:img",
+            "sonnet",
+            control_context::Connected::default(),
+        )
+        .unwrap(),
         text_container("sha256:img", "control-summary-1", &root, "node", "sonnet", &granted).unwrap(),
     ];
     for spec in specs {
@@ -368,7 +380,17 @@ fn an_api_key_is_mounted_and_read_by_claudes_own_helper() {
     }
     // A sign-in keeps its own file and no settings flag.
     let session = Granted::located(Form::Session, key.clone(), granted.owner());
-    let spec = turn_container("control-run-1", "node", &session, &root, &root, "sha256:img", "sonnet").unwrap();
+    let spec = turn_container(
+        "control-run-1",
+        "node",
+        &session,
+        &root,
+        &root,
+        "sha256:img",
+        "sonnet",
+        control_context::Connected::default(),
+    )
+    .unwrap();
     assert_eq!(spec.secrets[0].target, "/home/agent/.claude/.credentials.json");
     assert!(!spec.argv.contains(&"--settings".to_owned()));
     assert!(Claude.private_names().contains(&KEY_FILE));
@@ -384,7 +406,7 @@ fn a_refreshable_sign_in_mounts_its_own_folder_writable() {
     let owner = User { uid: 501, gid: 20 };
     let root = Path::new("/golden/root");
     let auth = Granted::refreshable("/golden/auth/.credentials.json".into(), owner);
-    let tools = control_context::worker_mcp_names()
+    let tools = control_context::worker_mcp_names(control_context::Connected::default())
         .into_iter()
         .map(|name| format!("mcp__control__{name}"))
         .collect::<Vec<_>>()
@@ -418,6 +440,7 @@ fn a_refreshable_sign_in_mounts_its_own_folder_writable() {
         &root.join("claude-mailbox"),
         "sha256:img",
         "opus",
+        control_context::Connected::default(),
     )
     .unwrap();
     pin_equivalent(&run(&turn), &refreshed(TURN));
@@ -453,4 +476,29 @@ fn a_refreshable_sign_in_mounts_its_own_folder_writable() {
         [".claude.json", "projects", "settings.json"]
     );
     assert!(Claude.private_names().contains(&".claude-login"));
+}
+
+/// Tools that need an integration are allowed only while it is connected.
+#[test]
+fn integration_tools_are_allowed_only_while_connected() {
+    let root = std::env::temp_dir();
+    let login = Granted::located(Form::Session, root.join("credentials"), User { uid: 501, gid: 20 });
+    let allowed = |connected| {
+        let spec = turn_container(
+            "control-run-1",
+            "node",
+            &login,
+            &root,
+            &root,
+            "sha256:img",
+            "sonnet",
+            connected,
+        )
+        .unwrap();
+        let at = spec.argv.iter().position(|word| word == "--allowedTools").unwrap();
+        spec.argv[at + 1].clone()
+    };
+    let tool = "mcp__control__control_google_doc";
+    assert!(!allowed(control_context::Connected::default()).contains(tool));
+    assert!(allowed(control_context::Connected { google: true }).contains(tool));
 }

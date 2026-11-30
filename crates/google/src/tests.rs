@@ -118,8 +118,8 @@ fn a1_ranges_parse_once() {
 
 #[test]
 fn tool_arguments_become_typed_operations() {
-    assert_eq!(Tool::from_name("control.google.sheet"), Some(Tool::Sheet));
-    assert_eq!(Tool::from_name("control.google.drive"), None);
+    assert_eq!(Tool::from_name("control_google_sheet"), Some(Tool::Sheet));
+    assert_eq!(Tool::from_name("control_google_drive"), None);
     assert_eq!(
         op(Tool::Doc, json!({"action": "read", "document": DOC})),
         Ok(Op::ReadDoc(doc()))

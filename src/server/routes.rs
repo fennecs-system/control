@@ -5,7 +5,7 @@ use crate::{
     State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
     graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
-    permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, runtime, services,
+    permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, services,
     session_http,
     store::{self, Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
@@ -53,6 +53,12 @@ impl Response {
     pub(crate) fn of(status: &str, mime: &str, body: &'static [u8], extra: &str, policy: control_http::Policy) -> Self {
         control_http::head(status, mime, body.len(), extra, policy)
             .map_or_else(|_| Self::Built(Vec::new()), |head| Self::Static { head, body })
+    }
+    /// A whole response built for this request.
+    pub(crate) fn built(status: &str, mime: &str, body: &[u8], extra: &str, policy: control_http::Policy) -> Self {
+        let mut out = Vec::new();
+        let _ = control_http::respond(&mut out, status, mime, body, extra, policy);
+        Self::Built(out)
     }
 }
 
@@ -258,6 +264,9 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
     if tools_http::handle(&mut out, state.integrations(), method, target, body) {
         return Response::Built(out);
     }
+    if let Some(response) = crate::google_connect::http(state.integrations().google(), method, target, body) {
+        return response;
+    }
     if browser_ui::handle(&mut out, method, target, body) {
         return Response::Built(out);
     }
@@ -379,26 +388,8 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
         let mut policy = control_http::Policy::Page;
         let (status, mime, body, extra) = if method == "POST" {
             let f = fields(&String::from_utf8_lossy(body));
-            let cancellation = (path == "/cancel-run").then(|| {
-                runtime::RunStatusCheckpoint::capture(&state.runtime, |run| {
-                    f.get("id").is_some_and(|id| run.id() == id)
-                })
-            });
-            let cancel_chat = if path == "/cancel-run" {
-                state
-                    .runtime
-                    .runs
-                    .iter()
-                    .find(|run| f.get("id").is_some_and(|id| run.id() == id))
-                    .and_then(|run| run.chat_id.as_ref())
-                    .and_then(|id| state.chats.iter().position(|chat| &chat.id == id))
-                    .map(|index| (index, state.chats[index].revision))
-            } else {
-                None
-            };
             let location = match path {
                 // POST /chat and /improve are handled by session_http.
-                "/cancel-run" => state.runtime.action(path, &f),
                 "/propose" | "/review" | "/request" | "/decide" => state.collective.action(path, &f),
                 "/room-claim-release" => {
                     rooms::claims::operator_action(state, &f);
@@ -412,18 +403,7 @@ pub(crate) fn respond(request: &Request<'_>, body: &[u8], state: &Store, access:
                 .filter(|room| rooms::valid(room))
                 .map(|room| format!("/?view=rooms&channel={room}"));
             let location = thread_location.as_deref().unwrap_or(location);
-            if let Some((index, _)) = cancel_chat {
-                state.chats[index].revision = state.chats[index].revision.saturating_add(1);
-            }
-            let persisted = if let Some(checkpoint) = cancellation {
-                checkpoint.save(state, |state| stage.save(state))
-            } else {
-                stage.save(state)
-            };
-            if persisted.is_err() {
-                if let Some((index, revision)) = cancel_chat {
-                    state.chats[index].revision = revision;
-                }
+            if stage.save(state).is_err() {
                 let body = error_page("Could not persist the local change.", location);
                 let _ = control_http::respond(
                     stream,

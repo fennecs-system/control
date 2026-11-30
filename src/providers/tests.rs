@@ -254,9 +254,7 @@ fn backend_selection_is_captured_and_failed_settings_do_not_reroute_runs() {
     assert_eq!(restored.runtime.runs[1].target.backend, Backend::Claude);
     let id = restored.runtime.runs[1].id().as_str().to_owned();
     restored.runtime.runs[1].status = RunStatus::Failed;
-    restored
-        .runtime
-        .action("/retry-run", &HashMap::from([("id".into(), id)]));
+    restored.runtime.retry(&id);
     assert_eq!(restored.runtime.runs[1].target.backend, Backend::Claude);
     assert_eq!(restored.runtime.runs[1].target.model.as_deref(), Some("sonnet"));
 }

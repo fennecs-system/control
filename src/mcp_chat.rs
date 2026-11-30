@@ -6,6 +6,7 @@
 //! opt-ins (`crate::permissions`) and formats bounded plain text. The same
 //! tools, scoped to an agent's own task, back the opt-in `control_chat`
 //! worker tool (`AgentTools`). See docs/CHAT-MCP.md.
+use crate::application::cancel::Scope;
 use crate::permissions::Approvals;
 use control_client::{Hive, PortDecision};
 use serde_json::{Value, json};
@@ -837,14 +838,13 @@ fn chat_genes(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
 }
 fn chat_cancel(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let id = chat_id(args)?;
-    let run = token(args, "run_id")?;
-    let text = match (flag(args, "all")?, run) {
+    let scope = match (flag(args, "all")?, token(args, "run_id")?) {
         (true, Some(_)) => return Err(io::Error::other("Use all or run_id, not both.")),
-        (true, None) => "/cancel all".to_owned(),
-        (false, Some(run)) => format!("/cancel {run}"),
-        (false, None) => "/cancel".to_owned(),
+        (true, None) => Scope::All,
+        (false, Some(run)) => Scope::Run(run.into()),
+        (false, None) => Scope::Current,
     };
-    command(remote, id, text)
+    command(remote, id, scope.command())
 }
 fn chat_stop_services(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let id = chat_id(args)?;
