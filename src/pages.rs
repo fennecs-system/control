@@ -466,7 +466,7 @@ pub(crate) fn google(view: &GoogleView) -> String {
     };
     let callback = escape(&view.callback);
     let operations = if view.connected == Some(true) {
-        "<p><a href='/google/documents'>Read or edit a document →</a></p><form method='post' action='/google/disconnect'><button class='secondary'>Disconnect Google</button></form>"
+        "<p><a href='/google/documents'>Create, read or edit a document →</a></p><form method='post' action='/google/disconnect'><button class='secondary'>Disconnect Google</button></form>"
     } else {
         ""
     };

@@ -81,7 +81,7 @@ different server, use `control tool control.secrets JSON` to manage its vault.
 | Secret entry | Secrets vault password field | `control secrets add google-client-secret` | `/google secret` (masked prompt) | `control.secrets` returns private entry URL, or imports a private local `source` file |
 | Connect | Connect Google | `control google connect` | `/google connect` | `control.google`, action `connect` |
 | Disconnect | Disconnect Google | `control google disconnect` | `/google disconnect` | `control.google`, action `disconnect` |
-| Read/edit | Google → Read or edit a document | `control google doc CHAT JSON` / `sheet CHAT JSON` | `/google doc CHAT JSON` / `sheet CHAT JSON` | `control_google_doc` / `control_google_sheet`, with `chat_id` |
+| Create/read/edit | Google → Create, read or edit a document | `control google doc CHAT JSON` / `sheet CHAT JSON` | `/google doc CHAT JSON` / `sheet CHAT JSON` | `control_google_doc` / `control_google_sheet`, with `chat_id` |
 | Vault management | Secrets vault | `control secrets …` | `/secrets …` | `control.secrets`, CLI-style `args` |
 
 Connect from CLI/TUI/MCP returns an authorization URL to open in your browser;
