@@ -45,6 +45,19 @@ calls). Clients submit commands and read projections rather than sharing the
 whole application state. See [state and effect boundaries](STATE-BOUNDARIES.md)
 and [library boundaries](CRATE-BOUNDARIES.md).
 
+Operator capabilities must be discoverable through web, CLI, TUI and external
+MCP, with the same operations, validation and outcomes for the same node and
+actor. Implement an operation once at the application/service boundary, then
+add thin presentation and transport adapters; a hidden CLI-only prerequisite
+is an incomplete user flow. Show setup status and the next action in every
+interface, and verify a state change through another interface. Private values
+use password fields, masked prompts or bounded private-file imports, never
+chat messages or MCP value arguments. Browser consent may complete an OAuth
+flow started from any client. Operator exposure does not grant workers operator
+authority: document access still uses the originating chat's grants. See the
+[Google interface map](GOOGLE.md#the-same-connection-in-every-interface) for the
+first concrete setup/vault round-trip.
+
 ## How it works now
 
 Control is a Rust local server with a web UI, a thin terminal client and a

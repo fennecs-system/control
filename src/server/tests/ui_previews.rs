@@ -124,6 +124,46 @@ fn ui_previews() {
             "none",
         ),
     );
+    for tab in ["requests", "automation", "agents", "activity"] {
+        let query = crate::fields(&format!("view=authority&section={tab}"));
+        let request = crate::pages::OperatorPage::of("GET", "/", &query, "").unwrap();
+        let view = (crate::pages::OPERATOR_PAGES.view)(&state, request);
+        let page = (crate::pages::OPERATOR_PAGES.render)(view);
+        write(&directory, &format!("permissions_{tab}.html"), &page.body);
+    }
+    write(
+        &directory,
+        "integrations.html",
+        &crate::pages::public_render(&state, &crate::fields("view=integrations"), "none"),
+    );
+    let chat = &state.chats[0].id;
+    for (file, connected, client_secret) in [
+        ("google_setup.html", false, false),
+        ("google_connected.html", true, true),
+    ] {
+        let page = crate::pages::google(&crate::pages::GoogleView {
+            client_id: Some("123-example.apps.googleusercontent.com".into()),
+            connected: Some(connected),
+            client_secret,
+            callback: "http://127.0.0.1:8080/google/callback".into(),
+            note: "",
+        });
+        write(&directory, file, &page);
+    }
+    let dm = crate::render(&state, "session", "none", chat)
+        .replace("<body>", "<body class='session-view'>")
+        .replace("<details class='conversation-toggle'", "<details open class='conversation-toggle'")
+        .replace("<details class='chat-previews'", "<details open class='chat-previews'")
+        .replace("<div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div>", "<div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'><h3>Project preview</h3><iframe title='Layout fixture' srcdoc='&lt;body style=&quot;background:#17151f;color:#b5a0ff;font:20px monospace;padding:24px&quot;&gt;Project preview&lt;/body&gt;'></iframe></div>");
+    write(&directory, "dm_preview.html", &dm);
+    write(
+        &directory,
+        "dm_preview_expanded.html",
+        &dm.replace(
+            "<details open class='chat-previews'",
+            "<details open data-expanded class='chat-previews'",
+        ),
+    );
 }
 
 /// About thirty linked notes of every type, a few unresolved links and a

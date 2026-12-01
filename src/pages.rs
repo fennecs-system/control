@@ -82,10 +82,10 @@ pub(crate) fn render_with_content(
     let lens = lens_ui::normalize(lens);
     let supplied = supplied.or_else(|| {
         (view == "authority").then(|| {
-            format!(
-                "{}{}",
+            permissions_page::layout(
+                permissions_page::Tab::Requests,
                 permissions_page::render(state),
-                state.collective.render(view, channel).unwrap_or_default()
+                state.collective.render(view, channel).unwrap_or_default(),
             )
         })
     });
@@ -117,7 +117,7 @@ pub(crate) fn shell(view: &str, content: &str) -> String {
         .replace("{{page_discussion}}", &chat::discussion_link(view))
         .replace("{{navigation}}", &navigation::primary(view))
         .replace("{{section_navigation}}", &navigation::secondary(view))
-        .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
+        .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if matches!(view, "knowledge" | "knowledge-page" | "editor") { "knowledge-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
         .replace("{{page_title}}", &navigation::heading(view))
         .replace("{{content}}", content)
 }
@@ -200,7 +200,9 @@ impl OperatorPage {
             today: usage::today(),
             now: providers::accounts::now(),
             unlocked: match query.get("view").map(String::as_str) {
-                Some("authority") => Some(permissions_page::form()),
+                Some("authority") => Some(permissions_page::form_for(permissions_page::Tab::of(
+                    query.get("section"),
+                ))),
                 Some("discord-access") => Some(runtime::discord_access()),
                 Some("integrations") => Some(runtime::integrations()),
                 _ => None,
@@ -227,7 +229,7 @@ pub(crate) enum Content {
     },
     /// The Permissions form (rendered before locking), the rest of the
     /// Permissions page and the access requests.
-    Authority(String, permissions_page::Page, collective::Page),
+    Authority(permissions_page::Tab, String, permissions_page::Page, collective::Page),
     Collective(collective::Page),
     /// Its logins are checked after the state lock.
     Providers(providers::Page),
@@ -241,8 +243,8 @@ impl Content {
     fn render(self) -> String {
         match self {
             Self::Usage { page, today } => page.render(today),
-            Self::Authority(form, permissions, requests) => {
-                format!("{form}{}{}", permissions.render(), requests.render())
+            Self::Authority(tab, form, permissions, requests) => {
+                permissions_page::layout(tab, format!("{form}{}", permissions.render()), requests.render())
             }
             Self::Collective(page) => page.render(),
             Self::Tools(search) => search.render(),
@@ -286,6 +288,7 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             .unwrap_or("general");
         let content = match view {
             "authority" => Content::Authority(
+                permissions_page::Tab::of(query.get("section")),
                 unlocked.unwrap_or_default(),
                 permissions_page::Page::of(state, design::UnixSeconds(now.0)),
                 state.collective.access(),
@@ -434,30 +437,65 @@ pub(crate) struct GoogleView {
     pub client_id: Option<String>,
     /// `None` when the secrets vault is not set up or cannot be opened.
     pub connected: Option<bool>,
+    pub client_secret: bool,
+    pub callback: String,
     pub note: &'static str,
 }
-/// Accounts → Google: the client id, then Connect Google.
+/// Integrations → Google: the client id, then Connect Google.
 pub(crate) fn google(view: &GoogleView) -> String {
     let status = match view.connected {
         Some(true) => "Connected. Agents reach only the documents you allow per chat.",
         Some(false) => "Not connected.",
-        None => "The secrets vault is not set up. Run control secrets init, then add google-client-secret.",
+        None => "The secrets vault could not be opened. Open the vault to initialize, unlock or recover it.",
     };
     let client = view.client_id.as_deref().map(escape).unwrap_or_default();
-    let connect = if view.client_id.is_some() && view.connected.is_some() {
+    let connect = if view.client_id.is_some() && view.connected.is_some() && view.client_secret {
         "<form method='post' action='/google/connect'><button class='primary'>Connect Google</button></form>"
     } else {
         ""
     };
+    let secret = if view.client_secret {
+        "<p class='muted'>Matching client secret: stored in the vault.</p>"
+    } else {
+        "<p class='muted'><strong>Client secret needed.</strong> Save the matching secret below, or run <code>control secrets add google-client-secret</code> at a hidden terminal prompt. Both save the same vault entry.</p>"
+    };
+    let secret_form = if view.connected.is_some() {
+        "<form method='post' action='/secrets'><input type='hidden' name='action' value='add'><input type='hidden' name='name' value='google-client-secret'><input type='hidden' name='return' value='google'><label>OAuth client secret<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing client secret</label><button>Save client secret</button></form>"
+    } else {
+        ""
+    };
+    let callback = escape(&view.callback);
+    let operations = if view.connected == Some(true) {
+        "<p><a href='/google/documents'>Read or edit a document →</a></p><form method='post' action='/google/disconnect'><button>Disconnect Google</button></form>"
+    } else {
+        ""
+    };
+    let setup_open = if view.connected == Some(true) { "" } else { " open" };
     let note = if view.note.is_empty() {
         String::new()
     } else {
         format!("<p class='save-confirmation' role='status'>{}</p>", escape(view.note))
     };
     shell(
-        "providers",
+        "integrations",
         &format!(
-            "<h2>Google Docs and Sheets</h2>{note}<p>{status}</p><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md). Its secret goes in the vault: <code>control secrets add google-client-secret</code>.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{connect}"
+            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p><h2>Google Docs and Sheets</h2>{note}<p>{status}</p>{operations}<details{setup_open}><summary>Connection setup</summary><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md).</p><p class='muted'>Callback address: <code>{callback}</code>. If using a Web application client, add this exact address under Authorized redirect URIs.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{secret}{secret_form}{connect}</details><p class='muted'>CLI: <code>control google status</code> · TUI: <code>/google status</code> · MCP: <code>control.google</code>. All use this node's connection.</p>"
+        ),
+    )
+}
+
+pub(crate) fn google_documents(chats: &[(String, String)]) -> String {
+    let options: String = chats
+        .iter()
+        .map(|(id, title)| format!("<option value='{}'>{}</option>", escape(id), escape(title)))
+        .collect();
+    let chat = format!(
+        "<label>Conversation<select name='chat_id' required><option value=''>Choose a DM</option>{options}</select></label>"
+    );
+    shell(
+        "integrations",
+        &format!(
+            "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id<input name='document' required></label><label>Action<select name='action'><option value='read'>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button>Run Sheet operation</button></form></details>"
         ),
     )
 }

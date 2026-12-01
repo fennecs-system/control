@@ -21,6 +21,12 @@ pub(crate) struct Drawer {
     /// Counts what the view was asked to show, so a late answer for an
     /// earlier choice is dropped.
     shown: Cell<u32>,
+    reads: [Reading; 2],
+}
+#[derive(Default)]
+struct Reading {
+    busy: Cell<bool>,
+    queued: Cell<bool>,
 }
 
 /// Calls `opened` each time the drawer in `slots` opens, and returns the
@@ -46,8 +52,33 @@ pub(crate) fn attach(
         list,
         view,
         shown: Cell::new(0),
+        reads: Default::default(),
     });
     let details: web_sys::HtmlDetailsElement = details.dyn_into()?;
+    if let Some(expand) = details.query_selector("[data-drawer-expand]")? {
+        let (panel, button) = (details.clone(), expand.clone());
+        let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            let expanded = !panel.has_attribute("data-expanded");
+            if expanded {
+                let _ = panel.set_attribute("data-expanded", "");
+            } else {
+                let _ = panel.remove_attribute("data-expanded");
+            }
+            let _ = button.set_attribute("aria-pressed", if expanded { "true" } else { "false" });
+            button.set_text_content(Some(if expanded { "Restore" } else { "Expand" }));
+        });
+        expand.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref())?;
+        clicked.forget();
+    }
+    if let Some(close) = details.query_selector("[data-drawer-close]")? {
+        let panel = details.clone();
+        let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| panel.set_open(false));
+        close.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref())?;
+        clicked.forget();
+    }
+    if details.open() {
+        opened(&drawer);
+    }
     let (open, shown) = (details.clone(), drawer.clone());
     let toggled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         if open.open() {
@@ -60,6 +91,28 @@ pub(crate) fn attach(
 }
 
 impl Drawer {
+    /// Coalesce hints while a listing is in flight. A late read cannot
+    /// overwrite a newer listing, and the next hint is never lost.
+    pub(crate) fn reload(self: &Rc<Self>, done: fn(&Rc<Self>, Option<String>)) {
+        self.load(0, "list", done);
+    }
+    pub(crate) fn revision(self: &Rc<Self>, done: fn(&Rc<Self>, Option<String>)) {
+        self.load(1, "revision", done);
+    }
+    fn load(self: &Rc<Self>, slot: usize, route: &'static str, done: fn(&Rc<Self>, Option<String>)) {
+        if self.reads[slot].busy.replace(true) {
+            self.reads[slot].queued.set(true);
+            return;
+        }
+        let drawer = self.clone();
+        read(&format!("{}/{route}", self.base), move |text| {
+            drawer.reads[slot].busy.set(false);
+            done(&drawer, text);
+            if drawer.reads[slot].queued.replace(false) {
+                drawer.load(slot, route, done);
+            }
+        });
+    }
     pub(crate) fn element(&self, name: &str, class: Option<&str>, text: Option<&str>) -> Option<web_sys::Element> {
         let element = self.document.create_element(name).ok()?;
         if let Some(class) = class {
@@ -89,7 +142,7 @@ impl Drawer {
         .for_each(|part| {
             let _ = button.append_child(&part);
         });
-        let (drawer, current) = (self.clone(), button.clone());
+        let (drawer, current, selected) = (self.clone(), button.clone(), name.to_owned());
         let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             if let Ok(marked) = drawer.list.query_selector_all("[aria-current]") {
                 (0..marked.length())
@@ -100,6 +153,7 @@ impl Drawer {
                     });
             }
             let _ = current.set_attribute("aria-current", "true");
+            let _ = drawer.list.set_attribute("data-selected", &selected);
             chosen(&drawer);
         });
         let _ = button.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref());

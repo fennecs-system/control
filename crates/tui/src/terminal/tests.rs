@@ -1,4 +1,23 @@
 #[test]
+fn secret_entry_is_private_and_transport_failure_cannot_send_it_as_chat() {
+    let mut app = App {
+        input: "/google secret".into(),
+        ..Default::default()
+    };
+    let mut hive = Hive::fixture(Client::new(), "http://127.0.0.1:1/mcp".into());
+    app.submit(&mut hive).unwrap();
+    assert_eq!(app.private_secret, Some(("google-client-secret".into(), false)));
+    assert!(app.input.is_empty());
+    app.input = "/use CANARY-private-value".into();
+    assert!(app.command_matches().is_empty());
+    assert!(!app.load_lenses(&mut hive));
+    let error = app.submit(&mut hive).unwrap_err().to_string();
+    assert!(!error.contains("CANARY-private-value"));
+    assert!(app.input.is_empty() && app.private_secret.is_none());
+    assert!(!app.transcript().to_string().contains("CANARY-private-value"));
+}
+
+#[test]
 fn missing_history_warning_remains_visible_when_activity_is_folded() {
     for show_activity in [false, true] {
         let app = App {

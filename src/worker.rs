@@ -340,7 +340,10 @@ fn watch_engine(
         .spawn(Kind::Service, Some("control-engine".into()), move || {
             let mut fenced: Option<String> = None;
             loop {
-                let ready = isolation.ready();
+                let ready = isolation.ready_cancellable(&crate::shutdown::requested);
+                if crate::shutdown::requested() {
+                    return;
+                }
                 if crate::backend::Backend::hosted().any(|backend| backend.image().is_some()) {
                     // Only attempt identities cross the lock; activity and transcripts stay put.
                     let Ok((before, services)) = state.read(|s| {

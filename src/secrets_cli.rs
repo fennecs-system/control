@@ -58,6 +58,15 @@ pub fn command(args: &[String]) -> io::Result<()> {
     with_factor(|factor| run(args, paths, factor, &mut stdin.lock(), terminal, &mut io::stdout()))
 }
 
+/// The same vault command from an authenticated operator surface. Values are
+/// private request bodies, never MCP arguments or results.
+pub(crate) fn operator(args: &[String], mut input: &[u8]) -> io::Result<String> {
+    disable_core_dumps();
+    let mut out = Vec::new();
+    with_factor(|factor| run(args, node_paths()?, factor, &mut input, false, &mut out))?;
+    String::from_utf8(out).map_err(io::Error::other)
+}
+
 /// Runs one subcommand with its paths, the hardware factor this machine can
 /// offer, input and output passed in, so tests drive it.
 pub fn run(
@@ -214,7 +223,7 @@ impl Drop for EchoOff {
 }
 
 /// A crash while a value is in memory must not write it into a core file.
-fn disable_core_dumps() {
+pub(crate) fn disable_core_dumps() {
     let none = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

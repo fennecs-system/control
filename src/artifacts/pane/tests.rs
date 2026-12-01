@@ -126,6 +126,46 @@ fn file_url(chat: &str, artifact: &str, file: &str) -> String {
 }
 
 #[test]
+fn live_viewer_is_authenticated_and_keeps_published_markup_in_the_sandbox() {
+    let seed = seeded(&[("index.html", b"<h1>Untrusted published site</h1>")]);
+    let chat = seed.chat.clone();
+    let state = Store::new(seed.state);
+    let target = format!("/dm/{chat}/artifacts/live?file=index.html");
+    let refused = exchange(&state, &target, None, false);
+    assert!(refused.starts_with(b"HTTP/1.1 401"));
+    let response = get(&state, &target);
+    assert_eq!(response.status(), "HTTP/1.1 200 OK");
+    assert!(
+        response
+            .header("content-security-policy")
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    let page = String::from_utf8(response.body).unwrap();
+    assert!(page.contains("data-live-file='index.html'") && page.contains("chat-bootstrap.js"));
+    assert!(!page.contains("Untrusted published site"));
+    assert_eq!(
+        get(&state, &format!("/dm/{chat}/artifacts/live?file=../other")).status(),
+        "HTTP/1.1 404 Not Found"
+    );
+    let escaped = live_page(&chat, "quotes' <&>.html");
+    assert!(escaped.contains("quotes&#39; &lt;&amp;&gt;.html"));
+}
+
+#[test]
+fn revision_check_reads_state_without_opening_artifact_manifests() {
+    let mut seed = seeded(&[("index.html", b"site")]);
+    seed.state.runtime.runs[0].attempts.last_mut().unwrap().artifact = Some("metadata-only-no-manifest".into());
+    let response = get(
+        &Store::new(seed.state),
+        &format!("/dm/{}/artifacts/revision", seed.chat),
+    );
+    assert_eq!(response.status(), "HTTP/1.1 200 OK");
+    let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(value, serde_json::json!({"artifact":"metadata-only-no-manifest"}));
+}
+
+#[test]
 fn the_pane_is_served_only_to_an_admitted_operator_on_this_host() {
     let seeded = seeded(&[("notes.md", b"# Plan\n")]);
     let state = Store::new(seeded.state);

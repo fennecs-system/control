@@ -164,6 +164,8 @@ enum Route {
     List(render::Key),
     Preview,
     File,
+    Live,
+    Revision,
 }
 impl Request {
     pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>, key: &render::Key) -> Option<Self> {
@@ -175,6 +177,8 @@ impl Request {
             "list" => Route::List(key.clone()),
             "preview" => Route::Preview,
             "file" => Route::File,
+            "live" => Route::Live,
+            "revision" => Route::Revision,
             _ => return None,
         };
         crate::chat::valid_id(chat).then(|| Self {
@@ -205,6 +209,21 @@ impl Located {
         let published = outputs?.check(crate::identity::authorize)?;
         let chosen = || Chosen::of(&ids(&published), request.artifact.as_deref(), request.file.as_deref());
         match request.route {
+            Route::Revision => json(&serde_json::json!({"artifact":published.last().map(|output| &output.id)})),
+            Route::Live => {
+                let file = request
+                    .file
+                    .as_deref()
+                    .filter(|file| super::valid_path(file))
+                    .ok_or("Select a published file")?;
+                Ok(Reply {
+                    status: "200 OK",
+                    mime: "text/html; charset=utf-8",
+                    body: live_page(&request.chat, file).into_bytes(),
+                    extra: String::new(),
+                    policy: control_http::Policy::Client,
+                })
+            }
             Route::List(key) => {
                 let listing = listing(&published, manifest).map_err(|_| "Published artifact unavailable or invalid")?;
                 json(&Listing {
@@ -236,6 +255,15 @@ impl Located {
             }
         }
     }
+}
+
+/// A stable, authenticated viewer. Its Rust client follows this path in the
+/// latest publication; each rendered output keeps its own sealed sandbox.
+pub(crate) fn live_page(chat: &str, file: &str) -> String {
+    let file = crate::escape(file);
+    format!(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='color-scheme' content='dark'><title>Control / Live output</title><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/workspace.css'></head><body class='live-artifact-view'><details open data-live-artifact data-live-file='{file}' data-artifacts='/dm/{chat}/artifacts'><summary>Live output</summary><aside class='artifact-drawer'><div class='drawer-toolbar'><a href='/dm/{chat}'>Back to DM ↗</a><span data-live-status>Live updates</span></div><div class='artifact-pane-files' data-artifact-files></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'><p class='muted'>Waiting for a published output containing {file}.</p></div></aside></details><script type='module' src='/tool-window/chat-bootstrap.js'></script></body></html>"
+    )
 }
 /// The file's own name, reduced to characters every header and file system
 /// accepts.

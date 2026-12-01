@@ -11,6 +11,21 @@ pub(super) struct Entry {
 
 const LOCAL: &[Entry] = &[
     Entry {
+        text: "/google",
+        usage: "/google status | client ID | connect | disconnect | secret | doc CHAT JSON | sheet CHAT JSON",
+        description: "Google setup and Docs/Sheets through the shared operator service",
+    },
+    Entry {
+        text: "/secrets",
+        usage: "/secrets list | init --recovery-out PATH | add NAME --source PATH | remove NAME | rekey | recover --recovery-key PATH",
+        description: "Manage the node vault; no values in chat (empty command shows private entry URL)",
+    },
+    Entry {
+        text: "/tool",
+        usage: "/tool NAME JSON",
+        description: "Call a shared operator MCP operation",
+    },
+    Entry {
         text: "/github",
         usage: control_context::github::USAGE,
         description: "Inspect, comment, edit or merge PRs through the configured GitHub tools",

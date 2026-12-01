@@ -592,13 +592,15 @@ pub const TOOLS: [Tool; 38] = [
         href: Some("/google"),
         aliases: "google docs sheets spreadsheet document",
         mcp_names: &[
+            op("control.google"),
+            op("control.secrets"),
             // Loaded at start while Google is connected, so they are ordinary
             // tools; never in the deferred index, which is built from state.
             w("control_google_doc", "read/edit a Doc").core(WORKERS),
             w("control_google_sheet", "read/edit a Sheet").core(WORKERS),
         ],
         execution: "host Google broker",
-        surface: "worker MCP",
+        surface: "web · CLI · TUI · MCP",
         available: true,
     },
     Tool {

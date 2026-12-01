@@ -206,8 +206,16 @@ fn reader<S: AsRef<std::ffi::OsStr>>(arguments: impl IntoIterator<Item = S>, std
 }
 impl Isolation for Docker {
     fn ready(&self) -> bool {
-        bounded_output(Docker::cli().args(["info", "--format", "{{.OSType}}"]), READY, false)
-            .is_ok_and(|output| output.trim() == "linux")
+        self.ready_cancellable(&|| false)
+    }
+    fn ready_cancellable(&self, cancelled: &dyn Fn() -> bool) -> bool {
+        bounded_output_cancellable(
+            Docker::cli().args(["info", "--format", "{{.OSType}}"]),
+            READY,
+            false,
+            cancelled,
+        )
+        .is_ok_and(|output| output.trim() == "linux")
     }
     fn disk_quota(&self) -> io::Result<bool> {
         // Probed once per process; a failed probe is retried.
@@ -323,6 +331,17 @@ impl Isolation for Docker {
 /// deadlock on a full pipe); oversized output fails rather than returning a
 /// prefix. `diagnostic` keeps the first 4 KiB of standard error in the error.
 pub fn bounded_output(command: &mut Command, timeout: Duration, diagnostic: bool) -> io::Result<String> {
+    bounded_output_cancellable(command, timeout, diagnostic, &|| false)
+}
+fn bounded_output_cancellable(
+    command: &mut Command,
+    timeout: Duration,
+    diagnostic: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<String> {
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     const OUTPUT_LIMIT: u64 = 1024 * 1024;
     let mut child = command
         .stdin(Stdio::null())
@@ -350,6 +369,11 @@ pub fn bounded_output(command: &mut Command, timeout: Duration, diagnostic: bool
     });
     let deadline = Instant::now() + timeout;
     loop {
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if let Some(status) = child.try_wait()? {
             if !status.success() {
                 if let Some(errors) = errors {

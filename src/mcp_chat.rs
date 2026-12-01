@@ -914,17 +914,25 @@ struct Chats<'a, R, C> {
 }
 impl<R: Remote, C: FnMut() -> io::Result<R>> control_mcp::Tools for Chats<'_, R, C> {
     fn list(&mut self) -> Vec<Value> {
-        definitions(false, crate::permissions::read().mcp_approvals)
+        let mut tools = definitions(false, crate::permissions::read().mcp_approvals);
+        tools.extend(crate::operator_integrations::definitions());
+        tools
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
         let result = match self.connection.take().map_or_else(&mut *self.connect, Ok) {
             Ok(mut remote) => {
-                let result = self::call(
-                    &mut remote,
-                    call.name,
-                    call.arguments,
-                    crate::permissions::read().mcp_approvals,
-                );
+                let result = if crate::operator_integrations::known(call.name) {
+                    remote
+                        .tool(call.name, call.arguments.clone())
+                        .and_then(|value| serde_json::to_string(&value).map_err(io::Error::other))
+                } else {
+                    self::call(
+                        &mut remote,
+                        call.name,
+                        call.arguments,
+                        crate::permissions::read().mcp_approvals,
+                    )
+                };
                 // Keep the session unless the transport failed; reconnect next call.
                 if !result
                     .as_ref()

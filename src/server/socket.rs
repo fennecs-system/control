@@ -192,7 +192,7 @@ pub(crate) fn handle(mut stream: TcpStream, state: Store, access: Arc<Access>, s
         return;
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut data = Vec::new();
+    let mut data = zeroize::Zeroizing::new(Vec::new());
     if !read_until(&mut stream, &mut data, deadline, MAX_HEADER, |d| {
         d.windows(4).any(|w| w == b"\r\n\r\n")
     }) {

@@ -11,6 +11,27 @@ fn spec() -> RunSpec {
 }
 
 #[test]
+fn cancellation_stops_an_in_flight_engine_process_before_its_timeout() {
+    use std::cell::Cell;
+    let checks = Cell::new(0);
+    let started = Instant::now();
+    let error = bounded_output_cancellable(Command::new("sleep").arg("30"), Duration::from_secs(20), false, &|| {
+        checks.set(checks.get() + 1);
+        checks.get() > 2
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn an_already_cancelled_probe_does_not_launch_a_process() {
+    let error =
+        bounded_output_cancellable(&mut Command::new("missing-engine-canary"), READY, false, &|| true).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+}
+
+#[test]
 fn each_lifetime_has_its_own_verb() {
     assert_eq!(
         Docker::detached_arguments(&RunSpec {
