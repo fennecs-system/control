@@ -21,12 +21,11 @@ fn definition(tool: Tool) -> Value {
         Tool::Doc => (
             concat!(
                 "A Google Doc. `create` needs title and optional text, no document: creates without per-document approval. Later edits still need approval. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at ",
-                "the end; `replace` replaces every `find` with `text`. A Doc this chat may not use is requested from ",
-                "the operator and the call returns at once: carry on and try again later. For an editing task, request `prepare_edit` before reading so one read-write approval covers the whole edit. Reads and edits update the DM Preview panel."
+                "the end; `replace` replaces every `find` with `text`. Reading a linked Doc uses the connected Google account without per-chat approval. Editing an existing Doc requires this chat's write approval: the operator is asked and the call returns at once. Carry on and try again later. Reads and edits update the DM Preview panel."
             ),
             json!({
                 "document": {"type": "string", "description": "docs.google.com/document/d/… URL or id"},
-                "action": {"type": "string", "enum": ["create", "read", "prepare_edit", "append", "replace"]},
+                "action": {"type": "string", "enum": ["create", "read", "append", "replace"]},
                 "title": {"type": "string", "minLength": 1, "maxLength": 200},
                 "text": {"type": "string", "maxLength": 16000},
                 "find": {"type": "string", "minLength": 1, "maxLength": 16000},
@@ -239,7 +238,17 @@ pub(crate) fn plan(grants: &Records, chat: &str, name: &str, arguments: &Value) 
     let op = Op::from_tool(tool, arguments, &Limits::DEFAULT).map_err(|invalid| invalid.to_string())?;
     let chat = Chat(chat.to_owned());
     let needs = op.needs();
-    match authorize(&policy(grants, &chat), op) {
+    // The connected account permits targeted Doc reads. This temporary read
+    // capability grants no editing rights and never enters persistent grants.
+    let allowed = if matches!(op, Op::ReadDoc(_)) {
+        Policy(vec![Allowed {
+            file: op.file(),
+            mode: Mode::Read,
+        }])
+    } else {
+        policy(grants, &chat)
+    };
+    match authorize(&allowed, op) {
         Ok(authorized) if tool == Tool::Doc => Ok(Plan::Document {
             chat: chat.0,
             authorized,

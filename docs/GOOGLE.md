@@ -2,14 +2,15 @@
 
 Agents can create Google Docs, and read and edit Google Docs and Sheets that you sign in with your own
 Google account. Control holds the sign-in on the host; agents never see a token.
-Existing documents require permission for their chat, each as read-only or
-read-write. Creating a Doc needs no per-document approval; `create` takes a title
+Reading a Doc by link or id uses the connected account's Google access without
+another approval prompt. Editing an existing Doc requires write permission for
+that chat. Sheets still require per-chat read or write permission.
+Creating a Doc needs no per-document approval; `create` takes a title
 and optional initial text. Later edits to that document still require approval.
 Agents cannot list or search your Drive.
 
-For editing tasks, `prepare_edit` requests read-write permission before reading
-the document. One approval then covers the initial read and subsequent edits.
-`read` alone continues to request read-only permission.
+For editing tasks, the initial read runs automatically. The first edit requests
+write permission; one approval covers subsequent edits in that chat.
 
 The DM's Preview panel shows the latest eight document text snapshots, refreshed
 after Control reads, creates or edits a Doc. It provides a link to the full Google

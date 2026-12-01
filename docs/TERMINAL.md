@@ -13,6 +13,10 @@ team's running services and `/services stop ID` (or `all`) stops them, as on the
 
 ## Composer
 
+Press ← with an empty composer to open the chat picker. Use ↑/↓ and Enter to
+choose a conversation, or Esc to return. `/resume` opens the same picker;
+Ctrl+↑/↓ switches directly between conversations.
+
 Type `/` for suggestions. Known commands and prefixes such as `/con` are shown in
 purple. Use ↑/↓ to choose and Tab to complete; completion never sends or runs the
 command, and makes no server or model call. Enter sends; Alt+Enter inserts a

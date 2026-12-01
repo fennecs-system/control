@@ -2277,7 +2277,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "A Google Doc. `create` needs title and optional text, no document: creates without per-document approval. Later edits still need approval. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at the end; `replace` replaces every `find` with `text`. A Doc this chat may not use is requested from the operator and the call returns at once: carry on and try again later. For an editing task, request `prepare_edit` before reading so one read-write approval covers the whole edit. Reads and edits update the DM Preview panel.",
+      "description": "A Google Doc. `create` needs title and optional text, no document: creates without per-document approval. Later edits still need approval. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at the end; `replace` replaces every `find` with `text`. Reading a linked Doc uses the connected Google account without per-chat approval. Editing an existing Doc requires this chat's write approval: the operator is asked and the call returns at once. Carry on and try again later. Reads and edits update the DM Preview panel.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2285,7 +2285,6 @@
             "enum": [
               "create",
               "read",
-              "prepare_edit",
               "append",
               "replace"
             ],
@@ -3067,7 +3066,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "A Google Doc. `create` needs title and optional text, no document: creates without per-document approval. Later edits still need approval. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at the end; `replace` replaces every `find` with `text`. A Doc this chat may not use is requested from the operator and the call returns at once: carry on and try again later. For an editing task, request `prepare_edit` before reading so one read-write approval covers the whole edit. Reads and edits update the DM Preview panel.",
+      "description": "A Google Doc. `create` needs title and optional text, no document: creates without per-document approval. Later edits still need approval. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at the end; `replace` replaces every `find` with `text`. Reading a linked Doc uses the connected Google account without per-chat approval. Editing an existing Doc requires this chat's write approval: the operator is asked and the call returns at once. Carry on and try again later. Reads and edits update the DM Preview panel.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3075,7 +3074,6 @@
             "enum": [
               "create",
               "read",
-              "prepare_edit",
               "append",
               "replace"
             ],

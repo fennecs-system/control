@@ -215,7 +215,7 @@ pub(crate) fn http(
         } else {
             args["document"] = json!(field("document"));
         }
-        if !matches!(field("action"), "read" | "prepare_edit") {
+        if field("action") != "read" {
             args["text"] = json!(field("text"));
         }
         if field("action") == "replace" {

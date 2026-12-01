@@ -142,7 +142,7 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or(0)
 }
 
-/// What Google's response to `authorized` says, or why it failed.
+/// Bounded JSON from a successful Google response.
 pub(crate) fn body(response: &HttpResponse, limits: &Limits) -> Result<Value, Error> {
     match response.status {
         200..=299 => {}
@@ -161,10 +161,11 @@ pub(crate) fn body(response: &HttpResponse, limits: &Limits) -> Result<Value, Er
     Ok(body)
 }
 
+/// What Google's response to `authorized` says, or why it failed.
 pub fn parse(authorized: &Authorized, response: &HttpResponse, limits: &Limits) -> Result<Outcome, Error> {
     let body = body(response, limits)?;
     Ok(match authorized.op() {
-        Op::ReadDoc(_) | Op::PrepareEdit(_) => {
+        Op::ReadDoc(_) => {
             let (text, truncated) = clip(&content_text(array(&body["body"], "content")), limits.text_out);
             Outcome::Document {
                 title: clip(body["title"].as_str().unwrap_or(""), Chars(200)).0,

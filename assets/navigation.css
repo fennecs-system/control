@@ -132,7 +132,7 @@
   .session-view .chat-workspace>main{height:auto;flex:1;min-height:0}
 }
 /* Model configuration shares cards, spacing and controls across both adapters. */
-.authority-page{min-width:0;max-width:1000px}
+.authority-page{min-width:0}
 .authority-page>h2{margin-bottom:12px}
 .authority-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line);margin:0 0 20px}
 .authority-tabs a{display:block;padding:7px 10px;margin:0;border:0;border-bottom:2px solid transparent;border-radius:0;font-size:12px;color:var(--muted)}
@@ -151,7 +151,7 @@
 .permission-details>summary,.legacy-access>summary{cursor:pointer;color:var(--muted);font-size:12px}
 .permission-details[open]>summary{margin-bottom:12px;color:var(--purple)}
 .legacy-access{margin-top:24px;border-top:1px solid var(--line);padding-top:12px}
-.providers-page{max-width:900px;min-width:0}
+.providers-page{min-width:0}
 .providers-page h3{font-size:16px;color:var(--text)}
 .providers-page h4{font-size:14px;font-weight:500;margin:0;color:var(--text)}
 .provider-description{font-size:12px;color:var(--muted);margin:8px 0 18px;overflow-wrap:anywhere}

@@ -163,6 +163,7 @@ pub fn wheel_factor(delta: f64, mode: u32, pinch: bool, page: f64) -> f64 {
 struct Canvas {
     root: web_sys::HtmlElement,
     svg: web_sys::Element,
+    grid: Option<web_sys::Element>,
     view: View,
     /// Pointers pressed on the canvas: id and last client position.
     pointers: Vec<(i32, f64, f64)>,
@@ -172,6 +173,16 @@ struct Canvas {
 impl Canvas {
     fn draw(&self) {
         let _ = self.svg.set_attribute("viewBox", &self.view.view_box());
+        if let Some(grid) = &self.grid {
+            for (name, value) in [
+                ("x", self.view.x),
+                ("y", self.view.y),
+                ("width", self.view.width / self.view.scale),
+                ("height", self.view.height / self.view.scale),
+            ] {
+                let _ = grid.set_attribute(name, &value.to_string());
+            }
+        }
     }
     fn origin(&self) -> (f64, f64) {
         let rect = self.root.get_bounding_client_rect();
@@ -325,6 +336,22 @@ fn listen<E: JsCast + 'static>(
     Ok(())
 }
 
+/// A world-aligned dot grid shares the drawing's pan and zoom transform.
+fn grid(document: &web_sys::Document, svg: &web_sys::Element, id: &str) -> Result<Option<web_sys::Element>, JsValue> {
+    if slot_selector(id).is_none() {
+        return Ok(None);
+    }
+    let group = document.create_element_ns(Some("http://www.w3.org/2000/svg"), "g")?;
+    group.set_attribute("class", "canvas-grid")?;
+    group.set_attribute("aria-hidden", "true")?;
+    group.set_attribute("pointer-events", "none")?;
+    // The id was checked above; the rest is fixed markup.
+    group.set_inner_html(&format!("<defs><pattern id='{id}-grid' width='20' height='20' patternUnits='userSpaceOnUse'><circle cx='1' cy='1' r='.7'/></pattern></defs><rect fill='url(#{id}-grid)'/>"));
+    let rect = group.query_selector("rect")?;
+    svg.insert_before(&group, svg.first_child().as_ref())?;
+    Ok(rect)
+}
+
 fn attach_one(document: &web_sys::Document, root: web_sys::HtmlElement) -> Result<(), JsValue> {
     let Some(svg) = root.query_selector("svg")? else {
         return Ok(());
@@ -344,9 +371,15 @@ fn attach_one(document: &web_sys::Document, root: web_sys::HtmlElement) -> Resul
         view = view.grounded();
     }
     let controls = mount_controls(document, &root)?;
+    let grid = if root.has_attribute("data-canvas-grid") {
+        grid(document, &svg, &root.id())?
+    } else {
+        None
+    };
     let canvas = Rc::new(RefCell::new(Canvas {
         root: root.clone(),
         svg,
+        grid,
         view,
         pointers: Vec::new(),
         travel: 0.0,

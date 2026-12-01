@@ -313,6 +313,26 @@ fn browser_fixture(case: BrowserCase) {
     let question = initial.runtime.runs[0].question.take().unwrap();
     initial.runtime.runs[0].status = RunStatus::Running;
     initial.runtime.runs[0].result.clear();
+    if matches!(case, BrowserCase::Documents) {
+        crate::ui_previews::knowledge(&mut initial);
+        for index in 0..16 {
+            let id = crate::chat::create(&mut initial);
+            let session = initial.chats.last_mut().unwrap();
+            session.name = Some(format!("Room task {index}"));
+            session.room = Some("general".into());
+            initial.collective.posts.push(
+                crate::rooms::Post {
+                    room: format!("general/{id}"),
+                    text: "Task thread".into(),
+                    chat: Some(id),
+                    run: None,
+                    key: String::new(),
+                    delivery: Default::default(),
+                }
+                .into(),
+            );
+        }
+    }
     if matches!(case, BrowserCase::Artifacts) {
         for attempt in &mut initial.runtime.runs[0].attempts {
             attempt.artifact = None;
@@ -417,6 +437,13 @@ fn browser_fixture(case: BrowserCase) {
             reader.read_exact(&mut body).unwrap();
             if path.starts_with("/tool-window/") {
                 let _ = crate::server::socket::write(&mut stream, &crate::web_assets::serve(&path));
+            } else if path == "/knowledge" {
+                let reply = crate::server::routes::read_reply(
+                    &served,
+                    &crate::knowledge::PAGE,
+                    crate::knowledge::Request::default(),
+                );
+                let _ = stream.write_all(&reply);
             } else if path == "/google" {
                 let page = crate::pages::google(&crate::pages::GoogleView {
                     client_id: Some("fixture.apps.googleusercontent.com".into()),
@@ -727,15 +754,102 @@ fn browser_fixture(case: BrowserCase) {
             .unwrap();
         }
         let mut widths = Vec::new();
-        for path in ["/?view=agents", "/bots/history"] {
+        b.post("/window/rect", json!({"width":1920,"height":1080}));
+        for path in [
+            "/?view=agents",
+            "/bots/history",
+            "/?view=tools",
+            "/?view=personas",
+            "/?view=lenses",
+            "/?view=monitor",
+        ] {
             b.post("/url", json!({"url":format!("{server}{path}")}));
             let main = b.element("main");
             widths.push(b.get(&format!("/element/{main}/rect"))["width"].as_f64().unwrap());
         }
         assert!(
-            (widths[0] - widths[1]).abs() < 1.0,
-            "Bots and History should have matching widths: {widths:?}"
+            widths.iter().all(|width| (widths[0] - width).abs() < 1.0),
+            "Standard pages should share the Bots page width: {widths:?}"
         );
+        b.post("/url", json!({"url":format!("{server}/knowledge")}));
+        let canvas = b.element("#knowledge-graph.live");
+        let rect = b.get(&format!("/element/{canvas}/rect"));
+        let viewport = b
+            .get(&format!("/element/{}/property/clientHeight", b.element("html")))
+            .as_f64()
+            .unwrap();
+        assert!(
+            rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() <= viewport,
+            "The Knowledge canvas should fit the desktop viewport"
+        );
+        let svg = b.element("#knowledge-graph svg");
+        let zoom = b.element("[data-canvas-controls='knowledge-graph'] [data-zoom='in']");
+        let initial_box = b.get(&format!("/element/{svg}/attribute/viewBox"));
+        b.post(&format!("/element/{zoom}/click"), json!({}));
+        let zoomed_box = b.get(&format!("/element/{svg}/attribute/viewBox"));
+        let numbers = |value: &Value| {
+            value
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .map(|n| n.parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            numbers(&zoomed_box)[2] < numbers(&initial_box)[2],
+            "Zoom in must narrow the visible area"
+        );
+        b.post("/actions", json!({"actions":[{"type":"pointer","id":"graph-mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":{"element-6066-11e4-a52e-4f735466cecf":canvas},"x":0,"y":0},{"type":"pointerDown","button":0},{"type":"pointerMove","duration":200,"origin":"pointer","x":70,"y":35},{"type":"pointerUp","button":0}]}]}));
+        let panned_box = b.get(&format!("/element/{svg}/attribute/viewBox"));
+        assert_ne!(zoomed_box, panned_box, "Dragging must pan the graph");
+        let grid = b.element("#knowledge-graph .canvas-grid rect");
+        for (index, name) in ["x", "y", "width", "height"].into_iter().enumerate() {
+            let value = b
+                .get(&format!("/element/{grid}/attribute/{name}"))
+                .as_str()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            assert!(
+                (value - numbers(&panned_box)[index]).abs() < 0.02,
+                "Grid must cover the panned viewport"
+            );
+        }
+        let fit = b.element("[data-canvas-controls='knowledge-graph'] [data-zoom='fit']");
+        b.post(&format!("/element/{fit}/click"), json!({}));
+        if let Ok(path) = std::env::var("CONTROL_QA_KNOWLEDGE_SCREENSHOT") {
+            use base64::Engine;
+            std::fs::write(
+                path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(b.get("/screenshot").as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        b.post("/url", json!({"url":format!("{server}/?view=rooms&channel=general")}));
+        assert_eq!(
+            b.post(
+                "/elements",
+                json!({"using":"css selector","value":".room-thread-group[open]"})
+            )
+            .as_array()
+            .unwrap()
+            .len(),
+            0
+        );
+        let linked = b.element(".room-linked-dms .room-links a");
+        assert_eq!(b.get(&format!("/element/{linked}/displayed")), false);
+        let summary = b.element(".room-linked-dms>summary");
+        b.post(&format!("/element/{summary}/click"), json!({}));
+        assert_eq!(b.get(&format!("/element/{linked}/displayed")), true);
+        let list = b.element(".room-linked-dms .room-links");
+        assert!(b.get(&format!("/element/{list}/rect"))["height"].as_f64().unwrap() <= 320.0);
+        let threads = b.element(".room-thread-group>summary");
+        b.post(&format!("/element/{threads}/click"), json!({}));
+        let thread = b.element(".room-thread-group[open] .room-threads a");
+        b.post(&format!("/element/{thread}/click"), json!({}));
+        b.element(".room-thread-group[open] a[aria-current='page']");
         b.post("/url", json!({"url":format!("{server}/google")}));
         let disconnect = b.element("form[action='/google/disconnect'] button.secondary");
         assert_eq!(b.get(&format!("/element/{disconnect}/css/border-top-width")), "1px");

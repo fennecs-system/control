@@ -338,9 +338,10 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             policy: control_http::Policy::Page,
         },
         Operator::Page { view, content, cookie } => {
+            let client =
+                view == "providers" || matches!(content.as_ref(), Content::Knowledge(page) if page.interactive());
             let page = shell(&view, &content.render());
-            // The Models page's client refreshes its live server statistics.
-            let (body, policy) = if view == "providers" {
+            let (body, policy) = if client {
                 (web_assets::with_client(&page), control_http::Policy::Client)
             } else {
                 (page, control_http::Policy::Page)
@@ -357,14 +358,16 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
 };
 /// `GET /` with its response policy. The Bots page's process tree is a
 /// pan/zoom canvas run by the Rust/WASM client, which also refreshes the
-/// Models page's live server statistics; other views run no script.
+/// Models page's live server statistics and Knowledge's graph canvas.
 pub(crate) fn public_page(
     state: &State,
     query: &HashMap<String, String>,
     lens: &str,
 ) -> (String, control_http::Policy) {
     let page = public_render(state, query, lens);
-    if matches!(query.get("view").map(String::as_str), Some("agents" | "providers")) {
+    if matches!(query.get("view").map(String::as_str), Some("agents" | "providers"))
+        || (query.get("view").is_some_and(|view| view == "knowledge") && !state.documents.is_empty())
+    {
         (web_assets::with_client(&page), control_http::Policy::Client)
     } else {
         (page, control_http::Policy::Page)
@@ -444,7 +447,7 @@ pub(crate) struct GoogleView {
 /// Integrations → Google: the client id, then Connect Google.
 pub(crate) fn google(view: &GoogleView) -> String {
     let status = match view.connected {
-        Some(true) => "Connected. Creating Docs is allowed; existing documents use per-chat permissions.",
+        Some(true) => "Connected. Doc creation and reads are allowed; edits need per-chat approval.",
         Some(false) => "Not connected.",
         None => "The secrets vault could not be opened. Open the vault to initialize, unlock or recover it.",
     };
@@ -495,7 +498,7 @@ pub(crate) fn google_documents(chats: &[(String, String)]) -> String {
     shell(
         "integrations",
         &format!(
-            "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='prepare_edit'>Read and request editing access</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
+            "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
         ),
     )
 }

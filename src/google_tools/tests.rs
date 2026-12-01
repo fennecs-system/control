@@ -56,10 +56,25 @@ fn creation_needs_no_file_grant_but_later_edits_do() {
 }
 
 #[test]
-fn preparing_an_edit_requests_write_once_then_covers_read_and_edit() {
-    let prepare = json!({"action":"prepare_edit", "document":DOC});
+fn reading_a_linked_doc_is_automatic_but_writing_requires_one_grant() {
     assert!(matches!(
-        plan(&Records::default(), "c-1", "control_google_doc", &prepare),
+        plan(
+            &Records::default(),
+            "c-1",
+            "control_google_sheet",
+            &json!({"action":"read", "spreadsheet":DOC, "range":"A1:B2"})
+        ),
+        Ok(Plan::Ask {
+            access: Access::Google { mode: Mode::Read, .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        plan(&Records::default(), "c-1", "control_google_doc", &read()),
+        Ok(Plan::Document { .. })
+    ));
+    assert!(matches!(
+        plan(&Records::default(), "c-1", "control_google_doc", &append()),
         Ok(Plan::Ask {
             access: Access::Google {
                 mode: Mode::ReadWrite,
@@ -69,7 +84,7 @@ fn preparing_an_edit_requests_write_once_then_covers_read_and_edit() {
         })
     ));
     let grants = granted(Mode::ReadWrite);
-    for args in [prepare, read(), append()] {
+    for args in [read(), append()] {
         assert!(matches!(
             plan(&grants, "c-1", "control_google_doc", &args),
             Ok(Plan::Document { .. })
@@ -104,9 +119,9 @@ impl TokenSource for Canary {
 }
 
 #[test]
-fn an_unlisted_document_becomes_one_request_and_no_google_call() {
+fn editing_an_unlisted_document_becomes_one_request_and_no_google_call() {
     let mut grants = Records::default();
-    let Ok(Plan::Ask { chat, access }) = plan(&grants, "c-1", "control_google_doc", &read()) else {
+    let Ok(Plan::Ask { chat, access }) = plan(&grants, "c-1", "control_google_doc", &append()) else {
         panic!("an unlisted document is asked for")
     };
     let answer = ask(&mut grants, &chat, access.clone(), RequestId("g-1".into()), 1);
@@ -138,9 +153,9 @@ fn a_read_only_grant_refuses_a_write_and_asks_for_read_write() {
             ..
         }
     ));
-    // Another chat holds nothing.
+    // Reads are automatic; write grants remain scoped to one chat.
     assert!(matches!(
-        plan(&grants, "c-2", "control_google_doc", &read()),
+        plan(&grants, "c-2", "control_google_doc", &append()),
         Ok(Plan::Ask { .. })
     ));
     assert!(matches!(
