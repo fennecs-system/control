@@ -292,10 +292,16 @@ fn live_long_messages_validate_and_deliver_without_truncation() {
 fn live_artifact_tabs_follow_publications_and_focus_preserves_the_composer() {
     browser_fixture(BrowserCase::Artifacts);
 }
+#[test]
+#[ignore = "requires built WASM and a local WebDriver; synthetic documents, no credentials or models"]
+fn live_document_previews_and_operator_layouts() {
+    browser_fixture(BrowserCase::Documents);
+}
 enum BrowserCase {
     Transcript,
     LongMessages,
     Artifacts,
+    Documents,
 }
 fn browser_fixture(case: BrowserCase) {
     use std::io::{BufRead, Read, Write};
@@ -307,6 +313,26 @@ fn browser_fixture(case: BrowserCase) {
     let question = initial.runtime.runs[0].question.take().unwrap();
     initial.runtime.runs[0].status = RunStatus::Running;
     initial.runtime.runs[0].result.clear();
+    if matches!(case, BrowserCase::Documents) {
+        crate::ui_previews::knowledge(&mut initial);
+        for index in 0..16 {
+            let id = crate::chat::create(&mut initial);
+            let session = initial.chats.last_mut().unwrap();
+            session.name = Some(format!("Room task {index}"));
+            session.room = Some("general".into());
+            initial.collective.posts.push(
+                crate::rooms::Post {
+                    room: format!("general/{id}"),
+                    text: "Task thread".into(),
+                    chat: Some(id),
+                    run: None,
+                    key: String::new(),
+                    delivery: Default::default(),
+                }
+                .into(),
+            );
+        }
+    }
     if matches!(case, BrowserCase::Artifacts) {
         for attempt in &mut initial.runtime.runs[0].attempts {
             attempt.artifact = None;
@@ -411,6 +437,31 @@ fn browser_fixture(case: BrowserCase) {
             reader.read_exact(&mut body).unwrap();
             if path.starts_with("/tool-window/") {
                 let _ = crate::server::socket::write(&mut stream, &crate::web_assets::serve(&path));
+            } else if path == "/knowledge" {
+                let reply = crate::server::routes::read_reply(
+                    &served,
+                    &crate::knowledge::PAGE,
+                    crate::knowledge::Request::default(),
+                );
+                let _ = stream.write_all(&reply);
+            } else if path == "/google" {
+                let page = crate::pages::google(&crate::pages::GoogleView {
+                    client_id: Some("fixture.apps.googleusercontent.com".into()),
+                    connected: Some(true),
+                    client_secret: true,
+                    callback: format!("http://{artifact_host}/google/callback"),
+                    note: "",
+                });
+                let _ = crate::server::socket::write(
+                    &mut stream,
+                    &crate::server::routes::Response::built(
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        page.as_bytes(),
+                        "",
+                        control_http::Policy::Restricted,
+                    ),
+                );
             } else if path.contains("/artifacts/") {
                 let (route, query) = path.split_once('?').unwrap_or((&path, ""));
                 let reply = if let Some(grant) = artifact_key.open(route) {
@@ -425,6 +476,9 @@ fn browser_fixture(case: BrowserCase) {
                             .expect("fixture artifact route");
                     crate::server::routes::read_reply(&served, &crate::artifacts::pane::PANE, request)
                 };
+                let _ = stream.write_all(&reply);
+            } else if let Some(request) = crate::previews::pane::Request::of(&method, &path) {
+                let reply = crate::server::routes::read_reply(&served, &crate::previews::pane::PANE, request);
                 let _ = stream.write_all(&reply);
             } else if path == "/events" {
                 let token = events.clone();
@@ -625,6 +679,193 @@ fn browser_fixture(case: BrowserCase) {
     // composer with the open request drawer. Use the same desktop size
     // for both composer tests, then exercise responsive sizes below.
     b.post("/window/rect", json!({"width":1280,"height":900}));
+    if matches!(case, BrowserCase::Documents) {
+        let doc = control_context::preview_view::Document {
+            id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd".into(),
+            title: "Document preview fixture".into(),
+            text: "First draft <script>literal</script>".into(),
+            truncated: false,
+        };
+        state
+            .lock()
+            .unwrap()
+            .chats
+            .iter_mut()
+            .find(|session| session.id == chat)
+            .unwrap()
+            .document_previews
+            .push(doc);
+        b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
+        let navigation = b.element(".conversation-toggle>summary");
+        b.post(&format!("/element/{navigation}/click"), json!({}));
+        let heading = b.element(".conversation-navigation>h2");
+        let first = b.element(".conversation-navigation nav>a");
+        let heading_rect = b.get(&format!("/element/{heading}/rect"));
+        let first_rect = b.get(&format!("/element/{first}/rect"));
+        assert!(
+            first_rect["y"].as_f64().unwrap() - heading_rect["y"].as_f64().unwrap() < 80.0,
+            "DM list must begin directly below its heading"
+        );
+        b.post(&format!("/element/{navigation}/click"), json!({}));
+        let preview = b.element("details[data-previews]>summary");
+        b.post(&format!("/element/{preview}/click"), json!({}));
+        b.wait("Document preview fixture");
+        let choice = b.element("[data-preview-list] button");
+        b.post(&format!("/element/{choice}/click"), json!({}));
+        b.wait("First draft <script>literal</script>");
+        assert_eq!(
+            b.post(
+                "/elements",
+                json!({"using":"css selector","value":"[data-preview-view] pre script"})
+            )
+            .as_array()
+            .unwrap()
+            .len(),
+            0
+        );
+        state
+            .lock()
+            .unwrap()
+            .chats
+            .iter_mut()
+            .find(|session| session.id == chat)
+            .unwrap()
+            .document_previews[0]
+            .text = "Second draft, live update".into();
+        b.wait("Second draft, live update");
+        let expand = b.element("details[data-previews] [data-drawer-expand]");
+        b.post(&format!("/element/{expand}/click"), json!({}));
+        let body = b.element(".document-preview-body");
+        let rect = b.get(&format!("/element/{body}/rect"));
+        assert!(
+            rect["x"].as_f64().unwrap() < 20.0 && rect["width"].as_f64().unwrap() > 1200.0,
+            "Focused document preview must fill the page"
+        );
+        b.element(".document-preview-body pre");
+        b.element("[data-preview-view] a[target='_blank'][href^='https://docs.google.com/document/d/']");
+        if let Ok(path) = std::env::var("CONTROL_QA_DOCUMENT_SCREENSHOT") {
+            use base64::Engine;
+            std::fs::write(
+                path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(b.get("/screenshot").as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        let mut widths = Vec::new();
+        b.post("/window/rect", json!({"width":1920,"height":1080}));
+        for path in [
+            "/?view=agents",
+            "/bots/history",
+            "/?view=tools",
+            "/?view=personas",
+            "/?view=lenses",
+            "/?view=monitor",
+        ] {
+            b.post("/url", json!({"url":format!("{server}{path}")}));
+            let main = b.element("main");
+            widths.push(b.get(&format!("/element/{main}/rect"))["width"].as_f64().unwrap());
+        }
+        assert!(
+            widths.iter().all(|width| (widths[0] - width).abs() < 1.0),
+            "Standard pages should share the Bots page width: {widths:?}"
+        );
+        b.post("/url", json!({"url":format!("{server}/knowledge")}));
+        let canvas = b.element("#knowledge-graph.live");
+        let rect = b.get(&format!("/element/{canvas}/rect"));
+        let viewport = b
+            .get(&format!("/element/{}/property/clientHeight", b.element("html")))
+            .as_f64()
+            .unwrap();
+        assert!(
+            rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() <= viewport,
+            "The Knowledge canvas should fit the desktop viewport"
+        );
+        let svg = b.element("#knowledge-graph svg");
+        let zoom = b.element("[data-canvas-controls='knowledge-graph'] [data-zoom='in']");
+        let initial_box = b.get(&format!("/element/{svg}/attribute/viewBox"));
+        b.post(&format!("/element/{zoom}/click"), json!({}));
+        let zoomed_box = b.get(&format!("/element/{svg}/attribute/viewBox"));
+        let numbers = |value: &Value| {
+            value
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .map(|n| n.parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            numbers(&zoomed_box)[2] < numbers(&initial_box)[2],
+            "Zoom in must narrow the visible area"
+        );
+        b.post("/actions", json!({"actions":[{"type":"pointer","id":"graph-mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":{"element-6066-11e4-a52e-4f735466cecf":canvas},"x":0,"y":0},{"type":"pointerDown","button":0},{"type":"pointerMove","duration":200,"origin":"pointer","x":70,"y":35},{"type":"pointerUp","button":0}]}]}));
+        let panned_box = b.get(&format!("/element/{svg}/attribute/viewBox"));
+        assert_ne!(zoomed_box, panned_box, "Dragging must pan the graph");
+        let grid = b.element("#knowledge-graph .canvas-grid rect");
+        for (index, name) in ["x", "y", "width", "height"].into_iter().enumerate() {
+            let value = b
+                .get(&format!("/element/{grid}/attribute/{name}"))
+                .as_str()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            assert!(
+                (value - numbers(&panned_box)[index]).abs() < 0.02,
+                "Grid must cover the panned viewport"
+            );
+        }
+        let fit = b.element("[data-canvas-controls='knowledge-graph'] [data-zoom='fit']");
+        b.post(&format!("/element/{fit}/click"), json!({}));
+        if let Ok(path) = std::env::var("CONTROL_QA_KNOWLEDGE_SCREENSHOT") {
+            use base64::Engine;
+            std::fs::write(
+                path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(b.get("/screenshot").as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        b.post("/url", json!({"url":format!("{server}/?view=rooms&channel=general")}));
+        assert_eq!(
+            b.post(
+                "/elements",
+                json!({"using":"css selector","value":".room-thread-group[open]"})
+            )
+            .as_array()
+            .unwrap()
+            .len(),
+            0
+        );
+        let linked = b.element(".room-linked-dms .room-links a");
+        assert_eq!(b.get(&format!("/element/{linked}/displayed")), false);
+        let summary = b.element(".room-linked-dms>summary");
+        b.post(&format!("/element/{summary}/click"), json!({}));
+        assert_eq!(b.get(&format!("/element/{linked}/displayed")), true);
+        let list = b.element(".room-linked-dms .room-links");
+        assert!(b.get(&format!("/element/{list}/rect"))["height"].as_f64().unwrap() <= 320.0);
+        let threads = b.element(".room-thread-group>summary");
+        b.post(&format!("/element/{threads}/click"), json!({}));
+        let thread = b.element(".room-thread-group[open] .room-threads a");
+        b.post(&format!("/element/{thread}/click"), json!({}));
+        b.element(".room-thread-group[open] a[aria-current='page']");
+        b.post("/url", json!({"url":format!("{server}/google")}));
+        let disconnect = b.element("form[action='/google/disconnect'] button.secondary");
+        assert_eq!(b.get(&format!("/element/{disconnect}/css/border-top-width")), "1px");
+        assert_eq!(b.get(&format!("/element/{disconnect}/css/border-radius")), "3px");
+        let setup = b.element("details>summary");
+        b.post(&format!("/element/{setup}/click"), json!({}));
+        let save = b.element("form[action='/google/client'] button.primary");
+        for property in ["font-size", "padding", "border-radius"] {
+            assert_eq!(
+                b.get(&format!("/element/{disconnect}/css/{property}")),
+                b.get(&format!("/element/{save}/css/{property}")),
+                "Integration buttons should share {property}"
+            );
+        }
+        return;
+    }
     if matches!(case, BrowserCase::Artifacts) {
         let publish = |version: &str, present: bool| {
             let source = crate::test_support::scratch("browser-publication");

@@ -345,6 +345,9 @@ fn link(doc: &Document, view: &str) -> String {
     format!("/knowledge?doc={}{view}", escape(&doc.id))
 }
 impl Page {
+    pub(crate) fn interactive(&self) -> bool {
+        self.request.view == View::Graph && !self.documents.is_empty()
+    }
     pub(crate) fn of(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> Self {
         let pending = collective
             .proposals
@@ -536,8 +539,13 @@ impl Page {
             })
             .collect::<String>()
         });
+        let zoom = if self.request.view == View::Graph {
+            "<div class='canvas-controls' data-canvas-controls='knowledge-graph' role='group' aria-label='Graph zoom' hidden></div>"
+        } else {
+            ""
+        };
         format!(
-            "<div class='vault-bar'><span class='crumbs'>{crumbs}</span><nav class='vault-toggle' aria-label='View'>{toggle}</nav></div>"
+            "<div class='vault-bar'><span class='crumbs'>{crumbs}</span><nav class='vault-toggle' aria-label='View'>{toggle}</nav>{zoom}</div>"
         )
     }
     /// A note read or edited, beside its links.
@@ -767,7 +775,7 @@ fn graph(documents: &[Document], index: &Index, selected: Option<usize>) -> Stri
         String::new()
     };
     format!(
-        "<div class='graph-frame'><svg class='knowledge-graph' viewBox='0 0 {GRAPH_WIDTH} {GRAPH_HEIGHT}' role='img' aria-label='Knowledge graph'><g class='edges'>{edges}</g><g class='nodes'>{nodes}</g></svg></div><p class='graph-hint'>{} notes · {} links · {ghosts} unresolved{hidden}. Select a note to read it.</p>",
+        "<div class='graph-frame' id='knowledge-graph' data-canvas='center' data-canvas-grid role='region' aria-label='Knowledge graph canvas' tabindex='0'><svg class='knowledge-graph' viewBox='0 0 {GRAPH_WIDTH} {GRAPH_HEIGHT}' role='img' aria-label='Knowledge graph'><g class='edges'>{edges}</g><g class='nodes'>{nodes}</g></svg></div><p class='graph-hint'>{} notes · {} links · {ghosts} unresolved{hidden}. Select a note to read it. Drag to pan; scroll or pinch to zoom.</p>",
         documents.len(),
         drawing.edges.len()
     )
@@ -777,12 +785,20 @@ pub(crate) fn render(documents: &[Document], collective: &crate::collective::Col
 }
 pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
     view: |state, request| Page::of(&state.documents, &state.collective, request),
-    render: |page| crate::Reply {
-        status: "200 OK",
-        mime: "text/html; charset=utf-8",
-        body: crate::shell("knowledge-page", &page.render()),
-        extra: String::new(),
-        policy: control_http::Policy::Page,
+    render: |page| {
+        let body = crate::shell("knowledge-page", &page.render());
+        let (body, policy) = if page.interactive() {
+            (crate::web_assets::with_client(&body), control_http::Policy::Client)
+        } else {
+            (body, control_http::Policy::Page)
+        };
+        crate::Reply {
+            status: "200 OK",
+            mime: "text/html; charset=utf-8",
+            body,
+            extra: String::new(),
+            policy,
+        }
     },
 };
 pub fn handle(

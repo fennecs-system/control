@@ -988,13 +988,18 @@ fn every_toolbar_control_shares_one_height() {
     // `--fit-height`), so a shallow forest leaves no empty band; the page drops
     // its reading width for the scene.
     assert!(runtime.contains(".process-tree.live{min-height:0}.process-tree.live svg{max-height:min(var(--tree-max),var(--fit-height,var(--tree-max)))}") && !runtime.contains("136px"));
-    assert!(runtime.contains("main:has(.bots-scene){max-width:none}"));
+    assert!(include_str!("../../assets/style.css").contains("max-width:none;width:100%;margin:auto"));
     for (css, rule) in [
         (runtime, ".canvas-controls button{"),
         (runtime, ".bots-search input{"),
         (runtime, ".bots-search button{"),
     ] {
-        let body = css.split(rule).nth(1).unwrap().split('}').next().unwrap();
+        let selector = rule.trim_end_matches('{');
+        let body = css
+            .split('}')
+            .filter_map(|block| block.rsplit_once('{'))
+            .find_map(|(head, body)| (head.trim() == selector).then_some(body))
+            .unwrap();
         assert!(
             !format!(";{body}").contains(";height") && !body.contains("padding:8px"),
             "{rule}{body}"

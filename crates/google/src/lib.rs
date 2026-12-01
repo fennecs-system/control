@@ -9,12 +9,14 @@ use serde_json::Value;
 use std::fmt;
 
 mod access;
+mod create;
 mod exec;
 mod ids;
 mod oauth;
 mod request;
 mod response;
 pub use access::{Allowed, Authorized, Mode, Policy, Refusal, authorize};
+pub use create::{CreateDoc, Created, create_document};
 pub use exec::{AccessToken, Error, TokenError, TokenSource, Transport, TransportError, execute};
 pub use ids::{A1Range, DocumentId, FileId, SpreadsheetId};
 pub use oauth::{

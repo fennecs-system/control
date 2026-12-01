@@ -648,7 +648,9 @@ fn refresh_keeps_a_new_chat_blank_and_preserves_explicit_resume() {
     );
     let mut app = App::default();
     app.refresh(&mut hive).unwrap();
-    app.refresh(&mut hive).unwrap();
+    app.open_chats(&mut hive).unwrap();
+    assert_eq!(app.inspector.as_ref().unwrap().0, "DMs");
+    assert_eq!(app.menu.as_ref().unwrap().entries[0].2, "c-existing");
     assert!(app.active.is_empty());
     assert!(app.detail.is_null());
     assert_eq!(app.chats.len(), 1);

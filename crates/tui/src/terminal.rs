@@ -333,6 +333,35 @@ impl App {
         self.follow = true;
         self.refresh(hive)
     }
+    fn open_chats(&mut self, hive: &mut Hive) -> io::Result<()> {
+        self.refresh(hive)?;
+        let entries = chats::entries(&self.chats);
+        self.menu = Some(Menu {
+            entries: entries
+                .iter()
+                .zip(&self.chats)
+                .map(|(e, c)| {
+                    (
+                        format!("{}{}", "  ".repeat(e.depth), e.title),
+                        c["lenses"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" + "))
+                            .unwrap_or_default(),
+                        e.id.into(),
+                    )
+                })
+                .collect(),
+            selected: 0,
+            multiple: false,
+            checked: Vec::new(),
+        });
+        self.inspector = Some(("DMs".into(), chats::resume_list(&entries)));
+        self.scroll = 0;
+        self.follow = false;
+        self.status = "↑ ↓ choose · Enter open · Esc back".into();
+
+        Ok(())
+    }
     fn submit(&mut self, hive: &mut Hive) -> io::Result<bool> {
         if integrations::submit(self, hive)? {
             return Ok(false);
@@ -514,33 +543,7 @@ impl App {
                     self.refresh(hive)?;
                     self.status = format!("Renamed to {}", self.detail["title"].as_str().unwrap_or(&name));
                 }
-                Navigation::List => {
-                    self.refresh(hive)?;
-                    let entries = chats::entries(&self.chats);
-                    self.menu = Some(Menu {
-                        entries: entries
-                            .iter()
-                            .zip(&self.chats)
-                            .map(|(e, c)| {
-                                (
-                                    format!("{}{}", "  ".repeat(e.depth), e.title),
-                                    c["lenses"]
-                                        .as_array()
-                                        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" + "))
-                                        .unwrap_or_default(),
-                                    e.id.into(),
-                                )
-                            })
-                            .collect(),
-                        selected: 0,
-                        multiple: false,
-                        checked: Vec::new(),
-                    });
-                    self.inspector = Some(("DMs".into(), chats::resume_list(&entries)));
-                    self.scroll = 0;
-                    self.follow = false;
-                    self.status = "↑ ↓ choose · Enter open · Esc back".into();
-                }
+                Navigation::List => self.open_chats(hive)?,
                 Navigation::Genes => {
                     let definitions = hive.tool("control.lenses.list", json!({}))?;
                     let entries = definitions
@@ -1172,7 +1175,7 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                         "{}\n{}",
                         lens_label(&app.detail),
                         if app.status.is_empty() {
-                            "Enter send · Alt+Enter newline · /help".into()
+                            "← chats · Enter send · Alt+Enter newline · /help".into()
                         } else {
                             clean(&app.status)
                         }
@@ -1269,6 +1272,16 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                         app.input_changed();
                     }
                     KeyCode::Tab => app.complete_command(),
+                    KeyCode::Left
+                        if key.modifiers.is_empty()
+                            && app.input.is_empty()
+                            && app.inspector.is_none()
+                            && app.private_secret.is_none() =>
+                    {
+                        if let Err(error) = app.open_chats(&mut hive) {
+                            app.status = error.to_string();
+                        }
+                    }
                     KeyCode::Esc => {
                         if app.private_secret.take().is_some() {
                             zeroize::Zeroize::zeroize(&mut app.input);
