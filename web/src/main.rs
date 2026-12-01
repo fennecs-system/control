@@ -1554,6 +1554,10 @@ fn main() -> Result<(), JsValue> {
     if attach_live(&document)? {
         return Ok(());
     }
+    if artifacts::attach_live_page(&document)? {
+        attach_updates(&document)?;
+        return Ok(());
+    }
     let disclosed = attach_disclosures(&document)?;
     let paged = attach_more(&document)?;
     if canvas::attach(&document)? || paged || disclosed {

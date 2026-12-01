@@ -280,14 +280,24 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "requires built WASM and a local Chrome or Firefox WebDriver; isolated in-memory fixture, no credentials or models"]
 fn live_transcript_updates_without_navigation() {
-    browser_fixture(false);
+    browser_fixture(BrowserCase::Transcript);
 }
 #[test]
 #[ignore = "requires built WASM and a local Chrome or Firefox WebDriver; isolated in-memory fixture, no credentials or models"]
 fn live_long_messages_validate_and_deliver_without_truncation() {
-    browser_fixture(true);
+    browser_fixture(BrowserCase::LongMessages);
 }
-fn browser_fixture(long_messages_only: bool) {
+#[test]
+#[ignore = "requires built WASM and a local WebDriver; isolated publications, no credentials or models"]
+fn live_artifact_tabs_follow_publications_and_focus_preserves_the_composer() {
+    browser_fixture(BrowserCase::Artifacts);
+}
+enum BrowserCase {
+    Transcript,
+    LongMessages,
+    Artifacts,
+}
+fn browser_fixture(case: BrowserCase) {
     use std::io::{BufRead, Read, Write};
     use std::sync::{
         Arc,
@@ -297,6 +307,11 @@ fn browser_fixture(long_messages_only: bool) {
     let question = initial.runtime.runs[0].question.take().unwrap();
     initial.runtime.runs[0].status = RunStatus::Running;
     initial.runtime.runs[0].result.clear();
+    if matches!(case, BrowserCase::Artifacts) {
+        for attempt in &mut initial.runtime.runs[0].attempts {
+            attempt.artifact = None;
+        }
+    }
     crate::projects::request(
         &mut initial,
         &chat,
@@ -346,6 +361,7 @@ fn browser_fixture(long_messages_only: bool) {
     let state = FixtureState(crate::store::Store::new(initial));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
+    let artifact_host = listener.local_addr().unwrap().to_string();
     listener.set_nonblocking(true).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
@@ -361,6 +377,7 @@ fn browser_fixture(long_messages_only: bool) {
     let stopped = stop.clone();
     let fail = failed.clone();
     let thread = std::thread::spawn(move || {
+        let artifact_key = crate::artifacts::pane::render::Key::of("browser-fixture-only");
         while !stopped.load(Ordering::Relaxed) {
             let Ok((mut stream, _)) = listener.accept() else {
                 std::thread::sleep(Duration::from_millis(10));
@@ -394,6 +411,21 @@ fn browser_fixture(long_messages_only: bool) {
             reader.read_exact(&mut body).unwrap();
             if path.starts_with("/tool-window/") {
                 let _ = crate::server::socket::write(&mut stream, &crate::web_assets::serve(&path));
+            } else if path.contains("/artifacts/") {
+                let (route, query) = path.split_once('?').unwrap_or((&path, ""));
+                let reply = if let Some(grant) = artifact_key.open(route) {
+                    crate::server::routes::read_reply(
+                        &served,
+                        &crate::artifacts::pane::render::RENDER,
+                        crate::artifacts::pane::render::Request::of(grant, &artifact_host),
+                    )
+                } else {
+                    let request =
+                        crate::artifacts::pane::Request::of(&method, route, &crate::fields(query), &artifact_key)
+                            .expect("fixture artifact route");
+                    crate::server::routes::read_reply(&served, &crate::artifacts::pane::PANE, request)
+                };
+                let _ = stream.write_all(&reply);
             } else if path == "/events" {
                 let token = events.clone();
                 std::thread::spawn(move || {
@@ -539,6 +571,7 @@ fn browser_fixture(long_messages_only: bool) {
         fn get(&self, path: &str) -> Value {
             self.request(reqwest::Method::GET, path, Value::Null)
         }
+        #[track_caller]
         fn element(&self, selector: &str) -> String {
             self.post("/element",json!({"using":"css selector","value":selector}))["element-6066-11e4-a52e-4f735466cecf"].as_str().unwrap().to_owned()
         }
@@ -592,7 +625,110 @@ fn browser_fixture(long_messages_only: bool) {
     // composer with the open request drawer. Use the same desktop size
     // for both composer tests, then exercise responsive sizes below.
     b.post("/window/rect", json!({"width":1280,"height":900}));
-    if long_messages_only {
+    if matches!(case, BrowserCase::Artifacts) {
+        let publish = |version: &str, present: bool| {
+            let source = crate::test_support::scratch("browser-publication");
+            std::fs::create_dir_all(&source).unwrap();
+            let file = if present { "index.html" } else { "other.html" };
+            std::fs::write(source.join(file), format!("<h1>Price site version {version}</h1>")).unwrap();
+            let output = crate::test_support::unique("browser-output");
+            crate::artifacts::publish(&source, &output).unwrap();
+            state.lock().unwrap().runtime.runs[0]
+                .attempts
+                .push(crate::usage::Attempt {
+                    artifact: Some(output.clone()),
+                    ..Default::default()
+                });
+            std::fs::remove_dir_all(source).unwrap();
+            output
+        };
+        let wait_output = |output: &str| {
+            let started = Instant::now();
+            loop {
+                let frame = b.element("[data-artifact-view] iframe");
+                if b.get(&format!("/element/{frame}/property/src"))
+                    .as_str()
+                    .is_some_and(|src| src.contains(output))
+                {
+                    return frame;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(12),
+                    "Live viewer did not follow publication"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let first = publish("one", true);
+        b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
+        let input = b.element("textarea[data-enter-sends=true]");
+        b.post(&format!("/element/{input}/value"), json!({"text":"Keep this draft"}));
+        let dms = b.element(".conversation-toggle>summary");
+        b.post(&format!("/element/{dms}/click"), json!({}));
+        let artifacts = b.element("[data-artifacts]>summary");
+        b.post(&format!("/element/{artifacts}/click"), json!({}));
+        let file = b.element("[data-artifact-files] button");
+        b.post(&format!("/element/{file}/click"), json!({}));
+        wait_output(&first);
+        let link = b.element("[data-artifact-view] a[target='_blank']");
+        let full_url = b.get(&format!("/element/{link}/property/href"));
+        assert!(full_url.as_str().unwrap().contains("/artifacts/live?file=index.html"));
+        let expand = b.element("[data-artifacts] [data-drawer-expand]");
+        b.post(&format!("/element/{expand}/click"), json!({}));
+        assert_eq!(b.text("[data-artifacts] [data-drawer-expand]"), "Restore");
+        for width in [1280, 390] {
+            b.post("/window/rect", json!({"width":width,"height":900}));
+            let viewport = b
+                .get(&format!("/element/{}/property/clientWidth", b.element("html")))
+                .as_f64()
+                .unwrap();
+            let frame = b.element("[data-artifact-view] iframe");
+            let rect = b.get(&format!("/element/{frame}/rect"));
+            assert!(
+                rect["x"].as_f64().unwrap() < 20.0 && rect["width"].as_f64().unwrap() > viewport - 24.0,
+                "Expanded preview must fill viewport width"
+            );
+            let hidden = b.element(".conversation-toggle");
+            assert_eq!(b.get(&format!("/element/{hidden}/displayed")), false);
+        }
+        if let Ok(path) = std::env::var("CONTROL_QA_FOCUS_SCREENSHOT") {
+            use base64::Engine;
+            std::fs::write(
+                path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(b.get("/screenshot").as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        b.post("/window/rect", json!({"width":1280,"height":900}));
+        b.post(&format!("/element/{expand}/click"), json!({}));
+        assert_eq!(b.get(&format!("/element/{input}/property/value")), "Keep this draft");
+        let shown = b.element(".conversation-toggle");
+        assert_eq!(b.get(&format!("/element/{shown}/displayed")), true);
+        let original = b.get("/window");
+        let tab = b.post("/window/new", json!({"type":"tab"}));
+        b.post("/window", json!({"handle":tab["handle"]}));
+        b.post("/url", json!({"url":full_url}));
+        wait_output(&first);
+        let second = publish("two", true);
+        wait_output(&second);
+        b.post("/window", json!({"handle":original}));
+        let frame = wait_output(&second);
+        b.post("/frame", json!({"id":{"element-6066-11e4-a52e-4f735466cecf":frame}}));
+        b.wait("Price site version two");
+        b.post("/frame", json!({"id":null}));
+        publish("three", false);
+        b.wait("index.html is not in the latest output");
+        let fourth = publish("four", true);
+        wait_output(&fourth);
+        assert_eq!(b.get(&format!("/element/{input}/property/value")), "Keep this draft");
+        b.post("/window", json!({"handle":tab["handle"]}));
+        wait_output(&fourth);
+        b.post("/window", json!({"handle":original}));
+        return;
+    }
+    if matches!(case, BrowserCase::LongMessages) {
         b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
         let input = b.element("textarea[data-enter-sends=true]");
         let text = format!("{} END", "long instructions ".repeat(250));
