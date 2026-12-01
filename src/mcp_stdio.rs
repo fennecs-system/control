@@ -162,7 +162,7 @@ impl control_mcp::Tools for Bridge<'_> {
             hive(self.connection).and_then(|h| h.rpc("tools/call", call.params.clone()))
         } else {
             Err(io::Error::other(
-                "Tool unavailable: this bridge exposes read-only Control access, web search, offline captures, Rust snippets and solvers",
+                "Tool unavailable: use tools/list to discover Control operations, integrations and local tools.",
             ))
         };
         result.unwrap_or_else(|e| control_mcp::failure(&e.to_string()))

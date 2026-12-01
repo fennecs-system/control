@@ -89,6 +89,7 @@ fn failure(message: impl std::fmt::Display) -> io::Error {
 
 #[derive(Default)]
 struct App {
+    private_secret: Option<(String, bool)>,
     history: history::layout::Cache,
     show_activity: bool,
     command_selection: usize,
@@ -247,7 +248,7 @@ impl App {
         }
     }
     fn command_matches(&self) -> Vec<command_menu::Entry> {
-        if self.commands_hidden || self.menu.is_some() {
+        if self.private_secret.is_some() || self.commands_hidden || self.menu.is_some() {
             return Vec::new();
         }
         command_menu::matching(&self.input).collect()
@@ -270,6 +271,9 @@ impl App {
     }
     /// Fetch lens IDs for live `/use` highlighting; failure leaves names unstyled.
     fn load_lenses(&mut self, hive: &mut Hive) -> bool {
+        if self.private_secret.is_some() {
+            return false;
+        }
         if !matches!(self.lenses, lens_input::Catalog::Unloaded) || !lens_input::is_use(&self.input) {
             return false;
         }
@@ -329,10 +333,58 @@ impl App {
         self.refresh(hive)
     }
     fn submit(&mut self, hive: &mut Hive) -> io::Result<bool> {
+        if let Some((name, replace)) = self.private_secret.take() {
+            let value = zeroize::Zeroizing::new(std::mem::take(&mut self.input));
+            let reply = hive.save_secret(&name, replace, value.as_bytes())?;
+            self.status = reply["message"].as_str().unwrap_or("Secret saved.").into();
+            return Ok(false);
+        }
         self.history.invalidate();
         let text = self.input.trim().to_owned();
         self.menu = None;
+        let secret = if text == "/google secret" {
+            Some(("google-client-secret".to_owned(), false))
+        } else if let Some(rest) = text.strip_prefix("/secrets add ") {
+            let parts: Vec<_> = rest.split_whitespace().collect();
+            match parts.as_slice() {
+                [name] => Some(((*name).to_owned(), false)),
+                [name, "--replace"] => Some(((*name).to_owned(), true)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(secret) = secret {
+            self.private_secret = Some(secret);
+            self.input.clear();
+            self.status = "Private secret entry · input hidden · Enter saves to the vault · Esc cancels".into();
+            return Ok(false);
+        }
         match text.as_str() {
+            _ if ["/google", "/secrets", "/tool"]
+                .iter()
+                .any(|prefix| text == *prefix || text.starts_with(&format!("{prefix} "))) =>
+            {
+                let (command, input) = text[1..].split_once(' ').unwrap_or((&text[1..], ""));
+                let (name, arguments) = if command == "tool" {
+                    let (name, input) = input.split_once(' ').unwrap_or((input, "{}"));
+                    (
+                        name,
+                        serde_json::from_str(input).map_err(|_| failure("Use /tool NAME JSON"))?,
+                    )
+                } else {
+                    control_client::integrations::request(command, input)?
+                };
+                let value = hive.tool(name, arguments)?;
+                self.inspector = Some((
+                    "Integrations and operator tools".into(),
+                    serde_json::to_string_pretty(&value).map_err(failure)?,
+                ));
+                self.scroll = 0;
+                self.follow = false;
+                self.status =
+                    "Shared node operation · /chat returns · secret values belong in private entry forms".into();
+            }
             _ if text == "/activity" || text.starts_with("/activity ") => {
                 self.show_activity = match text.strip_prefix("/activity").unwrap().trim() {
                     "" => !self.show_activity,
@@ -1118,7 +1170,11 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                     horizontal: 1,
                     vertical: 1,
                 });
-                let input = clean(&app.input);
+                let input = if app.private_secret.is_some() {
+                    "•".repeat(app.input.chars().count())
+                } else {
+                    clean(&app.input)
+                };
                 let input_lines: Vec<_> = input
                     .split('\n')
                     .enumerate()
@@ -1258,6 +1314,9 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                     }
                     KeyCode::Tab => app.complete_command(),
                     KeyCode::Esc => {
+                        if app.private_secret.take().is_some() {
+                            zeroize::Zeroize::zeroize(&mut app.input);
+                        }
                         app.history.invalidate();
                         app.menu = None;
                         app.inspector = None;

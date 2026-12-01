@@ -137,6 +137,19 @@ fn ui_previews() {
         &crate::pages::public_render(&state, &crate::fields("view=integrations"), "none"),
     );
     let chat = &state.chats[0].id;
+    for (file, connected, client_secret) in [
+        ("google_setup.html", false, false),
+        ("google_connected.html", true, true),
+    ] {
+        let page = crate::pages::google(&crate::pages::GoogleView {
+            client_id: Some("123-example.apps.googleusercontent.com".into()),
+            connected: Some(connected),
+            client_secret,
+            callback: "http://127.0.0.1:8080/google/callback".into(),
+            note: "",
+        });
+        write(&directory, file, &page);
+    }
     let dm = crate::render(&state, "session", "none", chat)
         .replace("<body>", "<body class='session-view'>")
         .replace("<details class='conversation-toggle'", "<details open class='conversation-toggle'")

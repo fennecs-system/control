@@ -45,6 +45,7 @@ pub enum Route {
     Toolbox,
     Browser,
     Package,
+    Integration,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bridge {
@@ -67,6 +68,10 @@ macro_rules! policies {
     };
 }
 policies! {
+    "control.google" => (Integration,false,Forward,true),
+    "control.secrets" => (Integration,false,Forward,true),
+    "control_google_doc" => (Integration,false,Forward,true),
+    "control_google_sheet" => (Integration,false,Forward,true),
     "control.chats.list" => (Chat,false,Read,true),
     "control.chat.create" => (Chat,true,Hidden,true),
     "control.chat.lenses" => (Chat,true,Hidden,true),

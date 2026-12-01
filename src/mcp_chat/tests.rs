@@ -269,7 +269,7 @@ fn json_rpc_lists_tools_and_reports_unavailable_control_as_a_tool_error() {
     );
     assert_eq!(
         listed["result"]["tools"].as_array().unwrap().len(),
-        TOOLS.len() - 1,
+        TOOLS.len() - 1 + crate::operator_integrations::definitions().len(),
         "chat_decide is hidden by default"
     );
     let init = dispatch(
@@ -841,10 +841,9 @@ fn chat_bridge_envelopes_are_pinned() {
         &mut connection,
         &json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}),
     );
-    assert_eq!(
-        listed,
-        json!({"jsonrpc":"2.0","id":9,"result":{"tools":definitions(false, crate::permissions::read().mcp_approvals)}})
-    );
+    let mut expected = definitions(false, crate::permissions::read().mcp_approvals);
+    expected.extend(crate::operator_integrations::definitions());
+    assert_eq!(listed, json!({"jsonrpc":"2.0","id":9,"result":{"tools":expected}}));
     let ok = dispatch(
         &mut connect,
         &mut connection,

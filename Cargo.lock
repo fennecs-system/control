@@ -533,6 +533,7 @@ dependencies = [
  "reqwest",
  "ring",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

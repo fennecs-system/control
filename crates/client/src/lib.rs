@@ -10,6 +10,7 @@ const VERSION: &str = control_mcp::LATEST;
 pub mod address;
 pub mod channel;
 pub mod chats;
+pub mod integrations;
 pub mod operator;
 pub mod updates;
 pub use address::ServerAddress;
@@ -86,6 +87,32 @@ fn operator_client(address: &ServerAddress, cookie: HeaderValue) -> io::Result<C
         .map_err(|_| failure("Cannot create the operator MCP client."))
 }
 impl Hive {
+    /// Private value entry, outside MCP transcripts. The server returns only
+    /// metadata and never reflects the request body on failure.
+    pub fn save_secret(&self, name: &str, replace: bool, value: &[u8]) -> io::Result<Value> {
+        let endpoint = Url::parse(&self.endpoint).map_err(failure)?;
+        let mut url = endpoint.join("/secrets/value").map_err(failure)?;
+        url.query_pairs_mut()
+            .append_pair("name", name)
+            .append_pair("replace", if replace { "yes" } else { "no" });
+        let response = self
+            .client
+            .post(url)
+            .timeout(Duration::from_secs(120))
+            .header("Origin", endpoint.origin().ascii_serialization())
+            .header("Content-Type", "application/octet-stream")
+            .body(value.to_vec())
+            .send()
+            .map_err(|_| failure("Secret save was not confirmed. Check the vault metadata before retrying."))?;
+        let status = response.status();
+        let value: Value = response
+            .json()
+            .map_err(|_| failure("Secret save returned an invalid reply."))?;
+        if !status.is_success() {
+            return Err(failure(value["error"].as_str().unwrap_or("Secret save failed.")));
+        }
+        Ok(value)
+    }
     pub fn github_write(&mut self, chat: &str, operation: github::Operation) -> io::Result<Value> {
         operation.validate().map_err(failure)?;
         self.tool("control_github_write", json!({"chat_id":chat,"operation":operation}))
@@ -334,7 +361,14 @@ impl Hive {
                 } else if method == "tools/call"
                     && matches!(
                         params["name"].as_str(),
-                        Some("control_github_read" | "control_github_write")
+                        Some(
+                            "control_github_read"
+                                | "control_github_write"
+                                | "control.google"
+                                | "control.secrets"
+                                | "control_google_doc"
+                                | "control_google_sheet"
+                        )
                     )
                 {
                     // One PR lookup plus one page/mutation, at most 20 s each.

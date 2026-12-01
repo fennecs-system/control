@@ -28,8 +28,9 @@ one-time setup, followed by the normal Google sign-in and consent screen.
    `https://www.googleapis.com/auth/documents` and
    `https://www.googleapis.com/auth/spreadsheets`. Do not add a Drive scope.
 5. Under **Clients**, create a client of type **Desktop app**. Give Control the
-   client id. Put the client secret into the secrets vault from stdin, never in
-   a file or a chat.
+   client id. Save the matching client secret in Control's **Secrets vault**
+   (`/secrets`) or use `control secrets add google-client-secret` at its hidden
+   prompt. Touch ID unlocks the vault; it does not mean a secret was saved.
 6. In Control, open `/google` (Manage → Integrations → Google Docs & Sheets),
    save the client id, then press **Connect Google** and sign in. Google may show
    "Google hasn't verified this app": it is your own app, so choose
@@ -46,6 +47,45 @@ which only Control writes. `/google/callback` is the one page reachable
 without Control's browser cookie (Google's redirect cannot carry it). It
 accepts only a GET that finishes a sign-in you started from `/google`, once,
 within 10 minutes.
+
+If you registered a **Web application** client instead, enter the exact callback
+address shown on the Google page under **Authorized redirect URIs**, including
+the scheme, host, port and `/google/callback` path. Origins are a different field.
+
+## The same connection in every interface
+
+On this self-hosted node, all interfaces use the same Google connection, vault
+and per-chat document grants. TUI and external MCP operations go through the
+running server. `control secrets` also supports offline administration of the
+local vault selected by the CLI's config/state directories; when targeting a
+different server, use `control tool control.secrets JSON` to manage its vault.
+
+| Action | Web | CLI | TUI | External MCP |
+| --- | --- | --- | --- | --- |
+| Setup/status | Integrations → Google | `control google status` | `/google status` | `control.google`, action `status` |
+| Save client id | Google setup form | `control google client ID` | `/google client ID` | `control.google`, action `client` |
+| Secret entry | Secrets vault password field | `control secrets add google-client-secret` | `/google secret` (masked prompt) | `control.secrets` returns private entry URL, or imports a private local `source` file |
+| Connect | Connect Google | `control google connect` | `/google connect` | `control.google`, action `connect` |
+| Disconnect | Disconnect Google | `control google disconnect` | `/google disconnect` | `control.google`, action `disconnect` |
+| Read/edit | Google → Read or edit a document | `control google doc CHAT JSON` / `sheet CHAT JSON` | `/google doc CHAT JSON` / `sheet CHAT JSON` | `control_google_doc` / `control_google_sheet`, with `chat_id` |
+| Vault management | Secrets vault | `control secrets …` | `/secrets …` | `control.secrets`, CLI-style `args` |
+
+Connect from CLI/TUI/MCP returns an authorization URL to open in your browser;
+Google completes the same callback. Secrets never belong in chat or MCP values.
+For an automated import, `control.secrets` accepts a private regular source file
+on the server, limited to 64 KiB; it returns only metadata. The private file is
+not removed automatically. No operation reveals stored values. Vault setup,
+rekeying and recovery use server-local paths, including paths with spaces in
+the web fields and MCP argument arrays. TUI `/secrets add NAME` opens masked
+input; add `--replace` explicitly to replace an existing value.
+
+For example: `control google doc CHAT '{"document":"DOC_URL","action":"append","text":"Hello"}'`.
+`control tool NAME JSON` and TUI `/tool NAME JSON` provide the same operator MCP
+operations directly. Both `control mcp` modes advertise the Google tools even
+before connection, so an assistant can discover local setup instead of suggesting
+an unrelated hosted integration. Workers receive only the document tools while
+connected; they cannot configure the vault, select another chat's grants or
+perform OAuth setup.
 
 ## Giving agents a document
 

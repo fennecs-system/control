@@ -69,6 +69,39 @@ pub(crate) enum Plan {
     Ask { chat: Chat, access: Access },
 }
 
+/// Execute the same plan for workers and authenticated operator surfaces.
+pub(crate) fn execute_plan(shared: &crate::store::Store, plan: Plan) -> Value {
+    match plan {
+        Plan::Run(authorized) => {
+            let vault = crate::google_connect::Vault::node();
+            let tokens = Tokens {
+                connection: shared.integrations().google(),
+                transport: &crate::google_connect::Https,
+                vault: &vault,
+            };
+            run(
+                &authorized,
+                &crate::google_connect::Https,
+                &tokens,
+                control_google::UnixSeconds(crate::config::unix_seconds()),
+            )
+        }
+        Plan::Ask { chat, access } => {
+            let id = control_grants::RequestId(format!("g-{}", crate::ids::stamp()));
+            let now = crate::config::unix_seconds();
+            shared
+                .staged(|state, stage| {
+                    let answer = ask(&mut state.grants, &chat, access, id, now);
+                    stage.save(state).map(|()| answer)
+                })
+                .ok()
+                .and_then(|staged| staged.wait().ok())
+                .and_then(Result::ok)
+                .unwrap_or_else(|| control_mcp::failure("Could not record the request for the operator; try again."))
+        }
+    }
+}
+
 /// The grants `chat` holds, as the Google allowlist.
 fn policy(grants: &Records, chat: &Chat) -> Policy {
     Policy(

@@ -414,31 +414,7 @@ static GOOGLE: External<crate::google_tools::Plan> = External {
             .ok_or(std::borrow::Cow::Borrowed("A chat is required"))?;
         crate::google_tools::plan(&state.grants, &chat, call.name, call.arguments).map_err(std::borrow::Cow::Owned)
     },
-    run: |plan, shared, _| match plan {
-        crate::google_tools::Plan::Run(authorized) => {
-            let vault = crate::google_connect::Vault::node();
-            let tokens = crate::google_tools::Tokens {
-                connection: shared.integrations().google(),
-                transport: &crate::google_connect::Https,
-                vault: &vault,
-            };
-            let now = control_google::UnixSeconds(crate::config::unix_seconds());
-            crate::google_tools::run(&authorized, &crate::google_connect::Https, &tokens, now)
-        }
-        crate::google_tools::Plan::Ask { chat, access } => {
-            let id = control_grants::RequestId(format!("g-{}", crate::ids::stamp()));
-            let now = crate::config::unix_seconds();
-            shared
-                .staged(|state, stage| {
-                    let answer = crate::google_tools::ask(&mut state.grants, &chat, access, id, now);
-                    stage.save(state).map(|()| answer)
-                })
-                .ok()
-                .and_then(|staged| staged.wait().ok())
-                .and_then(Result::ok)
-                .unwrap_or_else(|| failure("Could not record the request for the operator; try again."))
-        }
-    },
+    run: |plan, shared, _| crate::google_tools::execute_plan(shared, plan),
 };
 static WEB_FETCH: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),

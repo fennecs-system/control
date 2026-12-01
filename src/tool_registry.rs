@@ -370,6 +370,7 @@ pub fn entries() -> &'static [Entry] {
         entries.extend(crate::toolbox::definitions().into_iter().map(entry));
         entries.extend(crate::artifacts::definitions().into_iter().map(entry));
         entries.extend(crate::packages::definitions().into_iter().map(entry));
+        entries.extend(crate::operator_integrations::definitions().into_iter().map(entry));
         entries.push(entry(browser_definition()));
         let mut names = std::collections::HashSet::new();
         assert!(

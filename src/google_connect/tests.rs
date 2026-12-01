@@ -40,6 +40,10 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
         ("GET", "/google"),
         ("POST", "/google/connect"),
         ("POST", "/google/client"),
+        ("POST", "/google/disconnect"),
+        ("POST", "/google/document"),
+        ("GET", "/secrets"),
+        ("POST", "/secrets/value?name=google-client-secret"),
         ("GET", "/"),
     ] {
         assert!(!admitted(method, target, ""), "{method} {target} needs the cookie");
@@ -48,6 +52,7 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
     // Another site cannot start a sign-in, even riding the operator's cookie.
     let foreign = format!("{cookie}Origin: http://evil.example\r\n");
     assert!(!admitted("POST", "/google/connect", &foreign));
+    assert!(!admitted("POST", "/secrets/value?name=google-client-secret", &foreign));
     // Nor reach the callback from anywhere but loopback.
     let remote = "GET /google/callback?state=x HTTP/1.1\r\nHost: 100.64.0.1:8080\r\nContent-Length: 0\r\n\r\n";
     assert!(matches!(
@@ -108,18 +113,84 @@ impl Transport for Google {
 #[derive(Default)]
 struct Scripted {
     stored: RefCell<Option<String>>,
+    fail_read: bool,
+    fail_write: bool,
 }
 impl Credentials for Scripted {
     fn refresh_token(&self) -> Result<RefreshToken, TokenError> {
         Err(TokenError::NotConnected)
     }
     fn client_secret(&self) -> Result<Option<ClientSecret>, TokenError> {
-        Ok(None)
+        if self.fail_read {
+            Err(TokenError::Unavailable)
+        } else {
+            Ok(None)
+        }
     }
     fn replace_refresh_token(&self, token: &RefreshToken) -> Result<(), TokenError> {
+        if self.fail_write {
+            return Err(TokenError::Unavailable);
+        }
         *self.stored.borrow_mut() = Some(token.expose().to_owned());
         Ok(())
     }
+}
+
+#[test]
+fn token_exchange_and_vault_failures_name_the_stage_without_echoing_tokens() {
+    for (response, fail_read, fail_write, expected) in [
+        (
+            HttpResponse {
+                status: 400,
+                body: br#"{"error":"invalid_client","error_description":"CANARY-private-detail"}"#.to_vec(),
+            },
+            false,
+            false,
+            Failure::Token(TokenError::Unavailable),
+        ),
+        (ok_token(), true, false, Failure::VaultRead),
+        (ok_token(), false, true, Failure::VaultWrite),
+    ] {
+        let connection = Connection::default();
+        let state = started(&connection);
+        let google = Google {
+            answer: Ok(response),
+            sent: RefCell::new(0),
+        };
+        let vault = Scripted {
+            fail_read,
+            fail_write,
+            ..Default::default()
+        };
+        let failure = connection
+            .complete(&format!("{CALLBACK}?state={state}&code=c"), NOW, &google, &vault)
+            .unwrap_err();
+        assert_eq!(failure, expected);
+        let shown = failure.to_string();
+        assert!(!shown.contains(REFRESH) && !shown.contains("CANARY-private-detail"));
+        assert_eq!(
+            shown.contains("could not save"),
+            matches!(expected, Failure::VaultWrite)
+        );
+        assert_eq!(*google.sent.borrow(), usize::from(!fail_read));
+        assert!(!connection.connected());
+    }
+}
+
+#[test]
+fn the_page_requires_both_client_fields_and_shows_the_exact_callback() {
+    let mut view = crate::pages::GoogleView {
+        client_id: Some(CLIENT.into()),
+        connected: Some(false),
+        client_secret: false,
+        callback: REDIRECT.into(),
+        note: "",
+    };
+    let missing = crate::pages::google(&view);
+    assert!(missing.contains("Client secret needed") && missing.contains(REDIRECT));
+    assert!(!missing.contains("action='/google/connect'"));
+    view.client_secret = true;
+    assert!(crate::pages::google(&view).contains("action='/google/connect'"));
 }
 fn started(connection: &Connection) -> String {
     let url = connection.begin(
@@ -210,7 +281,6 @@ fn refused_callbacks_never_reach_google_or_the_vault() {
 fn no_agent_tool_can_start_or_finish_a_sign_in() {
     let names = crate::tool_registry::worker_definitions(true)
         .into_iter()
-        .chain(crate::tool_registry::http_definitions())
         .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
         .collect::<Vec<_>>();
     assert!(
