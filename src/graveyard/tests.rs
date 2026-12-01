@@ -994,7 +994,12 @@ fn every_toolbar_control_shares_one_height() {
         (runtime, ".bots-search input{"),
         (runtime, ".bots-search button{"),
     ] {
-        let body = css.split(rule).nth(1).unwrap().split('}').next().unwrap();
+        let selector = rule.trim_end_matches('{');
+        let body = css
+            .split('}')
+            .filter_map(|block| block.rsplit_once('{'))
+            .find_map(|(head, body)| (head.trim() == selector).then_some(body))
+            .unwrap();
         assert!(
             !format!(";{body}").contains(";height") && !body.contains("padding:8px"),
             "{rule}{body}"
