@@ -292,10 +292,16 @@ fn live_long_messages_validate_and_deliver_without_truncation() {
 fn live_artifact_tabs_follow_publications_and_focus_preserves_the_composer() {
     browser_fixture(BrowserCase::Artifacts);
 }
+#[test]
+#[ignore = "requires built WASM and a local WebDriver; synthetic documents, no credentials or models"]
+fn live_document_previews_and_operator_layouts() {
+    browser_fixture(BrowserCase::Documents);
+}
 enum BrowserCase {
     Transcript,
     LongMessages,
     Artifacts,
+    Documents,
 }
 fn browser_fixture(case: BrowserCase) {
     use std::io::{BufRead, Read, Write};
@@ -411,6 +417,24 @@ fn browser_fixture(case: BrowserCase) {
             reader.read_exact(&mut body).unwrap();
             if path.starts_with("/tool-window/") {
                 let _ = crate::server::socket::write(&mut stream, &crate::web_assets::serve(&path));
+            } else if path == "/google" {
+                let page = crate::pages::google(&crate::pages::GoogleView {
+                    client_id: Some("fixture.apps.googleusercontent.com".into()),
+                    connected: Some(true),
+                    client_secret: true,
+                    callback: format!("http://{artifact_host}/google/callback"),
+                    note: "",
+                });
+                let _ = crate::server::socket::write(
+                    &mut stream,
+                    &crate::server::routes::Response::built(
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        page.as_bytes(),
+                        "",
+                        control_http::Policy::Restricted,
+                    ),
+                );
             } else if path.contains("/artifacts/") {
                 let (route, query) = path.split_once('?').unwrap_or((&path, ""));
                 let reply = if let Some(grant) = artifact_key.open(route) {
@@ -425,6 +449,9 @@ fn browser_fixture(case: BrowserCase) {
                             .expect("fixture artifact route");
                     crate::server::routes::read_reply(&served, &crate::artifacts::pane::PANE, request)
                 };
+                let _ = stream.write_all(&reply);
+            } else if let Some(request) = crate::previews::pane::Request::of(&method, &path) {
+                let reply = crate::server::routes::read_reply(&served, &crate::previews::pane::PANE, request);
                 let _ = stream.write_all(&reply);
             } else if path == "/events" {
                 let token = events.clone();
@@ -625,6 +652,106 @@ fn browser_fixture(case: BrowserCase) {
     // composer with the open request drawer. Use the same desktop size
     // for both composer tests, then exercise responsive sizes below.
     b.post("/window/rect", json!({"width":1280,"height":900}));
+    if matches!(case, BrowserCase::Documents) {
+        let doc = control_context::preview_view::Document {
+            id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd".into(),
+            title: "Document preview fixture".into(),
+            text: "First draft <script>literal</script>".into(),
+            truncated: false,
+        };
+        state
+            .lock()
+            .unwrap()
+            .chats
+            .iter_mut()
+            .find(|session| session.id == chat)
+            .unwrap()
+            .document_previews
+            .push(doc);
+        b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
+        let navigation = b.element(".conversation-toggle>summary");
+        b.post(&format!("/element/{navigation}/click"), json!({}));
+        let heading = b.element(".conversation-navigation>h2");
+        let first = b.element(".conversation-navigation nav>a");
+        let heading_rect = b.get(&format!("/element/{heading}/rect"));
+        let first_rect = b.get(&format!("/element/{first}/rect"));
+        assert!(
+            first_rect["y"].as_f64().unwrap() - heading_rect["y"].as_f64().unwrap() < 80.0,
+            "DM list must begin directly below its heading"
+        );
+        b.post(&format!("/element/{navigation}/click"), json!({}));
+        let preview = b.element("details[data-previews]>summary");
+        b.post(&format!("/element/{preview}/click"), json!({}));
+        b.wait("Document preview fixture");
+        let choice = b.element("[data-preview-list] button");
+        b.post(&format!("/element/{choice}/click"), json!({}));
+        b.wait("First draft <script>literal</script>");
+        assert_eq!(
+            b.post(
+                "/elements",
+                json!({"using":"css selector","value":"[data-preview-view] pre script"})
+            )
+            .as_array()
+            .unwrap()
+            .len(),
+            0
+        );
+        state
+            .lock()
+            .unwrap()
+            .chats
+            .iter_mut()
+            .find(|session| session.id == chat)
+            .unwrap()
+            .document_previews[0]
+            .text = "Second draft, live update".into();
+        b.wait("Second draft, live update");
+        let expand = b.element("details[data-previews] [data-drawer-expand]");
+        b.post(&format!("/element/{expand}/click"), json!({}));
+        let body = b.element(".document-preview-body");
+        let rect = b.get(&format!("/element/{body}/rect"));
+        assert!(
+            rect["x"].as_f64().unwrap() < 20.0 && rect["width"].as_f64().unwrap() > 1200.0,
+            "Focused document preview must fill the page"
+        );
+        b.element(".document-preview-body pre");
+        b.element("[data-preview-view] a[target='_blank'][href^='https://docs.google.com/document/d/']");
+        if let Ok(path) = std::env::var("CONTROL_QA_DOCUMENT_SCREENSHOT") {
+            use base64::Engine;
+            std::fs::write(
+                path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(b.get("/screenshot").as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        let mut widths = Vec::new();
+        for path in ["/?view=agents", "/bots/history"] {
+            b.post("/url", json!({"url":format!("{server}{path}")}));
+            let main = b.element("main");
+            widths.push(b.get(&format!("/element/{main}/rect"))["width"].as_f64().unwrap());
+        }
+        assert!(
+            (widths[0] - widths[1]).abs() < 1.0,
+            "Bots and History should have matching widths: {widths:?}"
+        );
+        b.post("/url", json!({"url":format!("{server}/google")}));
+        let disconnect = b.element("form[action='/google/disconnect'] button.secondary");
+        assert_eq!(b.get(&format!("/element/{disconnect}/css/border-top-width")), "1px");
+        assert_eq!(b.get(&format!("/element/{disconnect}/css/border-radius")), "3px");
+        let setup = b.element("details>summary");
+        b.post(&format!("/element/{setup}/click"), json!({}));
+        let save = b.element("form[action='/google/client'] button.primary");
+        for property in ["font-size", "padding", "border-radius"] {
+            assert_eq!(
+                b.get(&format!("/element/{disconnect}/css/{property}")),
+                b.get(&format!("/element/{save}/css/{property}")),
+                "Integration buttons should share {property}"
+            );
+        }
+        return;
+    }
     if matches!(case, BrowserCase::Artifacts) {
         let publish = |version: &str, present: bool| {
             let source = crate::test_support::scratch("browser-publication");

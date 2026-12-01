@@ -988,7 +988,7 @@ fn every_toolbar_control_shares_one_height() {
     // `--fit-height`), so a shallow forest leaves no empty band; the page drops
     // its reading width for the scene.
     assert!(runtime.contains(".process-tree.live{min-height:0}.process-tree.live svg{max-height:min(var(--tree-max),var(--fit-height,var(--tree-max)))}") && !runtime.contains("136px"));
-    assert!(runtime.contains("main:has(.bots-scene){max-width:none}"));
+    assert!(runtime.contains("main:has(.bots-toolbar){max-width:none}"));
     for (css, rule) in [
         (runtime, ".canvas-controls button{"),
         (runtime, ".bots-search input{"),

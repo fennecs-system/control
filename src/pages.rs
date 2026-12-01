@@ -422,7 +422,7 @@ pub(crate) fn grant_requests(pending: &[serde_json::Value], chat: &str) -> Strin
             let id = text("request_id");
             let chat = crate::escape(chat);
             format!(
-                "<article class='assistant-message pending-decision' data-transcript-key='grant-{id}'><p class='message-status'>{} request · {}</p><h3>{}</h3><p>Asked for {}. Allowing grants exactly this to that chat.</p><form class='actions' method='post' action='/dm/{chat}/messages' target='_top'><button class='primary' name='message' value='/grant allow {id}'>Allow</button><button name='message' value='/grant deny {id}'>Deny</button></form></article>",
+                "<article class='assistant-message pending-decision' data-transcript-key='grant-{id}'><p class='message-status'>{} request · {}</p><h3>{}</h3><p>Asked for {}. Allowing grants exactly this to that chat.</p><form class='decision-form' method='post' action='/dm/{chat}/messages' target='_top'><button class='primary' name='message' value='/grant allow {id}'>Allow</button><button name='message' value='/grant deny {id}'>Deny</button></form></article>",
                 text("kind"),
                 text("chat_id"),
                 text("subject"),
@@ -444,7 +444,7 @@ pub(crate) struct GoogleView {
 /// Integrations → Google: the client id, then Connect Google.
 pub(crate) fn google(view: &GoogleView) -> String {
     let status = match view.connected {
-        Some(true) => "Connected. Agents reach only the documents you allow per chat.",
+        Some(true) => "Connected. Creating Docs is allowed; existing documents use per-chat permissions.",
         Some(false) => "Not connected.",
         None => "The secrets vault could not be opened. Open the vault to initialize, unlock or recover it.",
     };
@@ -460,13 +460,13 @@ pub(crate) fn google(view: &GoogleView) -> String {
         "<p class='muted'><strong>Client secret needed.</strong> Save the matching secret below, or run <code>control secrets add google-client-secret</code> at a hidden terminal prompt. Both save the same vault entry.</p>"
     };
     let secret_form = if view.connected.is_some() {
-        "<form method='post' action='/secrets'><input type='hidden' name='action' value='add'><input type='hidden' name='name' value='google-client-secret'><input type='hidden' name='return' value='google'><label>OAuth client secret<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing client secret</label><button>Save client secret</button></form>"
+        "<form method='post' action='/secrets'><input type='hidden' name='action' value='add'><input type='hidden' name='name' value='google-client-secret'><input type='hidden' name='return' value='google'><label>OAuth client secret<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing client secret</label><button class='primary'>Save client secret</button></form>"
     } else {
         ""
     };
     let callback = escape(&view.callback);
     let operations = if view.connected == Some(true) {
-        "<p><a href='/google/documents'>Read or edit a document →</a></p><form method='post' action='/google/disconnect'><button>Disconnect Google</button></form>"
+        "<p><a href='/google/documents'>Read or edit a document →</a></p><form method='post' action='/google/disconnect'><button class='secondary'>Disconnect Google</button></form>"
     } else {
         ""
     };
@@ -479,7 +479,7 @@ pub(crate) fn google(view: &GoogleView) -> String {
     shell(
         "integrations",
         &format!(
-            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p><h2>Google Docs and Sheets</h2>{note}<p>{status}</p>{operations}<details{setup_open}><summary>Connection setup</summary><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md).</p><p class='muted'>Callback address: <code>{callback}</code>. If using a Web application client, add this exact address under Authorized redirect URIs.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{secret}{secret_form}{connect}</details><p class='muted'>CLI: <code>control google status</code> · TUI: <code>/google status</code> · MCP: <code>control.google</code>. All use this node's connection.</p>"
+            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p><h2>Google Docs and Sheets</h2>{note}<p>{status}</p>{operations}<details{setup_open}><summary>Connection setup</summary><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md).</p><p class='muted'>Callback address: <code>{callback}</code>. If using a Web application client, add this exact address under Authorized redirect URIs.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button class='primary'>Save client id</button></form>{secret}{secret_form}{connect}</details><p class='muted'>CLI: <code>control google status</code> · TUI: <code>/google status</code> · MCP: <code>control.google</code>. All use this node's connection.</p>"
         ),
     )
 }
@@ -495,7 +495,7 @@ pub(crate) fn google_documents(chats: &[(String, String)]) -> String {
     shell(
         "integrations",
         &format!(
-            "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id<input name='document' required></label><label>Action<select name='action'><option value='read'>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button>Run Sheet operation</button></form></details>"
+            "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='prepare_edit'>Read and request editing access</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
         ),
     )
 }

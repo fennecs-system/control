@@ -100,7 +100,7 @@ pub fn request(authorized: &Authorized) -> HttpRequest {
         body: Some(Body::Json(json!({"requests": [request]}))),
     };
     match authorized.op() {
-        Op::ReadDoc(doc) => HttpRequest {
+        Op::ReadDoc(doc) | Op::PrepareEdit(doc) => HttpRequest {
             method: Method::Get,
             url: url(DOCS, &[doc.as_str()], &[]),
             body: None,

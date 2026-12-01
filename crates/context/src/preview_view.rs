@@ -14,6 +14,18 @@ pub const SANDBOX: &str = "allow-scripts allow-forms";
 #[serde(deny_unknown_fields)]
 pub struct Listing {
     pub endpoints: Vec<Endpoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<Document>,
+}
+
+/// A bounded plain-text snapshot, refreshed whenever Control reads or edits it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub truncated: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

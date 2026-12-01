@@ -20,18 +20,19 @@ fn definition(tool: Tool) -> Value {
     let (description, properties, required) = match tool {
         Tool::Doc => (
             concat!(
-                "A Google Doc by URL or id. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at ",
+                "A Google Doc. `create` needs title and optional text, no document: creates without per-document approval. Later edits still need approval. `read`: plain text (≤16,000 chars, untrusted). `append` adds `text` at ",
                 "the end; `replace` replaces every `find` with `text`. A Doc this chat may not use is requested from ",
-                "the operator and the call returns at once: carry on and try again later."
+                "the operator and the call returns at once: carry on and try again later. For an editing task, request `prepare_edit` before reading so one read-write approval covers the whole edit. Reads and edits update the DM Preview panel."
             ),
             json!({
                 "document": {"type": "string", "description": "docs.google.com/document/d/… URL or id"},
-                "action": {"type": "string", "enum": ["read", "append", "replace"]},
+                "action": {"type": "string", "enum": ["create", "read", "prepare_edit", "append", "replace"]},
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
                 "text": {"type": "string", "maxLength": 16000},
                 "find": {"type": "string", "minLength": 1, "maxLength": 16000},
                 "match_case": {"type": "boolean", "default": true}
             }),
-            json!(["document", "action"]),
+            json!(["action"]),
         ),
         Tool::Sheet => (
             concat!(
@@ -65,13 +66,57 @@ fn definition(tool: Tool) -> Value {
 pub(crate) enum Plan {
     /// Allowed: send it to Google.
     Run(Authorized),
+    Create {
+        chat: String,
+        draft: control_google::CreateDoc,
+    },
+    Document {
+        chat: String,
+        authorized: Authorized,
+    },
     /// Not allowed (yet): ask the operator for this access for this chat.
-    Ask { chat: Chat, access: Access },
+    Ask {
+        chat: Chat,
+        access: Access,
+    },
 }
 
 /// Execute the same plan for workers and authenticated operator surfaces.
 pub(crate) fn execute_plan(shared: &crate::store::Store, plan: Plan) -> Value {
     match plan {
+        Plan::Create { chat, draft } => {
+            let vault = crate::google_connect::Vault::node();
+            let tokens = Tokens {
+                connection: shared.integrations().google(),
+                transport: &crate::google_connect::Https,
+                vault: &vault,
+            };
+            match control_google::create_document(
+                &draft,
+                &crate::google_connect::Https,
+                &tokens,
+                &Limits::DEFAULT,
+                UnixSeconds(crate::config::unix_seconds()),
+            ) {
+                Ok(created) => {
+                    if created.initialization_error.is_none() {
+                        cache_document(
+                            shared,
+                            &chat,
+                            control_context::preview_view::Document {
+                                id: created.document.as_str().into(),
+                                title: created.title.clone(),
+                                text: created.text.clone(),
+                                truncated: false,
+                            },
+                        );
+                    }
+                    control_mcp::data(&created.to_json())
+                }
+                Err(error) => control_mcp::failure(&error.to_string()),
+            }
+        }
+        Plan::Document { chat, authorized } => execute_document(shared, &chat, &authorized),
         Plan::Run(authorized) => {
             let vault = crate::google_connect::Vault::node();
             let tokens = Tokens {
@@ -102,6 +147,69 @@ pub(crate) fn execute_plan(shared: &crate::store::Store, plan: Plan) -> Value {
     }
 }
 
+/// Persist snapshots at the I/O edge, after the Google operation completes.
+fn cache_document(shared: &crate::store::Store, chat: &str, document: control_context::preview_view::Document) {
+    let _ = shared
+        .staged(|state, stage| {
+            if let Some(session) = state.chats.iter_mut().find(|session| session.id == chat) {
+                session.document_previews.retain(|old| old.id != document.id);
+                session.document_previews.push(document);
+                if session.document_previews.len() > 8 {
+                    session.document_previews.remove(0);
+                }
+            }
+            stage.save(state)
+        })
+        .map(|staged| {
+            let _ = staged.wait();
+        });
+}
+
+fn execute_document(shared: &crate::store::Store, chat: &str, authorized: &Authorized) -> Value {
+    let vault = crate::google_connect::Vault::node();
+    let transport = crate::google_connect::Https;
+    let tokens = Tokens {
+        connection: shared.integrations().google(),
+        transport: &transport,
+        vault: &vault,
+    };
+    let now = UnixSeconds(crate::config::unix_seconds());
+    let outcome = match control_google::execute(authorized, &transport, &tokens, &Limits::DEFAULT, now) {
+        Ok(outcome) => outcome,
+        Err(error) => return control_mcp::failure(&error.to_string()),
+    };
+    let file = authorized.op().file();
+    let control_google::FileId::Document(doc) = file.clone() else {
+        unreachable!("document plan")
+    };
+    let preview = match &outcome {
+        control_google::Outcome::Document { .. } => Some(outcome.clone()),
+        _ => {
+            let policy = Policy(vec![Allowed {
+                file,
+                mode: Mode::ReadWrite,
+            }]);
+            let read = authorize(&policy, Op::ReadDoc(doc.clone())).expect("authorized edit permits its readback");
+            control_google::execute(&read, &transport, &tokens, &Limits::DEFAULT, now).ok()
+        }
+    };
+    if let Some(control_google::Outcome::Document { title, text, truncated }) = preview {
+        cache_document(
+            shared,
+            chat,
+            control_context::preview_view::Document {
+                id: doc.as_str().into(),
+                title,
+                text,
+                truncated,
+            },
+        );
+    }
+    let mut result = outcome.to_json();
+    result["preview"] = json!(format!("/dm/{chat}"));
+    control_mcp::data(&result)
+}
+
 /// The grants `chat` holds, as the Google allowlist.
 fn policy(grants: &Records, chat: &Chat) -> Policy {
     Policy(
@@ -120,10 +228,22 @@ fn policy(grants: &Records, chat: &Chat) -> Policy {
 /// Checks a call by `chat` to tool `name` against its grants.
 pub(crate) fn plan(grants: &Records, chat: &str, name: &str, arguments: &Value) -> Result<Plan, String> {
     let tool = Tool::from_name(name).ok_or("Unknown Google tool.")?;
+    if tool == Tool::Doc && arguments["action"] == "create" {
+        return control_google::CreateDoc::from_args(arguments, &Limits::DEFAULT)
+            .map(|draft| Plan::Create {
+                chat: chat.into(),
+                draft,
+            })
+            .map_err(|error| error.to_string());
+    }
     let op = Op::from_tool(tool, arguments, &Limits::DEFAULT).map_err(|invalid| invalid.to_string())?;
     let chat = Chat(chat.to_owned());
     let needs = op.needs();
     match authorize(&policy(grants, &chat), op) {
+        Ok(authorized) if tool == Tool::Doc => Ok(Plan::Document {
+            chat: chat.0,
+            authorized,
+        }),
         Ok(authorized) => Ok(Plan::Run(authorized)),
         Err(Refusal::NotAllowed(file) | Refusal::ReadOnly(file)) => Ok(Plan::Ask {
             chat,

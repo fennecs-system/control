@@ -9,12 +9,14 @@ use serde_json::Value;
 use std::fmt;
 
 mod access;
+mod create;
 mod exec;
 mod ids;
 mod oauth;
 mod request;
 mod response;
 pub use access::{Allowed, Authorized, Mode, Policy, Refusal, authorize};
+pub use create::{CreateDoc, Created, create_document};
 pub use exec::{AccessToken, Error, TokenError, TokenSource, Transport, TransportError, execute};
 pub use ids::{A1Range, DocumentId, FileId, SpreadsheetId};
 pub use oauth::{
@@ -166,6 +168,8 @@ impl Rows {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     ReadDoc(DocumentId),
+    /// Read in preparation for editing, requesting read-write authority once.
+    PrepareEdit(DocumentId),
     /// Text added at the end of the document's body.
     AppendText {
         doc: DocumentId,
@@ -199,9 +203,10 @@ impl Op {
     /// The file the operation touches.
     pub fn file(&self) -> FileId {
         match self {
-            Self::ReadDoc(doc) | Self::AppendText { doc, .. } | Self::ReplaceText { doc, .. } => {
-                FileId::Document(doc.clone())
-            }
+            Self::ReadDoc(doc)
+            | Self::PrepareEdit(doc)
+            | Self::AppendText { doc, .. }
+            | Self::ReplaceText { doc, .. } => FileId::Document(doc.clone()),
             Self::ReadRange { sheet, .. } | Self::WriteRange { sheet, .. } | Self::AppendRows { sheet, .. } => {
                 FileId::Spreadsheet(sheet.clone())
             }
@@ -211,9 +216,11 @@ impl Op {
     pub fn needs(&self) -> Mode {
         match self {
             Self::ReadDoc(_) | Self::ReadRange { .. } => Mode::Read,
-            Self::AppendText { .. } | Self::ReplaceText { .. } | Self::WriteRange { .. } | Self::AppendRows { .. } => {
-                Mode::ReadWrite
-            }
+            Self::PrepareEdit(_)
+            | Self::AppendText { .. }
+            | Self::ReplaceText { .. }
+            | Self::WriteRange { .. }
+            | Self::AppendRows { .. } => Mode::ReadWrite,
         }
     }
 
@@ -225,6 +232,8 @@ impl Op {
                 #[serde(rename_all = "lowercase")]
                 enum Action {
                     Read,
+                    #[serde(rename = "prepare_edit")]
+                    PrepareEdit,
                     Append,
                     Replace,
                 }
@@ -242,6 +251,7 @@ impl Op {
                 let doc = DocumentId::try_from(input.document.as_str())?;
                 match (input.action, input.text, input.find, input.match_case) {
                     (Action::Read, None, None, None) => Ok(Self::ReadDoc(doc)),
+                    (Action::PrepareEdit, None, None, None) => Ok(Self::PrepareEdit(doc)),
                     (Action::Append, Some(text), None, None) => Ok(Self::AppendText {
                         doc,
                         text: Text::new(text, false, limits)?,
@@ -252,7 +262,9 @@ impl Op {
                         with: Text::new(with, true, limits)?,
                         match_case: match_case.unwrap_or(true),
                     }),
-                    (Action::Read | Action::Append | Action::Replace, ..) => Err(Invalid(expected)),
+                    (Action::Read | Action::PrepareEdit | Action::Append | Action::Replace, ..) => {
+                        Err(Invalid(expected))
+                    }
                 }
             }
             Tool::Sheet => {

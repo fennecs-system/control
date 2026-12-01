@@ -70,6 +70,29 @@ fn listing(state: &Store, chat: &str) -> Listing {
 }
 
 #[test]
+fn document_snapshots_are_scoped_to_their_conversation() {
+    let Seeded { mut state, chat, other } = seeded();
+    state
+        .chats
+        .iter_mut()
+        .find(|session| session.id == chat)
+        .unwrap()
+        .document_previews
+        .push(control_context::preview_view::Document {
+            id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd".into(),
+            title: "Plan".into(),
+            text: "<script>untrusted text</script>".into(),
+            truncated: false,
+        });
+    let shared = Store::new(state);
+    assert_eq!(
+        listing(&shared, &chat).documents[0].text,
+        "<script>untrusted text</script>"
+    );
+    assert!(listing(&shared, &other).documents.is_empty());
+}
+
+#[test]
 fn only_this_chats_running_previews_get_an_address_and_only_their_own() {
     let seeded = seeded();
     let state = Store::new(seeded.state);

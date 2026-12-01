@@ -36,6 +36,48 @@ fn append() -> Value {
     json!({"action": "append", "document": DOC, "text": "Walls done."})
 }
 
+#[test]
+fn creation_needs_no_file_grant_but_later_edits_do() {
+    let grants = Records::default();
+    assert!(matches!(
+        plan(
+            &grants,
+            "c-1",
+            "control_google_doc",
+            &json!({"action":"create", "title":"Hello", "text":"Hello world"})
+        ),
+        Ok(Plan::Create { .. })
+    ));
+    assert_eq!(grants.waiting().count(), 0);
+    assert!(matches!(
+        plan(&grants, "c-1", "control_google_doc", &append()),
+        Ok(Plan::Ask { .. })
+    ));
+}
+
+#[test]
+fn preparing_an_edit_requests_write_once_then_covers_read_and_edit() {
+    let prepare = json!({"action":"prepare_edit", "document":DOC});
+    assert!(matches!(
+        plan(&Records::default(), "c-1", "control_google_doc", &prepare),
+        Ok(Plan::Ask {
+            access: Access::Google {
+                mode: Mode::ReadWrite,
+                ..
+            },
+            ..
+        })
+    ));
+    let grants = granted(Mode::ReadWrite);
+    for args in [prepare, read(), append()] {
+        assert!(matches!(
+            plan(&grants, "c-1", "control_google_doc", &args),
+            Ok(Plan::Document { .. })
+        ));
+    }
+    assert_eq!(grants.waiting().count(), 0);
+}
+
 /// Answers Google API requests from a script and counts them.
 struct Google {
     sent: RefCell<usize>,
@@ -84,7 +126,7 @@ fn a_read_only_grant_refuses_a_write_and_asks_for_read_write() {
     let grants = granted(Mode::Read);
     assert!(matches!(
         plan(&grants, "c-1", "control_google_doc", &read()),
-        Ok(Plan::Run(_))
+        Ok(Plan::Document { .. })
     ));
     let Ok(Plan::Ask { access, .. }) = plan(&grants, "c-1", "control_google_doc", &append()) else {
         panic!("a write on a read-only grant is not run")
@@ -103,7 +145,7 @@ fn a_read_only_grant_refuses_a_write_and_asks_for_read_write() {
     ));
     assert!(matches!(
         plan(&granted(Mode::ReadWrite), "c-1", "control_google_doc", &append()),
-        Ok(Plan::Run(_))
+        Ok(Plan::Document { .. })
     ));
 }
 
@@ -133,7 +175,7 @@ fn the_drive_cannot_be_listed_or_searched() {
 #[test]
 fn an_allowed_call_reaches_google_once_and_never_shows_the_token() {
     let grants = granted(Mode::Read);
-    let Ok(Plan::Run(authorized)) = plan(&grants, "c-1", "control_google_doc", &read()) else {
+    let Ok(Plan::Document { authorized, .. }) = plan(&grants, "c-1", "control_google_doc", &read()) else {
         panic!("an allowed read runs")
     };
     let google = Google {

@@ -210,8 +210,12 @@ pub(crate) fn http(
     };
     let mut args = json!({"chat_id":field("chat_id"), "action":field("action")});
     let result = if name == "control_google_doc" {
-        args["document"] = json!(field("document"));
-        if field("action") != "read" {
+        if field("action") == "create" {
+            args["title"] = json!(field("title"));
+        } else {
+            args["document"] = json!(field("document"));
+        }
+        if !matches!(field("action"), "read" | "prepare_edit") {
             args["text"] = json!(field("text"));
         }
         if field("action") == "replace" {

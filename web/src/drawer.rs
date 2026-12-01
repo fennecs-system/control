@@ -129,6 +129,15 @@ impl Drawer {
     /// Adds a choice named `name` with `details` beside it; choosing it marks
     /// it current and calls `chosen`.
     pub(crate) fn choice(self: &Rc<Self>, name: &str, details: &str, chosen: impl Fn(&Rc<Self>) + 'static) {
+        self.named_choice(name, name, details, chosen);
+    }
+    pub(crate) fn named_choice(
+        self: &Rc<Self>,
+        key: &str,
+        name: &str,
+        details: &str,
+        chosen: impl Fn(&Rc<Self>) + 'static,
+    ) {
         let Some(button) = self.element("button", None, None) else {
             return;
         };
@@ -142,7 +151,7 @@ impl Drawer {
         .for_each(|part| {
             let _ = button.append_child(&part);
         });
-        let (drawer, current, selected) = (self.clone(), button.clone(), name.to_owned());
+        let (drawer, current, selected) = (self.clone(), button.clone(), key.to_owned());
         let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             if let Ok(marked) = drawer.list.query_selector_all("[aria-current]") {
                 (0..marked.length())

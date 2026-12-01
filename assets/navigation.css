@@ -117,13 +117,13 @@
 @media(max-width:860px){.history-head{display:none}.history-dm>summary{grid-template-columns:minmax(0,1fr) auto;row-gap:2px}.dm-who,.dm-when,.dm-count{grid-column:1}.dm-tokens{grid-column:2;grid-row:1}.dm-open{grid-column:2}.history-turn{grid-template-columns:minmax(0,1fr) auto;row-gap:1px}.turn-what,.turn-model{grid-column:1/3}.turn-tokens,.turn-time{text-align:left}}
 .session-view .chat-workspace>main{height:100%;min-height:0;margin:0 auto}
 .session-view .chat-workspace>main:has([name=chat-drawer][open]){max-width:none;width:100%}
-.conversation-heading h2{max-width:100%}
+.conversation-heading>h2{max-width:100%}
 @media(max-width:930px){
   .chat-workspace:has(.conversation-toggle[open]){padding-left:0}
   .session-view .conversation-toggle>.conversation-navigation{top:72px;height:calc(100% - 72px);width:min(300px,90%);z-index:3;box-shadow:12px 0 30px #0006}
   .conversation-navigation nav{flex-direction:column;overflow:auto}
   .conversation-heading{gap:12px}
-  .conversation-heading h2{min-width:0}
+  .conversation-heading>h2{min-width:0}
   .conversation-toggle>summary span{display:none}
 }
 @media(max-width:580px){

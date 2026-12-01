@@ -327,6 +327,7 @@ pub fn create(state: &mut State) -> String {
     let activity_order = next_activity(state);
     state.chats.push(
         Session {
+            document_previews: Vec::new(),
             model: None,
             continuity: None,
             activity_order,
@@ -366,6 +367,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
     if !state.chats.iter().any(|s| s.id == id) {
         state.chats.push(
             Session {
+                document_previews: Vec::new(),
                 model: None,
                 continuity: None,
                 activity_order: 0,
