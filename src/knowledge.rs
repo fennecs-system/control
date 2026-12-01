@@ -398,7 +398,7 @@ impl Page {
             },
         };
         format!(
-            "<div class='section-heading knowledge-heading'><h2>Knowledge</h2><a class='primary add-note' href='/knowledge?mode=new' aria-label='Create a note'>＋ <span>New note</span></a></div><div class='vault'>{}<section class='vault-main'>{}{main}</section></div>",
+            "<div class='vault'>{}<section class='vault-main'>{}{main}</section></div>",
             self.explorer(documents, &entries, selected),
             self.bar(documents, selected)
         )
@@ -423,7 +423,7 @@ impl Page {
             }
         };
         let mut html = format!(
-            "<aside class='vault-explorer' aria-label='Notes'><form class='vault-search' method='get' action='/knowledge' role='search'><input type='search' name='q' value='{}' maxlength='200' placeholder='Search notes' aria-label='Search notes'></form><div class='vault-views'><a href='/knowledge?mode=graph'{}>◎ Graph</a><a href='/knowledge?mode=review'{}>✓ Review{}</a></div>",
+            "<aside class='vault-explorer' aria-label='Notes'><div class='knowledge-heading'><h2>Knowledge</h2><a class='add-note' href='/knowledge?mode=new' aria-label='Create a note' title='New note'>+</a></div><form class='vault-search' method='get' action='/knowledge' role='search'><input type='search' name='q' value='{}' maxlength='200' placeholder='Search notes' aria-label='Search notes'></form><div class='vault-views'><a href='/knowledge?mode=graph'{}>◎ Graph</a><a href='/knowledge?mode=review'{}>✓ Review{}</a></div>",
             escape(query),
             current(View::Graph),
             current(View::Review),

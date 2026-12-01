@@ -48,6 +48,27 @@ pub(crate) fn attach(
         shown: Cell::new(0),
     });
     let details: web_sys::HtmlDetailsElement = details.dyn_into()?;
+    if let Some(expand) = details.query_selector("[data-drawer-expand]")? {
+        let (panel, button) = (details.clone(), expand.clone());
+        let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            let expanded = !panel.has_attribute("data-expanded");
+            if expanded {
+                let _ = panel.set_attribute("data-expanded", "");
+            } else {
+                let _ = panel.remove_attribute("data-expanded");
+            }
+            let _ = button.set_attribute("aria-pressed", if expanded { "true" } else { "false" });
+            button.set_text_content(Some(if expanded { "Restore" } else { "Expand" }));
+        });
+        expand.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref())?;
+        clicked.forget();
+    }
+    if let Some(close) = details.query_selector("[data-drawer-close]")? {
+        let panel = details.clone();
+        let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| panel.set_open(false));
+        close.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref())?;
+        clicked.forget();
+    }
     let (open, shown) = (details.clone(), drawer.clone());
     let toggled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         if open.open() {

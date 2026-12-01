@@ -5,13 +5,16 @@ Google account. Control holds the sign-in on the host; agents never see a token.
 They can reach only the documents you allow for their chat, each as read-only or
 read-write, and they cannot list or search your Drive.
 
-Once Google is connected (at `/google`, linked from Models & providers), agents
+Once Google is connected (at `/google`, linked from Manage → Integrations), agents
 get two tools, `control_google_doc` and `control_google_sheet`. Neither is
 listed while Google is not connected.
 
 ## One-time setup: your own Google client
 
 Every Control user creates their own OAuth client. Control ships no shared one.
+Control already implements the sign-in flow. The Google Cloud project registers
+your local installation with Google; it does not host Control. Registration is
+one-time setup, followed by the normal Google sign-in and consent screen.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project. If it offers **Personal mode**, choose it: the app is then limited
@@ -27,7 +30,7 @@ Every Control user creates their own OAuth client. Control ships no shared one.
 5. Under **Clients**, create a client of type **Desktop app**. Give Control the
    client id. Put the client secret into the secrets vault from stdin, never in
    a file or a chat.
-6. In Control, open `/google` (Models & providers → Google Docs and Sheets),
+6. In Control, open `/google` (Manage → Integrations → Google Docs & Sheets),
    save the client id, then press **Connect Google** and sign in. Google may show
    "Google hasn't verified this app": it is your own app, so choose
    **Advanced → Go to … (unsafe)**.

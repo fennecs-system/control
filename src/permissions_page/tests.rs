@@ -1,5 +1,55 @@
 use super::*;
 
+#[test]
+fn saving_any_tab_preserves_controls_from_the_other_tabs() {
+    use scraper::{Html, Selector};
+    let current = permissions::Permissions {
+        agent_chat_tools: true,
+        mcp_approvals: permissions::Approvals {
+            folder: true,
+            port: true,
+            ..Default::default()
+        },
+        auto_approval: AutoApproval {
+            mode: Mode::Auto,
+            standing_targets: vec!["127.0.0.1:25565".into()],
+            strict: vec!["local".into()],
+            notices: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for tab in [Tab::Requests, Tab::Automation, Tab::Agents, Tab::Activity] {
+        let html = Html::parse_fragment(&form_with(&current, tab));
+        let form = html.select(&Selector::parse("form").unwrap()).next().unwrap();
+        let fields = form
+            .select(&Selector::parse("input, select, textarea").unwrap())
+            .filter_map(|input| {
+                let name = input.value().attr("name")?;
+                assert!(input.value().attr("disabled").is_none());
+                let value = match input.value().name() {
+                    "input"
+                        if matches!(input.value().attr("type"), Some("radio" | "checkbox"))
+                            && input.value().attr("checked").is_none() =>
+                    {
+                        return None;
+                    }
+                    "select" => input
+                        .select(&Selector::parse("option[selected]").unwrap())
+                        .next()?
+                        .value()
+                        .attr("value")?
+                        .to_owned(),
+                    "textarea" => input.text().collect(),
+                    _ => input.value().attr("value").unwrap_or("").to_owned(),
+                };
+                Some((name.to_owned(), value))
+            })
+            .collect();
+        assert_eq!(update(&fields), current);
+    }
+}
+
 fn fields(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }

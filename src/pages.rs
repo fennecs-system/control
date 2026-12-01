@@ -82,10 +82,10 @@ pub(crate) fn render_with_content(
     let lens = lens_ui::normalize(lens);
     let supplied = supplied.or_else(|| {
         (view == "authority").then(|| {
-            format!(
-                "{}{}",
+            permissions_page::layout(
+                permissions_page::Tab::Requests,
                 permissions_page::render(state),
-                state.collective.render(view, channel).unwrap_or_default()
+                state.collective.render(view, channel).unwrap_or_default(),
             )
         })
     });
@@ -117,7 +117,7 @@ pub(crate) fn shell(view: &str, content: &str) -> String {
         .replace("{{page_discussion}}", &chat::discussion_link(view))
         .replace("{{navigation}}", &navigation::primary(view))
         .replace("{{section_navigation}}", &navigation::secondary(view))
-        .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
+        .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if matches!(view, "knowledge" | "knowledge-page" | "editor") { "knowledge-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
         .replace("{{page_title}}", &navigation::heading(view))
         .replace("{{content}}", content)
 }
@@ -200,7 +200,9 @@ impl OperatorPage {
             today: usage::today(),
             now: providers::accounts::now(),
             unlocked: match query.get("view").map(String::as_str) {
-                Some("authority") => Some(permissions_page::form()),
+                Some("authority") => Some(permissions_page::form_for(permissions_page::Tab::of(
+                    query.get("section"),
+                ))),
                 Some("discord-access") => Some(runtime::discord_access()),
                 Some("integrations") => Some(runtime::integrations()),
                 _ => None,
@@ -227,7 +229,7 @@ pub(crate) enum Content {
     },
     /// The Permissions form (rendered before locking), the rest of the
     /// Permissions page and the access requests.
-    Authority(String, permissions_page::Page, collective::Page),
+    Authority(permissions_page::Tab, String, permissions_page::Page, collective::Page),
     Collective(collective::Page),
     /// Its logins are checked after the state lock.
     Providers(providers::Page),
@@ -241,8 +243,8 @@ impl Content {
     fn render(self) -> String {
         match self {
             Self::Usage { page, today } => page.render(today),
-            Self::Authority(form, permissions, requests) => {
-                format!("{form}{}{}", permissions.render(), requests.render())
+            Self::Authority(tab, form, permissions, requests) => {
+                permissions_page::layout(tab, format!("{form}{}", permissions.render()), requests.render())
             }
             Self::Collective(page) => page.render(),
             Self::Tools(search) => search.render(),
@@ -286,6 +288,7 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             .unwrap_or("general");
         let content = match view {
             "authority" => Content::Authority(
+                permissions_page::Tab::of(query.get("section")),
                 unlocked.unwrap_or_default(),
                 permissions_page::Page::of(state, design::UnixSeconds(now.0)),
                 state.collective.access(),
@@ -436,7 +439,7 @@ pub(crate) struct GoogleView {
     pub connected: Option<bool>,
     pub note: &'static str,
 }
-/// Accounts → Google: the client id, then Connect Google.
+/// Integrations → Google: the client id, then Connect Google.
 pub(crate) fn google(view: &GoogleView) -> String {
     let status = match view.connected {
         Some(true) => "Connected. Agents reach only the documents you allow per chat.",
@@ -455,9 +458,9 @@ pub(crate) fn google(view: &GoogleView) -> String {
         format!("<p class='save-confirmation' role='status'>{}</p>", escape(view.note))
     };
     shell(
-        "providers",
+        "integrations",
         &format!(
-            "<h2>Google Docs and Sheets</h2>{note}<p>{status}</p><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md). Its secret goes in the vault: <code>control secrets add google-client-secret</code>.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{connect}"
+            "<p><a href='/?view=integrations'>← Integrations</a></p><h2>Google Docs and Sheets</h2>{note}<p>{status}</p><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md). Its secret goes in the vault: <code>control secrets add google-client-secret</code>.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button>Save client id</button></form>{connect}"
         ),
     )
 }
