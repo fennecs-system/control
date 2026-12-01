@@ -27,6 +27,7 @@ use reqwest::blocking::Client;
 use std::fs;
 mod command_menu;
 mod history;
+mod integrations;
 mod lens_input;
 
 const COMMAND_STYLE: Style = Style::new().fg(Color::Rgb(181, 160, 255));
@@ -333,58 +334,13 @@ impl App {
         self.refresh(hive)
     }
     fn submit(&mut self, hive: &mut Hive) -> io::Result<bool> {
-        if let Some((name, replace)) = self.private_secret.take() {
-            let value = zeroize::Zeroizing::new(std::mem::take(&mut self.input));
-            let reply = hive.save_secret(&name, replace, value.as_bytes())?;
-            self.status = reply["message"].as_str().unwrap_or("Secret saved.").into();
+        if integrations::submit(self, hive)? {
             return Ok(false);
         }
         self.history.invalidate();
         let text = self.input.trim().to_owned();
         self.menu = None;
-        let secret = if text == "/google secret" {
-            Some(("google-client-secret".to_owned(), false))
-        } else if let Some(rest) = text.strip_prefix("/secrets add ") {
-            let parts: Vec<_> = rest.split_whitespace().collect();
-            match parts.as_slice() {
-                [name] => Some(((*name).to_owned(), false)),
-                [name, "--replace"] => Some(((*name).to_owned(), true)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(secret) = secret {
-            self.private_secret = Some(secret);
-            self.input.clear();
-            self.status = "Private secret entry · input hidden · Enter saves to the vault · Esc cancels".into();
-            return Ok(false);
-        }
         match text.as_str() {
-            _ if ["/google", "/secrets", "/tool"]
-                .iter()
-                .any(|prefix| text == *prefix || text.starts_with(&format!("{prefix} "))) =>
-            {
-                let (command, input) = text[1..].split_once(' ').unwrap_or((&text[1..], ""));
-                let (name, arguments) = if command == "tool" {
-                    let (name, input) = input.split_once(' ').unwrap_or((input, "{}"));
-                    (
-                        name,
-                        serde_json::from_str(input).map_err(|_| failure("Use /tool NAME JSON"))?,
-                    )
-                } else {
-                    control_client::integrations::request(command, input)?
-                };
-                let value = hive.tool(name, arguments)?;
-                self.inspector = Some((
-                    "Integrations and operator tools".into(),
-                    serde_json::to_string_pretty(&value).map_err(failure)?,
-                ));
-                self.scroll = 0;
-                self.follow = false;
-                self.status =
-                    "Shared node operation · /chat returns · secret values belong in private entry forms".into();
-            }
             _ if text == "/activity" || text.starts_with("/activity ") => {
                 self.show_activity = match text.strip_prefix("/activity").unwrap().trim() {
                     "" => !self.show_activity,

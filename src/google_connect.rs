@@ -35,9 +35,15 @@ const RESPONSE_BYTES: usize = 64 * 1024;
 /// a sign-in is stored, and the current access token. Memory only.
 #[derive(Default)]
 pub(crate) struct Connection {
-    pending: Mutex<Pending>,
+    sign_ins: Mutex<SignIns>,
     connected: AtomicBool,
     access: Mutex<Option<AccessCache>>,
+}
+#[derive(Default)]
+struct SignIns {
+    pending: Pending,
+    /// A disconnect also cancels callbacks already exchanging a code.
+    generation: u64,
 }
 
 /// Why a callback connected nothing. Fixed text: the callback is reachable
@@ -98,15 +104,24 @@ impl Connection {
     /// Forget local credentials and open sign-ins. Google account access can
     /// additionally be revoked in the account's third-party connections page.
     pub(crate) fn disconnect(&self) -> io::Result<()> {
-        let store = crate::secrets_cli::node_store()?;
-        let name = control_secrets::SecretName::try_from(REFRESH_TOKEN).map_err(io::Error::other)?;
-        match store.remove(&name) {
-            Ok(()) | Err(control_secrets::Error::Missing(_)) => {}
-            Err(error) => return Err(io::Error::other(error)),
-        }
+        self.disconnect_from(|| {
+            let store = crate::secrets_cli::node_store()?;
+            let name = control_secrets::SecretName::try_from(REFRESH_TOKEN).map_err(io::Error::other)?;
+            match store.remove(&name) {
+                Ok(()) | Err(control_secrets::Error::Missing(_)) => Ok(()),
+                Err(error) => Err(io::Error::other(error)),
+            }
+        })
+    }
+    fn disconnect_from(&self, forget: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        // Serialize removal with a callback's final vault write, but never
+        // hold this integration lock during a token-exchange network request.
+        let mut sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+        forget()?;
         self.connected.store(false, Ordering::Relaxed);
         *self.access.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Pending::default();
+        sign_ins.pending = Pending::default();
+        sign_ins.generation = sign_ins.generation.wrapping_add(1);
         Ok(())
     }
     /// The connection as the node's vault leaves it: connected if a sign-in is stored.
@@ -140,9 +155,10 @@ impl Connection {
     pub(crate) fn begin(&self, client: ClientId, redirect: RedirectUri, entropy: &Entropy, now: UnixSeconds) -> String {
         let sign_in = SignIn::start(client, redirect, entropy, now);
         let url = sign_in.authorization_url();
-        self.pending
+        self.sign_ins
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .pending
             .begin(sign_in, now);
         url
     }
@@ -156,17 +172,23 @@ impl Connection {
         transport: &impl Transport,
         vault: &impl Credentials,
     ) -> Result<Vec<Scope>, Failure> {
-        let received = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .complete(&Callback::parse(target), now)
-            .map_err(Failure::Callback)?;
+        let (received, generation) = {
+            let mut sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+            let received = sign_ins
+                .pending
+                .complete(&Callback::parse(target), now)
+                .map_err(Failure::Callback)?;
+            (received, sign_ins.generation)
+        };
         let secret = vault.client_secret().map_err(|_| Failure::VaultRead)?;
         let response = transport
             .send(&received.exchange_request(secret.as_ref()), None)
             .map_err(|_| Failure::Unreachable)?;
         let signed_in = received.finish(&response, now).map_err(Failure::Token)?;
+        let sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+        if sign_ins.generation != generation {
+            return Err(Failure::Callback(CallbackError::NoSignIn));
+        }
         vault
             .replace_refresh_token(&signed_in.refresh)
             .map_err(|_| Failure::VaultWrite)?;

@@ -201,6 +201,31 @@ fn started(connection: &Connection) -> String {
     );
     state_of(&url)
 }
+
+#[test]
+fn disconnect_during_code_exchange_cannot_restore_the_sign_in() {
+    struct DisconnectDuringExchange<'a>(&'a Connection);
+    impl Transport for DisconnectDuringExchange<'_> {
+        fn send(&self, _: &HttpRequest, _: Option<&AccessToken>) -> Result<HttpResponse, TransportError> {
+            self.0.disconnect_from(|| Ok(())).unwrap();
+            Ok(ok_token())
+        }
+    }
+    let connection = Connection::default();
+    let state = started(&connection);
+    let vault = Scripted::default();
+    assert_eq!(
+        connection.complete(
+            &format!("{CALLBACK}?state={state}&code=c"),
+            NOW,
+            &DisconnectDuringExchange(&connection),
+            &vault
+        ),
+        Err(Failure::Callback(CallbackError::NoSignIn))
+    );
+    assert!(vault.stored.borrow().is_none());
+    assert!(!connection.connected());
+}
 fn ok_token() -> HttpResponse {
     HttpResponse {
         status: 200,
