@@ -1,6 +1,7 @@
 //! Room addressing is coordination policy, not a supervisor concept. An exact
 //! address reuses the existing durable room inbox, cursor and wake machinery.
-use crate::State;
+use crate::{State, chat::Session};
+use control_journal::snapshot::Part;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Address<'a> {
@@ -33,11 +34,36 @@ pub(crate) fn for_task(room: &str, chat: &str) -> Result<String, &'static str> {
 /// legacy shared rooms retain their addressing until the operator moves them.
 pub(super) fn for_worker(state: &State, chat: &str, room: &str) -> Result<String, &'static str> {
     let requested = Address::parse(room).ok_or("Unknown room. Call control_room_list.")?;
+    worker_scope(&state.chats, chat)?.resolve(requested)
+}
+
+pub(super) struct WorkerScope<'a> {
+    thread: &'a str,
+    legacy_shared: bool,
+}
+
+impl WorkerScope<'_> {
+    fn resolve(&self, requested: Address<'_>) -> Result<String, &'static str> {
+        if requested.thread.is_some_and(|thread| thread != self.thread) {
+            return Err("Room belongs to another task thread. Use a channel name in your own thread.");
+        }
+        Ok(self.listed(requested.channel, requested.thread.is_none()))
+    }
+
+    pub(super) fn listed(&self, channel: &str, bare: bool) -> String {
+        if bare && self.legacy_shared {
+            channel.to_owned()
+        } else {
+            format!("{channel}/{}", self.thread)
+        }
+    }
+}
+
+pub(super) fn worker_scope<'a>(chats: &'a [Part<Session>], chat: &str) -> Result<WorkerScope<'a>, &'static str> {
     let mut current = chat;
     let mut inherited = None;
     for _ in 0..64 {
-        let session = state
-            .chats
+        let session = chats
             .iter()
             .find(|session| session.id == current)
             .ok_or("Chat lineage is unavailable.")?;
@@ -45,17 +71,10 @@ pub(super) fn for_worker(state: &State, chat: &str, room: &str) -> Result<String
         match session.parent_chat.as_deref() {
             Some(parent) => current = parent,
             None => {
-                let thread = inherited.and_then(|address| address.thread).unwrap_or(current);
-                if requested.thread.is_some_and(|value| value != thread) {
-                    return Err("Room belongs to another task thread. Use a channel name in your own thread.");
-                }
-                return Ok(
-                    if requested.thread.is_none() && inherited.is_some_and(|address| address.thread.is_none()) {
-                        room.to_owned()
-                    } else {
-                        format!("{}/{thread}", requested.channel)
-                    },
-                );
+                return Ok(WorkerScope {
+                    thread: inherited.and_then(|address| address.thread).unwrap_or(&session.id),
+                    legacy_shared: inherited.is_some_and(|address| address.thread.is_none()),
+                });
             }
         }
     }
@@ -67,14 +86,14 @@ pub(super) fn for_worker(state: &State, chat: &str, room: &str) -> Result<String
 /// lead's room, including one linked after they started; a different actor's
 /// or unrelated task's link is never inherited.
 pub(crate) fn team_room(state: &State, chat: &str) -> Option<String> {
-    team(state, chat).ok()
+    team(&state.chats, chat).ok()
 }
 
 /// The room an omitted worker `room` names: the team room, else the task's own
 /// `#general` thread when no chat up to the root (within one actor) is linked,
 /// so read, claim, plan and post agree before anyone attaches.
-pub(super) fn default_room(state: &State, chat: &str) -> Option<String> {
-    match team(state, chat) {
+pub(super) fn default_room(chats: &[Part<Session>], chat: &str) -> Option<String> {
+    match team(chats, chat) {
         Ok(room) => Some(room),
         Err(root) => root.map(|root| format!("general/{root}")),
     }
@@ -82,8 +101,8 @@ pub(super) fn default_room(state: &State, chat: &str) -> Option<String> {
 
 /// The nearest same-actor link, else `Err` with the unlinked root's ID, or
 /// `Err(None)` when the lineage leaves the actor or is unavailable.
-fn team<'a>(state: &'a State, chat: &str) -> Result<String, Option<&'a str>> {
-    let mut session = state.chats.iter().find(|session| session.id == chat).ok_or(None)?;
+fn team<'a>(chats: &'a [Part<Session>], chat: &str) -> Result<String, Option<&'a str>> {
+    let mut session = chats.iter().find(|session| session.id == chat).ok_or(None)?;
     let actor = &session.actor;
     for _ in 0..64 {
         if let Some(room) = session.room.as_deref().filter(|room| Address::parse(room).is_some()) {
@@ -92,8 +111,7 @@ fn team<'a>(state: &'a State, chat: &str) -> Result<String, Option<&'a str>> {
         let Some(parent) = session.parent_chat.as_deref() else {
             return Err(Some(session.id.as_str()));
         };
-        session = state
-            .chats
+        session = chats
             .iter()
             .find(|candidate| candidate.id == parent && &candidate.actor == actor)
             .ok_or(None)?;

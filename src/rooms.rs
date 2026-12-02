@@ -11,6 +11,8 @@ use std::{
 
 pub const NAMES: [&str; 3] = ["general", "engineering", "research"];
 mod address;
+mod listing;
+pub(crate) use listing::{RoomList, worker_list};
 pub(crate) mod claims;
 #[path = "../tools/mailbox-limits.rs"]
 mod mailbox_limits;
@@ -356,7 +358,7 @@ pub fn worker_rpc(state: &mut State, run: &str, envelope: &Value) -> Value {
         let linked = chat.room.as_deref().is_some_and(valid);
         // An omitted room means the team room: this chat's link, else its lead's,
         // else the task's #general thread, so read, claim and post agree.
-        let attached = address::default_room(state, &chat.id);
+        let attached = address::default_room(&state.chats, &chat.id);
         let args = &req["params"]["arguments"];
         // Prompts render rooms as #name, so a leading # names the same room.
         let room = || -> Result<String, std::borrow::Cow<'static, str>> {
@@ -390,13 +392,7 @@ pub fn worker_rpc(state: &mut State, run: &str, envelope: &Value) -> Value {
                 let name = req["params"]["name"].as_str().unwrap_or("");
                 let value = match name {
                     "control_room_list" => {
-                        let rooms = NAMES.into_iter().map(|name| {
-                            let resolved = address::for_worker(state, &chat.id, name)?;
-                            Ok(json!({"channel":name,"room":resolved,
-                                "posts":state.collective.posts.iter().filter(|p| p.room == resolved).count(),
-                                "chats":state.chats.iter().filter(|c| c.room.as_deref() == Some(resolved.as_str())).count()}))
-                        }).collect::<Result<Vec<_>, &'static str>>()?;
-                        json!({"attached":attached,"rooms":rooms})
+                        listing::list(&state.chats, &state.collective.posts, &chat.id, attached)?.value()
                     }
                     "control_room_read" => {
                         let mut value = read(state, &room()?);
