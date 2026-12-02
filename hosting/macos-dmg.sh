@@ -16,25 +16,21 @@ binary=$package/bin/control
 staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
 contents=$staging/Control.app/Contents
-mkdir -p "$contents/MacOS" "$contents/Frameworks"
+mkdir -p "$contents/MacOS"
 install -m 755 "$binary" "$contents/MacOS/control"
 
-# The current Darwin package has one non-system dependency and its reexport.
-# Fail on a changed dependency layout before attempting to sign the bundle.
+# Nix's Darwin toolchain records a load command for its Apple libiconv.
+# Control imports no symbols from it. Use the matching system install name
+# and fail closed if a later Control binary starts depending on its symbols.
 iconv=$(otool -L "$binary" | awk '$1 ~ /^\/nix\/store\/.+\/lib\/libiconv\.2\.dylib$/ { print $1 }')
-if [[ -z $iconv || ! -f $iconv ]]; then
-    echo 'Expected the Nix libiconv dependency. Review the Darwin package linkage.' >&2
+imports=$(nm -um "$binary")
+if [[ -z $iconv || $imports == *iconv* ]]; then
+    echo 'Unexpected libiconv linkage. Review the Darwin package before distribution.' >&2
     exit 1
 fi
-charset=$(otool -L "$iconv" | awk '$1 ~ /^\/nix\/store\/.+\/lib\/libcharset\.1\.dylib$/ { print $1 }')
-[[ -n $charset && -f $charset ]]
-install -m 755 "$iconv" "$contents/Frameworks/libiconv.2.dylib"
-install -m 755 "$charset" "$contents/Frameworks/libcharset.1.dylib"
-install_name_tool -change "$iconv" '@executable_path/../Frameworks/libiconv.2.dylib' "$contents/MacOS/control"
-install_name_tool -id '@loader_path/libiconv.2.dylib' -change "$charset" '@loader_path/libcharset.1.dylib' "$contents/Frameworks/libiconv.2.dylib"
-install_name_tool -id '@loader_path/libcharset.1.dylib' "$contents/Frameworks/libcharset.1.dylib"
-if otool -L "$contents/MacOS/control" "$contents/Frameworks/"*.dylib | grep -q '/nix/store/'; then
-    echo 'The app still links to the Nix store.' >&2
+install_name_tool -change "$iconv" /usr/lib/libiconv.2.dylib "$contents/MacOS/control"
+if ! otool -L "$contents/MacOS/control" | awk 'NR > 1 && $1 !~ /^(\/usr\/lib\/|\/System\/Library\/)/ { failed = 1 } END { exit failed }'; then
+    echo 'The app still links to a non-system library.' >&2
     exit 1
 fi
 
@@ -53,7 +49,6 @@ cat > "$contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 plutil -lint "$contents/Info.plist"
-codesign --force --sign - "$contents/Frameworks/"*.dylib
 codesign --force --sign - "$staging/Control.app"
 codesign --verify --deep --strict "$staging/Control.app"
 env -i PATH=/usr/bin:/bin "$contents/MacOS/control" --version --json
