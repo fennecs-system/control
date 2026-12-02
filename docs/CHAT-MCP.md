@@ -41,6 +41,8 @@ Read tools have `readOnlyHint: true`.
 | `chat_team` | read | Lists the chat and every agent chat spawned from it, with status, plus the live services they own. |
 | `chat_requests` | read | Lists everything the task waits on the operator for: design questions, bot and port requests, notices, folder requests and knowledge proposals. Each line has its ID and the chat to decide it in. |
 | `chat_create` | write | Creates a DM. Takes an optional `title`, `model` (as `/model` accepts), `genes` (lens IDs) and `persona`. Returns the chat ID. |
+| `chat_schedule` | write, opt-in | Creates a dedicated DM for a recurring task. Takes a stable `key`, `title`, `objective`, `every_minutes` (1–1440), optional `context` and optional `genes`. Returns the chat ID. |
+| `chat_schedule_manage` | write | Takes a scheduled chat `id` and `action` (`status`, `pause`, `resume` or `stop`). Resuming requires the same opt-in as creating. |
 | `chat_send` | write | Sends a plain-text prompt as the local operator. |
 | `chat_model` | write | Selects the model for future turns (`/model`). With no model, it lists the choices. |
 | `chat_genes` | write | Sets the genes for future messages. An empty list clears them. |
@@ -71,6 +73,24 @@ A typical run:
 A chat holds one pending folder request at a time. Without folder approvals,
 `chat_open` takes one path, and the operator approves it before the next. With
 folder approvals enabled, `chat_open` requests and approves each path in turn.
+
+## Recurring tasks
+
+Enable **Persistent bots and recurring tasks** in Manage → Permissions for
+the chat MCP bridge to start recurring work. Use `chat_schedule` with a stable
+key such as `daily-report`, an objective describing one occurrence, and any
+standing context such as a destination document link or report format.
+`every_minutes: 1440` gives a 24-hour interval. The first run queues as
+soon as the schedule is saved. Later runs reuse the same DM and its
+workspace, tools and existing approvals. A retry with the same key and
+settings returns the existing chat, including after restart or stop.
+
+The schedule follows the bot supervisor's queue, cooldown and turn budget.
+Missed ticks coalesce, so resuming or restarting Control does not replay each
+missed occurrence. Pause retains queued work. Stop cancels future callbacks
+and lets any running turn finish. To create a new schedule after stopping one,
+use a new key. The authenticated operator endpoint and native CLI expose
+these operations as `control.chat.schedule` and `control.chat.schedule.manage`.
 
 ## Knowledge
 
@@ -111,6 +131,7 @@ loopback, through the `Hive` client the TUI uses. The server runs its own
 application functions. Calls that change state run under its state lock:
 
 - `control.chat.create`, `.send`, `.lenses`, `.rename` and `.persona`;
+- `control.chat.schedule` and `.schedule.manage`;
 - `control.project.request`;
 - `control.chat.ask` (`control_design_ask` for a caller with no run) and
   `control.chat.withdraw` (`control_design_withdraw`);

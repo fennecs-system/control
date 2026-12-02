@@ -160,7 +160,7 @@ fn form_with(current: &permissions::Permissions, tab: Tab) -> String {
     let kinds = [
         ("folder", "Folder access (/open: host paths)"),
         ("port", "Network ports"),
-        ("bot", "Persistent bots"),
+        ("bot", "Persistent bots and recurring tasks"),
         ("question", "Design questions"),
         ("knowledge", "Knowledge proposals"),
     ]

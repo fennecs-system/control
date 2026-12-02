@@ -169,6 +169,109 @@ fn operator_loop_creates_sends_reads_and_cancels_through_the_server() {
 }
 
 #[test]
+fn schedule_tool_requires_operator_opt_in_and_retries_without_a_second_chat() {
+    let mut remote = Local::new();
+    let args = json!({"key":"daily","title":"Daily","objective":"Check and record prices","every_minutes":1440});
+    assert!(run(&mut remote, "chat_schedule", &args).is_err());
+    assert!(remote.calls.is_empty());
+    let opted_in = Approvals {
+        bot: true,
+        ..Default::default()
+    };
+    assert!(
+        definitions(false, opted_in)
+            .iter()
+            .any(|tool| tool["name"] == "chat_schedule")
+    );
+    let schedule = call(&mut remote, "chat_schedule", &args, opted_in).unwrap();
+    let value: Value = serde_json::from_str(&schedule).unwrap();
+    let id = value["id"].as_str().unwrap();
+    assert_eq!(call(&mut remote, "chat_schedule", &args, opted_in).unwrap(), schedule);
+    let mut conflicting = args.clone();
+    conflicting["every_minutes"] = json!(10);
+    assert!(call(&mut remote, "chat_schedule", &conflicting, opted_in).is_err());
+    assert_eq!(remote.state.chats.len(), 1);
+    let manage = |remote: &mut Local, action, approvals| {
+        call(
+            remote,
+            "chat_schedule_manage",
+            &json!({"id":id,"action":action}),
+            approvals,
+        )
+    };
+    assert!(
+        manage(&mut remote, "pause", Approvals::default())
+            .unwrap()
+            .contains("paused")
+    );
+    assert!(manage(&mut remote, "resume", Approvals::default()).is_err());
+    assert!(!manage(&mut remote, "resume", opted_in).unwrap().contains("paused"));
+    assert!(manage(&mut remote, "stop", Approvals::default()).is_ok());
+    crate::bots::reconcile(&mut remote.state, |_| Ok(())).unwrap();
+    crate::bots::reconcile(&mut remote.state, |_| Ok(())).unwrap();
+    assert!(
+        manage(&mut remote, "status", Approvals::default())
+            .unwrap()
+            .contains("stopped")
+    );
+    assert!(remote.state.runtime.runs.is_empty());
+}
+
+#[test]
+fn schedule_rpc_saves_the_bot_before_releasing_its_dispatcher_wake() {
+    struct Save {
+        refuse: bool,
+        woke: bool,
+    }
+    impl crate::store::Save for &mut Save {
+        fn save(&mut self, _: &mut crate::State) -> io::Result<()> {
+            panic!("a scheduling RPC must pass the post-save effects through")
+        }
+        fn save_then(
+            &mut self,
+            state: &mut crate::State,
+            effects: crate::application::effects::Effects,
+        ) -> io::Result<()> {
+            assert!(!self.woke);
+            assert!(crate::bots::defined(state, &state.chats[0].id));
+            assert!(state.chats[0].scheduled_task.is_some());
+            assert!(state.runtime.runs.is_empty());
+            let saved = if self.refuse {
+                Err(io::Error::other("disk unavailable"))
+            } else {
+                Ok(())
+            };
+            self.woke = effects.after_held_save(&saved).wake;
+            saved
+        }
+    }
+
+    let request = json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":SCHEDULE,
+            "arguments":{"key":"save-first","title":"Save first","objective":"Check state","every_minutes":5}
+        }
+    });
+    let mut state = crate::State::default();
+    let mut save = Save {
+        refuse: true,
+        woke: false,
+    };
+    let refused = crate::session_http::rpc_with(&mut state, &mut save, &request);
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(state.chats.is_empty());
+    assert!(!save.woke);
+    assert_eq!(
+        serde_json::to_value(&state.bots).unwrap(),
+        serde_json::to_value(crate::bots::Bots::default()).unwrap()
+    );
+    save.refuse = false;
+    let accepted = crate::session_http::rpc_with(&mut state, &mut save, &request);
+    assert!(accepted["result"]["structuredContent"]["data"]["id"].is_string());
+    assert!(save.woke);
+}
+
+#[test]
 fn send_refuses_commands_improve_chats_and_bad_input_before_the_server() {
     let mut remote = Local::new();
     let id = created(&run(&mut remote, "chat_create", &json!({})).unwrap());

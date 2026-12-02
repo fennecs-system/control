@@ -350,6 +350,7 @@ pub fn create(state: &mut State) -> String {
             cancelled_through: None,
             memory: None,
             goal: None,
+            scheduled_task: None,
             messages: Vec::new(),
         }
         .into(),
@@ -390,6 +391,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 cancelled_through: None,
                 memory: None,
                 goal: None,
+                scheduled_task: None,
                 messages: Vec::new(),
             }
             .into(),
@@ -1656,6 +1658,8 @@ pub(crate) fn tool_queued(
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     match name {
         "control.chat.send" => send_tool(state, arguments, tx),
+        crate::bots::scheduled::CREATE => crate::bots::scheduled::create(state, arguments, tx).map_err(Into::into),
+        crate::bots::scheduled::MANAGE => crate::bots::scheduled::manage(state, arguments, tx),
         _ => fixed_tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into),
