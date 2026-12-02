@@ -51,6 +51,8 @@ impl Message {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_previews: Vec<control_context::preview_view::Document>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::providers::Model>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,5 +105,7 @@ pub struct Session {
     /// The operator's `/goal` for this bot DM (`crate::goal`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Box<crate::goal::Goal>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled_task: Option<std::sync::Arc<crate::bots::scheduled::Task>>,
     pub messages: Vec<Message>,
 }

@@ -6,10 +6,17 @@ Grok or Antigravity in isolated containers and keep their work between turns.
 
 ## Install
 
+Try the native Apple Silicon preview on macOS 14 or later. The DMG contains
+Control, its web UI, and the TUI. Follow the included Read me to start an
+isolated preview from Terminal. Linux workers require Docker and a worker
+image. The preview is ad hoc signed.
+[Download the macOS preview DMG](https://github.com/fennecs-system/control/releases/download/macos-preview-d3f7b4ee0f88/Control-preview-arm64.dmg)
+([release notes and checksum](https://github.com/fennecs-system/control/releases/tag/macos-preview-d3f7b4ee0f88)).
+
 For a local NixOS machine, see the [NixOS deployment guide](docs/NIXOS.md)
 for one-command setup and an optional systemd user service.
 
-On macOS, you need **Nix with flakes, Git, a running Linux container engine, and an
+To build from source on macOS, you need **Nix with flakes, Git, a running Linux container engine, and an
 `aarch64-linux` Nix builder** (Apple Silicon only; `nix run .#builder` starts one).
 See [setup](docs/setup.md) for the builder or the individual build steps.
 
@@ -32,6 +39,25 @@ In another terminal, run `./result/bin/control open` for the web UI, or
 `./result/bin/control tui` for terminal chat. Add `--directory /path/to/project`
 to request an isolated project workspace. Try a small task, then a
 follow-up about the same files. Open **Artifacts** to inspect the result.
+
+In a web or terminal chat, send `/open https://github.com/OWNER/REPO` to
+check out a public GitHub repository, or `/open --new NAME` to start an empty
+local Git repository. Review the project request to open it at
+`/workspace/NAME`. GitHub checkout takes the tip of the default branch when
+you approve, with shallow history. GitHub checkouts and new repositories have
+no remote configured. For a local checkout, use `/open /absolute/path`; the
+source stays unchanged.
+
+For a private GitHub repository, store a GitHub token with read access to
+that repository in the secrets vault, using Integrations or
+`control secrets add github-read --tier standard`. Then bind it on the Control node with
+`control github allow-checkout OWNER/REPO --secret github-read` and request
+`/open github:OWNER/REPO`. Approve the request and confirm Touch ID if your
+vault requires it. This checkout binding applies to one repository. The GitHub
+PR integration uses its own configured improvement repository.
+
+MCP callers can request the same sources using `control.project.request`
+with `id` and `path` (the GitHub URL, `github:OWNER/REPO`, or `new:NAME`).
 
 Configuration lives in `~/.config/control/`; chats and outputs live in
 `~/.local/state/control/`. Setup preserves both. Repeat `nix run .#setup` to

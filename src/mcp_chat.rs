@@ -7,6 +7,7 @@
 //! tools, scoped to an agent's own task, back the opt-in `control_chat`
 //! worker tool (`AgentTools`). See docs/CHAT-MCP.md.
 use crate::application::cancel::Scope;
+use crate::bots::scheduled::{CREATE as SCHEDULE, MANAGE as MANAGE_SCHEDULE};
 use crate::permissions::Approvals;
 use control_client::{Hive, PortDecision};
 use serde_json::{Value, json};
@@ -116,13 +117,31 @@ const TOOLS: &[Tool] = &[
         name: "knowledge_list",
         write: false,
         description: "List Control's knowledge notes as a tree: path (type/name), title, description, revision, last saved and link counts, sorted by path, in pages (offset/limit), plus pending note proposals. type filters to user, feedback, project, reference or none.",
-        schema: || json!({"type":"object","properties":{"type":{"type":"string","enum":["user","feedback","project","reference","none"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}}}),
+        schema: || crate::knowledge_tools::schema("control.knowledge.list"),
+    },
+    Tool {
+        name: "knowledge_folders",
+        write: false,
+        description: "List virtual note folders, including empty folders and parents.",
+        schema: || crate::knowledge_tools::schema("control.knowledge.folders"),
+    },
+    Tool {
+        name: "knowledge_folder_create",
+        write: true,
+        description: "Create a virtual note folder; slash-separated parents are included. Grants no host file access.",
+        schema: || crate::knowledge_tools::schema("control.knowledge.folder.create"),
+    },
+    Tool {
+        name: "knowledge_move",
+        write: true,
+        description: "Move a saved note to a virtual folder using its current id and revision. Preserves its text and links.",
+        schema: || crate::knowledge_tools::schema("control.knowledge.move"),
     },
     Tool {
         name: "knowledge_read",
         write: false,
         description: "Read one note (by name or by id, as knowledge_list or knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
-        schema: || json!({"type":"object","properties":{"name":{"type":"string","maxLength":200},"id":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":32000},"limit":{"type":"integer","minimum":1,"maximum":4000,"default":4000}}}),
+        schema: || crate::knowledge_tools::schema("control.knowledge.read"),
     },
     Tool {
         name: "knowledge_search",
@@ -134,7 +153,7 @@ const TOOLS: &[Tool] = &[
         name: "knowledge_lookup",
         write: false,
         description: "Look a note up by exact name (name, name.md or type/name): its summary, its [[links]] (unresolved ones marked), its backlinks (notes linking to it, even before it exists) and pending proposals for it.",
-        schema: || json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":200}},"required":["name"]}),
+        schema: || crate::knowledge_tools::schema("control.knowledge.lookup"),
     },
     Tool {
         name: "knowledge_proposals",
@@ -147,6 +166,18 @@ const TOOLS: &[Tool] = &[
         write: true,
         description: "Create a DM as the local operator, optionally with a title, model (as /model accepts, e.g. codex:MODEL, codex+ACCOUNT:MODEL or claude:opus), genes (lens IDs; its DNA) and persona. Returns its ID. Send the prompt with chat_send.",
         schema: || json!({"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":32},"model":{"type":"string","maxLength":128},"genes":{"type":"array","items":{"type":"string"},"maxItems":32},"persona":{"type":"string","maxLength":128}}}),
+    },
+    Tool {
+        name: "chat_schedule",
+        write: true,
+        description: "Create a dedicated DM for a recurring task, with its standing objective and context. Its first turn queues immediately, then the bot wakes on the interval. Reuse the key to retry safely.",
+        schema: || crate::bots::scheduled::schema(SCHEDULE),
+    },
+    Tool {
+        name: "chat_schedule_manage",
+        write: true,
+        description: "Show, pause, resume or stop a scheduled task by chat ID. Stopping lets an in-progress turn finish.",
+        schema: || crate::bots::scheduled::schema(MANAGE_SCHEDULE),
     },
     Tool {
         name: "chat_send",
@@ -187,8 +218,8 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "chat_open",
         write: true,
-        description: "Request host folders for a chat (as /open, or an agent's folder request). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
-        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folder paths on the Control node."}},"required":["id","paths"]}),
+        description: "Request isolated projects for a chat (as /open). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
+        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folders, public GitHub URLs (https://github.com/OWNER/REPO), vault-bound GitHub repos (github:OWNER/REPO), or new:NAME to initialize a local Git repository."}},"required":["id","paths"]}),
     },
     Tool {
         name: "knowledge_propose",
@@ -199,6 +230,7 @@ const TOOLS: &[Tool] = &[
             "name":{"type":"string","minLength":1,"maxLength":80,"description":"Note name (slug); .md is added."},
             "description":{"type":"string","maxLength":300,"description":"One line saying what the note holds."},
             "type":{"type":"string","enum":["user","feedback","project","reference"]},
+            "folder":{"type":"string","maxLength":240,"description":"Virtual folder path; omit on update to preserve it."},
             "body":{"type":"string","maxLength":crate::knowledge::BODY_CHARS},
             "reason":{"type":"string","minLength":1,"maxLength":1000,"description":"Why the operator should accept it."},
             "base_revision":{"type":"integer","minimum":1,"description":"The revision an update replaces; omit for a new note."},
@@ -233,7 +265,11 @@ const TOOLS: &[Tool] = &[
 /// Tool schemas, or only the read tools when `read_only`. `chat_decide` is
 /// listed only when the operator enabled at least one kind of decision.
 pub(crate) fn definitions(read_only: bool, approvals: Approvals) -> Vec<Value> {
-    TOOLS.iter().filter(|tool| !(read_only && tool.write) && (tool.name != "chat_decide" || approvals.any())).map(|tool| json!({
+    TOOLS.iter().filter(|tool| !(read_only && tool.write) && match tool.name {
+        "chat_decide" => approvals.any(),
+        "chat_schedule" => approvals.bot,
+        _ => true,
+    }).map(|tool| json!({
         "name":tool.name,"description":tool.description,"inputSchema":(tool.schema)(),
         "annotations":{"readOnlyHint":!tool.write,"destructiveHint":matches!(tool.name,"chat_cancel"|"chat_stop_services"),"openWorldHint":false}
     })).collect()
@@ -615,12 +651,12 @@ fn chat_open(remote: &mut impl Remote, args: &Value, approvals: Approvals) -> io
     let paths = args["paths"]
         .as_array()
         .filter(|p| (1..=16).contains(&p.len()))
-        .ok_or_else(|| io::Error::other("paths must list 1 to 16 absolute folder paths."))?
+        .ok_or_else(|| io::Error::other("paths must list 1 to 16 project sources."))?
         .iter()
         .map(|p| {
             p.as_str()
-                .filter(|p| p.starts_with('/'))
-                .ok_or_else(|| io::Error::other("paths must be absolute."))
+                .filter(|p| crate::projects::valid_source(p))
+                .ok_or_else(|| io::Error::other("Use an absolute folder, GitHub URL, github:OWNER/REPO, or new:NAME."))
         })
         .collect::<io::Result<Vec<_>>>()?;
     if paths.len() > 1 && !approvals.folder {
@@ -877,6 +913,16 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "chat_team" => chat_team(remote, args),
         "chat_requests" => chat_requests(remote, args, approvals),
         "chat_create" => chat_create(remote, args),
+        "chat_schedule" if approvals.bot => remote.tool(SCHEDULE, args.clone()).map(|value| value.to_string()),
+        "chat_schedule" => Err(io::Error::other(
+            "Enable bot approvals for MCP in Manage → Permissions to create recurring tasks.",
+        )),
+        "chat_schedule_manage" if args["action"] == "resume" && !approvals.bot => Err(io::Error::other(
+            "Enable bot approvals for MCP in Manage → Permissions to resume recurring tasks.",
+        )),
+        "chat_schedule_manage" => remote
+            .tool(MANAGE_SCHEDULE, args.clone())
+            .map(|value| value.to_string()),
         "chat_send" => chat_send(remote, args),
         "chat_model" => chat_model(remote, args),
         "chat_goal" => chat_goal(remote, args),
@@ -888,6 +934,15 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "control_design_withdraw" => design_withdraw(remote, args, approvals),
         "chat_decide" => chat_decide(remote, args, approvals),
         "knowledge_list" => knowledge::list(remote, args),
+        "knowledge_folders" => remote
+            .tool("control.knowledge.folders", args.clone())
+            .map(|value| value.to_string()),
+        "knowledge_folder_create" => remote
+            .tool("control.knowledge.folder.create", args.clone())
+            .map(|value| value.to_string()),
+        "knowledge_move" => remote
+            .tool("control.knowledge.move", args.clone())
+            .map(|value| value.to_string()),
         "knowledge_read" => knowledge::read(remote, args),
         "knowledge_search" => knowledge::search(remote, args),
         "knowledge_lookup" => knowledge::lookup(remote, args),
@@ -902,7 +957,7 @@ const CHAT: control_mcp::Server = control_mcp::Server {
     name: "control-chat",
     version: env!("CARGO_PKG_VERSION"),
     instructions: Some(
-        "Drive Control chats as the local operator: chats_list, chat_create, chat_send, chat_read. chat_open raises folder requests and control_design_ask asks the operator a decision (its answer appears in that chat; control_design_withdraw withdraws it); decisions stay with the operator unless enabled in Manage → Permissions (then chat_decide). Knowledge notes: knowledge_list, knowledge_read, knowledge_search, knowledge_lookup; knowledge_propose raises a note for the operator to review and knowledge_proposals shows the decisions.",
+        "Drive Control chats as the local operator: chats_list, chat_create, chat_send, chat_read. chat_open raises folder or repository requests and control_design_ask asks the operator a decision (its answer appears in that chat; control_design_withdraw withdraws it); decisions stay with the operator unless enabled in Manage → Permissions (then chat_decide). Knowledge notes: knowledge_list, knowledge_read, knowledge_search, knowledge_lookup; knowledge_propose raises a note for the operator to review and knowledge_proposals shows the decisions.",
     ),
     invalid: (control_mcp::INVALID_REQUEST, "Invalid JSON-RPC request"),
     unknown: (control_mcp::METHOD_NOT_FOUND, "Method not found"),
@@ -914,17 +969,25 @@ struct Chats<'a, R, C> {
 }
 impl<R: Remote, C: FnMut() -> io::Result<R>> control_mcp::Tools for Chats<'_, R, C> {
     fn list(&mut self) -> Vec<Value> {
-        definitions(false, crate::permissions::read().mcp_approvals)
+        let mut tools = definitions(false, crate::permissions::read().mcp_approvals);
+        tools.extend(crate::operator_integrations::definitions());
+        tools
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
         let result = match self.connection.take().map_or_else(&mut *self.connect, Ok) {
             Ok(mut remote) => {
-                let result = self::call(
-                    &mut remote,
-                    call.name,
-                    call.arguments,
-                    crate::permissions::read().mcp_approvals,
-                );
+                let result = if crate::operator_integrations::known(call.name) {
+                    remote
+                        .tool(call.name, call.arguments.clone())
+                        .and_then(|value| serde_json::to_string(&value).map_err(io::Error::other))
+                } else {
+                    self::call(
+                        &mut remote,
+                        call.name,
+                        call.arguments,
+                        crate::permissions::read().mcp_approvals,
+                    )
+                };
                 // Keep the session unless the transport failed; reconnect next call.
                 if !result
                     .as_ref()

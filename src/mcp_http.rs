@@ -101,6 +101,19 @@ fn unlocked(
         "control_github_write" => (Ok(crate::github::operations::mcp(shared, request)), Policy::Restricted),
         "control_github_read" => (Ok(crate::github::inspection::mcp(shared, request)), Policy::Restricted),
         "control_github_open_pr" => (Ok(crate::github::mcp_open_pr(shared, request)), Policy::Restricted),
+        name if crate::operator_integrations::known(name) => {
+            if !acknowledged || version.is_some_and(|version| !control_mcp::supported(version)) {
+                (Err("Invalid MCP request."), Policy::Restricted)
+            } else {
+                (
+                    Ok(control_mcp::reply(
+                        id,
+                        crate::operator_integrations::call(shared, name, call.arguments),
+                    )),
+                    Policy::Restricted,
+                )
+            }
+        }
         name if acknowledged && crate::packages::known(name) => {
             let result = crate::packages::operator(shared, name, call.arguments);
             (

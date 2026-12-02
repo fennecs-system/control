@@ -41,6 +41,8 @@ Read tools have `readOnlyHint: true`.
 | `chat_team` | read | Lists the chat and every agent chat spawned from it, with status, plus the live services they own. |
 | `chat_requests` | read | Lists everything the task waits on the operator for: design questions, bot and port requests, notices, folder requests and knowledge proposals. Each line has its ID and the chat to decide it in. |
 | `chat_create` | write | Creates a DM. Takes an optional `title`, `model` (as `/model` accepts), `genes` (lens IDs) and `persona`. Returns the chat ID. |
+| `chat_schedule` | write, opt-in | Creates a dedicated DM for a recurring task. Takes a stable `key`, `title`, `objective`, `every_minutes` (1–1440), optional `context` and optional `genes`. Returns the chat ID. |
+| `chat_schedule_manage` | write | Takes a scheduled chat `id` and `action` (`status`, `pause`, `resume` or `stop`). Resuming requires the same opt-in as creating. |
 | `chat_send` | write | Sends a plain-text prompt as the local operator. |
 | `chat_model` | write | Selects the model for future turns (`/model`). With no model, it lists the choices. |
 | `chat_genes` | write | Sets the genes for future messages. An empty list clears them. |
@@ -50,12 +52,15 @@ Read tools have `readOnlyHint: true`.
 | `control_design_ask` | write | The same decision tool Control's agents use: `question`, 2–4 `options`, optional zero-based `recommended`, plus an optional chat `id`. Returns the question ID. See [Asking the operator](#asking-the-operator). |
 | `control_design_withdraw` | write | Withdraws a pending question this caller asked: `question_id`, optional `reason` (up to 200 characters). See [Asking the operator](#asking-the-operator). |
 | `chat_decide` | write, opt-in | Decides a listed request, for the kinds enabled in Manage → Permissions. Only listed when at least one kind is enabled. |
-| `knowledge_list` | read | Lists knowledge notes as `type/name` paths with title, description, revision, last save and link counts, in pages (`offset`, `limit` up to 200), plus pending note proposals. `type` filters. |
+| `knowledge_list` | read | Lists notes as `folder/name` paths, defaulting to `type/name`, with title, description, revision, last save and link counts. Pages use `offset`/`limit` (up to 200); `type` filters metadata and `folder` includes descendants. |
+| `knowledge_folders` | read | Lists virtual folders, including empty folders and parents. |
+| `knowledge_folder_create` | write | Creates a virtual folder from `path`, such as `Projects/Control`. |
+| `knowledge_move` | write | Moves a saved note using the `id` returned by `knowledge_list`, its current `revision`, and `folder`. An empty folder restores type grouping. |
 | `knowledge_read` | read | Reads a note by `name` or `id`, or an admitted claim: properties and Markdown body, 4,000 characters per call (`offset` continues). |
 | `knowledge_search` | read | Ranked full-text search over note titles, descriptions, bodies and admitted claims; every word must appear. At most 10 results with snippets. |
 | `knowledge_lookup` | read | A note by exact name (`name`, `name.md`, `type/name`) with its `[[links]]` (unresolved ones marked), backlinks and pending proposals. |
 | `knowledge_proposals` | read | This caller's proposals, newest first, with the operator's decision. |
-| `knowledge_propose` | write | Proposes a new note, or an update with `base_revision` (refused when stale): `name`, `body`, optional `description` and `type` (user, feedback, project, reference), `reason`, optional operator `chat` (default: the Decisions DM). See [Knowledge](#knowledge). |
+| `knowledge_propose` | write | Proposes a note or a revision-checked update: `name`, `body`, optional `description`, `type` and `folder`, `reason`, optional operator `chat`. Omit `folder` on updates to keep its current group. See [Knowledge](#knowledge). |
 
 A typical run:
 
@@ -69,7 +74,44 @@ A chat holds one pending folder request at a time. Without folder approvals,
 `chat_open` takes one path, and the operator approves it before the next. With
 folder approvals enabled, `chat_open` requests and approves each path in turn.
 
+## Recurring tasks
+
+Enable **Persistent bots** in Manage → Permissions for
+the chat MCP bridge to start recurring work. Use `chat_schedule` with a stable
+key such as `daily-report`, an objective describing one occurrence, and any
+standing context such as a destination document link or report format.
+`every_minutes: 1440` gives a 24-hour interval. The first run queues as
+soon as the schedule is saved. Later runs reuse the same DM and workspace,
+with the usual tool permissions and approval prompts. A retry with the same key and
+settings returns the existing chat, including after restart or stop.
+
+The schedule follows the bot supervisor's queue, cooldown and turn budget.
+Control combines missed intervals into one pending occurrence after resume
+or restart. Pause retains queued work. Stop cancels future callbacks
+and lets any running turn finish. To create a new schedule after stopping one,
+use a new key. The authenticated operator endpoint and native CLI expose
+these operations as `control.chat.schedule` and `control.chat.schedule.manage`.
+
 ## Knowledge
+
+Folders are virtual groups. In the web explorer, **New folder** creates an empty
+group and `/` separates nested groups. Each folder has a **New note** link; saved
+notes offer **Move to folder**, and the editor also has a Folder field. Moving a
+note preserves its ID, name, text and `[[name]]` links. Note names remain unique
+across folders. Folder operations grant no host filesystem access.
+
+The ordinary MCP bridge and native CLI expose the same operator operations as
+`control.knowledge.folders`, `control.knowledge.folder.create` and
+`control.knowledge.move`, for example:
+
+```sh
+control tool control.knowledge.folder.create '{"path":"Projects/Control"}'
+control tool control.knowledge.folders '{}'
+```
+
+Workers can propose a note in a folder; admitting its content still requires
+the existing knowledge review. Workers cannot directly create empty folders or
+move accepted notes.
 
 The knowledge tools read and propose Control's notes (Knowledge in the web UI)
 through the operator endpoint's `control.knowledge.*` tools, the same functions
@@ -89,6 +131,7 @@ loopback, through the `Hive` client the TUI uses. The server runs its own
 application functions. Calls that change state run under its state lock:
 
 - `control.chat.create`, `.send`, `.lenses`, `.rename` and `.persona`;
+- `control.chat.schedule` and `.schedule.manage`;
 - `control.project.request`;
 - `control.chat.ask` (`control_design_ask` for a caller with no run) and
   `control.chat.withdraw` (`control_design_withdraw`);

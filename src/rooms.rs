@@ -185,18 +185,26 @@ impl Page {
         for channel in NAMES {
             let current = if channel == room { " aria-current='page'" } else { "" };
             html.push_str(&format!("<li class='room-channel'><a href='/?view=rooms&amp;channel={channel}'{current}><span class='room-name'>#{channel}</span></a>"));
-            let mut has_threads = false;
-            for thread in self.threads.iter().filter(|thread| thread.channel == channel) {
-                if !has_threads {
-                    html.push_str(&format!("<ul class='room-threads' aria-label='Threads in #{channel}'>"));
-                    has_threads = true;
-                }
+            let threads = self
+                .threads
+                .iter()
+                .filter(|thread| thread.channel == channel)
+                .collect::<Vec<_>>();
+            if !threads.is_empty() {
+                let open = if threads.iter().any(|thread| thread.room == room) {
+                    " open"
+                } else {
+                    ""
+                };
+                html.push_str(&format!("<details class='room-thread-group'{open}><summary>Threads <small>{}</small></summary><ul class='room-threads' aria-label='Threads in #{channel}'>", threads.len()));
+            }
+            for thread in &threads {
                 let (name, title) = (&thread.room, &thread.title);
                 let current = if name == room { " aria-current='page'" } else { "" };
                 html.push_str(&format!("<li><a href='/?view=rooms&amp;channel={name}'{current} title='{}'><span class='room-thread-icon' aria-hidden='true'>↳</span><span class='room-name'>{}</span></a></li>", escape(&format!("#{channel} · {title}")), escape(title)));
             }
-            if has_threads {
-                html.push_str("</ul>");
+            if !threads.is_empty() {
+                html.push_str("</ul></details>");
             }
             html.push_str("</li>");
         }
@@ -225,23 +233,30 @@ impl Page {
         if self.active.is_empty() {
             html.push_str("<li class='muted'>No active participants.</li>");
         }
-        html.push_str("</ul><h2>Linked DMs</h2><nav class='room-links' aria-label='Linked DMs'>");
-        let mut linked = 0;
-        for chat in data["chats"].as_array().unwrap() {
+        let linked = data["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|chat| {
+                !self
+                    .active
+                    .iter()
+                    .any(|(active, _, _)| chat["id"].as_str() == Some(active.as_str()))
+            })
+            .collect::<Vec<_>>();
+        html.push_str(&format!("</ul><details class='room-linked-dms'><summary>Linked DMs <small>{}</small></summary><nav class='room-links' aria-label='Linked DMs'>", linked.len()));
+        for chat in &linked {
             let id = chat["id"].as_str().unwrap();
-            if !self.active.iter().any(|(active, _, _)| active == id) {
-                linked += 1;
-                html.push_str(&format!(
-                    "<a href='/dm/{}'>{} ↗</a>",
-                    escape(id),
-                    escape(chat["title"].as_str().unwrap())
-                ));
-            }
+            html.push_str(&format!(
+                "<a href='/dm/{}'>{} ↗</a>",
+                escape(id),
+                escape(chat["title"].as_str().unwrap())
+            ));
         }
-        if linked == 0 {
+        if linked.is_empty() {
             html.push_str("<p class='muted'>No other linked DMs.</p>");
         }
-        html.push_str("</nav>");
+        html.push_str("</nav></details>");
         html.push_str(&self.claims.render(room));
         html.push_str(&format!("<form class='room-new-chat' method='post' action='/dms'><input type='hidden' name='room' value='{room}'><input type='hidden' name='lens' value='{}'><button>+ {}</button></form></aside></div>", if channel == "general" { "none" } else { channel }, if room == channel { format!("New task in #{channel}") } else { "New DM in this thread".into() }));
         html

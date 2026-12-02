@@ -1,54 +1,94 @@
-//! The node's secrets vault as the server holds it, by tier:
-//!
-//! - everyday: the unlocked `Store`, opened on first need (a key-file read,
-//!   never a prompt) and kept for the process;
-//! - standard: a session the operator opens with the Unlock control (a
-//!   touch when the key file has a hardware factor), kept until its
-//!   auto-lock; with no factor, each use opens a session for that use only;
-//! - guarded: never held; the server has no path that asks for presence.
-//!
-//! Only [`NodeSecrets::unlock`] takes the hardware factor, and only operator
-//! actions call it, so a background refresh that finds standard locked gets
-//! [`Error::Locked`] and nothing prompts.
+//! Process-local vault access. Background callers can use existing Standard
+//! access and never receive the factor that can prompt the operator.
 use control_secrets::{Error, HardwareFactor, Held, Paths, Session, Store, UnixSeconds};
 use std::{
+    os::unix::fs::MetadataExt,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-/// The auto-lock when `secrets.json` does not set one.
 const AUTO_LOCK: Duration = Duration::from_secs(15 * 60);
 const SETTINGS: &str = "secrets.json";
 
-/// The operator's vault settings, in `secrets.json` in the node configuration.
 #[derive(serde::Deserialize)]
 struct Settings {
-    /// Seconds a standard unlock lasts; 0 unlocks for the one action only.
     auto_lock_seconds: u64,
 }
 
 pub(crate) struct NodeSecrets {
     paths: Option<Paths>,
-    store: Mutex<Option<Arc<Store>>>,
-    standard: Mutex<Held>,
+    open: Mutex<Open>,
     auto_lock: Duration,
 }
 
-/// Where the standard tier stands, for the operator's page.
+#[derive(Default)]
+struct Open {
+    store: Option<(KeyFileStamp, Arc<Store>)>,
+    standard: Held,
+    deadline: Option<Instant>,
+}
+
+impl Open {
+    fn lock_standard(&mut self) {
+        self.standard = Held::default();
+        self.deadline = None;
+    }
+
+    fn expire(&mut self, now: UnixSeconds) -> Option<u64> {
+        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            self.lock_standard();
+        }
+        let left = self.standard.lapse(now);
+        if left.is_none() {
+            self.deadline = None;
+        }
+        left
+    }
+}
+
+/// Rekey and recovery publish a replacement key file by rename. Renaming
+/// invalidates both the cached store and any session opened under the old key.
+/// The store still authenticates the index and rollback anchor on each use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct KeyFileStamp {
+    device: u64,
+    inode: u64,
+    changed: i64,
+    changed_ns: i64,
+}
+
+impl KeyFileStamp {
+    fn read(paths: &Paths) -> Option<Self> {
+        let key = std::fs::symlink_metadata(&paths.key).ok()?;
+        key.is_file().then(|| Self {
+            device: key.dev(),
+            inode: key.ino(),
+            changed: key.ctime(),
+            changed_ns: key.ctime_nsec(),
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// No vault, or it could not be opened.
     Unavailable,
-    /// No hardware factor: each use reads the key file; nothing to unlock.
     PerUse,
     Locked,
-    Unlocked {
-        seconds_left: u64,
-    },
+    Unlocked { seconds_left: u64 },
+}
+
+impl Standing {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::PerUse => "per_use",
+            Self::Locked => "locked",
+            Self::Unlocked { .. } => "unlocked",
+        }
+    }
 }
 
 impl NodeSecrets {
-    /// The node's vault and the operator's auto-lock.
     pub(crate) fn node() -> Self {
         let auto_lock = crate::config::directory()
             .ok()
@@ -61,36 +101,46 @@ impl NodeSecrets {
     pub(crate) fn at(paths: Option<Paths>, auto_lock: Duration) -> Self {
         Self {
             paths,
-            store: Mutex::new(None),
-            standard: Mutex::new(Held::default()),
+            open: Mutex::new(Open::default()),
             auto_lock,
         }
     }
 
-    /// The unlocked everyday store, opening it on first need. Never prompts.
-    pub(crate) fn store(&self) -> Option<Arc<Store>> {
-        let mut slot = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = self
-                .paths
-                .clone()
-                .and_then(|paths| Store::unlock(paths).ok())
-                .map(Arc::new);
+    fn load(&self, open: &mut Open) -> Option<Arc<Store>> {
+        let paths = self.paths.as_ref()?;
+        let stamp = KeyFileStamp::read(paths);
+        if let Some((cached, store)) = &open.store
+            && Some(*cached) == stamp
+        {
+            return Some(Arc::clone(store));
         }
-        slot.clone()
+        open.store = None;
+        open.lock_standard();
+        let stamp = stamp?;
+        let store = Arc::new(Store::unlock(paths.clone()).ok()?);
+        if KeyFileStamp::read(paths) != Some(stamp) {
+            return None;
+        }
+        open.store = Some((stamp, Arc::clone(&store)));
+        Some(store)
     }
 
-    /// Runs `use_session` with the held standard session, or, when standard
-    /// needs no factor, a session for this use only. Never prompts: locked
-    /// is [`Error::Locked`].
+    /// The Everyday store, opened on first use without prompting.
+    pub(crate) fn store(&self) -> Option<Arc<Store>> {
+        self.load(&mut self.open.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Uses existing Standard access or derives a per-use key when the vault
+    /// has no hardware factor. A locked hardware vault returns Locked.
     pub(crate) fn with_standard<T>(
         &self,
         now: UnixSeconds,
         use_session: impl FnOnce(&Store, &Session) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let store = self.store().ok_or(Error::NoVault)?;
-        let mut held = self.standard.lock().unwrap_or_else(PoisonError::into_inner);
-        match held.current(now) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = self.load(&mut open).ok_or(Error::NoVault)?;
+        open.expire(now);
+        match open.standard.current(now) {
             Some(session) => use_session(&store, session),
             None => {
                 let once = store.unlock_standard(None, now, Duration::ZERO)?;
@@ -99,31 +149,46 @@ impl NodeSecrets {
         }
     }
 
-    /// The operator's Unlock: one confirmation on `factor` (when the key
-    /// file needs one) opens standard until the auto-lock. With an auto-lock
-    /// of 0 the session covers only the second it was opened in, which is
-    /// enough for the action that asked.
-    pub(crate) fn unlock(&self, factor: Option<&dyn HardwareFactor>, now: UnixSeconds) -> Result<(), Error> {
+    pub(crate) fn unlock(
+        &self,
+        factor: Option<&dyn HardwareFactor>,
+        now: impl FnOnce() -> UnixSeconds,
+    ) -> Result<(), Error> {
         let store = self.store().ok_or(Error::NoVault)?;
-        let session = store.unlock_standard(factor, now, self.auto_lock)?;
-        self.standard
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .hold(session);
+        if !store.has_factor() {
+            return Ok(());
+        }
+        let session = store.unlock_standard_with_clock(factor, self.auto_lock, now)?;
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = self.load(&mut open).ok_or(Error::NoVault)?;
+        if !Arc::ptr_eq(&store, &current) {
+            return Err(Error::Locked);
+        }
+        open.deadline = Instant::now().checked_add(self.auto_lock.max(Duration::from_secs(1)));
+        open.standard.hold(session);
         Ok(())
     }
 
-    /// Where standard stands at `now`; a lapsed session is dropped (zeroed) here.
+    /// OAuth sign-in spans the browser redirect and needs a Standard lease.
+    pub(crate) fn browser_unlock_possible(&self) -> bool {
+        !self.auto_lock.is_zero() || self.store().is_some_and(|store| !store.has_factor())
+    }
+
     pub(crate) fn standing(&self, now: UnixSeconds) -> Standing {
-        let Some(store) = self.store() else {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(store) = self.load(&mut open) else {
             return Standing::Unavailable;
         };
-        let left = self.standard.lock().unwrap_or_else(PoisonError::into_inner).lapse(now);
-        match (store.has_factor(), left) {
+        match (store.has_factor(), open.expire(now)) {
             (false, _) => Standing::PerUse,
             (true, Some(seconds_left)) => Standing::Unlocked { seconds_left },
             (true, None) => Standing::Locked,
         }
+    }
+
+    /// Sweep expired in-memory keys on the server's existing maintenance tick.
+    pub(crate) fn expire(&self, now: UnixSeconds) {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner).expire(now);
     }
 }
 

@@ -3,8 +3,8 @@
 //! frames it at the origin the server listed, sandboxed with
 //! [`SANDBOX`], beside an "open in new tab" link and a reload control. A
 //! preview that is not running is listed with its state and never framed.
-use crate::drawer::{self, Drawer, Slots, read};
-use control_context::preview_view::{Address, Endpoint, Listing, SANDBOX, State};
+use crate::drawer::{self, Drawer, Slots};
+use control_context::preview_view::{Address, Document, Endpoint, Listing, SANDBOX, State};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
@@ -15,25 +15,103 @@ const SLOTS: Slots = Slots {
 };
 
 pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
-    drawer::attach(document, &SLOTS, list).map(|_| ())
+    let Some(drawer) = drawer::attach(document, &SLOTS, list)? else {
+        return Ok(());
+    };
+    let changed = Closure::<dyn FnMut()>::new(move || {
+        if drawer
+            .document
+            .query_selector("details[data-previews][open]")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            list(&drawer);
+        }
+    });
+    document.add_event_listener_with_callback(crate::REFRESH, changed.as_ref().unchecked_ref())?;
+    changed.forget();
+    Ok(())
 }
 
 fn list(drawer: &Rc<Drawer>) {
-    let drawer = drawer.clone();
-    read(&format!("{}/list", drawer.base), move |text| {
-        drawer.list.set_text_content(None);
-        // Parsing re-checks every address; a listing with any other URL is
-        // refused whole.
-        match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
-            Some(listing) if listing.endpoints.is_empty() => drawer.say(&drawer.list, "No previews in this DM."),
-            Some(listing) => listing.endpoints.into_iter().for_each(|endpoint| {
+    drawer.reload(listed);
+}
+fn listed(drawer: &Rc<Drawer>, text: Option<String>) {
+    let selected = drawer.list.get_attribute("data-selected");
+    drawer.list.set_text_content(None);
+    // Parsing re-checks every address; a listing with any other URL is
+    // refused whole.
+    match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
+        Some(listing) if listing.endpoints.is_empty() && listing.documents.is_empty() => {
+            drawer.say(&drawer.list, "No previews in this DM.")
+        }
+        Some(listing) => {
+            for document in listing.documents {
+                let key = format!("doc:{}", document.id);
+                if selected.as_deref() == Some(&key)
+                    && drawer
+                        .view
+                        .query_selector(".document-preview")
+                        .ok()
+                        .flatten()
+                        .and_then(|shown| shown.text_content())
+                        .as_deref()
+                        != Some(document.text.as_str())
+                {
+                    show_document(drawer, &document);
+                }
+                let title = document.title.clone();
+                drawer.named_choice(&key, &title, "Google Doc", move |drawer| {
+                    show_document(drawer, &document)
+                });
+            }
+            listing.endpoints.into_iter().for_each(|endpoint| {
                 let details = format!(":{} · {}", endpoint.port, endpoint.state.label());
                 let (id, endpoint) = (endpoint.id.clone(), Rc::new(endpoint));
                 drawer.choice(&id, &details, move |drawer| show(drawer, &endpoint));
-            }),
-            None => drawer.say(&drawer.list, "Previews are unavailable."),
+            });
         }
-    });
+        None => drawer.say(&drawer.list, "Previews are unavailable."),
+    }
+}
+
+fn show_document(drawer: &Rc<Drawer>, document: &Document) {
+    drawer.begin(&document.title);
+    let (Some(tools), Some(body)) = (
+        drawer.element("div", Some("preview-tools"), None),
+        drawer.element("div", Some("document-preview-body"), None),
+    ) else {
+        return;
+    };
+    // Validate even persisted ids before constructing an external link.
+    if !document.id.is_empty()
+        && document
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && let Some(open) = drawer.element("a", None, Some("Open in Google Docs ↗"))
+    {
+        let _ = open.set_attribute(
+            "href",
+            &format!("https://docs.google.com/document/d/{}/edit", document.id),
+        );
+        let _ = open.set_attribute("target", "_blank");
+        let _ = open.set_attribute("rel", "noopener noreferrer");
+        let _ = tools.append_child(&open);
+    }
+    drawer.say(
+        &body,
+        "Snapshot from Control's latest document operation. Updates after Control reads or edits the document.",
+    );
+    if let Some(text) = drawer.element("pre", Some("document-preview"), Some(&document.text)) {
+        let _ = body.append_child(&text);
+    }
+    if document.truncated {
+        drawer.say(&body, "Showing the first 16,000 characters.");
+    }
+    let _ = drawer.view.append_child(&tools);
+    let _ = drawer.view.append_child(&body);
 }
 fn show(drawer: &Rc<Drawer>, endpoint: &Endpoint) {
     let turn = drawer.begin(&endpoint.id);

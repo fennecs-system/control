@@ -65,7 +65,10 @@ fn proposal(p: &Value) -> String {
 }
 
 pub(super) fn list(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
-    let listed = remote.tool("control.knowledge.list", pass(args, &["type", "offset", "limit"]))?;
+    let listed = remote.tool(
+        "control.knowledge.list",
+        pass(args, &["type", "folder", "offset", "limit"]),
+    )?;
     let entries = listed["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let offset = listed["offset"].as_u64().unwrap_or(0);
     let mut out = vec![format!(
@@ -172,7 +175,7 @@ pub(super) fn lookup(remote: &mut impl Remote, args: &Value) -> io::Result<Strin
 
 pub(super) fn propose(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let mut arguments = pass(args, &["reason", "base_revision", "chat"]);
-    arguments["note"] = pass(args, &["name", "body", "description", "type"]);
+    arguments["note"] = pass(args, &["name", "body", "description", "type", "folder"]);
     let proposed = remote.tool("control.knowledge.propose", arguments)?;
     Ok(format!(
         "Proposed {} [{}] in chat {}. Nothing is written until the operator accepts it in Control (Knowledge → Review, that DM's requests, the TUI or Discord). Follow it with knowledge_proposals.",

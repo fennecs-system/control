@@ -1,4 +1,42 @@
 use super::*;
+#[test]
+fn folder_management_is_operator_only_and_proposals_keep_the_requested_folder() {
+    let (mut state, id) = fixture();
+    assert!(
+        worker(
+            &mut state,
+            &id,
+            "control.knowledge.folder.create",
+            &json!({"path":"Private"}),
+            "folder-test",
+            |_| panic!("worker wrote a folder")
+        )
+        .is_err()
+    );
+    assert!(
+        worker(
+            &mut state,
+            &id,
+            "control.knowledge.move",
+            &json!({"id":"document:selected","revision":3,"folder":"Private"}),
+            "move-test",
+            |_| panic!("worker moved an accepted note")
+        )
+        .is_err()
+    );
+    let (proposed, _) = Proposed::parse(
+        &state.documents,
+        &json!({"note":{"name":"New","body":"text","folder":"Work/Control"},"reason":"group the work"}),
+    )
+    .unwrap();
+    let Proposed::Note(change, _) = proposed else {
+        panic!("expected a note")
+    };
+    assert_eq!(change.folder.as_deref(), Some("Work/Control"));
+    let (_, note) = crate::knowledge::admit_note(&state.documents, &change, "new".into(), 1).unwrap();
+    assert_eq!(note.folder, change.folder);
+    assert_eq!(note.body, "text");
+}
 use crate::runtime::RunStatus;
 fn fixture() -> (State, String) {
     let mut state = State::default();
@@ -26,6 +64,7 @@ fn fixture() -> (State, String) {
         revision: 3,
         body: "New live body".into(),
         saved_at: None,
+        folder: None,
     });
     state.documents.push(crate::knowledge::Document {
         id: "unselected".into(),
@@ -33,6 +72,7 @@ fn fixture() -> (State, String) {
         revision: 1,
         body: "Private draft".into(),
         saved_at: None,
+        folder: None,
     });
     (state, id)
 }
@@ -331,6 +371,7 @@ fn search_result_count_and_proposal_storage_are_bounded() {
             body: "match".repeat(1000),
             revision: 1,
             saved_at: None,
+            folder: None,
         });
     }
     let results = read(

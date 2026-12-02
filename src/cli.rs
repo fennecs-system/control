@@ -7,6 +7,7 @@ use control_discord::bridge as discord_bridge;
 
 /// Runs the command `args` names (`std::env::args`, program name first).
 pub fn run(args: &[String]) -> std::io::Result<()> {
+    crate::secrets_cli::disable_core_dumps();
     // The one execution model: every concurrent start below runs on it.
     let spawner = control_effect::spawn::Spawner::new(std::sync::Arc::new(control_effect::threads::Threads));
     if args.get(1).is_some_and(|s| s == "accounts") {
@@ -49,6 +50,25 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     if args.get(1).is_some_and(|s| s == "secrets") {
         return crate::secrets_cli::command(&args[2..]);
     }
+    if args.get(1).is_some_and(|s| s == "google" || s == "tool") {
+        let command = args[1].as_str();
+        let (name, arguments) = if command == "tool" {
+            let name = args
+                .get(2)
+                .ok_or_else(|| std::io::Error::other("control tool NAME JSON"))?;
+            let arguments = serde_json::from_str(args.get(3).map(String::as_str).unwrap_or("{}"))
+                .map_err(|_| std::io::Error::other("Expected a JSON object."))?;
+            (name.as_str(), arguments)
+        } else {
+            control_client::integrations::request(command, &args[2..].join(" "))?
+        };
+        let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
+        );
+        return Ok(());
+    }
     if args.get(1).is_some_and(|s| s == "doctor") {
         return doctor::run(&spawner);
     }
@@ -84,9 +104,11 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         println!("open --link: print a one-use local browser sign-in link");
         println!(
-            "secrets init --recovery-out PATH | add NAME [--replace] | list | remove NAME | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
+            "secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
+        println!("github allow-checkout OWNER/REPO --secret NAME: bind private checkout to a vault entry");
+        println!("{}", control_client::integrations::USAGE);
         return Ok(());
     }
     let addr = config::server_addr();

@@ -1,0 +1,268 @@
+//! Authenticated operator operations shared by HTTP MCP, stdio, CLI, TUI and
+//! forms. Workers retain their attempt-scoped Google broker and never receive
+//! vault management. Secret values use a private body or a private source file,
+//! never an MCP argument/result.
+use serde_json::{Value, json};
+use std::io;
+
+pub(crate) fn definitions() -> Vec<Value> {
+    let mut definitions = vec![
+        json!({"name":"control.google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
+            "inputSchema":{"type":"object","properties":{"action":{"enum":["status","client","connect","unlock","disconnect"]},"client_id":{"type":"string"}},"required":["action"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
+        json!({"name":"control.secrets", "description":"Manage the same node vault as control secrets and /secrets. list returns metadata only. add reads a private, owner-only local source file; never send its contents as arguments. init/recover/rekey use local paths. With no args, returns the private entry page. google-refresh-token is written only by Google sign-in.",
+            "inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"}},"source":{"type":"string","description":"Owner-only local file containing the value for add; never the value itself."}},"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}}),
+    ];
+    definitions.extend(crate::google_tools::definitions().into_iter().map(|mut tool| {
+        tool["inputSchema"]["properties"]["chat_id"] = json!({"type":"string","description":"Existing Control chat whose document grants apply. Missing access requests operator approval."});
+        tool["inputSchema"]["required"].as_array_mut().unwrap().push(json!("chat_id"));
+        tool
+    }));
+    definitions
+}
+
+pub(crate) fn known(name: &str) -> bool {
+    matches!(
+        name,
+        "control.google" | "control.secrets" | "control_google_doc" | "control_google_sheet"
+    )
+}
+
+pub(crate) fn call(shared: &crate::store::Store, name: &str, arguments: &Value) -> Value {
+    match execute(shared, name, arguments) {
+        Ok(value) => control_mcp::data(&value),
+        Err(error) => control_mcp::failure(&error.to_string()),
+    }
+}
+
+fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::Result<Value> {
+    let (google, secrets) = (shared.integrations().google(), shared.integrations().secrets());
+    match name {
+        "control.google" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                action: String,
+                client_id: Option<String>,
+            }
+            let input: Input = serde_json::from_value(arguments.clone())
+                .map_err(|_| io::Error::other("Expected action and optional client_id; never a secret value."))?;
+            let now = control_google::UnixSeconds(crate::config::unix_seconds());
+            match input.action.as_str() {
+                "status" => Ok(google.status(secrets, now)),
+                "client" => {
+                    let client = control_google::ClientId::try_from(input.client_id.as_deref().unwrap_or(""))
+                        .map_err(io::Error::other)?;
+                    crate::google_connect::save_client_id(&client)?;
+                    Ok(json!({"saved":true}))
+                }
+                "connect" => Ok(
+                    json!({"authorization_url":google.connect(secrets, now)?, "message":"Open this URL in your browser to approve Google access. The callback completes the same connection used by every interface."}),
+                ),
+                "unlock" => {
+                    google.unlock(secrets)?;
+                    Ok(google.status(secrets, control_google::UnixSeconds(crate::config::unix_seconds())))
+                }
+                "disconnect" => {
+                    google.disconnect(secrets)?;
+                    Ok(json!({"connected":false}))
+                }
+                _ => Err(io::Error::other("Use status, client, connect, unlock or disconnect.")),
+            }
+        }
+        "control.secrets" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                #[serde(default)]
+                args: Vec<String>,
+                source: Option<String>,
+            }
+            let input: Input = serde_json::from_value(arguments.clone()).map_err(|_| {
+                io::Error::other("Expected args and optional private source path; never a secret value.")
+            })?;
+            if input.args.is_empty() {
+                return Ok(json!({"entry_url":format!("{}/secrets", crate::config::server_url())}));
+            }
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            if input.args.first().is_some_and(|arg| arg == "add") {
+                let path = input.source.ok_or_else(|| {
+                    io::Error::other("Use a private source file for MCP, or enter the value privately at /secrets.")
+                })?;
+                bytes = private_source(std::path::Path::new(&path))?;
+            } else if input.source.is_some() {
+                return Err(io::Error::other("source is only used by add."));
+            }
+            let message = crate::secrets_cli::operator(&input.args, &bytes)?;
+            Ok(json!({"message":message}))
+        }
+        "control_google_doc" | "control_google_sheet" => document(shared, name, arguments),
+        _ => Err(io::Error::other("Unknown integration tool.")),
+    }
+}
+
+fn private_source(path: &std::path::Path) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let fail = |_| io::Error::other("Cannot read a private owner-only regular source file (maximum 64 KiB).");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(fail)?;
+    let metadata = file.metadata().map_err(fail)?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::getuid() }
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() > control_secrets::VALUE_LIMIT as u64
+    {
+        return Err(fail(io::Error::other("unsafe source")));
+    }
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(control_secrets::VALUE_LIMIT + 1));
+    file.take(control_secrets::VALUE_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(fail)?;
+    if bytes.len() > control_secrets::VALUE_LIMIT {
+        return Err(fail(io::Error::other("source too large")));
+    }
+    Ok(bytes)
+}
+
+fn document(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::Result<Value> {
+    let chat = arguments["chat_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("chat_id is required; document grants belong to a Control chat."))?;
+    let mut input = arguments.clone();
+    input
+        .as_object_mut()
+        .ok_or_else(|| io::Error::other("Expected an object."))?
+        .remove("chat_id");
+    let plan = shared
+        .read(|state| {
+            if !state.chats.iter().any(|c| c.id == chat) {
+                return Err("Unknown Control chat.".to_owned());
+            }
+            crate::google_tools::plan(&state.grants, chat, name, &input)
+        })
+        .map_err(|_| io::Error::other("Control state is unavailable."))?
+        .map_err(io::Error::other)?;
+    if !shared.integrations().google().connected() {
+        return Err(io::Error::other(
+            "Google is not connected. Use control.google status or open Integrations → Google to finish setup.",
+        ));
+    }
+    let answer = crate::google_tools::execute_plan(shared, plan);
+    if answer["isError"] == true {
+        return Err(io::Error::other(
+            answer["content"][0]["text"]
+                .as_str()
+                .unwrap_or("Google operation failed."),
+        ));
+    }
+    Ok(answer["structuredContent"]["data"].clone())
+}
+
+/// The web form uses exactly the same chat grants and operations as MCP.
+pub(crate) fn http(
+    shared: &crate::store::Store,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> Option<crate::server::routes::Response> {
+    if target == "/google/documents" && method == "GET" {
+        let chats = shared
+            .read(|state| {
+                state
+                    .chats
+                    .iter()
+                    .map(|chat| {
+                        (
+                            chat.id.clone(),
+                            crate::callsigns::name_or_id(&state.chats, &chat.id).into_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .ok()?;
+        let page = crate::pages::google_documents(&chats);
+        return Some(crate::server::routes::Response::built(
+            "200 OK",
+            "text/html; charset=utf-8",
+            page.as_bytes(),
+            "",
+            control_http::Policy::Restricted,
+        ));
+    }
+    if target != "/google/document" {
+        return None;
+    }
+    if method != "POST" {
+        return Some(crate::server::routes::Response::built(
+            "405 Method Not Allowed",
+            "text/plain",
+            b"Method not allowed",
+            "",
+            control_http::Policy::Restricted,
+        ));
+    }
+    let fields = crate::fields(&String::from_utf8_lossy(body));
+    let field = |name| fields.get(name).map(String::as_str).unwrap_or("");
+    let name = if field("kind") == "sheet" {
+        "control_google_sheet"
+    } else {
+        "control_google_doc"
+    };
+    let mut args = json!({"chat_id":field("chat_id"), "action":field("action")});
+    let result = if name == "control_google_doc" {
+        if field("action") == "create" {
+            args["title"] = json!(field("title"));
+        } else {
+            args["document"] = json!(field("document"));
+        }
+        if field("action") != "read" {
+            args["text"] = json!(field("text"));
+        }
+        if field("action") == "replace" {
+            args["find"] = json!(field("find"));
+        }
+        execute(shared, name, &args)
+    } else {
+        args["spreadsheet"] = json!(field("document"));
+        args["range"] = json!(field("range"));
+        if field("action") != "read" {
+            args["rows"] = json!(
+                field("rows")
+                    .lines()
+                    .map(|row| row.split('\t').collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            );
+        }
+        execute(shared, name, &args)
+    };
+    Some(document_result(result))
+}
+
+fn document_result(result: io::Result<Value>) -> crate::server::routes::Response {
+    let text = match result {
+        Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_default(),
+        Err(error) => error.to_string(),
+    };
+    let page = crate::pages::shell(
+        "integrations",
+        &format!(
+            "<p><a href='/google/documents'>← Google documents</a></p><h2>Google operation</h2><pre>{}</pre>",
+            crate::pages::escape(&text)
+        ),
+    );
+    crate::server::routes::Response::built(
+        "200 OK",
+        "text/html; charset=utf-8",
+        page.as_bytes(),
+        "",
+        control_http::Policy::Restricted,
+    )
+}
+
+#[cfg(test)]
+mod tests;

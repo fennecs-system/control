@@ -145,7 +145,12 @@ pub(crate) fn body_limit(target: &str) -> usize {
     let path = target.split('?').next().unwrap_or(target);
     let renamed = url_names::renamed(path);
     let path = renamed.as_deref().unwrap_or(path);
-    if ["/knowledge/save", "/save", "/dna/save"].contains(&path) {
+    if path == "/secrets/value" {
+        control_secrets::VALUE_LIMIT
+    } else if path == "/secrets" {
+        // URL encoding can expand each value byte to three characters.
+        3 * control_secrets::VALUE_LIMIT + 4096
+    } else if ["/knowledge/save", "/save", "/dna/save"].contains(&path) {
         512 * 1024
     } else if ["/dms", "/mcp"].contains(&path)
         || path
@@ -274,6 +279,12 @@ pub(crate) fn respond(
     }
     if tools_http::handle(&mut out, state.integrations(), spawner, method, target, body) {
         return Response::Built(out);
+    }
+    if let Some(response) = crate::secrets_web::http(method, target, body) {
+        return response;
+    }
+    if let Some(response) = crate::operator_integrations::http(state, method, target, body) {
+        return response;
     }
     if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body) {
         return response;

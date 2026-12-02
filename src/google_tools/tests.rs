@@ -36,6 +36,63 @@ fn append() -> Value {
     json!({"action": "append", "document": DOC, "text": "Walls done."})
 }
 
+#[test]
+fn creation_needs_no_file_grant_but_later_edits_do() {
+    let grants = Records::default();
+    assert!(matches!(
+        plan(
+            &grants,
+            "c-1",
+            "control_google_doc",
+            &json!({"action":"create", "title":"Hello", "text":"Hello world"})
+        ),
+        Ok(Plan::Create { .. })
+    ));
+    assert_eq!(grants.waiting().count(), 0);
+    assert!(matches!(
+        plan(&grants, "c-1", "control_google_doc", &append()),
+        Ok(Plan::Ask { .. })
+    ));
+}
+
+#[test]
+fn reading_a_linked_doc_is_automatic_but_writing_requires_one_grant() {
+    assert!(matches!(
+        plan(
+            &Records::default(),
+            "c-1",
+            "control_google_sheet",
+            &json!({"action":"read", "spreadsheet":DOC, "range":"A1:B2"})
+        ),
+        Ok(Plan::Ask {
+            access: Access::Google { mode: Mode::Read, .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        plan(&Records::default(), "c-1", "control_google_doc", &read()),
+        Ok(Plan::Document { .. })
+    ));
+    assert!(matches!(
+        plan(&Records::default(), "c-1", "control_google_doc", &append()),
+        Ok(Plan::Ask {
+            access: Access::Google {
+                mode: Mode::ReadWrite,
+                ..
+            },
+            ..
+        })
+    ));
+    let grants = granted(Mode::ReadWrite);
+    for args in [read(), append()] {
+        assert!(matches!(
+            plan(&grants, "c-1", "control_google_doc", &args),
+            Ok(Plan::Document { .. })
+        ));
+    }
+    assert_eq!(grants.waiting().count(), 0);
+}
+
 /// Answers Google API requests from a script and counts them.
 struct Google {
     sent: RefCell<usize>,
@@ -62,9 +119,9 @@ impl TokenSource for Canary {
 }
 
 #[test]
-fn an_unlisted_document_becomes_one_request_and_no_google_call() {
+fn editing_an_unlisted_document_becomes_one_request_and_no_google_call() {
     let mut grants = Records::default();
-    let Ok(Plan::Ask { chat, access }) = plan(&grants, "c-1", "control_google_doc", &read()) else {
+    let Ok(Plan::Ask { chat, access }) = plan(&grants, "c-1", "control_google_doc", &append()) else {
         panic!("an unlisted document is asked for")
     };
     let answer = ask(&mut grants, &chat, access.clone(), RequestId("g-1".into()), 1);
@@ -84,7 +141,7 @@ fn a_read_only_grant_refuses_a_write_and_asks_for_read_write() {
     let grants = granted(Mode::Read);
     assert!(matches!(
         plan(&grants, "c-1", "control_google_doc", &read()),
-        Ok(Plan::Run(_))
+        Ok(Plan::Document { .. })
     ));
     let Ok(Plan::Ask { access, .. }) = plan(&grants, "c-1", "control_google_doc", &append()) else {
         panic!("a write on a read-only grant is not run")
@@ -96,14 +153,14 @@ fn a_read_only_grant_refuses_a_write_and_asks_for_read_write() {
             ..
         }
     ));
-    // Another chat holds nothing.
+    // Reads are automatic; write grants remain scoped to one chat.
     assert!(matches!(
-        plan(&grants, "c-2", "control_google_doc", &read()),
+        plan(&grants, "c-2", "control_google_doc", &append()),
         Ok(Plan::Ask { .. })
     ));
     assert!(matches!(
         plan(&granted(Mode::ReadWrite), "c-1", "control_google_doc", &append()),
-        Ok(Plan::Run(_))
+        Ok(Plan::Document { .. })
     ));
 }
 
@@ -133,7 +190,7 @@ fn the_drive_cannot_be_listed_or_searched() {
 #[test]
 fn an_allowed_call_reaches_google_once_and_never_shows_the_token() {
     let grants = granted(Mode::Read);
-    let Ok(Plan::Run(authorized)) = plan(&grants, "c-1", "control_google_doc", &read()) else {
+    let Ok(Plan::Document { authorized, .. }) = plan(&grants, "c-1", "control_google_doc", &read()) else {
         panic!("an allowed read runs")
     };
     let google = Google {

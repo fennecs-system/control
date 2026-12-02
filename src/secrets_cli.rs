@@ -99,6 +99,26 @@ fn keys<'s>(
     })
 }
 
+/// The same vault command from an authenticated operator surface. Values are
+/// private request bodies, never MCP arguments or results.
+pub(crate) fn operator(args: &[String], mut input: &[u8]) -> io::Result<String> {
+    disable_core_dumps();
+    let mut out = Vec::new();
+    with_factor(|factor| run(args, node_paths()?, factor, &mut input, false, &mut out))?;
+    String::from_utf8(out).map_err(io::Error::other)
+}
+
+fn google_tier(name: &SecretName, tier: Tier) -> io::Result<()> {
+    if matches!(
+        name.as_str(),
+        crate::google_connect::CLIENT_SECRET | crate::google_connect::REFRESH_TOKEN
+    ) && tier != Tier::Standard
+    {
+        return Err(io::Error::other("Google credentials require the Standard access tier."));
+    }
+    Ok(())
+}
+
 /// Runs one subcommand with its paths, the hardware factor this machine can
 /// offer, input and output passed in, so tests drive it.
 pub fn run(
@@ -138,6 +158,7 @@ pub fn run(
                 ));
             }
             let tier = tier(flag, value)?;
+            google_tier(&name, tier)?;
             let store = Store::unlock(paths).map_err(fail)?;
             let value = read_value(input, terminal)?;
             let expect = if replace.is_some() { Expect::Any } else { Expect::Absent };
@@ -174,6 +195,7 @@ pub fn run(
         (Some("retier"), Some(name), flag, value, None, None) => {
             let name = SecretName::try_from(name).map_err(fail)?;
             let to = tier(flag, value)?;
+            google_tier(&name, to)?;
             let store = Store::unlock(paths).map_err(fail)?;
             let from = store
                 .list()
@@ -292,7 +314,7 @@ impl Drop for EchoOff {
 }
 
 /// A crash while a value is in memory must not write it into a core file.
-fn disable_core_dumps() {
+pub(crate) fn disable_core_dumps() {
     let none = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

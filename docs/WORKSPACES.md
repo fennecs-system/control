@@ -97,6 +97,21 @@ times appear in recent activity.
 
 ## Local previews
 
+Published HTML outputs also have a live viewer. Choose a file in the DM's
+Artifacts panel; **Open in new tab** follows that same path (for example,
+`index.html`) through later publications. Both the panel and the separate tab
+reload after a newer output publishes, including changes to adjacent assets.
+Unrelated state updates keep the current frame. A missing file is reported while
+the viewer waits for a future publication; temporary connection errors retry.
+This supports sites updated by recurring tasks without another chat message.
+Publication is the update boundary; edits in an unfinished workspace appear
+when published. Each published version retains its sealed sandbox and history.
+
+**Expand** gives an artifact or app preview the full viewport with a compact
+chat bar and **Restore** button. Workspace headers and the DM drawer are hidden
+while expanded; the draft and navigation state return when restored. Live app
+preview links still open their running service in another tab.
+
 Trusting a project also lets its agents serve local HTTP previews:
 
 - `control_preview_start` takes a server `command` and its container `port`.
@@ -125,7 +140,9 @@ Previews outlive the agent turn. On restart, Control checks the saved container
 identity and mount policy before rebinding the same local port; a busy port or
 changed container makes the preview unavailable rather than adopting or
 overwriting anything. Stop previews from their chat. Container logs are bounded
-and kept until the preview stops.
+and kept until the preview stops. If the container stops by other means, the next request
+gets a 502 page saying so, the preview is listed unavailable and its port is
+released.
 
 For non-HTTP protocols, use [scoped TCP ports](PORTS.md).
 

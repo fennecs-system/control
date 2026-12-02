@@ -116,13 +116,14 @@
 .history-dm .history-controls{margin:6px 0 10px 34px}
 @media(max-width:860px){.history-head{display:none}.history-dm>summary{grid-template-columns:minmax(0,1fr) auto;row-gap:2px}.dm-who,.dm-when,.dm-count{grid-column:1}.dm-tokens{grid-column:2;grid-row:1}.dm-open{grid-column:2}.history-turn{grid-template-columns:minmax(0,1fr) auto;row-gap:1px}.turn-what,.turn-model{grid-column:1/3}.turn-tokens,.turn-time{text-align:left}}
 .session-view .chat-workspace>main{height:100%;min-height:0;margin:0 auto}
-.conversation-heading h2{max-width:100%}
+.session-view .chat-workspace>main:has([name=chat-drawer][open]){max-width:none;width:100%}
+.conversation-heading>h2{max-width:100%}
 @media(max-width:930px){
   .chat-workspace:has(.conversation-toggle[open]){padding-left:0}
   .session-view .conversation-toggle>.conversation-navigation{top:72px;height:calc(100% - 72px);width:min(300px,90%);z-index:3;box-shadow:12px 0 30px #0006}
   .conversation-navigation nav{flex-direction:column;overflow:auto}
   .conversation-heading{gap:12px}
-  .conversation-heading h2{min-width:0}
+  .conversation-heading>h2{min-width:0}
   .conversation-toggle>summary span{display:none}
 }
 @media(max-width:580px){
@@ -131,7 +132,26 @@
   .session-view .chat-workspace>main{height:auto;flex:1;min-height:0}
 }
 /* Model configuration shares cards, spacing and controls across both adapters. */
-.providers-page{max-width:900px;min-width:0}
+.authority-page{min-width:0}
+.authority-page>h2{margin-bottom:12px}
+.authority-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line);margin:0 0 20px}
+.authority-tabs a{display:block;padding:7px 10px;margin:0;border:0;border-bottom:2px solid transparent;border-radius:0;font-size:12px;color:var(--muted)}
+.authority-tabs a:hover,.authority-tabs a[aria-current]{color:var(--purple);border-bottom-color:var(--purple);background:#b5a0ff08}
+.authority-page:not([data-tab=requests]) .authority-requests,.authority-page:not([data-tab=activity]) .authority-activity{display:none}
+.authority-page:is([data-tab=requests],[data-tab=activity]) .authority-settings{display:none}
+.authority-page:not([data-tab=automation]) .authority-automation,.authority-page:not([data-tab=agents]) .authority-agents{display:none}
+.authority-page .permissions{display:block;margin-top:16px}
+.authority-page .permissions label{display:block;margin:10px 0}
+.authority-page .permissions input[type=checkbox],.authority-page .permissions input[type=radio]{display:inline-block;vertical-align:middle;width:auto;margin:0 6px 0 0;accent-color:var(--purple)}
+.authority-page .permissions select,.authority-page .permissions textarea{display:block;width:100%;max-width:600px;margin-top:6px}
+.authority-page .permissions fieldset{padding:12px 0;margin:0 0 16px;border:0}
+.authority-page .permissions legend{font-size:14px;color:var(--text);padding:0 0 6px}
+.authority-page .muted{font-size:12px;line-height:1.6}
+.permission-details{border-top:1px solid var(--line);padding:12px 0;margin-top:14px}
+.permission-details>summary,.legacy-access>summary{cursor:pointer;color:var(--muted);font-size:12px}
+.permission-details[open]>summary{margin-bottom:12px;color:var(--purple)}
+.legacy-access{margin-top:24px;border-top:1px solid var(--line);padding-top:12px}
+.providers-page{min-width:0}
 .providers-page h3{font-size:16px;color:var(--text)}
 .providers-page h4{font-size:14px;font-weight:500;margin:0;color:var(--text)}
 .provider-description{font-size:12px;color:var(--muted);margin:8px 0 18px;overflow-wrap:anywhere}

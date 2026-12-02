@@ -1,6 +1,8 @@
 //! Real server-process checks, with isolated placeholder-only configuration.
 #[path = "graceful_shutdown/http_admission.rs"]
 mod http_admission;
+#[path = "graceful_shutdown/integrations.rs"]
+mod integrations;
 use std::{
     fs,
     io::{Read, Write},

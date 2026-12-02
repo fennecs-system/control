@@ -11,6 +11,21 @@ pub(super) struct Entry {
 
 const LOCAL: &[Entry] = &[
     Entry {
+        text: "/google",
+        usage: "/google status | client ID | connect | unlock | disconnect | secret | doc CHAT JSON | sheet CHAT JSON",
+        description: "Google setup and Docs/Sheets through the shared operator service",
+    },
+    Entry {
+        text: "/secrets",
+        usage: "/secrets list | init --recovery-out PATH | add NAME --source PATH | remove NAME | rekey | recover --recovery-key PATH",
+        description: "Manage the node vault; no values in chat (empty command shows private entry URL)",
+    },
+    Entry {
+        text: "/tool",
+        usage: "/tool NAME JSON",
+        description: "Call a shared operator MCP operation",
+    },
+    Entry {
         text: "/github",
         usage: control_context::github::USAGE,
         description: "Inspect, comment, edit or merge PRs through the configured GitHub tools",
@@ -225,7 +240,7 @@ pub(super) fn help() -> String {
         text.push_str(entry.description);
         text.push_str("\n\n");
     }
-    text.push_str("Keyboard\n\nTab completes the selected command; it does not execute it.\n↑ ↓ choose a command · Esc dismisses suggestions or returns to chat\nEnter sends · Alt+Enter inserts a newline\nPageUp / PageDown scroll · End follows new output\nCtrl+↑ / Ctrl+↓ switch conversations\nCtrl+N starts a chat · Ctrl+Q exits\n\n/improve REQUEST asks agents to develop Control using the server's configured tools and permissions.\n/open /absolute/path requests a project folder; review it before /trust, or /dismiss it.\n/open takes several folders: separate paths with spaces or commas, or put one per line (Alt+Enter); quote a path that has a space before a /. ~ is the node user's home.\n/services lists this DM's team services; /services stop ID or all stops them.\n");
+    text.push_str("Keyboard\n\nTab completes the selected command; it does not execute it.\n↑ ↓ choose a command · Esc dismisses suggestions or returns to chat\nEnter sends · Alt+Enter inserts a newline\nPageUp / PageDown scroll · End follows new output\n← opens chats when the composer is empty · Ctrl+↑ / Ctrl+↓ switch conversations\nCtrl+N starts a chat · Ctrl+Q exits\n\n/improve REQUEST asks agents to develop Control using the server's configured tools and permissions.\n/open /absolute/path requests a project folder; review it before /trust, or /dismiss it.\n/open takes several folders: separate paths with spaces or commas, or put one per line (Alt+Enter); quote a path that has a space before a /. ~ is the node user's home.\n/services lists this DM's team services; /services stop ID or all stops them.\n");
     text
 }
 

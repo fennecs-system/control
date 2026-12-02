@@ -32,6 +32,7 @@ mod history_view;
 mod host_shell;
 mod ids;
 mod observe;
+mod operator_integrations;
 mod pagination;
 mod turn_context;
 #[path = "../tools/service-runner/frame.rs"]
@@ -94,6 +95,7 @@ mod rust_bench;
 mod scheduler;
 mod scores;
 mod secrets_cli;
+mod secrets_web;
 mod server;
 mod services;
 mod session_http;

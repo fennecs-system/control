@@ -254,6 +254,9 @@ impl Tx {
     pub(crate) fn at(stamp: u64) -> Self {
         Self { stamp }
     }
+    pub(crate) fn unix_ms(self) -> u64 {
+        self.stamp / 1_000_000
+    }
     /// A fresh run id: the stamp names the transaction, the ledger position
     /// the run within it (`created_ms` reads the stamp back).
     fn run_id(self, runs: &Runs) -> RunId {

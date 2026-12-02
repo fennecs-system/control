@@ -30,10 +30,67 @@ pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
     let Some(drawer) = drawer::attach(document, &SLOTS, list)? else {
         return Ok(());
     };
-    let listed = Closure::<dyn FnMut()>::new(move || list(&drawer));
+    let changed_drawer = drawer.clone();
+    let listed = Closure::<dyn FnMut()>::new(move || list(&changed_drawer));
     document.add_event_listener_with_callback(CHANGED, listed.as_ref().unchecked_ref())?;
     listed.forget();
+    let recovering = drawer.clone();
+    let retry = Closure::<dyn FnMut()>::new(move || {
+        if recovering.list.has_attribute("data-unavailable")
+            && recovering
+                .document
+                .query_selector("details[data-artifacts][open]")
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            recovering.revision(revised);
+        }
+    });
+    if let Some(window) = web_sys::window() {
+        window.set_interval_with_callback_and_timeout_and_arguments_0(retry.as_ref().unchecked_ref(), 10_000)?;
+    }
+    retry.forget();
+    // Also follow publications in a standalone tab, or with the transcript
+    // hidden by focus mode. Keep the iframe when the output has not changed.
+    let shown = Closure::<dyn FnMut()>::new(move || {
+        if drawer
+            .document
+            .query_selector("details[data-artifacts][open]")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            drawer.revision(revised);
+        }
+    });
+    document.add_event_listener_with_callback(crate::REFRESH, shown.as_ref().unchecked_ref())?;
+    shown.forget();
     Ok(())
+}
+
+pub(crate) fn attach_live_page(document: &web_sys::Document) -> Result<bool, JsValue> {
+    if document.query_selector("[data-live-artifact]")?.is_none() {
+        return Ok(false);
+    }
+    attach(document)?;
+    Ok(true)
+}
+
+fn revised(drawer: &Rc<Drawer>, text: Option<String>) {
+    let artifact = text
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("artifact").cloned());
+    match artifact {
+        Some(serde_json::Value::String(output)) => {
+            if drawer.list.get_attribute("data-revision").as_deref() != Some(output.as_str()) {
+                let _ = drawer.list.set_attribute("data-revision", &output);
+                list(drawer);
+            }
+        }
+        Some(serde_json::Value::Null) => list(drawer),
+        _ => listed(drawer, None),
+    }
 }
 /// Reads the newest output a transcript `body` names (`data-artifact`) and has
 /// the pane list again when it differs from the one last seen. A DM first seen
@@ -84,24 +141,57 @@ fn counted(drawer: &Drawer, files: usize) {
 }
 
 fn list(drawer: &Rc<Drawer>) {
-    let drawer = drawer.clone();
-    read(&format!("{}/list", drawer.base), move |text| {
-        match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
-            Some(listing) => show_files(&drawer, listing),
-            None => {
-                drawer.list.set_text_content(None);
-                drawer.say(&drawer.list, "Artifacts are unavailable.");
+    drawer.reload(listed);
+}
+fn listed(drawer: &Rc<Drawer>, text: Option<String>) {
+    match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
+        Some(listing) => show_files(drawer, listing),
+        None => {
+            let _ = drawer.list.set_attribute("data-unavailable", "");
+            let _ = drawer.list.remove_attribute("data-revision");
+            if let Ok(Some(status)) = drawer.document.query_selector("[data-live-status]") {
+                status.set_text_content(Some("Updates unavailable; reconnecting…"));
+            }
+            if drawer.list.query_selector("[data-load-error]").ok().flatten().is_none()
+                && let Some(error) = drawer.element("p", Some("muted"), Some("Updates unavailable; reconnecting…"))
+            {
+                let _ = error.set_attribute("data-load-error", "");
+                let _ = drawer.list.append_child(&error);
             }
         }
-    });
+    }
 }
 fn show_files(drawer: &Rc<Drawer>, listing: Listing) {
+    let _ = drawer.list.remove_attribute("data-unavailable");
+    if let Ok(Some(status)) = drawer.document.query_selector("[data-live-status]") {
+        status.set_text_content(Some("Live updates"));
+    }
+    if let Ok(Some(error)) = drawer.list.query_selector("[data-load-error]") {
+        error.remove();
+    }
+    let output = listing.artifact.as_deref().unwrap_or("");
+    if drawer.list.get_attribute("data-output").as_deref() == Some(output) {
+        return;
+    }
+    let _ = drawer.list.set_attribute("data-output", output);
     // Choosing it again after a new turn reloads its view.
-    let chosen = chosen(drawer);
+    let chosen = chosen(drawer).or_else(|| {
+        drawer
+            .document
+            .query_selector("[data-live-file]")
+            .ok()
+            .flatten()
+            .and_then(|element| element.get_attribute("data-live-file"))
+    });
     drawer.list.set_text_content(None);
     counted(drawer, listing.files.len());
     let Some(artifact) = listing.artifact else {
         drawer.say(&drawer.list, "No published files yet.");
+        drawer.view.set_text_content(None);
+        drawer.say(
+            &drawer.view,
+            "Waiting for a published output containing the selected file.",
+        );
         return;
     };
     let (artifact, render) = (Rc::<str>::from(artifact), listing.render.map(Rc::<str>::from));
@@ -114,12 +204,20 @@ fn show_files(drawer: &Rc<Drawer>, listing: Listing) {
         });
     }
     drawer.view.set_text_content(None);
-    if let Some(path) = chosen {
-        choose(drawer, |name| name == path);
+    if let Some(path) = chosen
+        && !choose(drawer, |name| name == path)
+    {
+        drawer.say(
+            &drawer.view,
+            &format!("{path} is not in the latest output. Waiting for a later publication."),
+        );
     }
 }
 /// The path of the file the drawer shows.
 fn chosen(drawer: &Drawer) -> Option<String> {
+    if let Some(selected) = drawer.list.get_attribute("data-selected") {
+        return Some(selected);
+    }
     drawer
         .list
         .query_selector("[aria-current] > span")
@@ -128,16 +226,21 @@ fn chosen(drawer: &Drawer) -> Option<String> {
         .and_then(|name| name.text_content())
 }
 /// Chooses the first listed file whose path passes `wanted`.
-fn choose(drawer: &Drawer, wanted: impl Fn(&str) -> bool) {
+fn choose(drawer: &Drawer, wanted: impl Fn(&str) -> bool) -> bool {
     let Ok(names) = drawer.list.query_selector_all("button > span") else {
-        return;
+        return false;
     };
-    (0..names.length())
+    let button = (0..names.length())
         .filter_map(|index| names.item(index))
         .find(|name| name.text_content().is_some_and(|text| wanted(&text)))
         .and_then(|name| name.parent_element())
-        .and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok())
-        .inspect(web_sys::HtmlElement::click);
+        .and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(button) = button {
+        button.click();
+        true
+    } else {
+        false
+    }
 }
 fn show(drawer: &Rc<Drawer>, artifact: &str, render: Option<&str>, file: &File) {
     let turn = drawer.begin(&file.path);
@@ -166,13 +269,14 @@ fn show(drawer: &Rc<Drawer>, artifact: &str, render: Option<&str>, file: &File) 
             &format!("{render}{}", encode_path(&file.path)),
             &query,
             &url,
+            &file.path,
         ),
         (Kind::Text | Kind::Page, _) => text(drawer, turn, &query, &url),
     }
 }
 /// An HTML file: rendered in a sandboxed frame, or its source, whichever
 /// the view last showed.
-fn page(drawer: &Rc<Drawer>, turn: u32, rendered: &str, query: &str, url: &str) {
+fn page(drawer: &Rc<Drawer>, turn: u32, rendered: &str, query: &str, url: &str, file: &str) {
     let source = drawer.view.has_attribute(SOURCE);
     if let Some(tools) = drawer.element("div", Some("preview-tools"), None) {
         if let Some(toggle) = drawer.element("button", None, Some(if source { "Rendered" } else { "Source" })) {
@@ -189,7 +293,14 @@ fn page(drawer: &Rc<Drawer>, turn: u32, rendered: &str, query: &str, url: &str) 
             let _ = tools.append_child(&toggle);
         }
         if let Some(open) = drawer.element("a", None, Some("Open in new tab ↗")) {
-            let _ = open.set_attribute("href", rendered);
+            let _ = open.set_attribute(
+                "href",
+                &format!(
+                    "{}/live?file={}",
+                    drawer.base,
+                    String::from(js_sys::encode_uri_component(file))
+                ),
+            );
             let _ = open.set_attribute("target", "_blank");
             let _ = open.set_attribute("rel", "noopener noreferrer");
             let _ = tools.append_child(&open);

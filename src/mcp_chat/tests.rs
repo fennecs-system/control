@@ -95,6 +95,7 @@ fn tool_set_offers_decisions_only_when_the_operator_enables_them() {
             "chat_team",
             "chat_requests",
             "knowledge_list",
+            "knowledge_folders",
             "knowledge_read",
             "knowledge_search",
             "knowledge_lookup",
@@ -165,6 +166,109 @@ fn operator_loop_creates_sends_reads_and_cancels_through_the_server() {
         run(&mut remote, "chat_stop_services", &json!({"id":id,"team":true})).unwrap(),
         "No live services to stop."
     );
+}
+
+#[test]
+fn schedule_tool_requires_operator_opt_in_and_retries_without_a_second_chat() {
+    let mut remote = Local::new();
+    let args = json!({"key":"daily","title":"Daily","objective":"Check and record prices","every_minutes":1440});
+    assert!(run(&mut remote, "chat_schedule", &args).is_err());
+    assert!(remote.calls.is_empty());
+    let opted_in = Approvals {
+        bot: true,
+        ..Default::default()
+    };
+    assert!(
+        definitions(false, opted_in)
+            .iter()
+            .any(|tool| tool["name"] == "chat_schedule")
+    );
+    let schedule = call(&mut remote, "chat_schedule", &args, opted_in).unwrap();
+    let value: Value = serde_json::from_str(&schedule).unwrap();
+    let id = value["id"].as_str().unwrap();
+    assert_eq!(call(&mut remote, "chat_schedule", &args, opted_in).unwrap(), schedule);
+    let mut conflicting = args.clone();
+    conflicting["every_minutes"] = json!(10);
+    assert!(call(&mut remote, "chat_schedule", &conflicting, opted_in).is_err());
+    assert_eq!(remote.state.chats.len(), 1);
+    let manage = |remote: &mut Local, action, approvals| {
+        call(
+            remote,
+            "chat_schedule_manage",
+            &json!({"id":id,"action":action}),
+            approvals,
+        )
+    };
+    assert!(
+        manage(&mut remote, "pause", Approvals::default())
+            .unwrap()
+            .contains("paused")
+    );
+    assert!(manage(&mut remote, "resume", Approvals::default()).is_err());
+    assert!(!manage(&mut remote, "resume", opted_in).unwrap().contains("paused"));
+    assert!(manage(&mut remote, "stop", Approvals::default()).is_ok());
+    crate::bots::reconcile(&mut remote.state, |_| Ok(())).unwrap();
+    crate::bots::reconcile(&mut remote.state, |_| Ok(())).unwrap();
+    assert!(
+        manage(&mut remote, "status", Approvals::default())
+            .unwrap()
+            .contains("stopped")
+    );
+    assert!(remote.state.runtime.runs.is_empty());
+}
+
+#[test]
+fn schedule_rpc_saves_the_bot_before_releasing_its_dispatcher_wake() {
+    struct Save {
+        refuse: bool,
+        woke: bool,
+    }
+    impl crate::store::Save for &mut Save {
+        fn save(&mut self, _: &mut crate::State) -> io::Result<()> {
+            panic!("a scheduling RPC must pass the post-save effects through")
+        }
+        fn save_then(
+            &mut self,
+            state: &mut crate::State,
+            effects: crate::application::effects::Effects,
+        ) -> io::Result<()> {
+            assert!(!self.woke);
+            assert!(crate::bots::defined(state, &state.chats[0].id));
+            assert!(state.chats[0].scheduled_task.is_some());
+            assert!(state.runtime.runs.is_empty());
+            let saved = if self.refuse {
+                Err(io::Error::other("disk unavailable"))
+            } else {
+                Ok(())
+            };
+            self.woke = effects.after_held_save(&saved).wake;
+            saved
+        }
+    }
+
+    let request = json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":SCHEDULE,
+            "arguments":{"key":"save-first","title":"Save first","objective":"Check state","every_minutes":5}
+        }
+    });
+    let mut state = crate::State::default();
+    let mut save = Save {
+        refuse: true,
+        woke: false,
+    };
+    let refused = crate::session_http::rpc_with(&mut state, &mut save, &request);
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(state.chats.is_empty());
+    assert!(!save.woke);
+    assert_eq!(
+        serde_json::to_value(&state.bots).unwrap(),
+        serde_json::to_value(crate::bots::Bots::default()).unwrap()
+    );
+    save.refuse = false;
+    let accepted = crate::session_http::rpc_with(&mut state, &mut save, &request);
+    assert!(accepted["result"]["structuredContent"]["data"]["id"].is_string());
+    assert!(save.woke);
 }
 
 #[test]
@@ -267,10 +371,15 @@ fn json_rpc_lists_tools_and_reports_unavailable_control_as_a_tool_error() {
         &mut connection,
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     );
+    let tools = listed["result"]["tools"].as_array().unwrap();
     assert_eq!(
-        listed["result"]["tools"].as_array().unwrap().len(),
-        TOOLS.len() - 1,
-        "chat_decide is hidden by default"
+        tools.len(),
+        TOOLS.len() - 2 + crate::operator_integrations::definitions().len()
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| matches!(tool["name"].as_str(), Some("chat_decide" | "chat_schedule")))
     );
     let init = dispatch(
         &mut connect,
@@ -841,10 +950,9 @@ fn chat_bridge_envelopes_are_pinned() {
         &mut connection,
         &json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}),
     );
-    assert_eq!(
-        listed,
-        json!({"jsonrpc":"2.0","id":9,"result":{"tools":definitions(false, crate::permissions::read().mcp_approvals)}})
-    );
+    let mut expected = definitions(false, crate::permissions::read().mcp_approvals);
+    expected.extend(crate::operator_integrations::definitions());
+    assert_eq!(listed, json!({"jsonrpc":"2.0","id":9,"result":{"tools":expected}}));
     let ok = dispatch(
         &mut connect,
         &mut connection,
@@ -1085,7 +1193,7 @@ fn knowledge_proposals_wait_for_the_operator_then_become_searchable() {
 }
 
 /// No knowledge tool on this bridge, whatever its arguments, accepts a
-/// proposal or writes a note: only the operator's review does, or
+/// proposal or writes note content: only the operator's review does, or
 /// `chat_decide` when the operator enabled knowledge decisions.
 #[test]
 fn no_knowledge_tool_admits_knowledge_without_the_operator() {
@@ -1111,6 +1219,12 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
         ("knowledge_read", json!({"id":id})),
         ("knowledge_search", json!({"query":"note"})),
         ("knowledge_lookup", json!({"name":"note"})),
+        ("knowledge_folder_create", json!({"path":"Work/Control"})),
+        ("knowledge_folders", json!({})),
+        (
+            "knowledge_move",
+            json!({"id":"missing","revision":1,"folder":"Work/Control"}),
+        ),
     ];
     for (tool, args) in attempts {
         let _ = run(&mut remote, tool, &args);
@@ -1150,7 +1264,10 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
             "control.knowledge.lookup",
             "control.knowledge.list",
             "control.knowledge.proposals",
-            "control.knowledge.propose"
+            "control.knowledge.propose",
+            "control.knowledge.folders",
+            "control.knowledge.folder.create",
+            "control.knowledge.move"
         ]
     );
     // With knowledge decisions enabled, chat_decide goes through the operator's review form.

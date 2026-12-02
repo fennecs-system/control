@@ -27,6 +27,7 @@ use reqwest::blocking::Client;
 use std::fs;
 mod command_menu;
 mod history;
+mod integrations;
 mod lens_input;
 
 const COMMAND_STYLE: Style = Style::new().fg(Color::Rgb(181, 160, 255));
@@ -89,6 +90,7 @@ fn failure(message: impl std::fmt::Display) -> io::Error {
 
 #[derive(Default)]
 struct App {
+    private_secret: Option<(String, String, bool)>,
     history: history::layout::Cache,
     show_activity: bool,
     command_selection: usize,
@@ -247,7 +249,7 @@ impl App {
         }
     }
     fn command_matches(&self) -> Vec<command_menu::Entry> {
-        if self.commands_hidden || self.menu.is_some() {
+        if self.private_secret.is_some() || self.commands_hidden || self.menu.is_some() {
             return Vec::new();
         }
         command_menu::matching(&self.input).collect()
@@ -270,6 +272,9 @@ impl App {
     }
     /// Fetch lens IDs for live `/use` highlighting; failure leaves names unstyled.
     fn load_lenses(&mut self, hive: &mut Hive) -> bool {
+        if self.private_secret.is_some() {
+            return false;
+        }
         if !matches!(self.lenses, lens_input::Catalog::Unloaded) || !lens_input::is_use(&self.input) {
             return false;
         }
@@ -328,7 +333,39 @@ impl App {
         self.follow = true;
         self.refresh(hive)
     }
+    fn open_chats(&mut self, hive: &mut Hive) -> io::Result<()> {
+        self.refresh(hive)?;
+        let entries = chats::entries(&self.chats);
+        self.menu = Some(Menu {
+            entries: entries
+                .iter()
+                .zip(&self.chats)
+                .map(|(e, c)| {
+                    (
+                        format!("{}{}", "  ".repeat(e.depth), e.title),
+                        c["lenses"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" + "))
+                            .unwrap_or_default(),
+                        e.id.into(),
+                    )
+                })
+                .collect(),
+            selected: 0,
+            multiple: false,
+            checked: Vec::new(),
+        });
+        self.inspector = Some(("DMs".into(), chats::resume_list(&entries)));
+        self.scroll = 0;
+        self.follow = false;
+        self.status = "↑ ↓ choose · Enter open · Esc back".into();
+
+        Ok(())
+    }
     fn submit(&mut self, hive: &mut Hive) -> io::Result<bool> {
+        if integrations::submit(self, hive)? {
+            return Ok(false);
+        }
         self.history.invalidate();
         let text = self.input.trim().to_owned();
         self.menu = None;
@@ -410,7 +447,7 @@ impl App {
                 self.status = if pending_project(&self.detail).is_some() {
                     "Review the folder request below; /trust confirms it"
                 } else {
-                    "Use /open /absolute/path or /open --as NAME /absolute/path"
+                    "Use /open /absolute/path, /open https://github.com/OWNER/REPO or /open --new NAME"
                 }
                 .into();
             }
@@ -506,33 +543,7 @@ impl App {
                     self.refresh(hive)?;
                     self.status = format!("Renamed to {}", self.detail["title"].as_str().unwrap_or(&name));
                 }
-                Navigation::List => {
-                    self.refresh(hive)?;
-                    let entries = chats::entries(&self.chats);
-                    self.menu = Some(Menu {
-                        entries: entries
-                            .iter()
-                            .zip(&self.chats)
-                            .map(|(e, c)| {
-                                (
-                                    format!("{}{}", "  ".repeat(e.depth), e.title),
-                                    c["lenses"]
-                                        .as_array()
-                                        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" + "))
-                                        .unwrap_or_default(),
-                                    e.id.into(),
-                                )
-                            })
-                            .collect(),
-                        selected: 0,
-                        multiple: false,
-                        checked: Vec::new(),
-                    });
-                    self.inspector = Some(("DMs".into(), chats::resume_list(&entries)));
-                    self.scroll = 0;
-                    self.follow = false;
-                    self.status = "↑ ↓ choose · Enter open · Esc back".into();
-                }
+                Navigation::List => self.open_chats(hive)?,
                 Navigation::Genes => {
                     let definitions = hive.tool("control.lenses.list", json!({}))?;
                     let entries = definitions
@@ -1033,12 +1044,12 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
         if dirty {
             let matches = app.command_matches();
             let selection = app.command_selection.min(matches.len().saturating_sub(1));
-            let suggestions_height = if matches.is_empty() {
-                0
-            } else {
-                matches.len().min(5) as u16 + 1
-            };
             terminal.draw(|frame| {
+                let suggestions_height = if matches.is_empty() {
+                    0
+                } else {
+                    (matches.len().min(10) as u16 + 1).min(frame.area().height.saturating_sub(14))
+                };
                 let layout = Layout::default()
                     .direction(Direction::Vertical)
                     .constraints([
@@ -1091,12 +1102,15 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                     .bg(Color::Rgb(36, 32, 47))
                     .fg(Color::Rgb(233, 232, 237));
                 if !matches.is_empty() {
-                    let start = selection.saturating_sub(4);
+                    let rows = usize::from(layout[2].height.saturating_sub(1));
+                    let start = selection
+                        .saturating_sub(rows.saturating_sub(1))
+                        .min(matches.len().saturating_sub(rows));
                     let mut lines = matches
                         .iter()
                         .enumerate()
                         .skip(start)
-                        .take(5)
+                        .take(rows)
                         .map(|(index, entry)| {
                             Line::from(vec![
                                 Span::styled(
@@ -1118,7 +1132,11 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                     horizontal: 1,
                     vertical: 1,
                 });
-                let input = clean(&app.input);
+                let input = if app.private_secret.is_some() {
+                    "•".repeat(app.input.chars().count())
+                } else {
+                    clean(&app.input)
+                };
                 let input_lines: Vec<_> = input
                     .split('\n')
                     .enumerate()
@@ -1160,7 +1178,7 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                         "{}\n{}",
                         lens_label(&app.detail),
                         if app.status.is_empty() {
-                            "Enter send · Alt+Enter newline · /help".into()
+                            "← chats · Enter send · Alt+Enter newline · /help".into()
                         } else {
                             clean(&app.status)
                         }
@@ -1257,7 +1275,20 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                         app.input_changed();
                     }
                     KeyCode::Tab => app.complete_command(),
+                    KeyCode::Left
+                        if key.modifiers.is_empty()
+                            && app.input.is_empty()
+                            && app.inspector.is_none()
+                            && app.private_secret.is_none() =>
+                    {
+                        if let Err(error) = app.open_chats(&mut hive) {
+                            app.status = error.to_string();
+                        }
+                    }
                     KeyCode::Esc => {
+                        if app.private_secret.take().is_some() {
+                            zeroize::Zeroize::zeroize(&mut app.input);
+                        }
                         app.history.invalidate();
                         app.menu = None;
                         app.inspector = None;

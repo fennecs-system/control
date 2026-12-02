@@ -7,7 +7,7 @@ use control_knowledge::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Write},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,6 +19,8 @@ pub struct Document {
     pub body: String,
     pub revision: u64,
     pub saved_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 pub fn migrate(state: &mut State) -> bool {
     if !state.note.is_empty() && !state.documents.iter().any(|d| d.id == "scratchpad") {
@@ -30,6 +32,7 @@ pub fn migrate(state: &mut State) -> bool {
                 body: (*state.note).clone(),
                 revision: u64::from(*state.saved),
                 saved_at: None,
+                folder: None,
             },
         );
         return true;
@@ -37,6 +40,7 @@ pub fn migrate(state: &mut State) -> bool {
     false
 }
 use crate::config::unix_seconds as now;
+pub(crate) mod folders;
 /// The core's view of documents.
 pub(crate) fn entries(documents: &[Document]) -> Vec<Entry<'_>> {
     documents
@@ -85,6 +89,8 @@ pub struct NoteChange {
     pub title: String,
     pub body: String,
     pub base: Base,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 /// What a note proposal replaces.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -124,7 +130,13 @@ pub(crate) fn plan_note(
         (Some(_), Some(_)) => return Err("base_revision is not the note's current revision; read it again."),
         (None, Some(_)) => return Err("No note has that name; omit base_revision to propose a new one."),
     };
-    Ok(NoteChange { title, body, base })
+    let folder = named(documents, &name).and_then(|(_, doc)| doc.folder.clone());
+    Ok(NoteChange {
+        title,
+        body,
+        base,
+        folder,
+    })
 }
 /// The document accepting `change` writes, and the position it replaces;
 /// refused with [`NOTE_STALE`] when the note moved on since the proposal.
@@ -135,6 +147,7 @@ pub(crate) fn admit_note(
     now: u64,
 ) -> Result<(Option<usize>, Document), &'static str> {
     let (title, name) = file_name(&change.title)?;
+    let folder = change.folder.as_deref().map(folders::selected).transpose()?.flatten();
     let existing = named(documents, &name);
     let (position, id, revision) = match (&change.base, existing) {
         (Base::New, None) => (None, new_id, 1),
@@ -153,6 +166,7 @@ pub(crate) fn admit_note(
             body: change.body.clone(),
             revision,
             saved_at: Some(now),
+            folder,
         },
     ))
 }
@@ -190,6 +204,11 @@ fn save_with(
         );
     }
     let old = previous.map(|i| (i, state.documents[i].clone()));
+    let folder = fields
+        .get("folder")
+        .map(|value| folders::selected(value))
+        .transpose()?
+        .unwrap_or_else(|| old.as_ref().and_then(|(_, doc)| doc.folder.clone()));
     let new_id = if id.is_empty() {
         format!(
             "note-{:x}-{}",
@@ -208,13 +227,17 @@ fn save_with(
         body: body.into(),
         revision: old.as_ref().map_or(1, |(_, d)| d.revision.saturating_add(1)),
         saved_at: Some(now()),
+        folder,
     };
+    let old_folders = state.note_folders.clone();
+    *state.note_folders = folders::remember(&state.note_folders, doc.folder.as_deref());
     if let Some(index) = previous {
         state.documents[index] = doc;
     } else {
         state.documents.push(doc);
     }
     if persist(state).is_err() {
+        state.note_folders = old_folders;
         state.documents.truncate(count);
         if let Some((i, doc)) = old {
             state.documents[i] = doc;
@@ -223,7 +246,12 @@ fn save_with(
     }
     Ok(new_id)
 }
-fn editor(doc: Option<&Document>, submitted: Option<&HashMap<String, String>>) -> String {
+fn editor(
+    doc: Option<&Document>,
+    submitted: Option<&HashMap<String, String>>,
+    default_folder: &str,
+    paths: &[String],
+) -> String {
     let field = |name: &str, default: &str| {
         submitted
             .and_then(|f| f.get(name))
@@ -233,6 +261,11 @@ fn editor(doc: Option<&Document>, submitted: Option<&HashMap<String, String>>) -
     let title = field("title", doc.map_or("", |d| d.title.as_str()));
     let body = field("body", doc.map_or("", |d| d.body.as_str()));
     let revision = field("revision", &doc.map_or(0, |d| d.revision).to_string());
+    let folder = field(
+        "folder",
+        doc.and_then(|doc| doc.folder.as_deref()).unwrap_or(default_folder),
+    );
+    let picker = folders::picker(&folder, paths);
     let status = doc
         .map(|d| {
             if let Some(stamp) = d.saved_at {
@@ -252,7 +285,7 @@ fn editor(doc: Option<&Document>, submitted: Option<&HashMap<String, String>>) -
         })
         .unwrap_or_else(|| "New note".into());
     format!(
-        "<form class='note-editor' method='post' action='/knowledge/save'><input type='hidden' name='id' value='{}'><input type='hidden' name='revision' value='{}'><div class='note-toolbar'><label class='note-name'>Name<input name='title' required maxlength='80' value='{}' placeholder='Untitled.md'></label><button class='primary'>Save changes ↗</button></div><p class='note-status'>{}</p><label class='note-body-label'>Markdown · connect notes with [[note name]]<textarea class='editor' name='body' maxlength='32000' rows='22' aria-label='Note text'>{}</textarea></label></form>",
+        "<form class='note-editor' method='post' action='/knowledge/save'><input type='hidden' name='id' value='{}'><input type='hidden' name='revision' value='{}'><div class='note-toolbar'><label class='note-name'>Name<input name='title' required maxlength='80' value='{}' placeholder='Untitled.md'></label>{picker}<button class='primary'>Save changes ↗</button></div><p class='note-status'>{}</p><label class='note-body-label'>Markdown · connect notes with [[note name]]<textarea class='editor' name='body' maxlength='32000' rows='22' aria-label='Note text'>{}</textarea></label></form>",
         escape(&id),
         escape(&revision),
         escape(&title),
@@ -275,6 +308,7 @@ pub(crate) enum View {
     Edit,
     Review,
     New,
+    Folder,
 }
 /// `GET /knowledge`: the selected note, the main view, the explorer search.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +317,7 @@ pub(crate) struct Request {
     view: View,
     query: String,
     saved: Option<u64>,
+    folder: String,
 }
 impl Default for Request {
     fn default() -> Self {
@@ -291,6 +326,7 @@ impl Default for Request {
             view: View::Graph,
             query: String::new(),
             saved: None,
+            folder: String::new(),
         }
     }
 }
@@ -311,6 +347,7 @@ impl From<&HashMap<String, String>> for Request {
         let view = match (query.get("mode").map(String::as_str), &doc, saved) {
             (Some("review"), ..) => View::Review,
             (Some("new"), ..) => View::New,
+            (Some("folder"), ..) => View::Folder,
             (Some("graph"), ..) => View::Graph,
             (Some("edit"), Some(_), _) | (_, Some(_), Some(_)) => View::Edit,
             (_, Some(_), None) => View::Read,
@@ -321,6 +358,7 @@ impl From<&HashMap<String, String>> for Request {
             view,
             query: query.get("q").map(|q| q.trim().to_owned()).unwrap_or_default(),
             saved,
+            folder: query.get("folder").cloned().unwrap_or_default(),
         }
     }
 }
@@ -329,7 +367,7 @@ struct Pending {
     index: usize,
     name: Name,
     update: bool,
-    kind: Option<Kind>,
+    folder: String,
 }
 /// A Knowledge page, copied out of state so it renders after the state lock.
 pub(crate) struct Page {
@@ -340,13 +378,17 @@ pub(crate) struct Page {
     pending: Vec<Pending>,
     /// Pending proposals of any kind, for the Review count.
     waiting: usize,
+    folders: Vec<String>,
 }
 fn link(doc: &Document, view: &str) -> String {
     format!("/knowledge?doc={}{view}", escape(&doc.id))
 }
 impl Page {
+    pub(crate) fn interactive(&self) -> bool {
+        self.request.view == View::Graph && !self.documents.is_empty()
+    }
     pub(crate) fn of(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> Self {
-        let pending = collective
+        let pending: Vec<Pending> = collective
             .proposals
             .iter()
             .enumerate()
@@ -357,12 +399,18 @@ impl Page {
                     index,
                     name: Name::of(&note.title)?,
                     update: note.base != Base::New,
-                    kind: Note::parse(&note.body).kind,
+                    folder: note
+                        .folder
+                        .clone()
+                        .unwrap_or_else(|| folders::kind_path(Note::parse(&note.body).kind).to_owned()),
                 })
             })
             .collect();
+        let explicit: Vec<String> = pending.iter().map(|p: &Pending| p.folder.clone()).collect();
+        let folders = folders::paths(documents, &explicit);
         Self {
             documents: documents.to_vec(),
+            folders,
             review: (request.view == View::Review).then(|| collective.review()),
             waiting: collective
                 .proposals
@@ -372,6 +420,11 @@ impl Page {
             request,
             pending,
         }
+    }
+    pub(crate) fn with_folders(mut self, explicit: &[String]) -> Self {
+        self.folders.extend(explicit.iter().cloned());
+        self.folders = folders::paths(&self.documents, &self.folders);
+        self
     }
     pub(crate) fn render(&self) -> String {
         let documents = self.documents.as_slice();
@@ -391,14 +444,15 @@ impl Page {
                     .map(crate::collective::Page::render)
                     .unwrap_or_default()
             ),
-            View::New => format!("<div class='vault-pad'>{}</div>", editor(None, None)),
+            View::New => format!("<div class='vault-pad'>{}</div>", editor(None, None, &self.request.folder, &self.folders)),
+            View::Folder => format!("<div class='vault-pad'><h2>New folder</h2><form class='folder-editor' method='post' action='/knowledge/folders/new'><label>Folder path<input name='folder' maxlength='240' value='{}' placeholder='Projects/Control' required></label><p class='muted'>Use / for nested groups. Folders organize notes inside Control.</p><button class='primary'>Create folder</button></form></div>", escape(&self.request.folder)),
             View::Read | View::Edit => match selected {
                 Some(at) => self.note(documents, &index, at),
                 None => "<div class='vault-pad'><div class='empty'>Note not found. Choose one from the explorer.</div></div>".into(),
             },
         };
         format!(
-            "<div class='section-heading knowledge-heading'><h2>Knowledge</h2><a class='primary add-note' href='/knowledge?mode=new' aria-label='Create a note'>＋ <span>New note</span></a></div><div class='vault'>{}<section class='vault-main'>{}{main}</section></div>",
+            "<div class='vault'>{}<section class='vault-main'>{}{main}</section></div>",
             self.explorer(documents, &entries, selected),
             self.bar(documents, selected)
         )
@@ -414,7 +468,7 @@ impl Page {
                 .and_then(|hits| hits.iter().find(|h| h.index == at))
                 .map(|h| format!("<small>{}</small>", escape(&h.snippet)))
         };
-        let shown = |at: usize| hits.is_none() || snippet(at).is_some();
+        let shown = |at: usize| hits.as_ref().is_none_or(|hits| hits.iter().any(|hit| hit.index == at));
         let current = |view: View| {
             if self.request.view == view {
                 " aria-current='page'"
@@ -423,7 +477,7 @@ impl Page {
             }
         };
         let mut html = format!(
-            "<aside class='vault-explorer' aria-label='Notes'><form class='vault-search' method='get' action='/knowledge' role='search'><input type='search' name='q' value='{}' maxlength='200' placeholder='Search notes' aria-label='Search notes'></form><div class='vault-views'><a href='/knowledge?mode=graph'{}>◎ Graph</a><a href='/knowledge?mode=review'{}>✓ Review{}</a></div>",
+            "<aside class='vault-explorer' aria-label='Notes'><div class='knowledge-heading'><h2>Knowledge</h2><div class='knowledge-create'><a class='add-note' href='/knowledge?mode=folder' aria-label='Create a folder' title='New folder'><svg width='18' height='18' viewBox='0 0 20 20' aria-hidden='true'><path d='M2 5H8L10 8H18V17H2ZM7 12H13M10 9V15' fill='none' stroke='currentColor' stroke-width='1.4'/></svg></a><a class='add-note' href='/knowledge?mode=new' aria-label='Create a note' title='New note'>+</a></div></div><form class='vault-search' method='get' action='/knowledge' role='search'><input type='search' name='q' value='{}' maxlength='200' placeholder='Search notes' aria-label='Search notes'></form><div class='vault-views'><a href='/knowledge?mode=graph'{}>◎ Graph</a><a href='/knowledge?mode=review'{}>✓ Review{}</a></div>",
             escape(query),
             current(View::Graph),
             current(View::Review),
@@ -443,27 +497,64 @@ impl Page {
         } else if !query.is_empty() {
             html.push_str("<p class='vault-found'>Use 1–8 words, at most 200 characters.</p>");
         }
-        let kinds = Kind::ALL.map(Some).into_iter().chain([None]);
-        for kind in kinds {
-            let mut notes: Vec<(usize, &Document)> = documents
-                .iter()
-                .enumerate()
-                .filter(|(at, d)| Note::parse(&d.body).kind == kind && shown(*at))
-                .collect();
+        let mut grouped = documents.iter().enumerate().filter(|(at, _)| shown(*at)).fold(
+            BTreeMap::<&str, Vec<(usize, &Document)>>::new(),
+            |mut groups, row| {
+                groups.entry(folders::path(row.1)).or_default().push(row);
+                groups
+            },
+        );
+        let counts = grouped
+            .iter()
+            .flat_map(|(path, notes)| {
+                control_knowledge::Folder::of(path).into_iter().flat_map(move |folder| {
+                    folder
+                        .ancestors()
+                        .map(|path| (path.to_owned(), notes.len()))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .fold(BTreeMap::<String, usize>::new(), |mut counts, (path, count)| {
+                *counts.entry(path).or_default() += count;
+                counts
+            });
+        let mut open = 0;
+        for folder in &self.folders {
+            let depth = folder.matches('/').count();
+            if hits.is_some() && !counts.contains_key(folder) {
+                continue;
+            }
+            while open > depth {
+                html.push_str("</details>");
+                open -= 1;
+            }
+            let mut notes = grouped.remove(folder.as_str()).unwrap_or_default();
             notes.sort_by_key(|(_, d)| d.title.to_lowercase());
             let proposed: Vec<&Pending> = self
                 .pending
                 .iter()
-                .filter(|p| !p.update && hits.is_none() && p.kind == kind)
+                .filter(|p| !p.update && hits.is_none() && p.folder == *folder)
                 .collect();
-            if notes.is_empty() && proposed.is_empty() {
-                continue;
-            }
+            let name = folder.rsplit('/').next().unwrap_or(folder);
+            let name = if depth == 0 {
+                Kind::parse(name).map_or_else(
+                    || {
+                        if name == "notes" {
+                            "Notes".to_owned()
+                        } else {
+                            name.to_owned()
+                        }
+                    },
+                    |kind| label(kind).to_owned(),
+                )
+            } else {
+                name.to_owned()
+            };
             html.push_str(&format!(
-                "<details class='vault-folder' open><summary>{} <small>{}</small></summary>",
-                kind.map_or("Notes", label),
-                notes.len()
+                "<details class='vault-folder' open><summary>{} <small>{}</small><a class='folder-add' href='{}' aria-label='Create a note in {}' title='New note in this folder'>+</a></summary>",
+                escape(&name), counts.get(folder).copied().unwrap_or_default(), escape(&folders::link("new", folder)), escape(folder)
             ));
+            open += 1;
             for (at, doc) in notes {
                 let name = Name::of(&doc.title);
                 let marked = self.pending.iter().any(|p| p.update && Some(&p.name) == name.as_ref());
@@ -495,7 +586,10 @@ impl Page {
                     escape(p.name.as_str())
                 ));
             }
+        }
+        while open > 0 {
             html.push_str("</details>");
+            open -= 1;
         }
         if documents.is_empty() && self.pending.is_empty() {
             html.push_str("<p class='muted'>No notes yet.</p>");
@@ -509,9 +603,10 @@ impl Page {
         let crumbs = match (self.request.view, doc) {
             (View::Review, _) => "Review".to_owned(),
             (View::New, _) => "New note".to_owned(),
+            (View::Folder, _) => "New folder".to_owned(),
             (_, Some(doc)) => format!(
                 "{} / <b>{}</b>",
-                Note::parse(&doc.body).kind.map_or("notes", Kind::as_str),
+                escape(folders::path(doc)),
                 escape(doc.title.strip_suffix(".md").unwrap_or(&doc.title))
             ),
             (_, None) => format!("Graph · {} notes", documents.len()),
@@ -536,8 +631,13 @@ impl Page {
             })
             .collect::<String>()
         });
+        let zoom = if self.request.view == View::Graph {
+            "<div class='canvas-controls' data-canvas-controls='knowledge-graph' role='group' aria-label='Graph zoom' hidden></div>"
+        } else {
+            ""
+        };
         format!(
-            "<div class='vault-bar'><span class='crumbs'>{crumbs}</span><nav class='vault-toggle' aria-label='View'>{toggle}</nav></div>"
+            "<div class='vault-bar'><span class='crumbs'>{crumbs}</span><nav class='vault-toggle' aria-label='View'>{toggle}</nav>{zoom}</div>"
         )
     }
     /// A note read or edited, beside its links.
@@ -551,9 +651,19 @@ impl Page {
                     doc.revision
                 )
             });
-            format!("{}{}", saved.unwrap_or_default(), editor(Some(doc), None))
+            format!(
+                "{}{}",
+                saved.unwrap_or_default(),
+                editor(Some(doc), None, "", &self.folders)
+            )
         } else {
-            read(documents, index, doc)
+            format!(
+                "{}<details class='note-move'><summary>Move to folder</summary><form method='post' action='/knowledge/move'><input type='hidden' name='id' value='{}'><input type='hidden' name='revision' value='{}'>{}<button class='primary'>Move note</button></form></details>",
+                read(documents, index, doc),
+                escape(&doc.id),
+                doc.revision,
+                folders::picker(doc.folder.as_deref().unwrap_or(""), &self.folders)
+            )
         };
         format!(
             "<div class='note-pane'><div class='note-main'>{main}</div>{}</div>",
@@ -767,22 +877,31 @@ fn graph(documents: &[Document], index: &Index, selected: Option<usize>) -> Stri
         String::new()
     };
     format!(
-        "<div class='graph-frame'><svg class='knowledge-graph' viewBox='0 0 {GRAPH_WIDTH} {GRAPH_HEIGHT}' role='img' aria-label='Knowledge graph'><g class='edges'>{edges}</g><g class='nodes'>{nodes}</g></svg></div><p class='graph-hint'>{} notes · {} links · {ghosts} unresolved{hidden}. Select a note to read it.</p>",
+        "<div class='graph-frame' id='knowledge-graph' data-canvas='center' data-canvas-grid role='region' aria-label='Knowledge graph canvas' tabindex='0'><svg class='knowledge-graph' viewBox='0 0 {GRAPH_WIDTH} {GRAPH_HEIGHT}' role='img' aria-label='Knowledge graph'><g class='edges'>{edges}</g><g class='nodes'>{nodes}</g></svg></div><p class='graph-hint'>{} notes · {} links · {ghosts} unresolved{hidden}. Select a note to read it. Drag to pan; scroll or pinch to zoom.</p>",
         documents.len(),
         drawing.edges.len()
     )
 }
+#[cfg(test)]
 pub(crate) fn render(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> String {
     Page::of(documents, collective, request).render()
 }
 pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
-    view: |state, request| Page::of(&state.documents, &state.collective, request),
-    render: |page| crate::Reply {
-        status: "200 OK",
-        mime: "text/html; charset=utf-8",
-        body: crate::shell("knowledge-page", &page.render()),
-        extra: String::new(),
-        policy: control_http::Policy::Page,
+    view: |state, request| Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
+    render: |page| {
+        let body = crate::shell("knowledge-page", &page.render());
+        let (body, policy) = if page.interactive() {
+            (crate::web_assets::with_client(&body), control_http::Policy::Client)
+        } else {
+            (body, control_http::Policy::Page)
+        };
+        crate::Reply {
+            status: "200 OK",
+            mime: "text/html; charset=utf-8",
+            body,
+            extra: String::new(),
+            policy,
+        }
     },
 };
 pub fn handle(
@@ -846,6 +965,51 @@ pub fn handle(
         let _ = PAGE.reply(state, Request::from(query)).write(stream);
         return true;
     }
+    if method == "POST" && ["/knowledge/folders/new", "/knowledge/move"].contains(&path) {
+        let fields = crate::fields(&String::from_utf8_lossy(body));
+        let edit = if path == "/knowledge/folders/new" {
+            Ok(folders::Edit::Create {
+                path: fields.get("folder").cloned().unwrap_or_default(),
+            })
+        } else {
+            fields
+                .get("revision")
+                .and_then(|value| value.parse().ok())
+                .ok_or("Read the note's current revision before moving it.")
+                .map(|revision| folders::Edit::Move {
+                    id: fields.get("id").cloned().unwrap_or_default(),
+                    revision,
+                    folder: Some(fields.get("folder").cloned().unwrap_or_default()),
+                })
+        };
+        let result = edit.and_then(|edit| folders::commit(state, edit, |state| save.save(state)));
+        let _ = match result {
+            Ok(folder) => {
+                let location = if path == "/knowledge/move" {
+                    format!("/knowledge?doc={}", escape(fields.get("id").map_or("", String::as_str)))
+                } else {
+                    folders::link("new", &folder)
+                };
+                control_http::respond(
+                    stream,
+                    "303 See Other",
+                    "text/html; charset=utf-8",
+                    b"",
+                    &format!("Location: {location}\r\n"),
+                    control_http::Policy::Page,
+                )
+            }
+            Err(error) => control_http::respond(
+                stream,
+                "409 Conflict",
+                "text/html; charset=utf-8",
+                crate::error_page(error, "/knowledge").as_bytes(),
+                "",
+                control_http::Policy::Page,
+            ),
+        };
+        return true;
+    }
     if ["/knowledge/save", "/save"].contains(&path) && method == "POST" {
         let mut fields = crate::fields(&String::from_utf8_lossy(body));
         if path == "/save" {
@@ -889,7 +1053,12 @@ pub fn handle(
                 let content = format!(
                     "<h2>Save needs attention</h2><p class='save-error' role='alert'>{}</p><a href='/knowledge'>Open current notes ↗</a>{}",
                     escape(message),
-                    editor(None, Some(&fields))
+                    editor(
+                        None,
+                        Some(&fields),
+                        "",
+                        &folders::paths(&state.documents, &state.note_folders)
+                    )
                 );
                 let _ = control_http::respond(
                     stream,

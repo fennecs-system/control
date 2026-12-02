@@ -462,6 +462,10 @@ impl<I: Info> Supervisor<I> {
     pub fn paused(&self, bot: &BotId) -> bool {
         self.bots.get(bot).is_some_and(|bot| bot.paused)
     }
+    /// When this bot's recurring timer is next due, regardless of a wait.
+    pub fn timer_deadline(&self, bot: &BotId) -> Option<u64> {
+        self.bots.get(bot).and_then(|bot| bot.timer_due)
+    }
     /// Whether a planned or recovered turn may still be queued: it must be the
     /// bot's outstanding turn and the bot must not be stopping.
     pub fn eligible(&self, bot: &BotId, turn: &TurnId) -> bool {

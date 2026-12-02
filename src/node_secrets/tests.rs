@@ -104,7 +104,7 @@ fn one_unlock_lasts_until_the_auto_lock() {
     let (_scratch, paths) = vault(Some(&touch));
     touch.prompts.set(0);
     let secrets = NodeSecrets::at(Some(paths), AUTO_LOCK);
-    secrets.unlock(Some(&touch), at(0)).unwrap();
+    secrets.unlock(Some(&touch), || at(0)).unwrap();
     assert_eq!(touch.prompts.get(), 1);
     assert_eq!(secrets.standing(at(0)), Standing::Unlocked { seconds_left: 900 });
     for n in 0..20 {
@@ -129,7 +129,7 @@ fn an_auto_lock_of_zero_serves_only_the_unlocking_action() {
     let touch = Touch::new();
     let (_scratch, paths) = vault(Some(&touch));
     let secrets = NodeSecrets::at(Some(paths), Duration::ZERO);
-    secrets.unlock(Some(&touch), at(0)).unwrap();
+    secrets.unlock(Some(&touch), || at(0)).unwrap();
     assert!(Vault::new(&secrets, google(0)).refresh_token().is_ok());
     assert_eq!(
         Vault::new(&secrets, google(1)).refresh_token().err(),
@@ -158,4 +158,34 @@ fn no_vault_is_unavailable_not_locked() {
         Vault::new(&secrets, google(0)).refresh_token().err(),
         Some(TokenError::Unavailable)
     );
+}
+
+#[test]
+fn replacing_the_key_drops_the_old_session_without_another_prompt() {
+    let touch = Touch::new();
+    let (_scratch, paths) = vault(Some(&touch));
+    let secrets = NodeSecrets::at(Some(paths.clone()), AUTO_LOCK);
+    secrets.unlock(Some(&touch), || at(0)).unwrap();
+
+    let old = Store::unlock(paths).unwrap();
+    let session = old.unlock_standard(Some(&touch), at(1), AUTO_LOCK).unwrap();
+    old.rekey(
+        Some(&touch),
+        control_secrets::Keys {
+            standard: Some(&session),
+            guarded: None,
+        },
+        at(1),
+        &mut control_secrets::system_rng(),
+    )
+    .unwrap();
+    let touches = touch.prompts.get();
+    assert_eq!(secrets.standing(at(2)), Standing::Locked);
+    assert_eq!(
+        Vault::new(&secrets, google(2)).refresh_token().err(),
+        Some(TokenError::Locked)
+    );
+    assert_eq!(touch.prompts.get(), touches);
+    secrets.unlock(Some(&touch), || at(3)).unwrap();
+    assert!(Vault::new(&secrets, google(3)).refresh_token().is_ok());
 }

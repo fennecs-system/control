@@ -10,6 +10,56 @@ use std::io::Write;
 const PATH: &str = "/manage/permissions";
 const BACK: &str = "/?view=authority";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Requests,
+    Automation,
+    Agents,
+    Activity,
+}
+impl Tab {
+    pub(crate) fn of(value: Option<&String>) -> Self {
+        match value.map(String::as_str) {
+            Some("automation") => Self::Automation,
+            Some("agents") => Self::Agents,
+            Some("activity") => Self::Activity,
+            _ => Self::Requests,
+        }
+    }
+    fn id(self) -> &'static str {
+        match self {
+            Self::Requests => "requests",
+            Self::Automation => "automation",
+            Self::Agents => "agents",
+            Self::Activity => "activity",
+        }
+    }
+}
+
+/// Keep every policy control in one form, including the hidden sections:
+/// saving one tab must not turn off settings on another tab.
+pub(crate) fn layout(tab: Tab, permissions: String, access: String) -> String {
+    let tabs = [
+        (Tab::Requests, "Requests"),
+        (Tab::Automation, "Automatic approvals"),
+        (Tab::Agents, "Agent access"),
+        (Tab::Activity, "Activity"),
+    ]
+    .into_iter()
+    .map(|(item, label)| {
+        format!(
+            "<a href='{BACK}&amp;section={}'{}>{label}</a>",
+            item.id(),
+            if item == tab { " aria-current='page'" } else { "" }
+        )
+    })
+    .collect::<String>();
+    format!(
+        "<div class='authority-page' data-tab='{}'><h2>Permissions</h2><nav class='authority-tabs' aria-label='Permissions'>{tabs}</nav>{permissions}<details class='authority-requests legacy-access'><summary>Recorded access requests · preview</summary>{access}</details></div>",
+        tab.id()
+    )
+}
+
 fn check(name: &str, label: &str, on: bool) -> String {
     format!(
         "<label><input type='checkbox' name='{name}' value='yes'{}> {label}</label>",
@@ -59,13 +109,13 @@ fn auto_fieldset(policy: &AutoApproval) -> String {
         })
         .collect::<String>();
     format!(
-        "<fieldset><legend>Automatic approval</legend>{}{}\
+        "<fieldset class='authority-automation'><legend>Automatic approval</legend>{}{}\
         <p class='muted'>Strict: every port and bot request waits for you. Auto: routine requests inside a task's scope are approved at once by the rules below, recorded with the policy as decider and shown under Auto-approved recently; anything else still asks.</p>\
         {}{}<p class='muted'>Folder access (host files) and anything involving credentials always ask; there is no automatic option.</p>\
-        <label>Standing egress targets (host:port, one per line)<textarea name='standing_targets' rows='3' placeholder='127.0.0.1:25565'>{}</textarea></label>\
+        <details class='permission-details'><summary>Network rules and exceptions</summary><label>Standing egress targets (host:port, one per line)<textarea name='standing_targets' rows='3' placeholder='127.0.0.1:25565'>{}</textarea></label>\
         <p class='muted'>Without a listed target, ports are automatic only for public host names on 80 or 443, routes between the task's own services and ingress above 1024 on host loopback. Loopback, private-network and link-local targets always ask unless listed here.</p>\
-        {}<p class='muted'>Rate-limited FYI notices through your messaging channels; no action needed.</p>\
-        <p class='muted'>Always ask for tasks of:</p>{strict}</fieldset>",
+        </details><details class='permission-details'><summary>Notices and people who always need approval</summary>{}<p class='muted'>Rate-limited FYI notices through your messaging channels; no action needed.</p>\
+        <p class='muted'>Always ask for tasks of:</p>{strict}</details></fieldset>",
         radio(
             "auto_mode",
             "strict",
@@ -100,7 +150,13 @@ pub(crate) fn render(state: &crate::State) -> String {
 /// The opt-ins form. It reads `permissions.json` and the Discord access
 /// policy, and no state, so the server renders it before the state lock.
 pub(crate) fn form() -> String {
+    form_for(Tab::Requests)
+}
+pub(crate) fn form_for(tab: Tab) -> String {
     let current = permissions::read();
+    form_with(&current, tab)
+}
+fn form_with(current: &permissions::Permissions, tab: Tab) -> String {
     let kinds = [
         ("folder", "Folder access (/open: host paths)"),
         ("port", "Network ports"),
@@ -112,13 +168,14 @@ pub(crate) fn form() -> String {
     .map(|(kind, label)| check(&format!("mcp_{kind}"), label, current.mcp_approvals.allows(kind)))
     .collect::<String>();
     format!(
-        "<h2>Permissions</h2><p class='muted'>Strict and off by default. Requests wait for a decision unless the automatic approval policy below takes them; the other settings only choose who else may decide.</p>\
-        <form class='decision-form permissions' method='post' action='{PATH}'>{}\
-        <fieldset><legend>The chat MCP (<code>control mcp --chat</code>) may decide</legend>{kinds}\
+        "<div class='authority-settings'><p class='muted'>Requests ask by default. Automatic approvals control which routine requests can proceed; agent access controls who may act.</p>\
+        <form class='decision-form permissions' method='post' action='{PATH}'><input type='hidden' name='section' value='{}'>{}\
+        <div class='authority-agents'><fieldset><legend>External agents using chat MCP</legend>{kinds}\
         <p class='muted'>An external agent with these on can approve its own run's requests. It already acts as you, so this is a policy for the bridge, not a security boundary.</p></fieldset>\
         <fieldset><legend>Control agents</legend>{}\
         <p class='muted'>Agents see and change only their own task, never decide requests and spend your model quota.</p></fieldset>\
-        <button>Save</button></form>",
+        </div><button>Save settings</button></form></div>",
+        tab.id(),
         auto_fieldset(&current.auto_approval),
         check(
             "agent_chat_tools",
@@ -145,7 +202,10 @@ impl Page {
     /// Reads the Discord policy files when a waiting group's chat has a
     /// Discord actor, so it runs after the state lock.
     pub(crate) fn render(self) -> String {
-        let mut html = self.running.render();
+        let mut html = format!(
+            "<section class='authority-activity'>{}</section>",
+            self.running.render()
+        );
         let mut items = String::new();
         for group in self.waiting.authorized().as_array().into_iter().flatten() {
             let chat = group["chat_id"].as_str().unwrap_or("");
@@ -160,12 +220,13 @@ impl Page {
                     pending.kind.as_str(), crate::escape(&pending.heading), crate::escape(chat)));
             }
         }
-        html.push_str("<h3 class='form-title'>Waiting on you</h3>");
+        html.push_str("<section class='authority-requests'><h3 class='form-title'>Waiting on you</h3><p class='muted'>Open a DM to review and answer its requests.</p>");
         html.push_str(if items.is_empty() {
             "<div class='empty'>No pending requests.</div>"
         } else {
             &items
         });
+        html.push_str("</section>");
         html
     }
 }
@@ -176,6 +237,7 @@ pub fn http(stream: &mut impl Write, method: &str, path: &str, body: &[u8]) -> b
         return false;
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
+    let back = format!("{BACK}&section={}", Tab::of(fields.get("section")).id());
     let result = if method == "POST" {
         permissions::save(&update(&fields))
     } else {
@@ -187,14 +249,14 @@ pub fn http(stream: &mut impl Write, method: &str, path: &str, body: &[u8]) -> b
             "303 See Other",
             "text/plain",
             b"",
-            &format!("Location: {BACK}\r\n"),
+            &format!("Location: {back}\r\n"),
             control_http::Policy::Page,
         ),
         Err(error) => control_http::respond(
             stream,
             "400 Bad Request",
             "text/html; charset=utf-8",
-            crate::error_page(error, BACK).as_bytes(),
+            crate::error_page(error, &back).as_bytes(),
             "",
             control_http::Policy::Page,
         ),

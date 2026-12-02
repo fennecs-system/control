@@ -463,12 +463,12 @@ pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "project.request",
         title: "Open project",
-        description: "Operator-approved folder · isolated worktree",
+        description: "Open a folder or Git repository · isolated worktree",
         href: None,
-        aliases: "open directory code workspace trust mount",
+        aliases: "open directory code workspace trust mount github git clone checkout repository",
         mcp_names: &[
             op("control.project.request"),
-            w("control_project_request", "request a host folder"),
+            w("control_project_request", "request a folder or Git repository"),
         ],
         execution: "local Rust / explicit operator approval",
         surface: "chat / TUI / MCP",
@@ -515,9 +515,9 @@ pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "knowledge.propose",
         title: "Knowledge",
-        description: "Documents and evidence",
+        description: "Notes, folders and evidence",
         href: Some("/knowledge"),
-        aliases: "notes files",
+        aliases: "notes files folders directories",
         mcp_names: &[
             op("control.knowledge.search"),
             op("control.knowledge.read"),
@@ -525,6 +525,9 @@ pub const TOOLS: [Tool; 38] = [
             op("control.knowledge.list"),
             op("control.knowledge.proposals"),
             op("control.knowledge.propose"),
+            op("control.knowledge.folders"),
+            op("control.knowledge.folder.create"),
+            op("control.knowledge.move"),
             w("control_knowledge_search", "search documents").judge(),
             w("control_knowledge_read", "read a document").judge(),
             w("control_knowledge_lookup", "find a note and its backlinks").judge(),
@@ -592,13 +595,15 @@ pub const TOOLS: [Tool; 38] = [
         href: Some("/google"),
         aliases: "google docs sheets spreadsheet document",
         mcp_names: &[
+            op("control.google"),
+            op("control.secrets"),
             // Loaded at start while Google is connected, so they are ordinary
             // tools; never in the deferred index, which is built from state.
             w("control_google_doc", "read/edit a Doc").core(WORKERS),
             w("control_google_sheet", "read/edit a Sheet").core(WORKERS),
         ],
         execution: "host Google broker",
-        surface: "worker MCP",
+        surface: "web · CLI · TUI · MCP",
         available: true,
     },
     Tool {
@@ -754,6 +759,8 @@ pub const TOOLS: [Tool; 38] = [
         mcp_names: &[
             op("control.chats.list"),
             op("control.chat.create"),
+            op("control.chat.schedule"),
+            op("control.chat.schedule.manage"),
             op("control.chat.read"),
             op("control.run.scores"),
             op("control.chat.send"),

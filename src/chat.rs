@@ -327,6 +327,7 @@ pub fn create(state: &mut State) -> String {
     let activity_order = next_activity(state);
     state.chats.push(
         Session {
+            document_previews: Vec::new(),
             model: None,
             continuity: None,
             activity_order,
@@ -349,6 +350,7 @@ pub fn create(state: &mut State) -> String {
             cancelled_through: None,
             memory: None,
             goal: None,
+            scheduled_task: None,
             messages: Vec::new(),
         }
         .into(),
@@ -366,6 +368,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
     if !state.chats.iter().any(|s| s.id == id) {
         state.chats.push(
             Session {
+                document_previews: Vec::new(),
                 model: None,
                 continuity: None,
                 activity_order: 0,
@@ -388,6 +391,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 cancelled_through: None,
                 memory: None,
                 goal: None,
+                scheduled_task: None,
                 messages: Vec::new(),
             }
             .into(),
@@ -780,7 +784,11 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             crate::projects::request_named(state, id, &path, Some(name), crate::projects::Requester::Operator)?;
         } else {
             match crate::projects::paths(path, home.as_deref()).as_slice() {
-                [] => return Err("Use /open followed by an absolute path on the Control node.".into()),
+                [] => {
+                    return Err(
+                        "Use /open /absolute/path, /open https://github.com/OWNER/REPO or /open --new NAME.".into(),
+                    );
+                }
                 [path] => {
                     crate::projects::request(state, id, path, crate::projects::Requester::Operator)?;
                 }
@@ -1070,10 +1078,13 @@ pub(crate) fn prompt_prefix(run: &crate::runtime::Run, session: &Session) -> Str
     } else {
         "Use control_agent_spawn for independent or background work, including bots. Spawn returns immediately; continue other useful work in this session, and yield when genuinely waiting. Control queues completion updates automatically; do not poll in a loop or block merely to wait. Persistent services keep running between turns. Use control_agent_spawn_blocking only when this turn must await a bounded dependency or an isolated read-only judge review. Blocking spawn reserves this conversation until the child returns; stop after its acknowledgement.\n"
     };
-    let folders=session.project.as_ref().filter(|p|p.grant.is_some()&&run.action==Action::Task).map(|p|{
+    let mut folders=session.project.as_ref().filter(|p|p.grant.is_some()&&run.action==Action::Task).map(|p|{
         let root=if crate::delegation::is_judge(run)&&run.target.backend.agent().review_mount() {"/review"}else{"/workspace"};
         if p.named {format!("Approved isolated folders: {}. Each folder has independent Git metadata; run project commands inside its directory. Host folders are unchanged.\n",p.mounts.iter().map(|m|format!("{root}/{}",m.name)).collect::<Vec<_>>().join(", "))}else{format!("Approved isolated project: {root}.\n")}
     }).unwrap_or_default();
+    if !folders.is_empty() && !crate::delegation::is_judge(run) {
+        folders.push_str("To publish a project preview, put the files to share and any relative assets in /workspace/outputs. Keep edits in the project itself.\n");
+    }
     let coordination = session
         .room
         .as_deref()
@@ -1529,7 +1540,7 @@ impl Page {
             ""
         };
         format!(
-            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}</span>{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><label class='drawer-wide'><input type='checkbox'> Wide</label><div class='artifact-pane-files' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-previews' name='chat-drawer' data-previews='/dm/{id}/previews'><summary>Preview</summary><aside class='artifact-drawer' aria-label='Previews'><label class='drawer-wide'><input type='checkbox'> Wide</label><div class='artifact-pane-files' data-preview-list><p class='muted'>Running previews also link from the conversation.</p></div><div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
+            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}</span>{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-previews' name='chat-drawer' data-previews='/dm/{id}/previews'><summary>Preview</summary><aside class='artifact-drawer' aria-label='Previews'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-preview-list><p class='muted'>Running previews also link from the conversation.</p></div><div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
             self.picker.button(),
             escape(&self.title),
             crate::scores::line(&self.scores),
@@ -1654,6 +1665,8 @@ pub(crate) fn tool_queued(
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     match name {
         "control.chat.send" => send_tool(state, arguments, tx),
+        crate::bots::scheduled::CREATE => crate::bots::scheduled::create(state, arguments, tx).map_err(Into::into),
+        crate::bots::scheduled::MANAGE => crate::bots::scheduled::manage(state, arguments, tx),
         _ => fixed_tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into),
@@ -1665,8 +1678,7 @@ pub(crate) fn chat_id(arguments: &Value) -> Result<&str, &'static str> {
         .filter(|s| valid_id(s))
         .ok_or("Invalid chat ID.")
 }
-/// Every chat tool but `control.chat.send` and the read-only ones
-/// (`session_http::reads`): none queues work.
+/// Chat tools that do not queue work or return post-save effects.
 pub(crate) fn fixed_tool(state: &mut State, name: &str, arguments: &Value) -> Result<Value, &'static str> {
     let id = || chat_id(arguments);
     match name {

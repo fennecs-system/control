@@ -525,6 +525,7 @@ fn runs_pin_nested_definitions_and_document_contents() {
         body: "Original document body".into(),
         revision: 1,
         saved_at: None,
+        folder: None,
     });
     let mut definition = state.lens_library.get("architecture-notes").unwrap().clone();
     definition.revision = 2;

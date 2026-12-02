@@ -361,6 +361,11 @@ pub struct ExecSpec {
 pub trait Isolation: Sync {
     /// Whether the engine answers and runs Linux containers.
     fn ready(&self) -> bool;
+    /// A readiness probe that can stop during shutdown. Blocking backends
+    /// override this to cancel the in-flight request, not only its next start.
+    fn ready_cancellable(&self, cancelled: &dyn Fn() -> bool) -> bool {
+        !cancelled() && self.ready()
+    }
     /// Whether the engine can enforce [`RunSpec::disk`].
     fn disk_quota(&self) -> io::Result<bool>;
     /// The labels of a local image; fails when the image is not present.

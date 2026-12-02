@@ -127,6 +127,52 @@ fn project_request_is_only_intent_and_cannot_replace_an_approved_grant() {
     assert_eq!(child.path, "/a/nonexistent/project");
     assert!(child.mounts.iter().all(|m| m.message_index.is_none()));
 }
+
+#[test]
+fn slash_open_and_mcp_repository_sources_use_project_approval() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("projects");
+    let mut state = State::default();
+    let id = crate::chat::create(&mut state);
+    let url = "https://github.com/example/demo";
+    let response = crate::session_http::rpc(
+        &mut state,
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"control.project.request","arguments":{"id":id,"path":url}
+        }}),
+    );
+    assert_ne!(response["result"]["isError"], true);
+    let pending = state.chats[0].project.as_ref().unwrap();
+    assert_eq!(pending.path, url);
+    assert!(pending.needs_approval() && pending.grant.is_none());
+    assert!(panel(&state.chats, &id).contains("Trust repository and check out"));
+    assert!(!root.exists());
+
+    let effects = crate::chat::send_queued(
+        &mut state,
+        &id,
+        "/open --new scratch",
+        "website",
+        crate::store::legacy_tx(),
+    )
+    .unwrap();
+    assert_eq!(effects, Effects::none());
+    let pending = state.chats[0].project.clone().unwrap();
+    assert_eq!(pending.path, "new:scratch");
+    assert!(panel(&state.chats, &id).contains("Create local repository"));
+    assert!(pending.needs_approval() && pending.grant.is_none() && !root.exists());
+
+    let shared = Store::new(state);
+    import_in(&root, &shared, &id, &pending.request, pending.clone(), durable).unwrap();
+    let approved = shared.guard().unwrap().chats[0].project.clone().unwrap();
+    assert!(!approved.needs_approval());
+    let workspace = root.join("grants").join(approved.grant.unwrap()).join("seed/scratch");
+    assert_eq!(
+        command(&workspace, &["log", "-1", "--format=%s"]).stdout,
+        b"Start Control project\n"
+    );
+    assert!(command(&workspace, &["remote", "-v"]).stdout.is_empty());
+}
 #[test]
 #[ignore = "manual filesystem benchmark: 1 GiB history plus 4000 small files; no containers, models or user projects"]
 fn profile_large_project_turn_copies() {
@@ -166,7 +212,7 @@ fn profile_large_project_turn_copies() {
             &mut attempt,
             &directory.join("workspace"),
             &format!("trial-{trial}"),
-            || Ok("preview".into()),
+            |_, _| Ok("preview".into()),
         )
         .unwrap();
         let published = started.elapsed();
@@ -276,10 +322,22 @@ fn checkpoints_keep_large_files_and_git_separate_from_bounded_previews() {
         project: Some("grant".into()),
         ..Default::default()
     };
-    publish_with(&root, &mut attempt, &fixture.0.join("seed"), "generation-1", || {
-        Err(io::Error::other("viewer limit"))
-    })
+    let artifact_root = fixture.0.join("artifacts");
+    let advisory = publish_with(
+        &root,
+        &mut attempt,
+        &fixture.0.join("seed"),
+        "generation-1",
+        |checkpoint, selected| {
+            assert_eq!(checkpoint, selected);
+            crate::artifacts::publish_from(&artifact_root, checkpoint, selected, "generation-1")
+                .map(|manifest| manifest.id)
+        },
+    )
+    .unwrap()
     .unwrap();
+    assert!(advisory.contains("large.bin: Larger than the 2 MiB file limit"));
+    assert!(advisory.contains("/workspace/outputs"));
     assert_eq!(attempt.project_checkpoint.as_deref(), Some("generation-1"));
     assert!(attempt.artifact.is_none());
     attempt.project_parent = attempt.project_checkpoint.clone();
@@ -296,11 +354,78 @@ fn checkpoints_keep_large_files_and_git_separate_from_bounded_previews() {
     );
     assert!(fixture.0.join("restored/.git/HEAD").is_file());
     assert!(
-        publish_with(&root, &mut attempt, &fixture.0.join("seed"), "generation-1", || Ok(
+        publish_with(&root, &mut attempt, &fixture.0.join("seed"), "generation-1", |_, _| Ok(
             "unused".into()
         ))
         .is_err()
     );
+}
+#[test]
+fn large_project_publishes_only_selected_files_and_restores_the_full_project() {
+    let fixture = Fixture::new();
+    let workspace = fixture.source();
+    let build = workspace.join("outputs/assets");
+    fs::create_dir_all(&build).unwrap();
+    fs::write(workspace.join("outputs/index.html"), "<img src='assets/plot.svg'>").unwrap();
+    fs::write(build.join("plot.svg"), "<svg></svg>").unwrap();
+    for index in 0..513 {
+        fs::write(workspace.join(format!("source-{index:03}")), "source").unwrap();
+    }
+    let root = fixture.0.join("projects");
+    let artifact_root = fixture.0.join("artifacts");
+    let mut attempt = crate::usage::Attempt {
+        project: Some("grant".into()),
+        ..Default::default()
+    };
+    let advisory = publish_with(
+        &root,
+        &mut attempt,
+        &workspace,
+        "generation-1",
+        |checkpoint, selected| {
+            crate::artifacts::publish_from(&artifact_root, checkpoint, selected, "generation-1")
+                .map(|manifest| manifest.id)
+        },
+    )
+    .unwrap();
+    assert!(advisory.is_none());
+    let output = crate::artifacts::manifest_in(&artifact_root, attempt.artifact.as_deref().unwrap()).unwrap();
+    let paths = output.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>();
+    assert_eq!(paths, ["outputs/assets/plot.svg", "outputs/index.html"]);
+    assert_eq!(
+        crate::artifacts::read_in(&artifact_root, &output, "outputs/assets/plot.svg").unwrap(),
+        b"<svg></svg>"
+    );
+    attempt.project_parent = attempt.project_checkpoint.clone();
+    let restored = fixture.0.join("restored");
+    prepare_in(&root, &attempt, &fixture.0.join("baseline"), &restored).unwrap();
+    assert_eq!(fs::read(restored.join("source-512")).unwrap(), b"source");
+    assert!(restored.join("outputs/index.html").is_file());
+}
+#[test]
+fn an_unsafe_output_root_does_not_fall_back_to_a_repo_preview() {
+    let fixture = Fixture::new();
+    let workspace = fixture.source();
+    let outside = fixture.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(outside, workspace.join("outputs")).unwrap();
+    fs::write(workspace.join("repo.txt"), "project source").unwrap();
+    let mut attempt = crate::usage::Attempt {
+        project: Some("grant".into()),
+        ..Default::default()
+    };
+    let advisory = publish_with(
+        &fixture.0.join("projects"),
+        &mut attempt,
+        &workspace,
+        "generation-1",
+        |_, _| panic!("an unsafe selection must not be published"),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(advisory.contains("/workspace/outputs was not captured as a directory"));
+    assert_eq!(attempt.project_checkpoint.as_deref(), Some("generation-1"));
+    assert!(attempt.artifact.is_none());
 }
 #[test]
 fn import_ignores_links_to_files_directories_missing_paths_and_cycles() {
@@ -381,7 +506,7 @@ fn plain_folder_first_turn_and_next_checkpoint_create_fresh_run_directories() {
     command(&first.join("workspace"), &["status", "--porcelain"]);
     fs::write(first.join("workspace/code.txt"), "edited").unwrap();
     assert_eq!(fs::read_to_string(first.join("baseline/code.txt")).unwrap(), "original");
-    publish_with(&root, &mut attempt, &first.join("workspace"), "first", || {
+    publish_with(&root, &mut attempt, &first.join("workspace"), "first", |_, _| {
         Ok("fixture-artifact".into())
     })
     .unwrap();
@@ -578,7 +703,7 @@ fn live_folder_approval_errors_and_multiple_named_worktrees() {
         &mut attempt,
         &first_run.join("workspace"),
         "first-checkpoint",
-        || Ok("fixture-artifact".into()),
+        |_, _| Ok("fixture-artifact".into()),
     )
     .unwrap();
     shared.guard().unwrap().chats[0].project.as_mut().unwrap().head = attempt.project_checkpoint.clone();

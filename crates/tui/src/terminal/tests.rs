@@ -1,4 +1,26 @@
 #[test]
+fn secret_entry_is_private_and_transport_failure_cannot_send_it_as_chat() {
+    let mut app = App {
+        input: "/google secret".into(),
+        ..Default::default()
+    };
+    let mut hive = Hive::fixture(Client::new(), "http://127.0.0.1:1/mcp".into());
+    app.submit(&mut hive).unwrap();
+    assert_eq!(
+        app.private_secret,
+        Some(("google-client-secret".into(), "standard".into(), false))
+    );
+    assert!(app.input.is_empty());
+    app.input = "/use CANARY-private-value".into();
+    assert!(app.command_matches().is_empty());
+    assert!(!app.load_lenses(&mut hive));
+    let error = app.submit(&mut hive).unwrap_err().to_string();
+    assert!(!error.contains("CANARY-private-value"));
+    assert!(app.input.is_empty() && app.private_secret.is_none());
+    assert!(!app.transcript().to_string().contains("CANARY-private-value"));
+}
+
+#[test]
 fn missing_history_warning_remains_visible_when_activity_is_folded() {
     for show_activity in [false, true] {
         let app = App {
@@ -294,7 +316,10 @@ fn terminal_folder_approval_uses_displayed_identity_and_retains_errors_without_a
     );
     app.input = "/open".into();
     app.submit(&mut hive).unwrap();
-    assert_eq!(app.status, "Use /open /absolute/path or /open --as NAME /absolute/path");
+    assert_eq!(
+        app.status,
+        "Use /open /absolute/path, /open https://github.com/OWNER/REPO or /open --new NAME"
+    );
     server.join().unwrap();
 }
 
@@ -629,7 +654,9 @@ fn refresh_keeps_a_new_chat_blank_and_preserves_explicit_resume() {
     );
     let mut app = App::default();
     app.refresh(&mut hive).unwrap();
-    app.refresh(&mut hive).unwrap();
+    app.open_chats(&mut hive).unwrap();
+    assert_eq!(app.inspector.as_ref().unwrap().0, "DMs");
+    assert_eq!(app.menu.as_ref().unwrap().entries[0].2, "c-existing");
     assert!(app.active.is_empty());
     assert!(app.detail.is_null());
     assert_eq!(app.chats.len(), 1);

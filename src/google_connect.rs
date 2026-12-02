@@ -28,9 +28,8 @@ pub(crate) const CALLBACK: &str = "/google/callback";
 const PAGE: &str = "/google";
 /// The refresh token's name in the vault. Only a completed sign-in writes it.
 pub(crate) const REFRESH_TOKEN: &str = "google-refresh-token";
-/// The Desktop client's secret, which the operator adds with
-/// `control secrets add google-client-secret --tier standard`.
-const CLIENT_SECRET: &str = "google-client-secret";
+/// The Desktop client's secret, which the operator adds with `control secrets add google-client-secret --tier standard`.
+pub(crate) const CLIENT_SECRET: &str = "google-client-secret";
 /// The largest token response read.
 const RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -38,9 +37,15 @@ const RESPONSE_BYTES: usize = 64 * 1024;
 /// a sign-in is stored, and the current access token. Memory only.
 #[derive(Default)]
 pub(crate) struct Connection {
-    pending: Mutex<Pending>,
+    sign_ins: Mutex<SignIns>,
     connected: AtomicBool,
     access: Mutex<Option<AccessCache>>,
+}
+#[derive(Default)]
+struct SignIns {
+    pending: Pending,
+    /// A disconnect also cancels callbacks already exchanging a code.
+    generation: u64,
 }
 
 /// Why a callback connected nothing. Fixed text: the callback is reachable
@@ -49,6 +54,8 @@ pub(crate) struct Connection {
 pub(crate) enum Failure {
     Callback(CallbackError),
     Token(TokenError),
+    VaultRead,
+    VaultWrite,
     Unreachable,
 }
 impl std::fmt::Display for Failure {
@@ -57,17 +64,87 @@ impl std::fmt::Display for Failure {
             Self::Callback(error) => error.fmt(f),
             Self::Token(TokenError::Revoked) => f.write_str("Google refused the sign-in. Start again."),
             Self::Token(TokenError::NotConnected | TokenError::Unavailable) => {
-                f.write_str("Google signed you in, but Control could not store it in the secrets vault.")
+                f.write_str("Google did not return a usable sign-in. Check the OAuth client id and its matching client secret, then start again.")
             }
             Self::Token(TokenError::Locked) => f.write_str(
                 "Google signed you in, but the secrets vault is locked. Unlock it on the Google page, then connect again.",
             ),
+            Self::VaultRead => f.write_str("Control could not unlock or read its secrets vault. Check the vault locally, then start again."),
+            Self::VaultWrite => f.write_str("Google signed you in, but Control could not save the sign-in in its secrets vault. Check the vault locally, then start again."),
             Self::Unreachable => f.write_str("Google could not be reached to finish the sign-in. Start again."),
         }
     }
 }
 
 impl Connection {
+    pub(crate) fn status(&self, secrets: &NodeSecrets, now: UnixSeconds) -> serde_json::Value {
+        let stored = Vault::new(secrets, now).stored();
+        serde_json::json!({
+            "client_id": client_id().map(|c| c.as_str().to_owned()),
+            "vault_available": stored.is_some(),
+            "vault_access": secrets.standing(control_secrets::UnixSeconds(now.0)).label(),
+            "client_secret_stored": stored.as_ref().is_some_and(|s| s.client_secret),
+            "connected": stored.as_ref().is_some_and(|s| s.refresh_token),
+            "callback": format!("{}{CALLBACK}", crate::config::server_url()),
+            "setup_url": format!("{}{PAGE}", crate::config::server_url()),
+            "secrets_url": format!("{}/secrets", crate::config::server_url()),
+        })
+    }
+
+    pub(crate) fn connect(&self, secrets: &NodeSecrets, now: UnixSeconds) -> io::Result<String> {
+        let client = client_id().ok_or_else(|| io::Error::other("Save your Google OAuth client id first."))?;
+        let stored = Vault::new(secrets, now).stored().ok_or_else(|| {
+            io::Error::other("The secrets vault could not be opened. Open /secrets to initialize or recover it.")
+        })?;
+        if !stored.client_secret {
+            return Err(io::Error::other(
+                "Save google-client-secret in the Standard access tier before connecting.",
+            ));
+        }
+        let redirect = RedirectUri::try_from(format!("{}{CALLBACK}", crate::config::server_url()).as_str())
+            .map_err(|_| io::Error::other("Sign in from Control's loopback address, http://127.0.0.1:PORT."))?;
+        let entropy = start().map_err(|_| io::Error::other("Could not start the sign-in."))?;
+        if !secrets.browser_unlock_possible() {
+            return Err(io::Error::other(
+                "Google sign-in needs a Standard unlock that lasts through the browser callback. Set a positive auto_lock_seconds in secrets.json, then restart Control.",
+            ));
+        }
+        unlock_if_locked(secrets, now).map_err(io::Error::other)?;
+        Ok(self.begin(client, redirect, &entropy, UnixSeconds(crate::config::unix_seconds())))
+    }
+
+    pub(crate) fn unlock(&self, secrets: &NodeSecrets) -> io::Result<()> {
+        unlock(secrets).map_err(io::Error::other)?;
+        let now = UnixSeconds(crate::config::unix_seconds());
+        let _ = self.token(&Https, &Vault::new(secrets, now), now);
+        Ok(())
+    }
+
+    /// Forget local credentials and open sign-ins. Google account access can
+    /// additionally be revoked in the account's third-party connections page.
+    pub(crate) fn disconnect(&self, secrets: &NodeSecrets) -> io::Result<()> {
+        self.disconnect_from(|| {
+            let store = secrets
+                .store()
+                .ok_or_else(|| io::Error::other(control_secrets::Error::NoVault))?;
+            let name = control_secrets::SecretName::try_from(REFRESH_TOKEN).map_err(io::Error::other)?;
+            match store.remove(&name) {
+                Ok(()) | Err(control_secrets::Error::Missing(_)) => Ok(()),
+                Err(error) => Err(io::Error::other(error)),
+            }
+        })
+    }
+    fn disconnect_from(&self, forget: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        // Serialize removal with a callback's final vault write, but never
+        // hold this integration lock during a token-exchange network request.
+        let mut sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+        forget()?;
+        self.connected.store(false, Ordering::Relaxed);
+        *self.access.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        sign_ins.pending = Pending::default();
+        sign_ins.generation = sign_ins.generation.wrapping_add(1);
+        Ok(())
+    }
     /// The connection as the node's vault leaves it: connected if a sign-in is stored.
     pub(crate) fn detected(secrets: &NodeSecrets) -> Self {
         let connection = Self::default();
@@ -100,9 +177,10 @@ impl Connection {
     pub(crate) fn begin(&self, client: ClientId, redirect: RedirectUri, entropy: &Entropy, now: UnixSeconds) -> String {
         let sign_in = SignIn::start(client, redirect, entropy, now);
         let url = sign_in.authorization_url();
-        self.pending
+        self.sign_ins
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .pending
             .begin(sign_in, now);
         url
     }
@@ -116,20 +194,29 @@ impl Connection {
         transport: &impl Transport,
         vault: &impl Credentials,
     ) -> Result<Vec<Scope>, Failure> {
-        let received = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .complete(&Callback::parse(target), now)
-            .map_err(Failure::Callback)?;
-        let secret = vault.client_secret().map_err(Failure::Token)?;
+        let (received, generation) = {
+            let mut sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+            let received = sign_ins
+                .pending
+                .complete(&Callback::parse(target), now)
+                .map_err(Failure::Callback)?;
+            (received, sign_ins.generation)
+        };
+        let secret = vault.client_secret().map_err(|error| match error {
+            TokenError::Locked => Failure::Token(error),
+            _ => Failure::VaultRead,
+        })?;
         let response = transport
             .send(&received.exchange_request(secret.as_ref()), None)
             .map_err(|_| Failure::Unreachable)?;
         let signed_in = received.finish(&response, now).map_err(Failure::Token)?;
+        let sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+        if sign_ins.generation != generation {
+            return Err(Failure::Callback(CallbackError::NoSignIn));
+        }
         vault
             .replace_refresh_token(&signed_in.refresh)
-            .map_err(Failure::Token)?;
+            .map_err(|_| Failure::VaultWrite)?;
         *self.access.lock().unwrap_or_else(PoisonError::into_inner) = Some(signed_in.access);
         self.connected.store(true, Ordering::Relaxed);
         Ok(signed_in.scopes)
@@ -147,6 +234,10 @@ pub(crate) struct Vault<'a> {
     /// The refresh token's generation when it was last read, so a rotation
     /// writes only over the token it replaces.
     read: Cell<Option<control_secrets::Generation>>,
+}
+struct Stored {
+    refresh_token: bool,
+    client_secret: bool,
 }
 impl<'a> Vault<'a> {
     pub(crate) fn new(secrets: &'a NodeSecrets, now: UnixSeconds) -> Self {
@@ -177,8 +268,16 @@ impl<'a> Vault<'a> {
     }
     /// Whether a sign-in is stored; reads the index only.
     pub(crate) fn connected(&self) -> Option<bool> {
+        self.stored().map(|stored| stored.refresh_token)
+    }
+    fn stored(&self) -> Option<Stored> {
         let names = self.secrets.store()?.list().ok()?;
-        Some(names.iter().any(|(name, _)| name.as_str() == REFRESH_TOKEN))
+        Some(Stored {
+            refresh_token: names.iter().any(|(name, _)| name.as_str() == REFRESH_TOKEN),
+            client_secret: names
+                .iter()
+                .any(|(name, entry)| name.as_str() == CLIENT_SECRET && entry.tier == Tier::Standard),
+        })
     }
 }
 impl Credentials for Vault<'_> {
@@ -273,13 +372,13 @@ struct Settings {
     client_id: String,
 }
 const SETTINGS: &str = "google.json";
-fn client_id() -> Option<ClientId> {
+pub(crate) fn client_id() -> Option<ClientId> {
     let path = crate::config::directory().ok()?.join(SETTINGS);
     let bytes = crate::config::read_regular(&path, 4096, false).ok()?;
     let settings: Settings = serde_json::from_slice(&bytes).ok()?;
     ClientId::try_from(settings.client_id.as_str()).ok()
 }
-fn save_client_id(client: &ClientId) -> io::Result<()> {
+pub(crate) fn save_client_id(client: &ClientId) -> io::Result<()> {
     let text = serde_json::to_vec(&Settings {
         client_id: client.as_str().to_owned(),
     })?;
@@ -299,17 +398,22 @@ pub(crate) fn http(
     let now = UnixSeconds(crate::config::unix_seconds());
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let reply = match (method, path) {
-        ("GET", PAGE) => Reply::Page(crate::pages::google(&crate::pages::GoogleView {
-            client_id: client_id().map(|c| c.as_str().to_owned()),
-            connected: Vault::new(secrets, now).connected(),
-            standing: secrets.standing(control_secrets::UnixSeconds(now.0)),
-            note: match query {
-                "connected" => "Google is connected.",
-                "saved" => "Client id saved.",
-                "unlocked" => "Standard secrets are unlocked.",
-                _ => "",
-            },
-        })),
+        ("GET", PAGE) => {
+            let stored = Vault::new(secrets, now).stored();
+            Reply::Page(crate::pages::google(&crate::pages::GoogleView {
+                client_id: client_id().map(|c| c.as_str().to_owned()),
+                connected: stored.as_ref().map(|s| s.refresh_token),
+                standing: secrets.standing(control_secrets::UnixSeconds(now.0)),
+                client_secret: stored.is_some_and(|s| s.client_secret),
+                callback: format!("{}{CALLBACK}", crate::config::server_url()),
+                note: match query {
+                    "connected" => "Google is connected.",
+                    "saved" => "Client id saved.",
+                    "unlocked" => "Standard secrets are unlocked.",
+                    _ => "",
+                },
+            }))
+        }
         ("POST", "/google/client") => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
             match ClientId::try_from(fields.get("client_id").map_or("", String::as_str)) {
@@ -322,35 +426,24 @@ pub(crate) fn http(
         }
         // The operator unlocks; an access token is fetched at once, so the
         // tools work for its hour even with an auto-lock of 0.
-        ("POST", "/google/unlock") => match unlock(secrets, now) {
-            Ok(()) => {
-                let _ = connection.token(&Https, &Vault::new(secrets, now), now);
-                Reply::Redirect(format!("{PAGE}?unlocked"))
-            }
+        ("POST", "/google/unlock") => match connection.unlock(secrets) {
+            Ok(()) => Reply::Redirect(format!("{PAGE}?unlocked")),
             Err(error) => Reply::Error(error.to_string()),
         },
-        // Connecting is an operator action too: the callback will need the
-        // client secret, so a locked vault is unlocked first.
-        ("POST", "/google/connect") => match unlock_if_locked(secrets, now)
-            .map_err(|e| e.to_string())
-            .and_then(|()| start().map_err(|_| "Could not start the sign-in.".to_owned()))
-        {
-            Ok(entropy) => match (
-                client_id(),
-                RedirectUri::try_from(format!("{}{CALLBACK}", crate::config::server_url()).as_str()),
-            ) {
-                (Some(client), Ok(redirect)) => Reply::Redirect(connection.begin(client, redirect, &entropy, now)),
-                (None, _) => Reply::Error("Save your Google client id first.".into()),
-                (_, Err(_)) => Reply::Error("Sign in from Control's loopback address, http://127.0.0.1:PORT.".into()),
-            },
-            Err(message) => Reply::Error(message),
+        ("POST", "/google/connect") => match connection.connect(secrets, now) {
+            Ok(url) => Reply::Redirect(url),
+            Err(error) => Reply::Error(error.to_string()),
+        },
+        ("POST", "/google/disconnect") => match connection.disconnect(secrets) {
+            Ok(()) => Reply::Redirect(PAGE.into()),
+            Err(_) => Reply::Error("Could not remove the saved Google sign-in. Check the vault and try again.".into()),
         },
         // Never unlocks: the callback is reachable without the operator cookie.
         ("GET", CALLBACK) => match connection.complete(target, now, &Https, &Vault::new(secrets, now)) {
             Ok(_) => Reply::Redirect(format!("{PAGE}?connected")),
             Err(failure) => Reply::Error(failure.to_string()),
         },
-        (_, PAGE | "/google/client" | "/google/unlock" | "/google/connect" | CALLBACK) => {
+        (_, PAGE | "/google/client" | "/google/unlock" | "/google/connect" | "/google/disconnect" | CALLBACK) => {
             Reply::Error("Method not allowed.".into())
         }
         _ => return None,
@@ -359,14 +452,17 @@ pub(crate) fn http(
 }
 
 /// The operator's unlock, with the hardware factor this machine offers.
-fn unlock(secrets: &NodeSecrets, now: UnixSeconds) -> Result<(), control_secrets::Error> {
-    crate::secrets_cli::with_factor(|factor| secrets.unlock(factor, control_secrets::UnixSeconds(now.0)))
+fn unlock(secrets: &NodeSecrets) -> Result<(), control_secrets::Error> {
+    crate::secrets_cli::with_factor(|factor| {
+        secrets.unlock(factor, || control_secrets::UnixSeconds(crate::config::unix_seconds()))
+    })
 }
 
 fn unlock_if_locked(secrets: &NodeSecrets, now: UnixSeconds) -> Result<(), control_secrets::Error> {
     match secrets.standing(control_secrets::UnixSeconds(now.0)) {
-        Standing::Locked => unlock(secrets, now),
-        Standing::Unavailable | Standing::PerUse | Standing::Unlocked { .. } => Ok(()),
+        Standing::Locked => unlock(secrets),
+        Standing::Unavailable => Err(control_secrets::Error::NoVault),
+        Standing::PerUse | Standing::Unlocked { .. } => Ok(()),
     }
 }
 

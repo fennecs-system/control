@@ -336,13 +336,23 @@ impl Store {
         now: UnixSeconds,
         lease: Duration,
     ) -> Result<Session, Error> {
+        self.unlock_standard_with_clock(factor, lease, || now)
+    }
+
+    /// Starts the lease after the hardware gesture, if one was needed.
+    pub fn unlock_standard_with_clock(
+        &self,
+        factor: Option<&dyn HardwareFactor>,
+        lease: Duration,
+        now: impl FnOnce() -> UnixSeconds,
+    ) -> Result<Session, Error> {
         let node = KeyFile::new(self.paths.key.clone(), None).read()?;
         if node.standard_needs_factor() && factor.is_none() {
             return Err(Error::Locked);
         }
         Ok(Session {
             key: node.standard(factor)?,
-            expires: expiry(now, lease),
+            expires: expiry(now(), lease),
         })
     }
 

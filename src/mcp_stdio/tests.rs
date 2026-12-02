@@ -62,7 +62,7 @@ fn bridge_envelopes_are_pinned() {
         ),
         (
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"control.nope"}}),
-            json!({"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"Tool unavailable: this bridge exposes read-only Control access, web search, offline captures, Rust snippets and solvers"}],"isError":true}}),
+            json!({"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"Tool unavailable: use tools/list to discover Control operations, integrations and local tools."}],"isError":true}}),
         ),
         (
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"control.web.search","arguments":{}}}),

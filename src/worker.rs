@@ -155,6 +155,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                 if last_reconcile.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                     last_reconcile = Some(Instant::now());
                     triggered = true;
+                    let now = control_secrets::UnixSeconds(crate::config::unix_seconds());
+                    state.integrations().secrets().expire(now);
                     crate::github::refresh_availability();
                 }
                 if triggered {
@@ -340,7 +342,10 @@ fn watch_engine(
         .spawn(Kind::Service, Some("control-engine".into()), move || {
             let mut fenced: Option<String> = None;
             loop {
-                let ready = isolation.ready();
+                let ready = isolation.ready_cancellable(&crate::shutdown::requested);
+                if crate::shutdown::requested() {
+                    return;
+                }
                 if crate::backend::Backend::hosted().any(|backend| backend.image().is_some()) {
                     // Only attempt identities cross the lock; activity and transcripts stay put.
                     let Ok((before, services)) = state.read(|s| {
@@ -444,7 +449,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
             .map_err(std::io::Error::other)
             .and_then(|workspace| publish_workspace(&mut attempt, &workspace, &workspace_id, Some((&state, &task.0))))
         {
-            Ok(()) => Err((control_agent::Status::Waiting, "Waiting for a design decision.".into())),
+            Ok(_) => Err((control_agent::Status::Waiting, "Waiting for a design decision.".into())),
             Err(_) => Err((
                 control_agent::Status::Failed,
                 "Could not checkpoint the paused workspace. The previous published checkpoint is unchanged.".into(),
@@ -1435,7 +1440,7 @@ fn publish_workspace(
     workspace: &Path,
     id: &str,
     bridge: Option<(&Store, &str)>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let result = if attempt.project.is_some() {
         project_operation(bridge, id, "project-checkpoint", "Saving checkpoint", || {
             crate::projects::publish(attempt, workspace, id)
@@ -1630,17 +1635,21 @@ fn execute(
     let container = format!("control-{id}");
     let outcome =
         crate::ports::key_relay::during(spawner, relay, isolation, &container, || turns.turn(turn, &mut host));
-    let output = crate::agent_host::finish(outcome, attempt, bridge, id, &sign_in)?;
+    let mut output = crate::agent_host::finish(outcome, attempt, bridge, id, &sign_in)?;
     if let Some((state, run)) = bridge {
         crate::command_jobs::quiesce(state, run, id).map_err(|e| failed(&e.to_string()))?;
     }
     if !attempt.review_only {
-        publish_workspace(attempt, &workspace, id, bridge).map_err(|e| {
+        let advisory = publish_workspace(attempt, &workspace, id, bridge).map_err(|e| {
             failed(&format!(
                 "{} could not be published: {e} The previous checkpoint is unchanged.",
                 outputs(attempt.backend)
             ))
         })?;
+        if let Some(advisory) = advisory {
+            output.push_str("\n\n");
+            output.push_str(&advisory);
+        }
     }
     Ok(output)
 }

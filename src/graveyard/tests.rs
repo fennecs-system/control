@@ -4,6 +4,8 @@ use crate::runtime::RunKind;
 use crate::runtime::RunStatus;
 use crate::usage::Attempt;
 
+const SKULL_SYMBOL: &str = include_str!("../../assets/easter-eggs/fennec-skull.svg");
+
 /// A chat with one finished run; `bot` marks the run as a bot turn.
 pub(crate) fn grave(
     state: &mut State,
@@ -107,7 +109,7 @@ fn dead_bots_are_listed_newest_first_with_why_they_stopped() {
     );
     let rows = html.split("<li class='grave'").skip(1).collect::<Vec<_>>();
     assert_eq!(rows.len(), 5);
-    assert!(rows[1].starts_with(" data-reason='cancelled'><svg class='grave-skull' viewBox='0 0 64 64' aria-hidden='true'><use href='#fennec-skull'/></svg>"));
+    assert!(rows[1].starts_with(" data-reason='cancelled'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#grave-diamond'/></svg>"));
     assert!(rows[1].contains("Map the caves") && rows[1].contains("<span class='grave-reason'>cancelled</span>"));
     assert!(
         rows[2].contains("<span class='grave-reason'>timeout</span>")
@@ -403,7 +405,7 @@ fn load_more_walks_the_whole_graveyard_and_search_covers_every_page() {
 }
 
 #[test]
-fn headstones_form_a_grid_sharing_one_fennec_skull() {
+fn headstones_form_a_grid_sharing_one_diamond() {
     let mut state = State::default();
     let mut newest = String::new();
     for index in 0..(PAGE + 5) {
@@ -423,15 +425,15 @@ fn headstones_form_a_grid_sharing_one_fennec_skull() {
         "one grid of stones, not table rows"
     );
     assert!(!html.contains("graveyard-rows") && !html.contains("grave-x") && !html.contains("tombstone"));
-    // The skull is defined once and every stone reuses it.
+    // The diamond is defined once and every stone reuses it.
     assert_eq!(page.matches("<symbol").count(), 1);
-    assert_eq!(page.matches("id='fennec-skull'").count(), 1);
-    assert_eq!(page.matches("href='#fennec-skull'").count(), PAGE, "one use per stone");
+    assert_eq!(page.matches("id='grave-diamond'").count(), 1);
+    assert_eq!(page.matches("href='#grave-diamond'").count(), PAGE, "one use per stone");
     assert!(
         !html.split("</symbol>").nth(1).unwrap().contains("<path d="),
-        "stones carry no skull paths"
+        "stones carry no repeated marker paths"
     );
-    // One stone: skull, name to its DM, why and when it stopped, revive.
+    // One stone: marker, name to its DM, why and when it stopped, revive.
     let stone = html
         .split("<li class='grave'")
         .nth(1)
@@ -469,10 +471,10 @@ fn headstones_form_a_grid_sharing_one_fennec_skull() {
         },
     );
     assert_eq!(more.matches("<li class='grave'").count(), 5);
-    assert_eq!(more.matches("href='#fennec-skull'").count(), 5);
+    assert_eq!(more.matches("href='#grave-diamond'").count(), 5);
     assert!(
         !more.contains("<symbol") && !more.contains("<path"),
-        "fragments never redefine the skull"
+        "fragments never redefine the marker"
     );
     // Search results use the same stones.
     let found = render(
@@ -484,7 +486,7 @@ fn headstones_form_a_grid_sharing_one_fennec_skull() {
     );
     assert!(
         found.contains("<ol class='graveyard-grid'><li class='grave'")
-            && found.matches("id='fennec-skull'").count() == 1
+            && found.matches("id='grave-diamond'").count() == 1
     );
 }
 
@@ -772,7 +774,7 @@ fn one_search_filters_live_trees_and_graves() {
         empty.contains("No bots, services or active agents")
             && empty.contains("No dead bots. Stopped bots and finished agents rest here.")
     );
-    assert_eq!(empty.matches("id='fennec-skull'").count(), 1);
+    assert_eq!(empty.matches("id='grave-diamond'").count(), 1);
     assert!(!empty.contains("Clear"));
     for html in [&page, &searched, &miss, &empty] {
         assert!(
@@ -988,13 +990,18 @@ fn every_toolbar_control_shares_one_height() {
     // `--fit-height`), so a shallow forest leaves no empty band; the page drops
     // its reading width for the scene.
     assert!(runtime.contains(".process-tree.live{min-height:0}.process-tree.live svg{max-height:min(var(--tree-max),var(--fit-height,var(--tree-max)))}") && !runtime.contains("136px"));
-    assert!(runtime.contains("main:has(.bots-scene){max-width:none}"));
+    assert!(include_str!("../../assets/style.css").contains("max-width:none;width:100%;margin:auto"));
     for (css, rule) in [
         (runtime, ".canvas-controls button{"),
         (runtime, ".bots-search input{"),
         (runtime, ".bots-search button{"),
     ] {
-        let body = css.split(rule).nth(1).unwrap().split('}').next().unwrap();
+        let selector = rule.trim_end_matches('{');
+        let body = css
+            .split('}')
+            .filter_map(|block| block.rsplit_once('{'))
+            .find_map(|(head, body)| (head.trim() == selector).then_some(body))
+            .unwrap();
         assert!(
             !format!(";{body}").contains(";height") && !body.contains("padding:8px"),
             "{rule}{body}"
@@ -1068,17 +1075,17 @@ fn headstones_are_small_low_poly_stones_in_staggered_rows() {
     );
     for rule in [
         ".grave:hover:before,.grave:focus-within:before{background:#8f81ac8c}",
-        ".grave:hover .grave-skull,.grave:focus-within .grave-skull{opacity:1;color:var(--purple)}",
+        ".grave:hover .grave-marker,.grave:focus-within .grave-marker{opacity:1;color:var(--purple)}",
         ".grave:hover :is(.grave-name,.grave-when,.grave-reason),.grave:focus-within :is(.grave-name,.grave-when,.grave-reason){opacity:1}",
         ".grave:hover .grave-revive,.grave:focus-within .grave-revive{opacity:1}",
-        "@media(prefers-reduced-motion:reduce){.grave:before,.grave:after,.grave-skull,.grave-name,.grave-when,.grave-reason,.grave-revive{transition:none}}",
+        "@media(prefers-reduced-motion:reduce){.grave:before,.grave:after,.grave-marker,.grave-name,.grave-when,.grave-reason,.grave-revive{transition:none}}",
     ] {
         assert!(graveyard.contains(rule), "{rule}");
     }
     let stone = graveyard.split(".grave{").nth(1).unwrap().split('}').next().unwrap();
     assert!(!stone.contains("border-radius") && !graveyard.contains("50% 50%"));
     assert!(
-        graveyard.contains(".grave-skull{width:26px;height:26px;"),
+        graveyard.contains(".grave-marker{width:26px;height:26px;"),
         "smaller than the 48px skulls before"
     );
     assert!(

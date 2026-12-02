@@ -4,7 +4,7 @@
 //! the existing preview proxy serves each preview at its own origin.
 use crate::Read;
 use crate::artifacts::pane::{json, refused};
-use control_context::preview_view::{Endpoint, Listing};
+use control_context::preview_view::Listing;
 
 /// A Preview drawer read, its chat id checked before locking.
 pub(crate) struct Request {
@@ -21,20 +21,23 @@ impl Request {
 }
 
 /// The chat's previews, for its actor to see.
-pub(crate) type Located = Result<crate::identity::Unchecked<Vec<Endpoint>>, &'static str>;
+pub(crate) type Located = Result<crate::identity::Unchecked<Listing>, &'static str>;
 
 pub(crate) const PANE: Read<Request, Located, Vec<u8>> = Read {
     view: |state, Request { chat }| {
         let owner = state.chats.iter().find(|c| c.id == chat).ok_or("Chat not found")?;
         Ok(crate::identity::Unchecked::new(
             owner.actor.clone(),
-            super::endpoints(&state.previews, &chat),
+            Listing {
+                endpoints: super::endpoints(&state.previews, &chat),
+                documents: owner.document_previews.clone(),
+            },
         ))
     },
     render: |located| {
         located
             .and_then(|endpoints| endpoints.check(crate::identity::authorize))
-            .and_then(|endpoints| json(&Listing { endpoints }))
+            .and_then(|listing| json(&listing))
             .unwrap_or_else(refused)
     },
 };

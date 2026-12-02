@@ -45,6 +45,7 @@ pub enum Route {
     Toolbox,
     Browser,
     Package,
+    Integration,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bridge {
@@ -67,8 +68,14 @@ macro_rules! policies {
     };
 }
 policies! {
+    "control.google" => (Integration,false,Forward,true),
+    "control.secrets" => (Integration,false,Forward,true),
+    "control_google_doc" => (Integration,false,Forward,true),
+    "control_google_sheet" => (Integration,false,Forward,true),
     "control.chats.list" => (Chat,false,Read,true),
     "control.chat.create" => (Chat,true,Hidden,true),
+    "control.chat.schedule" => (Chat,true,Hidden,true),
+    "control.chat.schedule.manage" => (Chat,true,Hidden,true),
     "control.chat.lenses" => (Chat,true,Hidden,true),
     "control.chat.persona" => (Chat,true,Hidden,true),
     "control.personas.list" => (Chat,false,Read,true),
@@ -92,6 +99,9 @@ policies! {
     "control.knowledge.list" => (Knowledge,false,Read,true),
     "control.knowledge.proposals" => (Knowledge,false,Read,true),
     "control.knowledge.propose" => (Knowledge,true,Forward,true),
+    "control.knowledge.folders" => (Knowledge,false,Read,true),
+    "control.knowledge.folder.create" => (Knowledge,true,Forward,true),
+    "control.knowledge.move" => (Knowledge,true,Forward,true),
     "control.rooms.list" => (Room,false,Read,true),
     "control.room.read" => (Room,false,Read,true),
     "control.room.post" => (Room,true,Hidden,true),

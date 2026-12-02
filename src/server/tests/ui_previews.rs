@@ -115,6 +115,30 @@ fn ui_previews() {
             &crate::render(&vault, "knowledge-page", "none", &page),
         );
     }
+    let mut grouped = vault.clone();
+    grouped.documents[0].folder = Some("Projects/Control".into());
+    *grouped.note_folders = vec!["Projects/Control".into(), "Research/Reading".into()];
+    for (file, query) in [
+        ("knowledge_folders.html", "".to_owned()),
+        ("knowledge_folder_new.html", "mode=folder".to_owned()),
+        (
+            "knowledge_folder_edit.html",
+            format!("mode=edit&doc={}", grouped.documents[0].id),
+        ),
+    ] {
+        let page = crate::knowledge::Page::of(
+            &grouped.documents,
+            &grouped.collective,
+            crate::knowledge::Request::from(&crate::fields(&query)),
+        )
+        .with_folders(&grouped.note_folders)
+        .render();
+        write(
+            &directory,
+            file,
+            &crate::render(&grouped, "knowledge-page", "none", &page),
+        );
+    }
     write(
         &directory,
         "bots.html",
@@ -122,6 +146,47 @@ fn ui_previews() {
             &crate::page_bytes::bots_fixture(),
             &crate::fields("view=agents"),
             "none",
+        ),
+    );
+    for tab in ["requests", "automation", "agents", "activity"] {
+        let query = crate::fields(&format!("view=authority&section={tab}"));
+        let request = crate::pages::OperatorPage::of("GET", "/", &query, "").unwrap();
+        let view = (crate::pages::OPERATOR_PAGES.view)(&state, request);
+        let page = (crate::pages::OPERATOR_PAGES.render)(view);
+        write(&directory, &format!("permissions_{tab}.html"), &page.body);
+    }
+    write(
+        &directory,
+        "integrations.html",
+        &crate::pages::public_render(&state, &crate::fields("view=integrations"), "none"),
+    );
+    let chat = &state.chats[0].id;
+    for (file, connected, client_secret) in [
+        ("google_setup.html", false, false),
+        ("google_connected.html", true, true),
+    ] {
+        let page = crate::pages::google(&crate::pages::GoogleView {
+            client_id: Some("123-example.apps.googleusercontent.com".into()),
+            connected: Some(connected),
+            client_secret,
+            callback: "http://127.0.0.1:8080/google/callback".into(),
+            standing: crate::node_secrets::Standing::PerUse,
+            note: "",
+        });
+        write(&directory, file, &page);
+    }
+    let dm = crate::render(&state, "session", "none", chat)
+        .replace("<body>", "<body class='session-view'>")
+        .replace("<details class='conversation-toggle'", "<details open class='conversation-toggle'")
+        .replace("<details class='chat-previews'", "<details open class='chat-previews'")
+        .replace("<div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div>", "<div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'><h3>Project preview</h3><iframe title='Layout fixture' srcdoc='&lt;body style=&quot;background:#17151f;color:#b5a0ff;font:20px monospace;padding:24px&quot;&gt;Project preview&lt;/body&gt;'></iframe></div>");
+    write(&directory, "dm_preview.html", &dm);
+    write(
+        &directory,
+        "dm_preview_expanded.html",
+        &dm.replace(
+            "<details open class='chat-previews'",
+            "<details open data-expanded class='chat-previews'",
         ),
     );
 }
@@ -322,6 +387,7 @@ pub(crate) fn knowledge(state: &mut State) {
             body,
             revision: 1 + index as u64 % 3,
             saved_at: Some(1_795_000_000 + index as u64 * 3600),
+            folder: None,
         });
     }
     let chat = crate::chat::create(state);
