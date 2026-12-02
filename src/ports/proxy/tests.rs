@@ -335,7 +335,7 @@ fn relayed_streams_reach_the_proxy_and_tunnel_through_the_multiplex_transport() 
 
 /// Throughput and round-trip latency of the proxy tunnel against the raw
 /// egress relay, both over the same in-process multiplex transport. Run with
-/// `cargo test --release --bin control proxy_relay_benchmark -- --ignored --nocapture`.
+/// `cargo test --release --lib proxy_relay_benchmark -- --ignored --nocapture`.
 #[test]
 #[ignore = "benchmark; prints throughput and latency"]
 fn proxy_relay_benchmark() {
