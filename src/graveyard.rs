@@ -211,7 +211,7 @@ fn clip(text: &str, limit: usize) -> String {
 
 const REVIVE: &str = "Open its DM. Typing there revives it: your message starts a new turn with its full history (/bot on keeps it running).";
 
-/// One headstone: the shared fennec skull, the name linking to its DM, why it
+/// One headstone: the shared abstract diamond, the name linking to its DM, why it
 /// stopped, the day it stopped and a revive link. The objective, kind and
 /// exact stop time are tooltips, so every stone keeps the same height.
 fn row(stone: &Stone) -> String {
@@ -236,12 +236,12 @@ fn row(stone: &Stone) -> String {
     );
     let reason = stone.reason.label();
     format!(
-        "<li class='grave' data-reason='{reason}'><svg class='grave-skull' viewBox='0 0 64 64' aria-hidden='true'><use href='#{SKULL}'/></svg><a class='grave-name' href='/dm/{id}' title='{about}'>{name}</a><span class='grave-reason'>{reason}</span>{date}<a class='grave-revive' href='/dm/{id}' title='{REVIVE}'>revive ↗</a></li>"
+        "<li class='grave' data-reason='{reason}'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#{MARKER}'/></svg><a class='grave-name' href='/dm/{id}' title='{about}'>{name}</a><span class='grave-reason'>{reason}</span>{date}<a class='grave-revive' href='/dm/{id}' title='{REVIVE}'>revive ↗</a></li>"
     )
 }
 
 /// The page's stones followed by the next-page slot, if any: the fragment the
-/// Load more click swaps in for the previous slot. Stones reference the skull
+/// Load more click swaps in for the previous slot. Stones reference the marker
 /// symbol [`render`] defined, and the CSS stagger depends only on a stone's
 /// position in the list, so appended pages continue the layout.
 #[cfg(test)]
@@ -344,19 +344,9 @@ impl Stones {
     }
 }
 
-/// The fennec fox skull's symbol id. [`render`] defines it once per page;
-/// every stone, including rows a Load more click adds later, reuses it.
-const SKULL: &str = "fennec-skull";
-
-/// A stylised fennec fox skull, front view, in a 64-unit square, drawn only
-/// in straight segments: a cranium with a flat top and chamfered
-/// corners, straight sides no wider than its shoulders, large evil eye sockets
-/// set low (top edges scowling down towards the nose, flat bottoms, sharp
-/// inner points), a large nasal cavity, and a muzzle tapering to a jaw whose
-/// edge runs straight into a row of six pointed teeth (canines longest):
-/// outline and teeth are one closed stroke. Eyes, nose and teeth keep clear
-/// gaps that survive the 26px size.
-const SKULL_SYMBOL: &str = "<svg class='svg-defs' aria-hidden='true' focusable='false'><symbol id='fennec-skull' viewBox='0 0 64 64'><g fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='miter' stroke-linecap='square'><path d='M24 10H40L51 18L51 28L47 36L43 40L41 45.5L39.5 50L38 46L36.5 48.5L35 46L33.5 48.5L32 46L30.5 48.5L29 46L27.5 48.5L26 46L24.5 50L23 45.5L21 40L17 36L13 28L13 18Z'/><path d='M17.1 22L26.4 23.2L30.1 25.75L27.3 29.5H20.8ZM46.9 22L37.6 23.2L33.9 25.75L36.7 29.5H43.2ZM32 31.2L35.85 35.6L33.65 40H30.35L28.15 35.6Z'/></g></symbol></svg>";
+/// One shared abstract marker, also reused by dynamically loaded rows.
+const MARKER: &str = "grave-diamond";
+const MARKER_SYMBOL: &str = "<svg class='svg-defs' aria-hidden='true' focusable='false'><symbol id='grave-diamond' viewBox='0 0 64 64'><path d='M32 10L49 32L32 54L15 32Z' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='miter'/></symbol></svg>";
 
 /// The graveyard: the ground beneath the live task trees on the Bots page,
 /// with the dead bots' headstones (the page selected by `query`, whose search
@@ -405,7 +395,7 @@ impl Yard {
             format!("<ol class='graveyard-grid'>{}</ol>", self.stones.render())
         };
         format!(
-            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{SKULL_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Graveyard</h2><span>{found}. <span title='{REVIVE}'>Typing in a dead bot's DM revives it.</span></span><a href='/bots/history'>Full history ↗</a></div>{list}</section>"
+            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Graveyard</h2><span>{found}. <span title='{REVIVE}'>Typing in a dead bot's DM revives it.</span></span><a href='/bots/history'>Full history ↗</a></div>{list}</section>"
         )
     }
 }
