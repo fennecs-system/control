@@ -95,6 +95,7 @@ fn tool_set_offers_decisions_only_when_the_operator_enables_them() {
             "chat_team",
             "chat_requests",
             "knowledge_list",
+            "knowledge_folders",
             "knowledge_read",
             "knowledge_search",
             "knowledge_lookup",
@@ -1084,7 +1085,7 @@ fn knowledge_proposals_wait_for_the_operator_then_become_searchable() {
 }
 
 /// No knowledge tool on this bridge, whatever its arguments, accepts a
-/// proposal or writes a note: only the operator's review does, or
+/// proposal or writes note content: only the operator's review does, or
 /// `chat_decide` when the operator enabled knowledge decisions.
 #[test]
 fn no_knowledge_tool_admits_knowledge_without_the_operator() {
@@ -1110,6 +1111,12 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
         ("knowledge_read", json!({"id":id})),
         ("knowledge_search", json!({"query":"note"})),
         ("knowledge_lookup", json!({"name":"note"})),
+        ("knowledge_folder_create", json!({"path":"Work/Control"})),
+        ("knowledge_folders", json!({})),
+        (
+            "knowledge_move",
+            json!({"id":"missing","revision":1,"folder":"Work/Control"}),
+        ),
     ];
     for (tool, args) in attempts {
         let _ = run(&mut remote, tool, &args);
@@ -1149,7 +1156,10 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
             "control.knowledge.lookup",
             "control.knowledge.list",
             "control.knowledge.proposals",
-            "control.knowledge.propose"
+            "control.knowledge.propose",
+            "control.knowledge.folders",
+            "control.knowledge.folder.create",
+            "control.knowledge.move"
         ]
     );
     // With knowledge decisions enabled, chat_decide goes through the operator's review form.

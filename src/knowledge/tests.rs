@@ -166,6 +166,7 @@ fn the_explorer_groups_notes_by_type_and_marks_proposals_beside_the_graph() {
         body: String::new(),
         revision: 1,
         saved_at: None,
+        folder: None,
     }));
     assert!(page(&s, "").contains(&format!("{} more are in the explorer", 30)));
 }

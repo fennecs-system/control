@@ -50,12 +50,15 @@ Read tools have `readOnlyHint: true`.
 | `control_design_ask` | write | The same decision tool Control's agents use: `question`, 2–4 `options`, optional zero-based `recommended`, plus an optional chat `id`. Returns the question ID. See [Asking the operator](#asking-the-operator). |
 | `control_design_withdraw` | write | Withdraws a pending question this caller asked: `question_id`, optional `reason` (up to 200 characters). See [Asking the operator](#asking-the-operator). |
 | `chat_decide` | write, opt-in | Decides a listed request, for the kinds enabled in Manage → Permissions. Only listed when at least one kind is enabled. |
-| `knowledge_list` | read | Lists knowledge notes as `type/name` paths with title, description, revision, last save and link counts, in pages (`offset`, `limit` up to 200), plus pending note proposals. `type` filters. |
+| `knowledge_list` | read | Lists notes as `folder/name` paths, defaulting to `type/name`, with title, description, revision, last save and link counts. Pages use `offset`/`limit` (up to 200); `type` filters metadata and `folder` includes descendants. |
+| `knowledge_folders` | read | Lists virtual folders, including empty folders and parents. |
+| `knowledge_folder_create` | write | Creates a virtual folder from `path`, such as `Projects/Control`. |
+| `knowledge_move` | write | Moves a saved note using the `id` returned by `knowledge_list`, its current `revision`, and `folder`. An empty folder restores type grouping. |
 | `knowledge_read` | read | Reads a note by `name` or `id`, or an admitted claim: properties and Markdown body, 4,000 characters per call (`offset` continues). |
 | `knowledge_search` | read | Ranked full-text search over note titles, descriptions, bodies and admitted claims; every word must appear. At most 10 results with snippets. |
 | `knowledge_lookup` | read | A note by exact name (`name`, `name.md`, `type/name`) with its `[[links]]` (unresolved ones marked), backlinks and pending proposals. |
 | `knowledge_proposals` | read | This caller's proposals, newest first, with the operator's decision. |
-| `knowledge_propose` | write | Proposes a new note, or an update with `base_revision` (refused when stale): `name`, `body`, optional `description` and `type` (user, feedback, project, reference), `reason`, optional operator `chat` (default: the Decisions DM). See [Knowledge](#knowledge). |
+| `knowledge_propose` | write | Proposes a note or a revision-checked update: `name`, `body`, optional `description`, `type` and `folder`, `reason`, optional operator `chat`. Omit `folder` on updates to keep its current group. See [Knowledge](#knowledge). |
 
 A typical run:
 
@@ -70,6 +73,25 @@ A chat holds one pending folder request at a time. Without folder approvals,
 folder approvals enabled, `chat_open` requests and approves each path in turn.
 
 ## Knowledge
+
+Folders are virtual groups. In the web explorer, **New folder** creates an empty
+group and `/` separates nested groups. Each folder has a **New note** link; saved
+notes offer **Move to folder**, and the editor also has a Folder field. Moving a
+note preserves its ID, name, text and `[[name]]` links. Note names remain unique
+across folders. Folder operations grant no host filesystem access.
+
+The ordinary MCP bridge and native CLI expose the same operator operations as
+`control.knowledge.folders`, `control.knowledge.folder.create` and
+`control.knowledge.move`, for example:
+
+```sh
+control tool control.knowledge.folder.create '{"path":"Projects/Control"}'
+control tool control.knowledge.folders '{}'
+```
+
+Workers can propose a note in a folder; admitting its content still requires
+the existing knowledge review. Workers cannot directly create empty folders or
+move accepted notes.
 
 The knowledge tools read and propose Control's notes (Knowledge in the web UI)
 through the operator endpoint's `control.knowledge.*` tools, the same functions

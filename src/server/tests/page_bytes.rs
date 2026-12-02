@@ -12,6 +12,52 @@ use std::{
 
 const SESSION: &str = "page-bytes-operator-session";
 
+#[test]
+fn virtual_folder_forms_round_trip_through_the_operator_http_boundary() {
+    let mut initial = State::default();
+    initial.documents.push(crate::knowledge::Document {
+        id: "folder-note".into(),
+        title: "One.md".into(),
+        body: "[[Two]]".into(),
+        revision: 1,
+        saved_at: None,
+        folder: None,
+    });
+    let state = Store::new(initial);
+    let created = exchange(
+        &state,
+        "POST",
+        "/knowledge/folders/new",
+        "",
+        "folder=Projects%2FControl",
+    );
+    assert!(created.starts_with("HTTP/1.1 303"), "{created}");
+    let graph = exchange(&state, "GET", "/knowledge", "", "");
+    assert!(graph.contains("Projects") && graph.contains("Control"));
+    let editor = exchange(&state, "GET", "/knowledge?mode=new&folder=Projects%2FControl", "", "");
+    assert!(editor.contains("value='Projects/Control'"));
+    let moved = exchange(
+        &state,
+        "POST",
+        "/knowledge/move",
+        "",
+        "id=folder-note&revision=1&folder=Projects%2FControl",
+    );
+    assert!(moved.starts_with("HTTP/1.1 303"), "{moved}");
+    let note = exchange(&state, "GET", "/knowledge?doc=folder-note", "", "");
+    assert!(note.contains("Projects/Control / <b>One</b>"));
+    let stale = exchange(
+        &state,
+        "POST",
+        "/knowledge/move",
+        "",
+        "id=folder-note&revision=1&folder=Elsewhere",
+    );
+    assert!(stale.starts_with("HTTP/1.1 409"), "{stale}");
+    let note = exchange(&state, "GET", "/knowledge?doc=folder-note", "", "");
+    assert!(note.contains("Projects/Control / <b>One</b>"));
+}
+
 fn exchange(state: &Store, method: &str, target: &str, cookie: &str, body: &str) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -1071,6 +1117,7 @@ fn knowledge_pages_match_their_pinned_bytes() {
         body: "Back to [[Scratchpad.md]] & [[Missing <note>]]".into(),
         revision: 3,
         saved_at: Some(1_800_000_000),
+        folder: None,
     });
     let state = Store::new(state);
     let pages = [

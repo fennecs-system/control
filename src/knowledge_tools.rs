@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::io;
 
 pub(crate) const MAX_PROPOSALS: usize = 256;
+// Folder prefixes plus Unicode-normalized note names must round-trip from listings.
+const NOTE_LOOKUP_CHARS: usize = 512;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Source {
     pub actor: Actor,
@@ -50,6 +52,7 @@ struct NoteFields {
     description: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
+    folder: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +80,7 @@ struct List {
     kind: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
+    folder: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +99,9 @@ enum Tool {
     List,
     Proposals,
     Propose,
+    Folders,
+    CreateFolder,
+    Move,
 }
 impl Tool {
     /// Dotted operator names and worker spellings.
@@ -106,6 +113,9 @@ impl Tool {
             "control.knowledge.list" => Self::List,
             "control.knowledge.proposals" => Self::Proposals,
             "control.knowledge.propose" | "control_knowledge_propose" => Self::Propose,
+            "control.knowledge.folders" => Self::Folders,
+            "control.knowledge.folder.create" => Self::CreateFolder,
+            "control.knowledge.move" => Self::Move,
             _ => return None,
         })
     }
@@ -113,7 +123,7 @@ impl Tool {
     fn worker(self) -> bool {
         match self {
             Self::Search | Self::Read | Self::Lookup | Self::Propose => true,
-            Self::List | Self::Proposals => false,
+            Self::List | Self::Proposals | Self::Folders | Self::CreateFolder | Self::Move => false,
         }
     }
 }
@@ -149,7 +159,7 @@ pub fn definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "maxLength": 200},
-                    "name": {"type": "string", "maxLength": 200},
+                    "name": {"type": "string", "maxLength": NOTE_LOOKUP_CHARS},
                     "offset": {"type": "integer", "minimum": 0},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 4000}
                 },
@@ -165,7 +175,7 @@ pub fn definitions() -> Vec<Value> {
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 200}},
+                "properties": {"name": {"type": "string", "minLength": 1, "maxLength": NOTE_LOOKUP_CHARS}},
                 "required": ["name"],
                 "additionalProperties": false
             },
@@ -173,13 +183,14 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "control.knowledge.list",
-            "description": "List notes as a tree path (type/name) with title, type, description, revision, last saved time and link counts, in pages of up to 200, plus pending note proposals.",
+            "description": "List notes by virtual folder/name (defaulting to type/name), with title, type, description, revision, saved time and link counts. Optional folder includes descendants. Pages hold up to 200 notes, plus pending proposals.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "type": {"type": "string", "enum": ["user", "feedback", "project", "reference", "none"]},
                     "offset": {"type": "integer", "minimum": 0},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                    "folder": {"type": "string", "maxLength": 240}
                 },
                 "additionalProperties": false
             },
@@ -222,7 +233,8 @@ pub fn definitions() -> Vec<Value> {
                             "name": {"type": "string", "minLength": 1, "maxLength": 80},
                             "body": {"type": "string", "maxLength": crate::knowledge::BODY_CHARS},
                             "description": {"type": "string", "maxLength": 300},
-                            "type": {"type": "string", "enum": TYPES}
+                            "type": {"type": "string", "enum": TYPES},
+                            "folder": {"type": "string", "maxLength": 240, "description": "Virtual folder path; empty returns to type grouping. Omit on update to preserve the folder."}
                         },
                         "required": ["name", "body"],
                         "additionalProperties": false
@@ -235,9 +247,19 @@ pub fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false}
         }),
+        json!({"name":"control.knowledge.folders","description":"List virtual note folders, including empty folders and ancestor paths. Does not expose host directories.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"control.knowledge.folder.create","description":"Create a virtual note folder, including missing parent groups. Does not create host directories or grant file access.","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":240}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
+        json!({"name":"control.knowledge.move","description":"Move a saved note to a virtual folder using its exact revision. Its ID, title, body and links stay intact. Empty folder returns to type grouping.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"folder":{"type":"string","maxLength":240}},"required":["id","revision","folder"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
     ]
 }
 /// The definitions a worker is offered.
+pub(crate) fn schema(name: &str) -> Value {
+    definitions()
+        .into_iter()
+        .find(|definition| definition["name"] == name)
+        .expect("known knowledge tool")["inputSchema"]
+        .clone()
+}
 pub fn worker_definitions() -> Vec<Value> {
     definitions()
         .into_iter()
@@ -246,7 +268,12 @@ pub fn worker_definitions() -> Vec<Value> {
 }
 /// The knowledge tools that only read.
 pub fn reads(name: &str) -> bool {
-    Tool::of(name).is_some_and(|tool| tool != Tool::Propose)
+    Tool::of(name).is_some_and(|tool| {
+        matches!(
+            tool,
+            Tool::Search | Tool::Read | Tool::Lookup | Tool::List | Tool::Proposals
+        )
+    })
 }
 pub fn known(name: &str) -> bool {
     Tool::of(name).is_some()
@@ -260,6 +287,7 @@ struct Record<'a> {
     revision: Option<u64>,
     saved_at: Option<u64>,
     admitted: bool,
+    folder: Option<&'a str>,
 }
 impl Record<'_> {
     fn entry(&self) -> Entry<'_> {
@@ -282,6 +310,7 @@ fn notes<'a>(documents: &'a [crate::knowledge::Document], run: Option<&'a crate:
             revision: Some(doc.revision),
             saved_at: None,
             admitted: false,
+            folder: None,
         });
     let local = documents.iter().filter(move |_| run.is_none()).map(|doc| Record {
         id: format!("document:{}", doc.id),
@@ -290,6 +319,7 @@ fn notes<'a>(documents: &'a [crate::knowledge::Document], run: Option<&'a crate:
         revision: Some(doc.revision),
         saved_at: doc.saved_at,
         admitted: false,
+        folder: doc.folder.as_deref(),
     });
     captured.chain(local).collect()
 }
@@ -306,6 +336,7 @@ fn claims(proposals: &[Knowledge]) -> impl Iterator<Item = Record<'_>> {
             revision: None,
             saved_at: None,
             admitted: true,
+            folder: None,
         })
 }
 fn clipped(text: &str, max: usize) -> String {
@@ -323,7 +354,7 @@ fn summary(record: &Record<'_>) -> Value {
         "id": record.id,
         "name": name.as_ref().map(Name::as_str),
         "title": clipped(record.title, 280),
-        "path": name.as_ref().map(|n| path(note.kind, n)),
+        "path": name.as_ref().map(|n| record.folder.map_or_else(|| path(note.kind, n), |folder| format!("{folder}/{}", n.as_str()))),
         "type": note.kind.map(Kind::as_str),
         "description": note.description.map(|d| clipped(d, 300)),
         "revision": record.revision,
@@ -337,7 +368,14 @@ fn find<'a>(notes: &'a [Record<'a>], index: &Index, text: &str) -> Result<(Name,
         return Ok((Name::of(notes[at].title).ok_or("Note not found")?, Some(at)));
     }
     let name = Name::of(text.rsplit('/').next().unwrap_or(text)).ok_or("Name a note")?;
-    let at = index.find(&name);
+    let at = index.find(&name).filter(|&at| {
+        text.rsplit_once('/').is_none_or(|(folder, _)| {
+            folder
+                == notes[at]
+                    .folder
+                    .unwrap_or_else(|| crate::knowledge::folders::kind_path(Note::parse(notes[at].body).kind))
+        })
+    });
     Ok((name, at))
 }
 fn page(
@@ -373,6 +411,9 @@ fn proposal_json(index: usize, p: &Knowledge) -> Value {
         Some(note) => {
             value["reason"] = json!(p.evidence);
             value["name"] = json!(Name::of(&note.title).as_ref().map(Name::as_str));
+            if let Some(folder) = &note.folder {
+                value["folder"] = json!(folder);
+            }
             value["base_revision"] = json!(match &note.base {
                 Base::New => None,
                 Base::Revision { revision, .. } => Some(revision),
@@ -421,11 +462,12 @@ pub fn read(
                 serde_json::from_value(args.clone()).map_err(|_| "Expected id or name and optional offset/limit")?;
             let offset = input.offset.unwrap_or(0);
             let limit = input.limit.unwrap_or(4000);
-            if input
-                .id
-                .as_ref()
-                .or(input.name.as_ref())
-                .is_none_or(|id| id.len() > 200)
+            if (input.id.is_none() && input.name.is_none())
+                || input.id.as_ref().is_some_and(|id| id.chars().count() > 200)
+                || input
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.chars().count() > NOTE_LOOKUP_CHARS)
                 || offset > 32000
                 || !(1..=4000).contains(&limit)
             {
@@ -459,8 +501,8 @@ pub fn read(
         }
         Tool::Lookup => {
             let input: Lookup = serde_json::from_value(args.clone()).map_err(|_| "Expected name")?;
-            if input.name.chars().count() > 200 {
-                return Err("Use a name of at most 200 characters");
+            if input.name.chars().count() > NOTE_LOOKUP_CHARS {
+                return Err("Use a note name or folder-qualified path of at most 512 characters");
             }
             let index = index();
             let (name, at) = find(&notes, &index, &input.name)?;
@@ -504,10 +546,24 @@ pub fn read(
                 Some(kind) => Some(Some(Kind::parse(kind).ok_or("Unknown note type")?)),
             };
             let index = index();
+            let folder = input
+                .folder
+                .as_deref()
+                .map(crate::knowledge::folders::selected)
+                .transpose()?
+                .flatten();
             let mut rows: Vec<(String, Value)> = notes
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| wanted.is_none_or(|kind| Note::parse(r.body).kind == kind))
+                .filter(|(_, record)| {
+                    folder.as_ref().is_none_or(|folder| {
+                        let path = record
+                            .folder
+                            .unwrap_or_else(|| crate::knowledge::folders::kind_path(Note::parse(record.body).kind));
+                        path == folder || path.starts_with(&format!("{folder}/"))
+                    })
+                })
                 .map(|(i, record)| {
                     let mut row = summary(record);
                     row["links"] = json!(index.links(i).len());
@@ -555,7 +611,7 @@ pub fn read(
                 .collect::<Vec<_>>();
             Ok(json!({"total":total,"offset":offset,"proposals":shown}))
         }
-        Tool::Propose => Err("Unknown knowledge read tool"),
+        Tool::Propose | Tool::Folders | Tool::CreateFolder | Tool::Move => Err("Unknown knowledge read tool"),
     }
 }
 
@@ -588,7 +644,10 @@ impl Proposed {
             } else {
                 control_knowledge::note::compose(description.as_deref(), kind, &input.note.body)
             };
-            let change = crate::knowledge::plan_note(documents, &input.note.name, body, input.base_revision)?;
+            let mut change = crate::knowledge::plan_note(documents, &input.note.name, body, input.base_revision)?;
+            if let Some(folder) = input.note.folder {
+                change.folder = crate::knowledge::folders::selected(&folder)?;
+            }
             return Ok((Self::Note(change, reason), input.chat));
         }
         let mut input: Proposal =
@@ -762,6 +821,41 @@ pub fn local(
     args: &Value,
     save: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> Result<Value, &'static str> {
+    match Tool::of(name) {
+        Some(Tool::Folders) => {
+            return Ok(json!({"folders":crate::knowledge::folders::paths(&state.documents, &state.note_folders)}));
+        }
+        Some(Tool::CreateFolder | Tool::Move) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Create {
+                path: String,
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Move {
+                id: String,
+                revision: u64,
+                folder: String,
+            }
+            let edit = if Tool::of(name) == Some(Tool::CreateFolder) {
+                let input: Create =
+                    serde_json::from_value(args.clone()).map_err(|_| "Expected a virtual folder path")?;
+                crate::knowledge::folders::Edit::Create { path: input.path }
+            } else {
+                let input: Move =
+                    serde_json::from_value(args.clone()).map_err(|_| "Expected note id, revision and folder")?;
+                crate::knowledge::folders::Edit::Move {
+                    id: input.id.strip_prefix("document:").unwrap_or(&input.id).to_owned(),
+                    revision: input.revision,
+                    folder: Some(input.folder),
+                }
+            };
+            let path = crate::knowledge::folders::commit(state, edit, save)?;
+            return Ok(json!({"folder":path}));
+        }
+        _ => {}
+    }
     if Tool::of(name) != Some(Tool::Propose) {
         return read(&state.documents, &state.collective.proposals, None, name, args);
     }
@@ -800,6 +894,7 @@ pub(crate) fn pending_json(proposals: &[Knowledge], lineage: crate::chat::Lineag
                 "summary":format!("{}\nEvidence: {}\nScope: {}\nRecheck when: {}", p.claim, p.evidence, p.scope, p.validity)});
             if let Some(note) = &p.note {
                 value["note_body"] = json!(clipped(&note.body, 4000));
+                if let Some(folder) = &note.folder { value["note_folder"] = json!(folder); }
             }
             value
         })
@@ -868,6 +963,10 @@ pub fn review_action(
     });
     let notice = state.collective.notice.clone();
     let notes = state.documents.len();
+    let old_folders = state.note_folders.clone();
+    if let Some((_, document)) = &write {
+        *state.note_folders = crate::knowledge::folders::remember(&state.note_folders, document.folder.as_deref());
+    }
     // The replaced document, to restore if the checkpoint fails.
     let replaced = match write {
         Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc))),
@@ -880,6 +979,7 @@ pub fn review_action(
     state.collective.action(path, fields);
     if save(state).is_err() {
         state.collective.proposals.truncate(count);
+        state.note_folders = old_folders;
         if let Some((index, status)) = old {
             state.collective.proposals[index].status = status;
         }
