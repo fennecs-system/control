@@ -3,6 +3,8 @@
 //! subsequent agent-written repositories are copied without executing host Git.
 mod repositories;
 
+pub(crate) use repositories::configure_github_checkout;
+
 use crate::application::effects::Effects;
 use crate::store::{Save, Store};
 use crate::{State, identity::Action};
@@ -140,7 +142,7 @@ pub fn request_named(
     let folder = if let Some(repository) = repository {
         let name = name.filter(|s| !s.is_empty()).unwrap_or_else(|| repository.name());
         if !valid_name(name) {
-            return Err("Choose a simple workspace name without spaces or path separators.");
+            return Err("Choose a simple workspace name with /open --as NAME SOURCE.");
         }
         Mount {
             name: name.into(),
@@ -353,8 +355,8 @@ pub fn definition(worker: bool) -> Value {
         "name": if worker {"control_project_request"} else {"control.project.request"},
         "description": concat!(
             "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, ",
-            "https://github.com/OWNER/REPO for a public GitHub checkout, or new:NAME to initialize a local Git ",
-            "repository. Nothing is read or created until the operator confirms in Control. Supply name to ",
+            "https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, ",
+            "or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to ",
             "resolve duplicate workspace names."
         ),
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -487,8 +489,12 @@ impl Panel {
                 }
             } else if project.list.is_empty() {
                 let (description, label) = match repository {
-                    Some(repositories::Repository::Github(_)) => (
+                    Some(repositories::Repository::Github { private: false, .. }) => (
                         "Allow Control to download this public GitHub repository and trust its code for this chat and local previews?",
+                        "Trust repository and check out",
+                    ),
+                    Some(repositories::Repository::Github { private: true, .. }) => (
+                        "Allow Control to use the vault credential bound to this GitHub repository and trust its code for this chat and local previews?",
                         "Trust repository and check out",
                     ),
                     Some(repositories::Repository::New(_)) => (
@@ -531,7 +537,7 @@ impl Panel {
                 html.push_str(&format!("<ul class='project-folders'>{rows}</ul><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust these {} folders’ code for this chat and allow local previews? Control will copy their files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folders stay unchanged.</p><button class='primary' name='approve' value='yes'>Trust folders and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><p class='muted'>To change the list, dismiss it and use /open again.</p>",crate::escape(&project.request),project.list.len()));
             }
         } else {
-            html.push_str(&format!("<form method='post' action='/dm/{id}/project' target='_top'><label>Local folder or repository<input name='path' aria-describedby='project-source-help' required></label><p id='project-source-help' class='muted'>Enter an absolute path, a public GitHub URL, or new:NAME to start a repository.</p><button>Continue</button></form>"));
+            html.push_str(&format!("<form method='post' action='/dm/{id}/project' target='_top'><label>Local folder or repository<input name='path' aria-describedby='project-source-help' required></label><p id='project-source-help' class='muted'>Use an absolute path, a GitHub URL, github:OWNER/REPO, or new:NAME.</p><button>Continue</button></form>"));
         }
         html.push_str("</details>");
         html

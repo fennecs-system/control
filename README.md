@@ -41,10 +41,16 @@ you approve, with shallow history. GitHub checkouts and new repositories have
 no remote configured. For a local checkout, use `/open /absolute/path`; the
 source stays unchanged.
 
+For a private GitHub repository, store a GitHub token with read access to
+that repository in the secrets vault, using Integrations or
+`control secrets add github-read`. Then bind it on the Control node with
+`control github allow-checkout OWNER/REPO --secret github-read` and request
+`/open github:OWNER/REPO`. Approve the request and confirm Touch ID if your
+vault requires it. This checkout binding applies to one repository. The GitHub
+PR integration uses its own configured improvement repository.
+
 MCP callers can request the same sources using `control.project.request`
-with `id` and `path` (the GitHub URL or `new:NAME`). Private GitHub checkout
-requires a separate credential flow. The existing GitHub PR integration uses
-its own configured improvement repository.
+with `id` and `path` (the GitHub URL, `github:OWNER/REPO`, or `new:NAME`).
 
 Configuration lives in `~/.config/control/`; chats and outputs live in
 `~/.local/state/control/`. Setup preserves both. Repeat `nix run .#setup` to

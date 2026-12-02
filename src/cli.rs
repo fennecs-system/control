@@ -107,6 +107,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             "secrets init --recovery-out PATH | add NAME [--replace] | list | remove NAME | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
+        println!("github allow-checkout OWNER/REPO --secret NAME: bind private checkout to a vault entry");
         println!("{}", control_client::integrations::USAGE);
         return Ok(());
     }

@@ -206,7 +206,7 @@ const TOOLS: &[Tool] = &[
         name: "chat_open",
         write: true,
         description: "Request isolated projects for a chat (as /open). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
-        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folder paths on the Control node, public GitHub URLs (https://github.com/OWNER/REPO), or new:NAME for an empty local Git repository."}},"required":["id","paths"]}),
+        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folders, public GitHub URLs (https://github.com/OWNER/REPO), vault-bound GitHub repos (github:OWNER/REPO), or new:NAME to initialize a local Git repository."}},"required":["id","paths"]}),
     },
     Tool {
         name: "knowledge_propose",
@@ -639,7 +639,7 @@ fn chat_open(remote: &mut impl Remote, args: &Value, approvals: Approvals) -> io
         .map(|p| {
             p.as_str()
                 .filter(|p| crate::projects::valid_source(p))
-                .ok_or_else(|| io::Error::other("Use absolute folders, public GitHub URLs, or new:NAME."))
+                .ok_or_else(|| io::Error::other("Use an absolute folder, GitHub URL, github:OWNER/REPO, or new:NAME."))
         })
         .collect::<io::Result<Vec<_>>>()?;
     if paths.len() > 1 && !approvals.folder {
