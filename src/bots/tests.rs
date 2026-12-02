@@ -2133,6 +2133,60 @@ fn waiting_on(state: &mut State, topics: Vec<String>) {
         ..Default::default()
     }));
 }
+
+#[test]
+fn scheduled_bot_recovers_one_initial_turn_and_honours_its_interval_after_a_wait() {
+    let mut state = State::default();
+    let args = json!({
+        "key":"weekly-check",
+        "title":"Price check",
+        "objective":"Record today's GPU quote",
+        "context":"Use the tracking document",
+        "every_minutes":1,
+        "genes":["research"]
+    });
+    let (created, effects) = scheduled::create(&mut state, &args, Tx::at(1_000_000_000)).unwrap();
+    effects.forgo();
+    let id = created["id"].as_str().unwrap();
+    assert!(state.runtime.runs.is_empty());
+    assert_eq!(state.bots.requests.len(), 1);
+
+    let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    let (retried, effects) = scheduled::create(&mut restored, &args, Tx::at(2_000_000_000)).unwrap();
+    assert_eq!(effects, Effects::none());
+    effects.forgo();
+    assert_eq!(retried, created);
+    assert_eq!(restored.chats.len(), 1);
+    assert_eq!(restored.bots.requests.len(), 1);
+    assert!(reconcile_at(&mut restored, 2_000, |_| Err(io::Error::other("disk unavailable"))).is_err());
+    assert!(restored.runtime.runs.is_empty());
+    assert_eq!(restored.bots.requests.len(), 1);
+    reconcile_at(&mut restored, 2_001, |_| Ok(())).unwrap();
+    assert_eq!(restored.runtime.runs.len(), 1);
+    let first = &mut restored.runtime.runs[0];
+    assert_eq!(first.actor, identity::Actor::LocalOperator);
+    assert_eq!(first.action, identity::Action::Task);
+    assert!(first.objective.contains("Record today's GPU quote"));
+    assert!(first.objective.contains("Use the tracking document"));
+    assert_eq!(first.lenses.as_deref(), Some(&["research".to_owned()][..]));
+    assert_eq!(first.bot_turn.as_ref().unwrap().bot, id);
+    first.status = RunStatus::Completed;
+    waiting_on(&mut restored, Vec::new());
+    reconcile_at(&mut restored, 3_000, |_| Ok(())).unwrap();
+    reconcile_at(&mut restored, 60_999, |_| Ok(())).unwrap();
+    assert_eq!(restored.runtime.runs.len(), 1);
+
+    let mut resumed: State = serde_json::from_slice(&serde_json::to_vec(&restored).unwrap()).unwrap();
+    reconcile_at(&mut resumed, 61_000, |_| Ok(())).unwrap();
+    assert_eq!(resumed.runtime.runs.len(), 2);
+    let repeat = &resumed.runtime.runs[1];
+    assert_eq!(repeat.kind, RunKind::BotWake);
+    assert_eq!(repeat.chat_id.as_deref(), Some(id));
+    assert!(repeat.objective.contains("Use the tracking document"));
+    assert_eq!(repeat.bot_turn.as_ref().unwrap().reasons, [Reason::Timer]);
+    reconcile_at(&mut resumed, 63_000, |_| Ok(())).unwrap();
+    assert_eq!(resumed.runtime.runs.len(), 2);
+}
 fn claim_wood(state: &mut State, owner: &str, args: serde_json::Value) -> u64 {
     let (value, resolved) = crate::rooms::claims::call(state, owner, "general", &args).unwrap();
     if let Some(resolved) = resolved {

@@ -350,6 +350,7 @@ pub fn create(state: &mut State) -> String {
             cancelled_through: None,
             memory: None,
             goal: None,
+            scheduled_task: None,
             messages: Vec::new(),
         }
         .into(),
@@ -390,6 +391,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 cancelled_through: None,
                 memory: None,
                 goal: None,
+                scheduled_task: None,
                 messages: Vec::new(),
             }
             .into(),
@@ -1656,6 +1658,8 @@ pub(crate) fn tool_queued(
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     match name {
         "control.chat.send" => send_tool(state, arguments, tx),
+        crate::bots::scheduled::CREATE => crate::bots::scheduled::create(state, arguments, tx).map_err(Into::into),
+        crate::bots::scheduled::MANAGE => crate::bots::scheduled::manage(state, arguments, tx),
         _ => fixed_tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into),
@@ -1667,8 +1671,7 @@ pub(crate) fn chat_id(arguments: &Value) -> Result<&str, &'static str> {
         .filter(|s| valid_id(s))
         .ok_or("Invalid chat ID.")
 }
-/// Every chat tool but `control.chat.send` and the read-only ones
-/// (`session_http::reads`): none queues work.
+/// Chat tools that do not queue work or return post-save effects.
 pub(crate) fn fixed_tool(state: &mut State, name: &str, arguments: &Value) -> Result<Value, &'static str> {
     let id = || chat_id(arguments);
     match name {

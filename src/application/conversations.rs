@@ -105,5 +105,7 @@ pub struct Session {
     /// The operator's `/goal` for this bot DM (`crate::goal`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Box<crate::goal::Goal>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled_task: Option<std::sync::Arc<crate::bots::scheduled::Task>>,
     pub messages: Vec<Message>,
 }
