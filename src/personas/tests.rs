@@ -384,6 +384,7 @@ fn soul_documents_become_the_first_instruction() {
         body: "I keep the shop stocked and honest.".into(),
         revision: 4,
         saved_at: None,
+        folder: None,
     });
     let document = state.documents.last().cloned().unwrap();
     let saved = edit(&mut state, "worker", |d| d.soul = document.id.clone());

@@ -6,11 +6,13 @@
 //! entries they hold as borrowed [`Entry`] values and own storage, review and
 //! rendering. The page, the operator MCP tools, the chat MCP adapter and the
 //! worker tools all read knowledge through these functions.
+pub mod folder;
 pub mod graph;
 pub mod markdown;
 pub mod note;
 pub mod search;
 
+pub use folder::Folder;
 pub use note::{Kind, Link, Name, Note};
 pub use search::{Hit, Query};
 

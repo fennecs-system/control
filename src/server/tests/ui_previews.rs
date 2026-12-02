@@ -115,6 +115,30 @@ fn ui_previews() {
             &crate::render(&vault, "knowledge-page", "none", &page),
         );
     }
+    let mut grouped = vault.clone();
+    grouped.documents[0].folder = Some("Projects/Control".into());
+    *grouped.note_folders = vec!["Projects/Control".into(), "Research/Reading".into()];
+    for (file, query) in [
+        ("knowledge_folders.html", "".to_owned()),
+        ("knowledge_folder_new.html", "mode=folder".to_owned()),
+        (
+            "knowledge_folder_edit.html",
+            format!("mode=edit&doc={}", grouped.documents[0].id),
+        ),
+    ] {
+        let page = crate::knowledge::Page::of(
+            &grouped.documents,
+            &grouped.collective,
+            crate::knowledge::Request::from(&crate::fields(&query)),
+        )
+        .with_folders(&grouped.note_folders)
+        .render();
+        write(
+            &directory,
+            file,
+            &crate::render(&grouped, "knowledge-page", "none", &page),
+        );
+    }
     write(
         &directory,
         "bots.html",
@@ -362,6 +386,7 @@ pub(crate) fn knowledge(state: &mut State) {
             body,
             revision: 1 + index as u64 % 3,
             saved_at: Some(1_795_000_000 + index as u64 * 3600),
+            folder: None,
         });
     }
     let chat = crate::chat::create(state);

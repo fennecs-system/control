@@ -515,9 +515,9 @@ pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "knowledge.propose",
         title: "Knowledge",
-        description: "Documents and evidence",
+        description: "Notes, folders and evidence",
         href: Some("/knowledge"),
-        aliases: "notes files",
+        aliases: "notes files folders directories",
         mcp_names: &[
             op("control.knowledge.search"),
             op("control.knowledge.read"),
@@ -525,6 +525,9 @@ pub const TOOLS: [Tool; 38] = [
             op("control.knowledge.list"),
             op("control.knowledge.proposals"),
             op("control.knowledge.propose"),
+            op("control.knowledge.folders"),
+            op("control.knowledge.folder.create"),
+            op("control.knowledge.move"),
             w("control_knowledge_search", "search documents").judge(),
             w("control_knowledge_read", "read a document").judge(),
             w("control_knowledge_lookup", "find a note and its backlinks").judge(),

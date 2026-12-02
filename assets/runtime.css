@@ -26,6 +26,7 @@ main{align-self:start;margin-top:0;margin-bottom:0}
 .vault-folder a:hover,.vault-folder a[aria-current=page]{background:#b5a0ff14;color:var(--purple)}
 .vault-folder a small{display:block;white-space:normal;color:var(--muted);font-size:11px;line-height:1.4;margin-top:2px}
 .vault-folder .proposed{color:var(--faint-purple);font-style:italic}
+.knowledge-create{display:flex;gap:6px;align-items:center}.vault-folder>.vault-folder{margin-left:12px}.vault-folder summary .folder-add{display:inline;float:right;padding:0 4px;color:var(--muted)}.vault-folder summary .folder-add:hover{color:var(--purple)}.note-toolbar .note-folder{flex:1;min-width:150px;margin:0}.note-move{margin-top:18px;border-top:1px solid var(--line);padding-top:10px}.note-move summary{cursor:pointer;color:var(--muted);font-size:12px}.note-move form{display:flex;align-items:end;gap:10px;max-width:520px}.note-move label{flex:1}.note-move input{width:100%}.folder-editor{max-width:520px}.folder-editor input{width:100%}
 .pending-mark{color:var(--purple);font-size:10px;margin-left:6px;font-style:normal}
 .vault-foot{margin-top:auto;padding-top:14px;font-size:11px;color:var(--muted)}
 .vault-foot a{color:var(--purple)}

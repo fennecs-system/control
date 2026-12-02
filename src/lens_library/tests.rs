@@ -118,6 +118,7 @@ fn dna_page_lists_genes_compactly_and_keeps_every_editor_capability() {
         body: "Keep".into(),
         revision: 1,
         saved_at: None,
+        folder: None,
     });
     state
         .lens_library

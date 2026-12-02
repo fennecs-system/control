@@ -116,13 +116,31 @@ const TOOLS: &[Tool] = &[
         name: "knowledge_list",
         write: false,
         description: "List Control's knowledge notes as a tree: path (type/name), title, description, revision, last saved and link counts, sorted by path, in pages (offset/limit), plus pending note proposals. type filters to user, feedback, project, reference or none.",
-        schema: || json!({"type":"object","properties":{"type":{"type":"string","enum":["user","feedback","project","reference","none"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}}}),
+        schema: || crate::knowledge_tools::schema("control.knowledge.list"),
+    },
+    Tool {
+        name: "knowledge_folders",
+        write: false,
+        description: "List virtual note folders, including empty folders and parents.",
+        schema: || crate::knowledge_tools::schema("control.knowledge.folders"),
+    },
+    Tool {
+        name: "knowledge_folder_create",
+        write: true,
+        description: "Create a virtual note folder; slash-separated parents are included. Grants no host file access.",
+        schema: || crate::knowledge_tools::schema("control.knowledge.folder.create"),
+    },
+    Tool {
+        name: "knowledge_move",
+        write: true,
+        description: "Move a saved note to a virtual folder using its current id and revision. Preserves its text and links.",
+        schema: || crate::knowledge_tools::schema("control.knowledge.move"),
     },
     Tool {
         name: "knowledge_read",
         write: false,
         description: "Read one note (by name or by id, as knowledge_list or knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
-        schema: || json!({"type":"object","properties":{"name":{"type":"string","maxLength":200},"id":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":32000},"limit":{"type":"integer","minimum":1,"maximum":4000,"default":4000}}}),
+        schema: || crate::knowledge_tools::schema("control.knowledge.read"),
     },
     Tool {
         name: "knowledge_search",
@@ -134,7 +152,7 @@ const TOOLS: &[Tool] = &[
         name: "knowledge_lookup",
         write: false,
         description: "Look a note up by exact name (name, name.md or type/name): its summary, its [[links]] (unresolved ones marked), its backlinks (notes linking to it, even before it exists) and pending proposals for it.",
-        schema: || json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":200}},"required":["name"]}),
+        schema: || crate::knowledge_tools::schema("control.knowledge.lookup"),
     },
     Tool {
         name: "knowledge_proposals",
@@ -199,6 +217,7 @@ const TOOLS: &[Tool] = &[
             "name":{"type":"string","minLength":1,"maxLength":80,"description":"Note name (slug); .md is added."},
             "description":{"type":"string","maxLength":300,"description":"One line saying what the note holds."},
             "type":{"type":"string","enum":["user","feedback","project","reference"]},
+            "folder":{"type":"string","maxLength":240,"description":"Virtual folder path; omit on update to preserve it."},
             "body":{"type":"string","maxLength":crate::knowledge::BODY_CHARS},
             "reason":{"type":"string","minLength":1,"maxLength":1000,"description":"Why the operator should accept it."},
             "base_revision":{"type":"integer","minimum":1,"description":"The revision an update replaces; omit for a new note."},
@@ -888,6 +907,15 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "control_design_withdraw" => design_withdraw(remote, args, approvals),
         "chat_decide" => chat_decide(remote, args, approvals),
         "knowledge_list" => knowledge::list(remote, args),
+        "knowledge_folders" => remote
+            .tool("control.knowledge.folders", args.clone())
+            .map(|value| value.to_string()),
+        "knowledge_folder_create" => remote
+            .tool("control.knowledge.folder.create", args.clone())
+            .map(|value| value.to_string()),
+        "knowledge_move" => remote
+            .tool("control.knowledge.move", args.clone())
+            .map(|value| value.to_string()),
         "knowledge_read" => knowledge::read(remote, args),
         "knowledge_search" => knowledge::search(remote, args),
         "knowledge_lookup" => knowledge::lookup(remote, args),
