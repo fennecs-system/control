@@ -297,7 +297,13 @@ fn live_artifact_tabs_follow_publications_and_focus_preserves_the_composer() {
 fn live_document_previews_and_operator_layouts() {
     browser_fixture(BrowserCase::Documents);
 }
+#[test]
+#[ignore = "requires built WASM and a local WebDriver; isolated composer, no models"]
+fn live_command_menu_stays_in_view_and_follows_selection() {
+    browser_fixture(BrowserCase::Commands);
+}
 enum BrowserCase {
+    Commands,
     Transcript,
     LongMessages,
     Artifacts,
@@ -679,6 +685,40 @@ fn browser_fixture(case: BrowserCase) {
     // composer with the open request drawer. Use the same desktop size
     // for both composer tests, then exercise responsive sizes below.
     b.post("/window/rect", json!({"width":1280,"height":900}));
+    if matches!(case, BrowserCase::Commands) {
+        b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
+        let input = b.element("textarea[data-enter-sends=true]");
+        b.post(&format!("/element/{input}/value"), json!({"text":"/"}));
+        let menu = b.element("#chat-commands:not([hidden])");
+        for (width, height) in [(1280, 900), (500, 500)] {
+            b.post("/window/rect", json!({"width":width,"height":height}));
+            b.post(&format!("/element/{input}/clear"), json!({}));
+            b.post(&format!("/element/{input}/value"), json!({"text":"/"}));
+            std::thread::sleep(Duration::from_millis(150));
+            let rect = b.get(&format!("/element/{menu}/rect"));
+            assert!(rect["y"].as_f64().unwrap() >= 0.0);
+            assert!(rect["height"].as_f64().unwrap() <= 410.0);
+            b.post(
+                &format!("/element/{input}/value"),
+                json!({"text":"\u{e015}".repeat(15)}),
+            );
+            let selected = b.element("#chat-commands [aria-selected=true]");
+            let option = b.get(&format!("/element/{selected}/rect"));
+            let rect = b.get(&format!("/element/{menu}/rect"));
+            assert!(option["y"].as_f64().unwrap() >= rect["y"].as_f64().unwrap());
+            assert!(
+                option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap()
+                    <= rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap()
+            );
+            assert!(b.get(&format!("/element/{menu}/property/scrollTop")).as_f64().unwrap() > 0.0);
+        }
+        let selected = b.element("#chat-commands [aria-selected=true]");
+        let command = b.get(&format!("/element/{selected}/attribute/data-command"));
+        b.post(&format!("/element/{input}/value"), json!({"text":"\u{e004}"}));
+        assert_eq!(b.get(&format!("/element/{input}/property/value")), command);
+        assert_eq!(b.get(&format!("/element/{menu}/property/hidden")), true);
+        return;
+    }
     if matches!(case, BrowserCase::Documents) {
         let doc = control_context::preview_view::Document {
             id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd".into(),

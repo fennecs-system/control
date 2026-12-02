@@ -1044,12 +1044,12 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
         if dirty {
             let matches = app.command_matches();
             let selection = app.command_selection.min(matches.len().saturating_sub(1));
-            let suggestions_height = if matches.is_empty() {
-                0
-            } else {
-                matches.len().min(5) as u16 + 1
-            };
             terminal.draw(|frame| {
+                let suggestions_height = if matches.is_empty() {
+                    0
+                } else {
+                    (matches.len().min(10) as u16 + 1).min(frame.area().height.saturating_sub(14))
+                };
                 let layout = Layout::default()
                     .direction(Direction::Vertical)
                     .constraints([
@@ -1102,12 +1102,15 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                     .bg(Color::Rgb(36, 32, 47))
                     .fg(Color::Rgb(233, 232, 237));
                 if !matches.is_empty() {
-                    let start = selection.saturating_sub(4);
+                    let rows = usize::from(layout[2].height.saturating_sub(1));
+                    let start = selection
+                        .saturating_sub(rows.saturating_sub(1))
+                        .min(matches.len().saturating_sub(rows));
                     let mut lines = matches
                         .iter()
                         .enumerate()
                         .skip(start)
-                        .take(5)
+                        .take(rows)
                         .map(|(index, entry)| {
                             Line::from(vec![
                                 Span::styled(
