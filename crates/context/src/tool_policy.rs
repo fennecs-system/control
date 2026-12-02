@@ -74,6 +74,8 @@ policies! {
     "control_google_sheet" => (Integration,false,Forward,true),
     "control.chats.list" => (Chat,false,Read,true),
     "control.chat.create" => (Chat,true,Hidden,true),
+    "control.chat.schedule" => (Chat,true,Hidden,true),
+    "control.chat.schedule.manage" => (Chat,true,Hidden,true),
     "control.chat.lenses" => (Chat,true,Hidden,true),
     "control.chat.persona" => (Chat,true,Hidden,true),
     "control.personas.list" => (Chat,false,Read,true),

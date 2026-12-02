@@ -7,6 +7,7 @@
 //! tools, scoped to an agent's own task, back the opt-in `control_chat`
 //! worker tool (`AgentTools`). See docs/CHAT-MCP.md.
 use crate::application::cancel::Scope;
+use crate::bots::scheduled::{CREATE as SCHEDULE, MANAGE as MANAGE_SCHEDULE};
 use crate::permissions::Approvals;
 use control_client::{Hive, PortDecision};
 use serde_json::{Value, json};
@@ -167,6 +168,18 @@ const TOOLS: &[Tool] = &[
         schema: || json!({"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":32},"model":{"type":"string","maxLength":128},"genes":{"type":"array","items":{"type":"string"},"maxItems":32},"persona":{"type":"string","maxLength":128}}}),
     },
     Tool {
+        name: "chat_schedule",
+        write: true,
+        description: "Create a dedicated DM for a recurring task, with its standing objective and context. Its first turn queues immediately, then the bot wakes on the interval. Reuse the key to retry safely.",
+        schema: || crate::bots::scheduled::schema(SCHEDULE),
+    },
+    Tool {
+        name: "chat_schedule_manage",
+        write: true,
+        description: "Show, pause, resume or stop a scheduled task by chat ID. Stopping lets an in-progress turn finish.",
+        schema: || crate::bots::scheduled::schema(MANAGE_SCHEDULE),
+    },
+    Tool {
         name: "chat_send",
         write: true,
         description: "Send a prompt to a chat as the local operator, starting or queueing a turn. Plain text only: slash commands are refused (use chat_model, chat_genes, chat_cancel), as are improve-mode chats and chats waiting on a design question.",
@@ -252,7 +265,11 @@ const TOOLS: &[Tool] = &[
 /// Tool schemas, or only the read tools when `read_only`. `chat_decide` is
 /// listed only when the operator enabled at least one kind of decision.
 pub(crate) fn definitions(read_only: bool, approvals: Approvals) -> Vec<Value> {
-    TOOLS.iter().filter(|tool| !(read_only && tool.write) && (tool.name != "chat_decide" || approvals.any())).map(|tool| json!({
+    TOOLS.iter().filter(|tool| !(read_only && tool.write) && match tool.name {
+        "chat_decide" => approvals.any(),
+        "chat_schedule" => approvals.bot,
+        _ => true,
+    }).map(|tool| json!({
         "name":tool.name,"description":tool.description,"inputSchema":(tool.schema)(),
         "annotations":{"readOnlyHint":!tool.write,"destructiveHint":matches!(tool.name,"chat_cancel"|"chat_stop_services"),"openWorldHint":false}
     })).collect()
@@ -896,6 +913,16 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "chat_team" => chat_team(remote, args),
         "chat_requests" => chat_requests(remote, args, approvals),
         "chat_create" => chat_create(remote, args),
+        "chat_schedule" if approvals.bot => remote.tool(SCHEDULE, args.clone()).map(|value| value.to_string()),
+        "chat_schedule" => Err(io::Error::other(
+            "Enable bot approvals for MCP in Manage → Permissions to create recurring tasks.",
+        )),
+        "chat_schedule_manage" if args["action"] == "resume" && !approvals.bot => Err(io::Error::other(
+            "Enable bot approvals for MCP in Manage → Permissions to resume recurring tasks.",
+        )),
+        "chat_schedule_manage" => remote
+            .tool(MANAGE_SCHEDULE, args.clone())
+            .map(|value| value.to_string()),
         "chat_send" => chat_send(remote, args),
         "chat_model" => chat_model(remote, args),
         "chat_goal" => chat_goal(remote, args),

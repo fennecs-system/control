@@ -348,11 +348,20 @@ pub(crate) fn not_saved_yet(header: &str, message: &str) -> Vec<u8> {
     };
     reply
 }
+#[cfg(test)]
 pub(crate) fn change_with_save(
     state: &mut State,
     name: &str,
     arguments: &Value,
-    save: impl crate::store::Save,
+    mut save: impl crate::store::Save,
+) -> Result<Value, std::borrow::Cow<'static, str>> {
+    change(state, name, arguments, &mut save)
+}
+fn change(
+    state: &mut State,
+    name: &str,
+    arguments: &Value,
+    save: &mut impl crate::store::Save,
 ) -> Result<Value, std::borrow::Cow<'static, str>> {
     let tx = crate::store::legacy_tx();
     saved_under_lock(
@@ -369,7 +378,7 @@ fn change_lenses(
     state: &mut State,
     id: &str,
     fields: &std::collections::HashMap<String, String>,
-    save: impl crate::store::Save,
+    mut save: impl crate::store::Save,
 ) -> Result<(), std::borrow::Cow<'static, str>> {
     let arguments = json!({"id":id,"lenses":chat::form_lenses(fields,"none")});
     saved_under_lock(
@@ -381,7 +390,7 @@ fn change_lenses(
                 .map(|_| ((), Effects::none()))
                 .map_err(Into::into)
         },
-        save,
+        &mut save,
     )
 }
 /// `control.chat.send` as the operator endpoint runs it (saved under the
@@ -389,7 +398,7 @@ fn change_lenses(
 pub(crate) fn send_with_tail(
     state: &mut State,
     arguments: &Value,
-    save: impl crate::store::Save,
+    mut save: impl crate::store::Save,
 ) -> Result<chat::Tail, std::borrow::Cow<'static, str>> {
     let tx = crate::store::legacy_tx();
     saved_under_lock(
@@ -400,7 +409,7 @@ pub(crate) fn send_with_tail(
             let effects = chat::send_applied(state, arguments, tx)?;
             Ok((chat::Tail::of(state, chat::chat_id(arguments)?)?, effects))
         },
-        save,
+        &mut save,
     )
 }
 /// Applies tool `name` by `apply` behind its checkpoint (`staged`) and saves
@@ -410,7 +419,7 @@ fn saved_under_lock<T>(
     name: &str,
     arguments: &Value,
     apply: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
-    mut save: impl crate::store::Save,
+    save: &mut impl crate::store::Save,
 ) -> Result<T, std::borrow::Cow<'static, str>> {
     let (value, effects, checkpoint) = staged(state, name, arguments, apply)?;
     if save.save_then(state, effects).is_err() {
@@ -527,15 +536,14 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
         } else if crate::knowledge_tools::known(name) {
             crate::knowledge_tools::local(state, name, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::tool_registry::checkpoint(name) {
-            change_with_save(state, name, arguments, |state: &mut State| save.save(state))
+            change(state, name, arguments, save)
         } else {
             match crate::tool_registry::lookup(name).map(|tool| tool.route) {
                 // Served by `mcp_http` before the state lock is taken.
                 Some(crate::tool_registry::Route::Package) => {
                     Err("Package tools are served by the HTTP MCP endpoint.".into())
                 }
-                // `control.chat.send`, the one tool that queues work, is a
-                // checkpointed tool (`change`); these change in place.
+                // Tools that queue work go through the checkpoint above.
                 _ => chat::fixed_tool(state, name, arguments).map_err(Into::into),
             }
         };

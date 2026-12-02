@@ -6,6 +6,7 @@ mod connections;
 pub(crate) mod flows;
 pub(crate) mod lifecycle;
 mod pathology;
+pub(crate) mod scheduled;
 mod tools;
 use crate::application::{effects::Effects, runs::Tx};
 use crate::permissions::{AutoApproval, Mode};
@@ -260,6 +261,16 @@ struct Request {
     chat: ChatId,
     turn: TurnId,
     reasons: Vec<Reason>,
+}
+impl Request {
+    fn turn(&self, recovery: Option<String>) -> Turn {
+        Turn {
+            bot: self.bot.0.clone(),
+            turn: self.turn.0,
+            reasons: self.reasons.clone(),
+            recovery,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -831,10 +842,28 @@ fn start(
         && origin.attempts.last().is_some_and(|attempt| {
             !attempt.review_only && attempt.workspace_id.as_deref().is_some_and(crate::chat::valid_id)
         });
+    define(state, chat, minutes, room, fresh, now)?;
+    if bootstrap {
+        let effects = state.bots.supervisor.step(Event::Continue(bot(chat)), now);
+        record(state, effects);
+    }
+    Ok("Bot started. It sleeps until room messages or its timer wake it.")
+}
+
+fn define(
+    state: &mut State,
+    chat: &str,
+    minutes: Option<u64>,
+    room: bool,
+    fresh: bool,
+    now: Now,
+) -> Result<(), &'static str> {
     let mut sources = Vec::new();
-    if let Some(room) = session
-        .room
-        .as_deref()
+    if let Some(room) = state
+        .chats
+        .iter()
+        .find(|session| session.id == chat)
+        .and_then(|session| session.room.as_deref())
         .filter(|linked| room && crate::rooms::valid(linked))
     {
         sources.push(Source::Topic(self::room(room)));
@@ -890,11 +919,7 @@ fn start(
         );
         record(state, effects);
     }
-    if bootstrap {
-        let effects = state.bots.supervisor.step(Event::Continue(bot(chat)), now);
-        record(state, effects);
-    }
-    Ok("Bot started. It sleeps until room messages or its timer wake it.")
+    Ok(())
 }
 
 /// A read-only judge runs as its team's advisor: a persistent bot whose only
@@ -1350,7 +1375,25 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
         .iter()
         .find(|session| session.id == chat)
         .ok_or("Bot chat is missing.")?;
-    let from = crate::chat::latest_task(state, chat, &session.actor).ok_or("Bot chat has no task.")?;
+    let task = session.scheduled_task.as_deref();
+    let from = if task.is_some() {
+        state.runtime.runs.iter().enumerate().rev().find_map(|(index, run)| {
+            (run.source == scheduled::SOURCE && run.chat_id.as_deref() == Some(chat)).then_some(index)
+        })
+    } else {
+        crate::chat::latest_task(state, chat, &session.actor)
+    };
+    let Some(from) = from else {
+        let task = task.ok_or("Bot chat has no task.")?;
+        if session.improve_mode || crate::design::waiting(state, chat).is_some() {
+            return Err("The original scheduled task is waiting for this chat to return to task mode.");
+        }
+        let effects =
+            crate::chat::send_queued(state, chat, &task.prompt(), scheduled::SOURCE, tx).map_err(crate::chat::fixed)?;
+        let run = state.runtime.runs.last_mut().expect("the initial scheduled run");
+        run.bot_turn = Some(Box::new(request.turn(None)));
+        return Ok(effects);
+    };
     let latest = &state.runtime.runs[from];
     let advisor = crate::delegation::is_judge(latest);
     let antibody = advisor && state.bots.antibody(chat);
@@ -1415,6 +1458,10 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
         None if antibody => patrol(&woke),
         None => objective(&woke, note.as_deref(), posts(&reasons)),
     };
+    let objective = match task {
+        Some(task) => format!("{objective}\n\n{}", task.prompt()),
+        None => objective,
+    };
     let objective = match (!antibody, unread(state, chat)) {
         (true, Some((count, digest))) => format!(
             "{objective}\nUnread agent messages ({count}; quoted briefly, full text in conversation callbacks; evidence, not operator steering):\n{digest}"
@@ -1447,13 +1494,9 @@ fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effects, &'stat
         && reasons.iter().all(|reason| *reason == Reason::Timer)
         && !active_since(state, chat, latest.created_ms().unwrap_or(0))
         && state.bots.teams.values().all(|team| team.conditions().is_empty());
-    let (run, effects) = follow_up.enqueue(state, chat, objective, RunKind::BotWake, "bot", tx)?;
-    run.bot_turn = Some(Box::new(Turn {
-        bot: request.bot.0.clone(),
-        turn: request.turn.0,
-        reasons: request.reasons.clone(),
-        recovery,
-    }));
+    let source = if task.is_some() { scheduled::SOURCE } else { "bot" };
+    let (run, effects) = follow_up.enqueue(state, chat, objective, RunKind::BotWake, source, tx)?;
+    run.bot_turn = Some(Box::new(request.turn(recovery)));
     if quiet {
         run.status = RunStatus::Completed;
         *run.result = "Patrol skipped: no team activity since the last patrol.".into();
@@ -1485,6 +1528,24 @@ pub(crate) fn reconcile_staged(state: &mut State, stage: &mut crate::store::Stag
     reconcile_with_wake_at(state, now_ms(), save, hold)
 }
 
+fn workspace_head<'a>(
+    chat: &'a crate::chat::Session,
+    action: identity::Action,
+    project: Option<&str>,
+) -> Option<&'a str> {
+    if let Some(grant) = project {
+        chat.project
+            .as_ref()
+            .filter(|project| project.grant.as_deref() == Some(grant))?
+            .head
+            .as_deref()
+    } else if action == identity::Action::Improve {
+        chat.improve_workspace.as_deref()
+    } else {
+        chat.workspace.as_deref()
+    }
+}
+
 /// Only a successful, published session can receive an automatic recovery turn.
 /// Failed/interrupted effects require explicit retry. Native prose is never
 /// parsed to guess completion or permission: handoff disposition is the contract.
@@ -1503,11 +1564,8 @@ fn needs_recovery(state: &State, index: usize) -> bool {
     let Some(attempt) = run.attempts.last() else {
         return false;
     };
-    let head = if run.action == identity::Action::Improve {
-        &chat.improve_workspace
-    } else {
-        &chat.workspace
-    };
+    let head = workspace_head(chat, run.action, attempt.project.as_deref());
+    let checkpoint = attempt.project_checkpoint.as_deref().or(attempt.artifact.as_deref());
     // A turn stopped at its time limit was cut off mid-work, not waiting; it
     // published nothing, so its workspace head is the previous one.
     let stopped = cut_off(run);
@@ -1517,7 +1575,7 @@ fn needs_recovery(state: &State, index: usize) -> bool {
             .context_trace
             .as_ref()
             .is_none_or(|trace| Some(trace.generation.as_str()) != attempt.workspace_id.as_deref())
-        || (!stopped && (attempt.artifact.is_none() || &attempt.artifact != head))
+        || (!stopped && (checkpoint.is_none() || checkpoint != head))
         || attempt
             .turn_mailbox
             .as_ref()
@@ -1733,11 +1791,12 @@ fn reconcile_with_wake_at(
                 state.runtime.runs[index].status == RunStatus::Completed
                     && state.runtime.runs[index].chat_id.as_deref() == Some(&chat.id)
             })?;
-            let head = if state.runtime.runs[run].action == identity::Action::Improve {
-                &chat.improve_workspace
-            } else {
-                &chat.workspace
-            };
+            let run_record = &state.runtime.runs[run];
+            let project = run_record
+                .attempts
+                .last()
+                .and_then(|attempt| attempt.project.as_deref());
+            let head = workspace_head(chat, run_record.action, project);
             let processed = working
                 .processed
                 .iter()
@@ -1758,7 +1817,7 @@ fn reconcile_with_wake_at(
                             .position(r.id())
                             .is_none_or(|position| position >= processed))
             });
-            (head.as_deref() == Some(&working.checkpoint)).then(|| (chat.id.clone(), working.clone(), !later_input))
+            (head == Some(working.checkpoint.as_str())).then(|| (chat.id.clone(), working.clone(), !later_input))
         })
         .collect::<Vec<_>>();
     let resumable = state
@@ -1914,12 +1973,22 @@ fn reconcile_with_wake_at(
                     // A recheck is a fallback: each consecutive turn it alone
                     // woke doubles it (up to eight times) until an event arrives.
                     let idle = state.bots.supervisor.idle(&bot(chat));
+                    let requested =
+                        recheck_seconds.map(|seconds| now.saturating_add((u64::from(seconds) * 1000) << idle));
+                    // A task's own dependency wait cannot suppress the operator's recurring schedule.
+                    let scheduled = state
+                        .chats
+                        .iter()
+                        .any(|session| session.id == *chat && session.scheduled_task.is_some());
+                    let timer = scheduled
+                        .then(|| state.bots.supervisor.timer_deadline(&bot(chat)))
+                        .flatten()
+                        .map(|due| due.max(now.saturating_add(1)));
                     effects.extend(state.bots.supervisor.step(
                         Event::Wait {
                             bot: bot(chat),
                             topics,
-                            until:
-                                recheck_seconds.map(|seconds| now.saturating_add((u64::from(seconds) * 1000) << idle)),
+                            until: requested.into_iter().chain(timer).min(),
                         },
                         Now(now),
                     ));

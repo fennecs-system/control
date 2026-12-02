@@ -396,6 +396,14 @@ fn walk(
     Ok(())
 }
 pub(crate) fn publish_in(root: &Path, source: &Path, id: &str) -> io::Result<Manifest> {
+    publish_from(root, source, source, id).map_err(|error| {
+        io::Error::other(format!(
+            "{error}. Cannot publish an incomplete workspace checkpoint. Outputs are retained in {}.",
+            source.display()
+        ))
+    })
+}
+pub(crate) fn publish_from(root: &Path, source: &Path, directory: &Path, id: &str) -> io::Result<Manifest> {
     if !crate::chat::valid_id(id) {
         return Err(io::Error::other("Invalid artifact ID"));
     }
@@ -403,6 +411,20 @@ pub(crate) fn publish_in(root: &Path, source: &Path, id: &str) -> io::Result<Man
     fs::create_dir_all(root)?;
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(&staging)?;
+    let published = build_manifest(source, directory, &staging, id).and_then(|manifest| {
+        if root.join(id).try_exists()? {
+            return Err(io::Error::other("Artifact ID already published"));
+        }
+        fs::rename(&staging, root.join(id))?;
+        fs::File::open(root)?.sync_all()?;
+        Ok(manifest)
+    });
+    if published.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    published
+}
+fn build_manifest(source: &Path, directory: &Path, staging: &Path, id: &str) -> io::Result<Manifest> {
     let mut manifest = Manifest {
         id: id.into(),
         files: Vec::new(),
@@ -412,24 +434,17 @@ pub(crate) fn publish_in(root: &Path, source: &Path, id: &str) -> io::Result<Man
     let mut visited = 0;
     walk(
         source,
-        source,
+        directory,
         &staging.join("files"),
         &mut manifest,
         &mut total,
         &mut visited,
         0,
-    )
-    .map_err(|e| io::Error::other(format!("{e}. Outputs are retained in {}.", source.display())))?;
-    // This manifest is also the next turn's workspace, not just a viewer index.
-    // Never promote a partial checkpoint: even an unchanged file could otherwise
-    // disappear on restore when another file pushes the workspace over a limit.
+    )?;
+    // Never publish an incomplete output. Ordinary attempts also restore this
+    // manifest as their workspace, so omissions could remove unchanged files.
     if let Some(omitted) = manifest.omitted.first() {
-        return Err(io::Error::other(format!(
-            "{}: {}. Cannot publish an incomplete workspace checkpoint. Outputs are retained in {}.",
-            omitted.path,
-            omitted.reason,
-            source.display()
-        )));
+        return Err(io::Error::other(format!("{}: {}", omitted.path, omitted.reason)));
     }
     manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
     let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
@@ -439,12 +454,7 @@ pub(crate) fn publish_in(root: &Path, source: &Path, id: &str) -> io::Result<Man
     private_write(&staging.join("manifest.json"), &bytes)?;
     // Publish files before any durable chat pointer refers to them: one batched
     // sync of every file and directory, then the atomic rename.
-    sync_tree(&staging)?;
-    if root.join(id).exists() {
-        return Err(io::Error::other("Artifact ID already published"));
-    }
-    fs::rename(staging, root.join(id))?;
-    fs::File::open(root)?.sync_all()?;
+    sync_tree(staging)?;
     Ok(manifest)
 }
 pub(crate) fn sync_tree(directory: &Path) -> io::Result<()> {
@@ -494,6 +504,11 @@ pub(crate) fn fsync_file(file: &fs::File) -> io::Result<()> {
 }
 pub fn publish(source: &Path, id: &str) -> io::Result<Manifest> {
     publish_in(&root()?, source, id)
+}
+/// A bounded preview of a directory in an immutable project checkpoint. Paths
+/// stay relative to the workspace so live links can follow future outputs.
+pub(crate) fn publish_preview(checkpoint: &Path, directory: &Path, id: &str) -> io::Result<Manifest> {
+    publish_from(&root()?, checkpoint, directory, id)
 }
 pub fn manifest(id: &str) -> io::Result<Manifest> {
     manifest_in(&root()?, id)

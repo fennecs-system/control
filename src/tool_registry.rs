@@ -94,6 +94,7 @@ fn entry(definition: Value) -> Entry {
     }
 }
 fn session_definitions() -> Vec<Value> {
+    use crate::bots::scheduled::{CREATE, MANAGE, schema};
     json!({
         "tools": [
             {
@@ -118,6 +119,16 @@ fn session_definitions() -> Vec<Value> {
                         "design_context": {"type": "string"}
                     }
                 }
+            },
+            {
+                "name": CREATE,
+                "description": "Create a dedicated bot DM for a standing task. Its first turn queues immediately, then it wakes on the given interval. Reuse the key to retry safely.",
+                "inputSchema": schema(CREATE)
+            },
+            {
+                "name": MANAGE,
+                "description": "Show, pause, resume or stop a scheduled task by its chat ID. Stopping drops future wakes and lets a running turn finish.",
+                "inputSchema": schema(MANAGE)
             },
             {
                 "name": "control.chat.lenses",

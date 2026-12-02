@@ -1069,9 +1069,15 @@ fn compose(root: &Path, project: &Project, directory: &Path) -> io::Result<()> {
     fs::File::open(directory)?.sync_all()?;
     Ok(())
 }
-pub fn publish(attempt: &mut crate::usage::Attempt, workspace: &Path, id: &str) -> io::Result<()> {
-    publish_with(&root()?, attempt, workspace, id, || {
-        crate::artifacts::publish(workspace, id).map(|m| m.id)
+/// Publish the workspace, returning an advisory if a project's preview fails
+/// after its authoritative checkpoint has been saved.
+pub fn publish(attempt: &mut crate::usage::Attempt, workspace: &Path, id: &str) -> io::Result<Option<String>> {
+    if attempt.project.is_none() {
+        attempt.artifact = Some(crate::artifacts::publish(workspace, id)?.id);
+        return Ok(None);
+    }
+    publish_with(&root()?, attempt, workspace, id, |checkpoint, selected| {
+        crate::artifacts::publish_preview(checkpoint, selected, id).map(|m| m.id)
     })
 }
 fn publish_with(
@@ -1079,28 +1085,55 @@ fn publish_with(
     attempt: &mut crate::usage::Attempt,
     workspace: &Path,
     id: &str,
-    preview: impl FnOnce() -> io::Result<String>,
-) -> io::Result<()> {
-    if attempt.project.is_none() {
-        attempt.artifact = Some(preview()?);
-        return Ok(());
-    }
+    preview: impl FnOnce(&Path, &Path) -> io::Result<String>,
+) -> io::Result<Option<String>> {
     if !crate::chat::valid_id(id) {
         return Err(io::Error::other("Invalid project checkpoint ID"));
     }
     let directory = root.join("checkpoints");
     fs::create_dir_all(&directory)?;
     let staging = directory.join(format!(".pending-{id}"));
-    if directory.join(id).exists() {
+    let checkpoint = directory.join(id);
+    if checkpoint.exists() {
         return Err(io::Error::other("Project checkpoint already exists"));
     }
     copy_tree(workspace, &staging, true)?;
-    fs::rename(staging, directory.join(id))?;
+    fs::rename(staging, &checkpoint)?;
     fs::File::open(&directory)?.sync_all()?;
     attempt.project_checkpoint = Some(id.into());
-    // Viewer limits cannot truncate the authoritative project checkpoint.
-    attempt.artifact = preview().ok();
-    Ok(())
+    let selected = checkpoint.join("outputs");
+    let publication = match fs::symlink_metadata(&selected) {
+        Ok(meta) if meta.is_dir() => preview(&checkpoint, &selected),
+        Ok(_) => Err(io::Error::other("/workspace/outputs must be a directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // The copier excludes symlinks. Don't treat an unsafe selection
+            // as permission to preview the whole project.
+            match fs::symlink_metadata(workspace.join("outputs")) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => preview(&checkpoint, &checkpoint),
+                Err(error) => Err(error),
+                Ok(_) => Err(io::Error::other("/workspace/outputs was not captured as a directory")),
+            }
+        }
+        Err(error) => Err(error),
+    };
+    match publication {
+        Ok(artifact) => {
+            attempt.artifact = Some(artifact);
+            Ok(None)
+        }
+        Err(error) => {
+            attempt.artifact = None;
+            let reason = error
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect::<String>();
+            Ok(Some(format!(
+                "Project checkpoint saved. Preview publication failed. {reason}. Put only the files to share in /workspace/outputs, then send a follow-up to publish them."
+            )))
+        }
+    }
 }
 
 /// Stages the checkpoint of an approval outcome under the lock, waited for

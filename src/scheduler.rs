@@ -205,7 +205,8 @@ fn background(run: &crate::runtime::Run) -> bool {
     matches!(
         run.kind,
         crate::runtime::RunKind::BotWake | crate::runtime::RunKind::BotDecision
-    ) || run.persona.as_ref().is_some_and(|persona| persona.parent.is_some())
+    ) || run.bot_turn.is_some()
+        || run.persona.as_ref().is_some_and(|persona| persona.parent.is_some())
 }
 /// Only each chat's oldest queued turn is a candidate, keeping chat FIFO. Among
 /// candidates, conversation turns start before background agents, and background

@@ -759,6 +759,8 @@ pub const TOOLS: [Tool; 38] = [
         mcp_names: &[
             op("control.chats.list"),
             op("control.chat.create"),
+            op("control.chat.schedule"),
+            op("control.chat.schedule.manage"),
             op("control.chat.read"),
             op("control.run.scores"),
             op("control.chat.send"),
