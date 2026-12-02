@@ -127,6 +127,52 @@ fn project_request_is_only_intent_and_cannot_replace_an_approved_grant() {
     assert_eq!(child.path, "/a/nonexistent/project");
     assert!(child.mounts.iter().all(|m| m.message_index.is_none()));
 }
+
+#[test]
+fn slash_open_and_mcp_repository_sources_use_project_approval() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("projects");
+    let mut state = State::default();
+    let id = crate::chat::create(&mut state);
+    let url = "https://github.com/example/demo";
+    let response = crate::session_http::rpc(
+        &mut state,
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"control.project.request","arguments":{"id":id,"path":url}
+        }}),
+    );
+    assert_ne!(response["result"]["isError"], true);
+    let pending = state.chats[0].project.as_ref().unwrap();
+    assert_eq!(pending.path, url);
+    assert!(pending.needs_approval() && pending.grant.is_none());
+    assert!(panel(&state.chats, &id).contains("Trust repository and check out"));
+    assert!(!root.exists());
+
+    let effects = crate::chat::send_queued(
+        &mut state,
+        &id,
+        "/open --new scratch",
+        "website",
+        crate::store::legacy_tx(),
+    )
+    .unwrap();
+    assert_eq!(effects, Effects::none());
+    let pending = state.chats[0].project.clone().unwrap();
+    assert_eq!(pending.path, "new:scratch");
+    assert!(panel(&state.chats, &id).contains("Create local repository"));
+    assert!(pending.needs_approval() && pending.grant.is_none() && !root.exists());
+
+    let shared = Store::new(state);
+    import_in(&root, &shared, &id, &pending.request, pending.clone(), durable).unwrap();
+    let approved = shared.guard().unwrap().chats[0].project.clone().unwrap();
+    assert!(!approved.needs_approval());
+    let workspace = root.join("grants").join(approved.grant.unwrap()).join("seed/scratch");
+    assert_eq!(
+        command(&workspace, &["log", "-1", "--format=%s"]).stdout,
+        b"Start Control project\n"
+    );
+    assert!(command(&workspace, &["remote", "-v"]).stdout.is_empty());
+}
 #[test]
 #[ignore = "manual filesystem benchmark: 1 GiB history plus 4000 small files; no containers, models or user projects"]
 fn profile_large_project_turn_copies() {

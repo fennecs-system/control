@@ -147,9 +147,18 @@ fn validate_configuration(value: &Configuration) -> io::Result<()> {
     Ok(())
 }
 pub fn cli(args: &[String]) -> io::Result<()> {
+    const CHECKOUT_USAGE: &str = "control github allow-checkout OWNER/REPO --secret NAME";
+    if args.first().map(String::as_str) == Some("allow-checkout") {
+        if let [_, repository, flag, secret] = args
+            && flag == "--secret"
+        {
+            return crate::projects::configure_github_checkout(repository, secret);
+        }
+        return Err(io::Error::other(CHECKOUT_USAGE));
+    }
     if args.first().map(String::as_str) != Some("configure") {
         println!(
-            "control github configure --repository OWNER/REPO --token-file /private/path [--base main] [--allow-merge]\nBinds GitHub tools to the configured improvement source. Merge is disabled unless explicitly enabled. Credential contents are never displayed."
+            "control github configure --repository OWNER/REPO --token-file /private/path [--base main] [--allow-merge]\nBinds GitHub tools to the configured improvement source. Merge is disabled unless explicitly enabled. Credential contents are never displayed.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
         );
         return Ok(());
     }

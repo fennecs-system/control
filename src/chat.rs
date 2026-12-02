@@ -784,7 +784,11 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             crate::projects::request_named(state, id, &path, Some(name), crate::projects::Requester::Operator)?;
         } else {
             match crate::projects::paths(path, home.as_deref()).as_slice() {
-                [] => return Err("Use /open followed by an absolute path on the Control node.".into()),
+                [] => {
+                    return Err(
+                        "Use /open /absolute/path, /open https://github.com/OWNER/REPO or /open --new NAME.".into(),
+                    );
+                }
                 [path] => {
                     crate::projects::request(state, id, path, crate::projects::Requester::Operator)?;
                 }

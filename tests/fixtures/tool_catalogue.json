@@ -624,7 +624,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request host folders for a chat (as /open, or an agent's folder request). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
+      "description": "Request isolated projects for a chat (as /open). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
       "inputSchema": {
         "properties": {
           "id": {
@@ -632,7 +632,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "Absolute folder paths on the Control node.",
+            "description": "Absolute folders, public GitHub URLs (https://github.com/OWNER/REPO), vault-bound GitHub repos (github:OWNER/REPO), or new:NAME to initialize a local Git repository.",
             "items": {
               "maxLength": 4096,
               "type": "string"
@@ -933,7 +933,7 @@
     "Tool { name: \"operator.notify\", execution: \"local Rust / channel adapters\", surface: \"worker MCP / channels\", available: true, title: \"Operator notice\", description: \"Rate-limited notice to the operator's channels; no decision requested\", href: None, aliases: \"notify alert operator discord escalate notice\", mcp_names: [Mcp { name: \"control_operator_notify\", phrase: \"notify the operator (rate-limited)\", core: 0, judge: Advisor, brief: \"\" }] }",
     "Tool { name: \"workspace.commands\", execution: \"credential-free Nix container\", surface: \"chat / TUI\", available: true, title: \"Workspace commands\", description: \"Offline jobs · live output\", href: None, aliases: \"shell terminal build test logs cancel environment\", mcp_names: [Mcp { name: \"control_workspace_start\", phrase: \"async workspace command\", core: 4, judge: Allowed, brief: \"\" }, Mcp { name: \"control_workspace_status\", phrase: \"await it\", core: 4, judge: Allowed, brief: \"\" }, Mcp { name: \"control_workspace_cancel\", phrase: \"cancel it\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"preview.serve\", execution: \"credential-free Nix container\", surface: \"chat / browser\", available: true, title: \"Local preview\", description: \"Nix service · private localhost origin\", href: None, aliases: \"ports proxy service browser preview tunnel\", mcp_names: [Mcp { name: \"control_preview_start\", phrase: \"serve a localhost preview\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_preview_stop\", phrase: \"stop it\", core: 0, judge: Denied, brief: \"\" }] }",
-    "Tool { name: \"project.request\", execution: \"local Rust / explicit operator approval\", surface: \"chat / TUI / MCP\", available: true, title: \"Open project\", description: \"Operator-approved folder · isolated worktree\", href: None, aliases: \"open directory code workspace trust mount\", mcp_names: [Mcp { name: \"control.project.request\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_project_request\", phrase: \"request a host folder\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"project.request\", execution: \"local Rust / explicit operator approval\", surface: \"chat / TUI / MCP\", available: true, title: \"Open project\", description: \"Open a folder or Git repository · isolated worktree\", href: None, aliases: \"open directory code workspace trust mount github git clone checkout repository\", mcp_names: [Mcp { name: \"control.project.request\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_project_request\", phrase: \"request a folder or Git repository\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"design.ask\", execution: \"local Rust / durable task pause\", surface: \"chat / TUI / Discord\", available: true, title: \"Design decision\", description: \"Agent question · pauses for your answer\", href: None, aliases: \"architecture options recommendation\", mcp_names: [Mcp { name: \"control_design_ask\", phrase: \"ask the user; pauses task\", core: 2, judge: Denied, brief: \"Ask the user a consequential choice (scope, new access, giving up, irreversible); 2-4 options. Pauses the task: stop after asking.\" }] }",
     "Tool { name: \"artifacts.read\", execution: \"local Rust / published files\", surface: \"chat viewer / MCP\", available: true, title: \"Artifacts\", description: \"Published files · read only\", href: None, aliases: \"files outputs viewer\", mcp_names: [Mcp { name: \"control.artifacts.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.artifact.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"context.inspect\", execution: \"pure Rust\", surface: \"embedded window / WASM\", available: true, title: \"Context inspector\", description: \"Pure context preview\", href: Some(\"/tool-window/\"), aliases: \"wasm lens context\", mcp_names: [] }",
@@ -1511,7 +1511,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request an operator-approved folder at /workspace/name on this node. Existing approved folders remain available. Does not read or authorize the path; the operator must confirm in Control. Supply name to resolve duplicate folder names.",
+      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3534,7 +3534,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request an operator-approved folder at /workspace/name on this node. Existing approved folders remain available. Does not read or authorize the path; the operator must confirm in Control. Supply name to resolve duplicate folder names.",
+      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -218,8 +218,8 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "chat_open",
         write: true,
-        description: "Request host folders for a chat (as /open, or an agent's folder request). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
-        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folder paths on the Control node."}},"required":["id","paths"]}),
+        description: "Request isolated projects for a chat (as /open). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
+        schema: || json!({"type":"object","properties":{"id":{"type":"string","description":ID},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"minItems":1,"maxItems":16,"description":"Absolute folders, public GitHub URLs (https://github.com/OWNER/REPO), vault-bound GitHub repos (github:OWNER/REPO), or new:NAME to initialize a local Git repository."}},"required":["id","paths"]}),
     },
     Tool {
         name: "knowledge_propose",
@@ -651,12 +651,12 @@ fn chat_open(remote: &mut impl Remote, args: &Value, approvals: Approvals) -> io
     let paths = args["paths"]
         .as_array()
         .filter(|p| (1..=16).contains(&p.len()))
-        .ok_or_else(|| io::Error::other("paths must list 1 to 16 absolute folder paths."))?
+        .ok_or_else(|| io::Error::other("paths must list 1 to 16 project sources."))?
         .iter()
         .map(|p| {
             p.as_str()
-                .filter(|p| p.starts_with('/'))
-                .ok_or_else(|| io::Error::other("paths must be absolute."))
+                .filter(|p| crate::projects::valid_source(p))
+                .ok_or_else(|| io::Error::other("Use an absolute folder, GitHub URL, github:OWNER/REPO, or new:NAME."))
         })
         .collect::<io::Result<Vec<_>>>()?;
     if paths.len() > 1 && !approvals.folder {
@@ -957,7 +957,7 @@ const CHAT: control_mcp::Server = control_mcp::Server {
     name: "control-chat",
     version: env!("CARGO_PKG_VERSION"),
     instructions: Some(
-        "Drive Control chats as the local operator: chats_list, chat_create, chat_send, chat_read. chat_open raises folder requests and control_design_ask asks the operator a decision (its answer appears in that chat; control_design_withdraw withdraws it); decisions stay with the operator unless enabled in Manage → Permissions (then chat_decide). Knowledge notes: knowledge_list, knowledge_read, knowledge_search, knowledge_lookup; knowledge_propose raises a note for the operator to review and knowledge_proposals shows the decisions.",
+        "Drive Control chats as the local operator: chats_list, chat_create, chat_send, chat_read. chat_open raises folder or repository requests and control_design_ask asks the operator a decision (its answer appears in that chat; control_design_withdraw withdraws it); decisions stay with the operator unless enabled in Manage → Permissions (then chat_decide). Knowledge notes: knowledge_list, knowledge_read, knowledge_search, knowledge_lookup; knowledge_propose raises a note for the operator to review and knowledge_proposals shows the decisions.",
     ),
     invalid: (control_mcp::INVALID_REQUEST, "Invalid JSON-RPC request"),
     unknown: (control_mcp::METHOD_NOT_FOUND, "Method not found"),
