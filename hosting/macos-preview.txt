@@ -1,0 +1,21 @@
+Control preview for Apple Silicon (macOS 14.0 or later)
+
+Drag Control.app to Applications. This local test build is ad hoc signed.
+For a preview alongside an existing Control installation, start a separate
+node in Terminal using the four commands below. Keep that terminal open.
+
+  export CONTROL_CONFIG_DIR="$HOME/Library/Application Support/Control Preview/config"
+  export CONTROL_STATE_DIR="$HOME/Library/Application Support/Control Preview/state"
+  export CONTROL_ADDR=127.0.0.1:18080
+  /Applications/Control.app/Contents/MacOS/control serve
+
+In another terminal, set the same three variables and run:
+
+  /Applications/Control.app/Contents/MacOS/control open
+
+Use `tui` instead of `open` for the terminal UI. Use `doctor` to inspect
+runtime prerequisites. Stop the preview server with Ctrl-C.
+
+The app was built with Nix. The CLI and web UI run without host Nix.
+Running Linux workers requires a compatible Docker engine and provisioned
+worker images. The preview does not provision Docker or builder images.
