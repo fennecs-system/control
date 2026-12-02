@@ -463,12 +463,12 @@ pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "project.request",
         title: "Open project",
-        description: "Operator-approved folder · isolated worktree",
+        description: "Open a folder or Git repository · isolated worktree",
         href: None,
-        aliases: "open directory code workspace trust mount",
+        aliases: "open directory code workspace trust mount github git clone checkout repository",
         mcp_names: &[
             op("control.project.request"),
-            w("control_project_request", "request a host folder"),
+            w("control_project_request", "request a folder or Git repository"),
         ],
         execution: "local Rust / explicit operator approval",
         surface: "chat / TUI / MCP",

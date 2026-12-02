@@ -78,7 +78,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition {
         id: "open",
         text: "/open",
-        description: "Open a folder on this node",
+        description: "Open a folder, check out GitHub, or create a local Git repository",
         architect: false,
     },
     Definition {

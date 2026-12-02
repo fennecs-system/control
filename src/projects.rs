@@ -1,6 +1,8 @@
 //! Operator-approved project resources. Models can request access, never grant it.
 //! Host Git only touches the initial operator-approved source and fresh metadata;
 //! subsequent agent-written repositories are copied without executing host Git.
+mod repositories;
+
 use crate::application::effects::Effects;
 use crate::store::{Save, Store};
 use crate::{State, identity::Action};
@@ -111,6 +113,16 @@ pub enum Requester<'a> {
 pub fn request(state: &mut State, id: &str, path: &str, requester: Requester<'_>) -> Result<Value, &'static str> {
     request_named(state, id, path, None, requester)
 }
+
+/// Check sources on the external chat bridge before it files a batch.
+pub(crate) fn valid_source(path: &str) -> bool {
+    absolute_folder(path) || repositories::Repository::parse(path).is_ok_and(|source| source.is_some())
+}
+
+fn absolute_folder(path: &str) -> bool {
+    path.len() <= 4096 && Path::new(path).is_absolute() && !path.contains(['\n', '\r', '\0', ','])
+}
+
 pub fn request_named(
     state: &mut State,
     id: &str,
@@ -119,19 +131,32 @@ pub fn request_named(
     requester: Requester<'_>,
 ) -> Result<Value, &'static str> {
     let path = path.trim();
-    if path.len() > 4096 || !Path::new(path).is_absolute() || path.contains(['\n', '\r', '\0', ',']) {
+    let repository = repositories::Repository::parse(path)?;
+    if repository.is_none() && !absolute_folder(path) {
         return Err("Use /open followed by an absolute path on the Control node.");
     }
     let chat = state.chats.iter().find(|c| c.id == id).ok_or("Chat not found.")?;
     crate::identity::authorize(&chat.actor, Action::Task)?;
-    let folder = folder(path, name, requester)?;
+    let folder = if let Some(repository) = repository {
+        let name = name.filter(|s| !s.is_empty()).unwrap_or_else(|| repository.name());
+        if !valid_name(name) {
+            return Err("Choose a simple workspace name without spaces or path separators.");
+        }
+        Mount {
+            name: name.into(),
+            path: path.into(),
+            message_index: None,
+        }
+    } else {
+        folder(path, name, requester)?
+    };
     file(state, id, vec![folder], requester)
 }
 /// One folder of a request, checked alone: an absolute path (probed only for
 /// the operator) and its workspace name.
 fn folder(path: &str, name: Option<&str>, requester: Requester<'_>) -> Result<Mount, &'static str> {
     let path = path.trim();
-    if path.len() > 4096 || !Path::new(path).is_absolute() || path.contains(['\n', '\r', '\0', ',']) {
+    if !absolute_folder(path) {
         return Err("Use /open followed by an absolute path on the Control node.");
     }
     if matches!(requester, Requester::Operator) {
@@ -239,6 +264,10 @@ fn file(state: &mut State, id: &str, folders: Vec<Mount>, requester: Requester<'
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    let title = repositories::Repository::parse(&first.path)
+        .ok()
+        .flatten()
+        .map_or(title, |repository| repository.name().to_owned());
     let project = Project {
         request: nonce(),
         path: first.path,
@@ -279,6 +308,9 @@ fn file(state: &mut State, id: &str, folders: Vec<Mount>, requester: Requester<'
 /// spaces still opens alone; quote a path ('…' or "…") whose name has a space
 /// before a `/`. `~` and `~/…` name the Control node user's home.
 pub fn paths(tail: &str, home: Option<&str>) -> Vec<String> {
+    if let Some(name) = tail.trim().strip_prefix("--new ") {
+        return vec![format!("new:{}", name.trim())];
+    }
     let unquote = |item: &str| {
         let item = item.trim();
         ['"', '\'']
@@ -320,9 +352,10 @@ pub fn definition(worker: bool) -> Value {
     json!({
         "name": if worker {"control_project_request"} else {"control.project.request"},
         "description": concat!(
-            "Request an operator-approved folder at /workspace/name on this node. Existing approved folders remain ",
-            "available. Does not read or authorize the path; the operator must confirm in Control. Supply name to ",
-            "resolve duplicate folder names."
+            "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, ",
+            "https://github.com/OWNER/REPO for a public GitHub checkout, or new:NAME to initialize a local Git ",
+            "repository. Nothing is read or created until the operator confirms in Control. Supply name to ",
+            "resolve duplicate workspace names."
         ),
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         "inputSchema": {
@@ -397,6 +430,10 @@ impl Panel {
         let id = &self.chat;
         let approved = self.folder.as_ref().is_some_and(|p| p.approved);
         let running = self.running.as_ref();
+        let repository = self
+            .folder
+            .as_ref()
+            .and_then(|project| repositories::Repository::parse(&project.path).ok().flatten());
         let mut html = format!(
             "<details class='project-picker' data-transcript-key='project-{}-{}'{}><summary>{}</summary>",
             self.folder.as_ref().map(|p| p.request.as_str()).unwrap_or("new"),
@@ -412,17 +449,26 @@ impl Panel {
             } else {
                 ""
             },
-            if approved {
-                "Folder opened"
-            } else if running.is_some() {
-                "Importing folder…"
-            } else {
-                "Open folder"
+            match (repository.is_some(), approved, running.is_some()) {
+                (true, true, _) => "Repository opened",
+                (true, false, true) => "Preparing repository…",
+                (true, false, false) => "Open repository",
+                (false, true, _) => "Folder opened",
+                (false, false, true) => "Importing folder…",
+                (false, false, false) => "Open folder",
             }
         );
         if let Some(project) = &self.folder {
             html.push_str(&format!("<p><code>{}</code></p>", crate::escape(&project.path)));
-            if let Some(import) = &running {
+            if let Some(import) = &running
+                && repository.is_some()
+            {
+                html.push_str(&format!(
+                    "<p role='status'>Preparing <code>/workspace/{}</code> · {} s</p>",
+                    crate::escape(&project.name),
+                    import.elapsed.as_secs()
+                ));
+            } else if let Some(import) = &running {
                 // An earlier attempt's error gives way to this attempt's outcome.
                 html.push_str(&format!("<p role='status'>Approved · copying into <code>/workspace/{}</code> · {} {} copied · {} s</p><p class='muted'>The folder opens in this chat when the copy finishes. You can return to the chat; the import continues.</p>",
                     crate::escape(&project.name), import.entries, if import.entries == 1 {"entry"} else {"entries"}, import.elapsed.as_secs()));
@@ -431,14 +477,44 @@ impl Panel {
             }
             if running.is_some() {
             } else if project.approved {
-                html.push_str(
-                    "<p class='muted'>Changes stay in this chat’s worktree. The original folder is unchanged.</p>",
-                );
+                html.push_str(if repository.is_some() {
+                    "<p class='muted'>Changes stay in this chat’s worktree.</p>"
+                } else {
+                    "<p class='muted'>Changes stay in this chat’s worktree. The original folder is unchanged.</p>"
+                });
                 if let Some(workspace) = &project.workspace {
                     html.push_str(&format!("<p><code>{}</code></p>", crate::escape(workspace)));
                 }
             } else if project.list.is_empty() {
-                html.push_str(&format!("<p>Open as <code>/workspace/{}</code></p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust this folder’s code for this chat and allow local previews? Control will copy its files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folder stays unchanged.</p><button class='primary' name='approve' value='yes'>Trust folder and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><form method='post' action='/dm/{id}/project' target='_top'><label>Folder on this node<input name='path' value='{}' required></label><label>Workspace name<input name='name' value='{}' required></label><button>Change folder</button></form>",crate::escape(&project.name),crate::escape(&project.request),crate::escape(&project.path),crate::escape(&project.name)));
+                let (description, label) = match repository {
+                    Some(repositories::Repository::Github(_)) => (
+                        "Allow Control to download this public GitHub repository and trust its code for this chat and local previews?",
+                        "Trust repository and check out",
+                    ),
+                    Some(repositories::Repository::New(_)) => (
+                        "Create a local Git repository in this chat’s isolated worktree?",
+                        "Create local repository",
+                    ),
+                    None => (
+                        "Trust this folder’s code for this chat and allow local previews? Control will copy its files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folder stays unchanged.",
+                        "Trust folder and open",
+                    ),
+                };
+                let name = crate::escape(&project.name);
+                let request = crate::escape(&project.request);
+                let path = crate::escape(&project.path);
+                let (field, change) = if repository.is_some() {
+                    (
+                        format!("<input type='hidden' name='path' value='{path}'>"),
+                        "Change name",
+                    )
+                } else {
+                    (
+                        format!("<label>Folder on this node<input name='path' value='{path}' required></label>"),
+                        "Change folder",
+                    )
+                };
+                html.push_str(&format!("<p>Open as <code>/workspace/{name}</code></p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{request}'><p>{description}</p><button class='primary' name='approve' value='yes'>{label}</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><form method='post' action='/dm/{id}/project' target='_top'>{field}<label>Workspace name<input name='name' value='{name}' required></label><button>{change}</button></form>"));
             } else {
                 // A list from one `/open`: one decision for all; changing it is a new /open.
                 let rows = project
@@ -455,7 +531,7 @@ impl Panel {
                 html.push_str(&format!("<ul class='project-folders'>{rows}</ul><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust these {} folders’ code for this chat and allow local previews? Control will copy their files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folders stay unchanged.</p><button class='primary' name='approve' value='yes'>Trust folders and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><p class='muted'>To change the list, dismiss it and use /open again.</p>",crate::escape(&project.request),project.list.len()));
             }
         } else {
-            html.push_str(&format!("<form method='post' action='/dm/{id}/project' target='_top'><label>Folder on this node<input name='path' value='' placeholder='/absolute/path' required></label><button>Continue</button></form>"));
+            html.push_str(&format!("<form method='post' action='/dm/{id}/project' target='_top'><label>Local folder or repository<input name='path' aria-describedby='project-source-help' required></label><p id='project-source-help' class='muted'>Enter an absolute path, a public GitHub URL, or new:NAME to start a repository.</p><button>Continue</button></form>"));
         }
         html.push_str("</details>");
         html
@@ -590,6 +666,15 @@ fn git(args: &[&std::ffi::OsStr]) -> io::Result<()> {
 /// removes `objects/maintenance.lock` after Git returns, while the import
 /// still walks, syncs and moves that repository (ENOENT, failed approvals).
 pub(crate) fn git_output(args: &[&std::ffi::OsStr], envs: &[(&str, &std::ffi::OsStr)]) -> io::Result<Vec<u8>> {
+    let output = git_command().envs(envs.iter().copied()).args(args).output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(io::Error::other("Git command failed"))
+    }
+}
+
+fn git_command() -> Command {
     let mut command = Command::new("git");
     command
         .env_clear()
@@ -597,7 +682,6 @@ pub(crate) fn git_output(args: &[&std::ffi::OsStr], envs: &[(&str, &std::ffi::Os
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ATTR_NOSYSTEM", "1")
-        .envs(envs.iter().copied())
         .args([
             "-c",
             "core.hooksPath=/dev/null",
@@ -610,19 +694,13 @@ pub(crate) fn git_output(args: &[&std::ffi::OsStr], envs: &[(&str, &std::ffi::Os
             "-c",
             "maintenance.auto=false",
         ])
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
-    let output = command.output()?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(io::Error::other("Git command failed"))
-    }
+    command
 }
 /// Names project import never copies. Tool package admission rejects them.
 pub(crate) fn excluded_name(name: &str) -> bool {
@@ -872,22 +950,26 @@ fn seed(source: &Path, destination: &Path) -> io::Result<()> {
         fs::rename(tree, destination)?;
     } else {
         // Plain folders remain usable; their first baseline is a private Git repo.
-        git(&["init".as_ref(), destination.as_os_str()])?;
-        git(&["-C".as_ref(), destination.as_os_str(), "add".as_ref(), "--all".as_ref()])?;
-        git(&[
-            "-C".as_ref(),
-            destination.as_os_str(),
-            "-c".as_ref(),
-            "user.name=Control".as_ref(),
-            "-c".as_ref(),
-            "user.email=control@localhost".as_ref(),
-            "commit".as_ref(),
-            "--allow-empty".as_ref(),
-            "-m".as_ref(),
-            "Approved project baseline".as_ref(),
-        ])?;
+        init_repository(destination, "Approved project baseline")?;
     }
     crate::artifacts::sync_tree(destination)
+}
+
+fn init_repository(destination: &Path, message: &str) -> io::Result<()> {
+    git(&["init".as_ref(), "--template=".as_ref(), destination.as_os_str()])?;
+    git(&["-C".as_ref(), destination.as_os_str(), "add".as_ref(), "--all".as_ref()])?;
+    git(&[
+        "-C".as_ref(),
+        destination.as_os_str(),
+        "-c".as_ref(),
+        "user.name=Control".as_ref(),
+        "-c".as_ref(),
+        "user.email=control@localhost".as_ref(),
+        "commit".as_ref(),
+        "--allow-empty".as_ref(),
+        "-m".as_ref(),
+        message.as_ref(),
+    ])
 }
 
 pub fn prepare(attempt: &crate::usage::Attempt, baseline: &Path, workspace: &Path) -> io::Result<()> {
@@ -962,7 +1044,10 @@ fn compose(root: &Path, project: &Project, directory: &Path) -> io::Result<()> {
         } else {
             format!("project-{index}")
         });
-        seed(Path::new(path), &staged)?;
+        match repositories::Repository::parse(path).map_err(io::Error::other)? {
+            Some(repository) => repository.seed(&staged)?,
+            None => seed(Path::new(path), &staged)?,
+        }
         // Refuse collisions with scratch files as well as previously opened folders.
         if combined.join(name).try_exists()? {
             return Err(io::Error::other(

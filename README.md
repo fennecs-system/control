@@ -33,6 +33,19 @@ In another terminal, run `./result/bin/control open` for the web UI, or
 to request an isolated project workspace. Try a small task, then a
 follow-up about the same files. Open **Artifacts** to inspect the result.
 
+In a web or terminal chat, send `/open https://github.com/OWNER/REPO` to
+check out a public GitHub repository, or `/open --new NAME` to start an empty
+local Git repository. Review the project request to open it at
+`/workspace/NAME`. GitHub checkout takes the tip of the default branch when
+you approve, with shallow history. GitHub checkouts and new repositories have
+no remote configured. For a local checkout, use `/open /absolute/path`; the
+source stays unchanged.
+
+MCP callers can request the same sources using `control.project.request`
+with `id` and `path` (the GitHub URL or `new:NAME`). Private GitHub checkout
+requires a separate credential flow. The existing GitHub PR integration uses
+its own configured improvement repository.
+
 Configuration lives in `~/.config/control/`; chats and outputs live in
 `~/.local/state/control/`. Setup preserves both. Repeat `nix run .#setup` to
 rebuild after pulling updates. [Configuration and background services →](docs/setup.md)

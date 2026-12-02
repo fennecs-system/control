@@ -447,7 +447,7 @@ impl App {
                 self.status = if pending_project(&self.detail).is_some() {
                     "Review the folder request below; /trust confirms it"
                 } else {
-                    "Use /open /absolute/path or /open --as NAME /absolute/path"
+                    "Use /open /absolute/path, /open https://github.com/OWNER/REPO or /open --new NAME"
                 }
                 .into();
             }
