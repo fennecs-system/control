@@ -1074,10 +1074,13 @@ pub(crate) fn prompt_prefix(run: &crate::runtime::Run, session: &Session) -> Str
     } else {
         "Use control_agent_spawn for independent or background work, including bots. Spawn returns immediately; continue other useful work in this session, and yield when genuinely waiting. Control queues completion updates automatically; do not poll in a loop or block merely to wait. Persistent services keep running between turns. Use control_agent_spawn_blocking only when this turn must await a bounded dependency or an isolated read-only judge review. Blocking spawn reserves this conversation until the child returns; stop after its acknowledgement.\n"
     };
-    let folders=session.project.as_ref().filter(|p|p.grant.is_some()&&run.action==Action::Task).map(|p|{
+    let mut folders=session.project.as_ref().filter(|p|p.grant.is_some()&&run.action==Action::Task).map(|p|{
         let root=if crate::delegation::is_judge(run)&&run.target.backend.agent().review_mount() {"/review"}else{"/workspace"};
         if p.named {format!("Approved isolated folders: {}. Each folder has independent Git metadata; run project commands inside its directory. Host folders are unchanged.\n",p.mounts.iter().map(|m|format!("{root}/{}",m.name)).collect::<Vec<_>>().join(", "))}else{format!("Approved isolated project: {root}.\n")}
     }).unwrap_or_default();
+    if !folders.is_empty() && !crate::delegation::is_judge(run) {
+        folders.push_str("To publish a project preview, put the files to share and any relative assets in /workspace/outputs. Keep edits in the project itself.\n");
+    }
     let coordination = session
         .room
         .as_deref()
