@@ -2,7 +2,7 @@
 use control_journal::snapshot::Part;
 const PRIMARY: &[(&str, &str, &str, &str)] = &[
     ("session", "/dms", "⌁", "DMs"),
-    ("agents", "/?view=agents", "⌁", "Bots"),
+    ("agents", "/?view=agents", "⬡", "Bots"),
     ("knowledge", "/knowledge", "▤", "Knowledge"),
     ("rooms", "/?view=rooms", "#", "Rooms"),
     ("tools", "/?view=tools", "⊞", "Tools"),
