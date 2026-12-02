@@ -49,7 +49,7 @@ fn state(services: usize, running: usize) -> State {
 }
 
 #[test]
-#[ignore = "profile: cargo test --release --locked --bin control services::commands::tests::dispatch_profile -- --ignored --nocapture"]
+#[ignore = "profile: cargo test --release --locked --lib services::commands::tests::dispatch_profile -- --ignored --nocapture"]
 fn dispatch_profile() {
     let rounds = std::env::var("CONTROL_PROFILE_ROUNDS")
         .ok()

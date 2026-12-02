@@ -5,7 +5,6 @@
 //! release and double as wait cursors. Each acquisition starts a new
 //! incarnation; waits name it, so reusing a key never delivers an old outcome.
 use crate::State;
-use crate::runtime::RunStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -531,24 +530,40 @@ fn evict(state: &mut State, room: &str) -> Result<(), &'static str> {
 /// An owner idle after a completed turn is not lost, and a persistent bot's
 /// failed turn is retried, so neither wakes dependents.
 fn lost_owners(state: &State) -> HashSet<&str> {
-    let mut latest: std::collections::HashMap<&str, &RunStatus> = std::collections::HashMap::new();
-    for run in state.runtime.runs.iter() {
-        if let Some(chat) = run.chat_id.as_deref() {
-            latest.insert(chat, &run.status);
-        }
-    }
-    let chats: HashSet<&str> = state.chats.iter().map(|chat| chat.id.as_str()).collect();
-    state
+    let mut pending: HashSet<&str> = state
         .collective
         .claims
         .iter()
-        .map(|c| c.owner.as_str())
-        .filter(|owner| {
-            !chats.contains(owner)
-                || (!crate::bots::continuation_enabled(state, owner)
-                    && latest.get(owner).is_some_and(|status| status.is_resumable()))
-        })
-        .collect()
+        .filter(|claim| claim.state().is_live())
+        .map(|claim| claim.owner.as_str())
+        .collect();
+    if pending.is_empty() {
+        return pending;
+    }
+    let chats: HashSet<&str> = state.chats.iter().map(|chat| chat.id.as_str()).collect();
+    let mut lost = HashSet::new();
+    pending.retain(|owner| {
+        if !chats.contains(owner) {
+            lost.insert(*owner);
+            return false;
+        }
+        !crate::bots::continuation_enabled(state, owner)
+    });
+
+    // The first run found for an owner is its latest. A settled answer for
+    // that owner can't change when we reach an older turn.
+    for run in state.runtime.runs.iter().rev() {
+        if pending.is_empty() {
+            break;
+        }
+        if let Some(chat) = run.chat_id.as_deref()
+            && pending.remove(chat)
+            && run.status.is_resumable()
+        {
+            lost.insert(chat);
+        }
+    }
+    lost
 }
 fn lost(state: &State) -> Vec<usize> {
     let lost = lost_owners(state);

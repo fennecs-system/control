@@ -24,10 +24,12 @@ not a support promise. The website has its own budget.
 ## Measuring
 
 Profiling fixtures are ignored tests. They use synthetic state, make no model
-calls and need no credentials. Run them in release mode:
+calls and need no credentials. The fixtures live in the root library. Build the
+WASM assets first in a fresh checkout (`cd web && trunk build --release --locked`),
+then run the fixture from the repository root:
 
 ```sh
-cargo test --release --locked --bin control <fixture path> -- --ignored --exact --nocapture
+cargo test --release --locked --lib <fixture path> -- --ignored --exact --nocapture
 ```
 
 - Never point a fixture at the running node. Use fresh scratch
@@ -155,10 +157,10 @@ third, roughly 2,000 tokens per member turn.
 Reproduce:
 
 ```sh
-cargo test --locked --bin control policy_size -- --nocapture
-CONTROL_PRINT_POLICY=1 cargo test --locked --bin control policy_size -- --nocapture  # print a member's wake text
-CONTROL_PROMPT_DUMP=/scratch/prompts cargo test --locked --bin control dump_prompt_sections -- --ignored --nocapture
-cargo test --locked --bin control deferred -- --nocapture
+cargo test --locked --lib policy_size -- --nocapture
+CONTROL_PRINT_POLICY=1 cargo test --locked --lib policy_size -- --nocapture  # print a member's wake text
+CONTROL_PROMPT_DUMP=/scratch/prompts cargo test --locked --lib dump_prompt_sections -- --ignored --nocapture
+cargo test --locked --lib deferred -- --nocapture
 ```
 
 `dump_prompt_sections` writes each section to files for an external tokenizer,
@@ -176,11 +178,11 @@ construction time. `large_observation_profile` measures 64 archived
 observations of 4,000 characters (about 0.36 ms per prompt on Apple Silicon).
 
 ```sh
-cargo test --release --locked --bin control conversation::tests::continuity_profile -- --ignored --exact --nocapture
-cargo test --release --locked --bin control conversation::tests::large_observation_profile -- --ignored --exact --nocapture
-CONTROL_PROFILE_PROJECTION=managed cargo test --release --locked --bin control \
+cargo test --release --locked --lib conversation::tests::continuity_profile -- --ignored --exact --nocapture
+cargo test --release --locked --lib conversation::tests::large_observation_profile -- --ignored --exact --nocapture
+CONTROL_PROFILE_PROJECTION=managed cargo test --release --locked --lib \
   turn_context::tests::active_context_profile -- --ignored --exact --nocapture
-cargo test --release --locked --bin control turn_context::tests::trace_persistence_profile -- --ignored --exact --nocapture
+cargo test --release --locked --lib turn_context::tests::trace_persistence_profile -- --ignored --exact --nocapture
 ```
 
 ## State saves
@@ -246,7 +248,7 @@ group commit pays off as more callers do. Not measured: APFS metadata writes.
 
 ```sh
 CONTROL_PROFILE_STATE=/scratch/state.json CONTROL_PROFILE_DIR=/scratch/bench \
-  cargo test --release --locked --bin control \
+  cargo test --release --locked --lib \
   storage::tests::profiling::profile_swarm_hour -- --ignored --exact --nocapture
 ```
 
@@ -281,7 +283,7 @@ member's latest result changes. Terminal statuses are not final (operator retry
 re-queues failed runs), so the pass does not use an incremental watermark.
 
 ```sh
-cargo test --release --locked --bin control bots::tests::reconcile_profile -- --ignored --nocapture
+cargo test --release --locked --lib bots::tests::reconcile_profile -- --ignored --nocapture
 ```
 
 Set `CONTROL_PROFILE_ADVISOR=1` for the advisor cases, `blocked` for the
@@ -339,7 +341,7 @@ no fsync, peer wake or provider work: about 0.9 µs at 16 chats and 3.5 µs at
 1,024 on one pinned Linux ARM64 CPU.
 
 ```sh
-CONTROL_PROFILE_ROUNDS=20000 cargo test --release --locked --bin control \
+CONTROL_PROFILE_ROUNDS=20000 cargo test --release --locked --lib \
   agent_message::profile::routing_profile -- --ignored --exact --nocapture
 ```
 
@@ -364,7 +366,7 @@ CONTROL_PROFILE_ROUNDS=20000 cargo test --release --locked --bin control \
   turns. Cancelling all seven took 417 ms and 11 checkpoints.
 
 ```sh
-cargo test --release --locked --bin control scheduler::qa::scheduling_profile -- --ignored --exact --nocapture
+cargo test --release --locked --lib scheduler::qa::scheduling_profile -- --ignored --exact --nocapture
 ```
 
 ## Services and watches
@@ -395,9 +397,9 @@ record holds no command text, so it stays under about 18 KB
 (`persisted_command_records_stay_bounded`).
 
 ```sh
-cargo test --release --locked --bin control services::commands::tests::dispatch_profile -- --ignored --nocapture
+cargo test --release --locked --lib services::commands::tests::dispatch_profile -- --ignored --nocapture
 CONTROL_QA_SERVICE_IMAGE=<image id> CONTROL_STATE_DIR=<scratch dir> \
-  cargo test --locked --bin control live_exec_latency -- --ignored --nocapture
+  cargo test --locked --lib live_exec_latency -- --ignored --nocapture
 ```
 
 `CONTROL_PROFILE_ROUNDS` sets passes per batch; `CONTROL_QA_ROUNDS` sets the
@@ -421,7 +423,7 @@ and every notification they hold back avoids a model wake. Not measured: Linux,
 state-lock contention and end-to-end wake latency.
 
 ```sh
-cargo test --release --locked --bin control watches::tests::profile -- --ignored --nocapture
+cargo test --release --locked --lib watches::tests::profile -- --ignored --nocapture
 ```
 
 **Watch collector.** The service runner's `watches::tests::collector_profile`
@@ -534,12 +536,12 @@ turns, so its cost follows the number of turns (about 40–50 ns each), not the
 number of DMs. Individual runs varied by up to 2× on a busy machine.
 
 ```sh
-CONTROL_TIMING_ROUNDS=21 cargo test --release --locked --bin control performance::history_page -- --ignored --exact --nocapture
-CONTROL_TIMING_ROUNDS=51 cargo test --release --locked --bin control performance::bots_page -- --ignored --exact --nocapture
-cargo test --locked --release --bin control performance::hot_paths -- --ignored --exact --nocapture
-cargo test --locked --release --bin control performance::ownership_snapshots -- --ignored --exact --nocapture
-CONTROL_TIMING_ROUNDS=300 cargo test --release --locked --bin control performance::chat_lists -- --ignored --exact --nocapture
-CONTROL_STATE_DIR=/scratch/http-bench CONTROL_PROFILE_CONVERSATIONS=40 cargo test --release --locked --bin control \
+CONTROL_TIMING_ROUNDS=21 cargo test --release --locked --lib performance::history_page -- --ignored --exact --nocapture
+CONTROL_TIMING_ROUNDS=51 cargo test --release --locked --lib performance::bots_page -- --ignored --exact --nocapture
+cargo test --locked --release --lib performance::hot_paths -- --ignored --exact --nocapture
+cargo test --locked --release --lib performance::ownership_snapshots -- --ignored --exact --nocapture
+CONTROL_TIMING_ROUNDS=300 cargo test --release --locked --lib performance::chat_lists -- --ignored --exact --nocapture
+CONTROL_STATE_DIR=/scratch/http-bench CONTROL_PROFILE_CONVERSATIONS=40 cargo test --release --locked --lib \
   session_http::tests::fifteen_turn_conversations_workload -- --ignored --exact --nocapture
 ```
 
@@ -602,7 +604,7 @@ Graph calls are dominated by parsing the input (17.3 ms for the largest graph).
 `control_room_plan` walks at most one room's claims linearly.
 
 ```sh
-cargo test --release --locked --bin control graph_search::tests::profile -- --ignored --nocapture
+cargo test --release --locked --lib graph_search::tests::profile -- --ignored --nocapture
 ```
 
 **Compaction selection.** `compaction::tests::selection_profile` measures

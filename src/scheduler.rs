@@ -265,7 +265,7 @@ fn next_where(runtime: &Runtime, permitted: impl Fn(&crate::runtime::Run) -> boo
     let busy = runtime
         .runs
         .iter()
-        .filter(|run| background(run) && scheduling::RunView::occupies_slot(*run))
+        .filter(|run| scheduling::RunView::occupies_slot(*run) && background(run))
         .count();
     if busy + usize::from(capacity.slots() > 1) >= capacity.slots() {
         return None;

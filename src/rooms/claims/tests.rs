@@ -276,6 +276,22 @@ fn owners_that_cannot_act_resolve_their_claims_once_as_abandoned() {
 }
 
 #[test]
+fn only_the_latest_turn_can_make_a_claim_owner_lost() {
+    let (mut state, a, _) = setup();
+    crate::chat::send(&mut state, &a, "Build the farm", "test").unwrap();
+    claim(&mut state, &a, json!({"key":"farm","action":"acquire"}));
+    state.runtime.runs[0].status = RunStatus::Failed;
+    let mut latest = state.runtime.runs[0].clone().with_id("latest-owner-turn");
+    latest.status = RunStatus::Completed;
+    state.runtime.runs.push(latest);
+
+    assert!(observe_abandoned(&mut state).is_empty());
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[1].status = RunStatus::Failed;
+    assert_eq!(observe_abandoned(&mut state).len(), 1);
+}
+
+#[test]
 fn an_owner_idle_after_a_completed_turn_is_not_lost_but_a_stopped_one_is() {
     let (mut state, a, _) = setup();
     crate::chat::send(&mut state, &a, "Steer the team", "test").unwrap();

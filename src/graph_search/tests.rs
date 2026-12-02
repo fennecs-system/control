@@ -267,7 +267,7 @@ fn inputs_are_bounded_and_errors_are_clear() {
 }
 
 /// Large-input timings, printed for docs/PERFORMANCE.md:
-/// `cargo test --release --locked --bin control graph_search::tests::profile -- --ignored --nocapture`
+/// `cargo test --release --locked --lib graph_search::tests::profile -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn profile() {
