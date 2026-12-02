@@ -313,7 +313,10 @@ fn terminal_folder_approval_uses_displayed_identity_and_retains_errors_without_a
     );
     app.input = "/open".into();
     app.submit(&mut hive).unwrap();
-    assert_eq!(app.status, "Use /open /absolute/path or /open --as NAME /absolute/path");
+    assert_eq!(
+        app.status,
+        "Use /open /absolute/path, /open https://github.com/OWNER/REPO or /open --new NAME"
+    );
     server.join().unwrap();
 }
 

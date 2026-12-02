@@ -538,7 +538,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request host folders for a chat (as /open, or an agent's folder request). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
+      "description": "Request isolated projects for a chat (as /open). Each request waits for the operator, who is pinged on Discord when forwarding is on. A chat holds one pending request at a time, so several paths need folder approvals enabled in Manage → Permissions; then each is requested and approved in turn.",
       "inputSchema": {
         "properties": {
           "id": {
@@ -546,7 +546,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "Absolute folder paths on the Control node.",
+            "description": "Absolute folders, public GitHub URLs (https://github.com/OWNER/REPO), vault-bound GitHub repos (github:OWNER/REPO), or new:NAME to initialize a local Git repository.",
             "items": {
               "maxLength": 4096,
               "type": "string"
@@ -1341,7 +1341,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request an operator-approved folder at /workspace/name on this node. Existing approved folders remain available. Does not read or authorize the path; the operator must confirm in Control. Supply name to resolve duplicate folder names.",
+      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3362,7 +3362,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request an operator-approved folder at /workspace/name on this node. Existing approved folders remain available. Does not read or authorize the path; the operator must confirm in Control. Supply name to resolve duplicate folder names.",
+      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

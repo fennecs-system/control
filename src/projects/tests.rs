@@ -148,7 +148,7 @@ fn slash_open_and_mcp_repository_sources_use_project_approval() {
     assert!(panel(&state.chats, &id).contains("Trust repository and check out"));
     assert!(!root.exists());
 
-    crate::chat::send_queued(
+    let effects = crate::chat::send_queued(
         &mut state,
         &id,
         "/open --new scratch",
@@ -156,6 +156,7 @@ fn slash_open_and_mcp_repository_sources_use_project_approval() {
         crate::store::legacy_tx(),
     )
     .unwrap();
+    assert_eq!(effects, Effects::none());
     let pending = state.chats[0].project.clone().unwrap();
     assert_eq!(pending.path, "new:scratch");
     assert!(panel(&state.chats, &id).contains("Create local repository"));
