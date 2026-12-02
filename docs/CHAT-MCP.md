@@ -81,8 +81,8 @@ the chat MCP bridge to start recurring work. Use `chat_schedule` with a stable
 key such as `daily-report`, an objective describing one occurrence, and any
 standing context such as a destination document link or report format.
 `every_minutes: 1440` gives a 24-hour interval. The first run queues as
-soon as the schedule is saved. Later runs reuse the same DM and its
-workspace, tools and existing approvals. A retry with the same key and
+soon as the schedule is saved. Later runs reuse the same DM and workspace,
+with the usual tool permissions and approval prompts. A retry with the same key and
 settings returns the existing chat, including after restart or stop.
 
 The schedule follows the bot supervisor's queue, cooldown and turn budget.
