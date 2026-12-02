@@ -2547,7 +2547,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
+      "description": "Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2556,6 +2556,7 @@
               "status",
               "client",
               "connect",
+              "unlock",
               "disconnect"
             ]
           },

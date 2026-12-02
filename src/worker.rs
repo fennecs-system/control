@@ -155,6 +155,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                 if last_reconcile.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                     last_reconcile = Some(Instant::now());
                     triggered = true;
+                    let now = control_secrets::UnixSeconds(crate::config::unix_seconds());
+                    state.integrations().secrets().expire(now);
                     crate::github::refresh_availability();
                 }
                 if triggered {

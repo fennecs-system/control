@@ -104,7 +104,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         println!("open --link: print a one-use local browser sign-in link");
         println!(
-            "secrets init --recovery-out PATH | add NAME [--replace] | list | remove NAME | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
+            "secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
         println!("github allow-checkout OWNER/REPO --secret NAME: bind private checkout to a vault entry");

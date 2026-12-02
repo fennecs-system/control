@@ -456,6 +456,7 @@ fn browser_fixture(case: BrowserCase) {
                     connected: Some(true),
                     client_secret: true,
                     callback: format!("http://{artifact_host}/google/callback"),
+                    standing: crate::node_secrets::Standing::PerUse,
                     note: "",
                 });
                 let _ = crate::server::socket::write(

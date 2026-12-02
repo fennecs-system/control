@@ -44,7 +44,7 @@ one-time setup, followed by the normal Google sign-in and consent screen.
    `https://www.googleapis.com/auth/spreadsheets`. Do not add a Drive scope.
 5. Under **Clients**, create a client of type **Desktop app**. Give Control the
    client id. Save the matching client secret in Control's **Secrets vault**
-   (`/secrets`) or use `control secrets add google-client-secret` at its hidden
+   (`/secrets`) or use `control secrets add google-client-secret --tier standard` at its hidden
    prompt. Touch ID unlocks the vault; it does not mean a secret was saved.
 6. In Control, open `/google` (Manage → Integrations → Google Docs & Sheets),
    save the client id, then press **Connect Google** and sign in. Google may show
@@ -79,7 +79,7 @@ different server, use `control tool control.secrets JSON` to manage its vault.
 | --- | --- | --- | --- | --- |
 | Setup/status | Integrations → Google | `control google status` | `/google status` | `control.google`, action `status` |
 | Save client id | Google setup form | `control google client ID` | `/google client ID` | `control.google`, action `client` |
-| Secret entry | Secrets vault password field | `control secrets add google-client-secret` | `/google secret` (masked prompt) | `control.secrets` returns private entry URL, or imports a private local `source` file |
+| Secret entry | Secrets vault password field | `control secrets add google-client-secret --tier standard` | `/google secret` (masked prompt) | `control.secrets` returns private entry URL, or imports a private local `source` file |
 | Connect | Connect Google | `control google connect` | `/google connect` | `control.google`, action `connect` |
 | Disconnect | Disconnect Google | `control google disconnect` | `/google disconnect` | `control.google`, action `disconnect` |
 | Create/read/edit | Google → Create, read or edit a document | `control google doc CHAT JSON` / `sheet CHAT JSON` | `/google doc CHAT JSON` / `sheet CHAT JSON` | `control_google_doc` / `control_google_sheet`, with `chat_id` |
@@ -91,7 +91,7 @@ For an automated import, `control.secrets` accepts a private regular source file
 on the server, limited to 64 KiB; it returns only metadata. The private file is
 not removed automatically. No operation reveals stored values. Vault setup,
 rekeying and recovery use server-local paths, including paths with spaces in
-the web fields and MCP argument arrays. TUI `/secrets add NAME` opens masked
+the web fields and MCP argument arrays. TUI `/secrets add NAME --tier TIER` opens masked
 input; add `--replace` explicitly to replace an existing value.
 
 For example: `control google doc CHAT '{"document":"DOC_URL","action":"append","text":"Hello"}'`.
@@ -109,3 +109,11 @@ you get a request naming the document and the mode, read or read-write. Only
 you can approve it; it is never approved automatically. Document text returned
 to agents is marked untrusted and is capped at 16,000 characters. Sheet values
 are written as entered, so a formula an agent writes stays text.
+
+The Google client secret and refresh token use the Standard access tier. With a
+hardware factor, select **Unlock** on the Google page or use `control google
+unlock`, `/google unlock`, or action `unlock` on `control.google`. Background
+refreshes reuse that session and never prompt for hardware approval. A new
+hardware-backed sign-in needs a positive `auto_lock_seconds` in the node's
+`secrets.json` so the session can cover the browser callback. With no hardware
+factor, Standard access reads the local key file on each use.

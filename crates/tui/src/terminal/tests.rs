@@ -6,7 +6,10 @@ fn secret_entry_is_private_and_transport_failure_cannot_send_it_as_chat() {
     };
     let mut hive = Hive::fixture(Client::new(), "http://127.0.0.1:1/mcp".into());
     app.submit(&mut hive).unwrap();
-    assert_eq!(app.private_secret, Some(("google-client-secret".into(), false)));
+    assert_eq!(
+        app.private_secret,
+        Some(("google-client-secret".into(), "standard".into(), false))
+    );
     assert!(app.input.is_empty());
     app.input = "/use CANARY-private-value".into();
     assert!(app.command_matches().is_empty());

@@ -4,9 +4,9 @@ use super::{App, Hive, failure};
 use std::io;
 
 pub(super) fn submit(app: &mut App, hive: &mut Hive) -> io::Result<bool> {
-    if let Some((name, replace)) = app.private_secret.take() {
+    if let Some((name, tier, replace)) = app.private_secret.take() {
         let value = zeroize::Zeroizing::new(std::mem::take(&mut app.input));
-        let reply = hive.save_secret(&name, replace, value.as_bytes())?;
+        let reply = hive.save_secret(&name, &tier, replace, value.as_bytes())?;
         app.status = reply["message"].as_str().unwrap_or("Secret saved.").into();
         return Ok(true);
     }
@@ -47,17 +47,17 @@ pub(super) fn submit(app: &mut App, hive: &mut Hive) -> io::Result<bool> {
     Ok(true)
 }
 
-fn private_entry(command: &str, input: &str) -> Option<(String, bool)> {
+fn private_entry(command: &str, input: &str) -> Option<(String, String, bool)> {
     if command == "google" && input.trim() == "secret" {
-        return Some(("google-client-secret".into(), false));
+        return Some(("google-client-secret".into(), "standard".into(), false));
     }
     if command != "secrets" {
         return None;
     }
     let parts: Vec<_> = input.split_whitespace().collect();
     match parts.as_slice() {
-        ["add", name] => Some(((*name).into(), false)),
-        ["add", name, "--replace"] => Some(((*name).into(), true)),
+        ["add", name, "--tier", tier] => Some(((*name).into(), (*tier).into(), false)),
+        ["add", name, "--tier", tier, "--replace"] => Some(((*name).into(), (*tier).into(), true)),
         _ => None,
     }
 }
@@ -69,11 +69,11 @@ mod tests {
     fn hidden_entry_requires_an_exact_command_and_explicit_replacement() {
         assert_eq!(
             private_entry("google", "secret"),
-            Some(("google-client-secret".into(), false))
+            Some(("google-client-secret".into(), "standard".into(), false))
         );
         assert_eq!(
-            private_entry("secrets", "add key --replace"),
-            Some(("key".into(), true))
+            private_entry("secrets", "add key --tier everyday --replace"),
+            Some(("key".into(), "everyday".into(), true))
         );
         assert!(private_entry("secrets", "add key --source /private/value").is_none());
         assert!(private_entry("secrets", "add key INLINE-VALUE").is_none());

@@ -1,40 +1,49 @@
-//! Where the root key comes from.
+//! Where each tier's key comes from.
 //!
 //! [`KeyFile`]: a 32-byte secret in an owner-only file outside the vault
-//! directory, optionally combined with a [`HardwareFactor`] that must also be
-//! present (all-of): root key = HKDF(file secret ‖ factor output). The
-//! factor's record (for the Secure Enclave: the enclave key's opaque token
-//! data and public keys, useless off this device) sits in the same file, so
-//! replacing both is one atomic rename.
+//! directory, and, when a [`HardwareFactor`] was enrolled, one device record
+//! for the standard tier and a *separate* one for the guarded tier (for the
+//! Secure Enclave: two enclave keys, each needing the user's presence; their
+//! records are opaque token data and public keys, useless off this device).
+//! Records sit in the same file, so replacing everything is one rename.
+//!
+//! Each tier's key is HKDF over the file secret, plus that tier's device
+//! output where one is enrolled, under a label naming the tier:
+//!
+//! ```text
+//! everyday = HKDF(file secret,                    "… tier everyday")
+//! standard = HKDF(file secret ‖ standard device,  "… tier standard all-of <factor>")
+//! guarded  = HKDF(file secret ‖ guarded device,   "… tier guarded all-of <factor>")
+//! ```
+//!
+//! HKDF outputs under distinct labels are independent, so holding one tier's
+//! key reveals nothing about another's; and the guarded key needs its own
+//! device output, so neither the file nor an unlocked standard session gives
+//! it. Without a factor, standard is derived from the file alone (a read per
+//! use) and there is no guarded key at all: guarded secrets are sealed to
+//! the recovery key only.
 //!
 //! Why all-of rather than the hardware alone: the Secure Enclave and YubiKey
 //! PIV derive through P-256, which a quantum computer breaks from public
 //! values. Requiring the file secret too means copies of the vault alone stay
-//! post-quantum; someone who copies the key file *and* has a quantum computer
-//! is left facing only a classical factor. Any-of (a lost device) is the
-//! offline recovery key, a recipient of every file.
+//! post-quantum. Any-of (a lost device) is the offline recovery key, a
+//! recipient of every file.
 //!
 //! On Linux, systemd `LoadCredentialEncrypted=` seals the key file to the
 //! TPM2 and hands it to the service under `$CREDENTIALS_DIRECTORY`, so a
-//! TPM-bound key needs a unit, not code. Still to build behind
-//! [`HardwareFactor`]: FIDO2 `hmac-secret` (symmetric, so post-quantum) and
-//! YubiKey PIV.
+//! TPM-bound key needs a unit, not code.
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
-use crate::{Error, RootKey};
+use crate::{Error, RootKey, Tier};
 
-const PREFIX: &str = "control-secrets-key-v1:";
-const FACTOR: &str = "factor-v1:";
+const PREFIX: &str = "control-secrets-key-v2:";
+const OLD_PREFIX: &str = "control-secrets-key-v1:";
 const KEY_FILE_LIMIT: usize = 16 * 1024;
-
-/// Yields the vault's root key.
-pub trait KeySource {
-    fn unlock(&self) -> Result<RootKey, Error>;
-}
+const NOT_A_KEY: Error = Error::UnsafeKeyFile("it is not a vault key file");
 
 /// A second factor that must be present to unlock: a device that derives
 /// the same 32 bytes from a stored record and nothing else can.
@@ -44,13 +53,120 @@ pub trait HardwareFactor {
     /// Creates a device key; returns its record and the bytes it derives.
     fn enroll(&self) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), Error>;
     /// Derives the bytes from a record `enroll` returned, failing closed.
+    /// For a presence factor every call is one confirmation.
     fn derive(&self, record: &[u8]) -> Result<Zeroizing<[u8; 32]>, Error>;
 }
 
-/// A root key file, with the hardware factor this process can offer.
+/// A key file, with the hardware factor to enrol when one is created.
 pub struct KeyFile<'a> {
     path: PathBuf,
     factor: Option<&'a dyn HardwareFactor>,
+}
+
+/// One tier's device record. Not secret: it only works on its device.
+#[derive(Clone)]
+struct Enrolment {
+    factor: String,
+    record: Vec<u8>,
+}
+
+impl Enrolment {
+    /// The device output, through `offered` if it is the enrolled factor.
+    fn derive(&self, offered: Option<&dyn HardwareFactor>) -> Result<(&'static str, Zeroizing<[u8; 32]>), Error> {
+        let factor = offered.filter(|factor| factor.name() == self.factor).ok_or_else(|| {
+            Error::FactorRequired(if self.factor == "secure-enclave" {
+                "secure-enclave"
+            } else {
+                "an unknown factor"
+            })
+        })?;
+        Ok((factor.name(), factor.derive(&self.record)?))
+    }
+}
+
+/// A key file's contents: the file secret and the tiers' device records.
+/// Short-lived: a [`crate::Store`] keeps only the everyday key it derives.
+pub struct NodeKey {
+    secret: RootKey,
+    standard: Option<Enrolment>,
+    guarded: Option<Enrolment>,
+}
+
+impl NodeKey {
+    /// The everyday tier's key; never needs a device.
+    pub fn everyday(&self) -> RootKey {
+        tier_key(&self.secret, Tier::Everyday, None)
+    }
+
+    /// Whether the standard key needs a device (and so a person) to derive.
+    pub fn standard_needs_factor(&self) -> bool {
+        self.standard.is_some()
+    }
+
+    /// The standard tier's key: from the file alone when no device is
+    /// enrolled for it, otherwise one confirmation on `factor`.
+    pub fn standard(&self, factor: Option<&dyn HardwareFactor>) -> Result<RootKey, Error> {
+        match &self.standard {
+            None => Ok(tier_key(&self.secret, Tier::Standard, None)),
+            Some(enrolment) => {
+                let (name, output) = enrolment.derive(factor)?;
+                Ok(tier_key(&self.secret, Tier::Standard, Some((name, &*output))))
+            }
+        }
+    }
+
+    /// Whether a guarded key exists at all on this node.
+    pub fn has_guarded(&self) -> bool {
+        self.guarded.is_some()
+    }
+
+    /// The guarded tier's key: one confirmation on `factor`. A node with no
+    /// enrolled device has none.
+    pub fn guarded(&self, factor: &dyn HardwareFactor) -> Result<RootKey, Error> {
+        let enrolment = self.guarded.as_ref().ok_or(Error::NoPresenceFactor)?;
+        let (name, output) = enrolment.derive(Some(factor))?;
+        Ok(tier_key(&self.secret, Tier::Guarded, Some((name, &*output))))
+    }
+
+    /// The enrolled factor's name, if any.
+    pub fn factor(&self) -> Option<&str> {
+        self.standard
+            .as_ref()
+            .or(self.guarded.as_ref())
+            .map(|enrolment| enrolment.factor.as_str())
+    }
+
+    /// A recovery key file holds a plain secret, used as the key itself.
+    pub fn into_recovery(self) -> Result<RootKey, Error> {
+        match (&self.standard, &self.guarded) {
+            (None, None) => Ok(self.secret),
+            _ => Err(Error::UnsafeKeyFile("it is a node key file, not a recovery key")),
+        }
+    }
+}
+
+/// A key file just written, with the gated tiers' keys from enrolment, so
+/// the new public keys are known without asking the device again.
+pub struct Fresh {
+    pub node: NodeKey,
+    pub standard: RootKey,
+    /// `None` when no factor was enrolled: the node has no guarded key.
+    pub guarded: Option<RootKey>,
+}
+
+/// HKDF(file secret ‖ device output, label naming the tier and the factor).
+fn tier_key(secret: &RootKey, tier: Tier, device: Option<(&str, &[u8; 32])>) -> RootKey {
+    let mut input = Zeroizing::new(Vec::with_capacity(64));
+    input.extend_from_slice(&secret.0);
+    let mut label = format!("control-secrets v2 tier {tier}");
+    if let Some((factor, output)) = device {
+        input.extend_from_slice(output);
+        label.push_str(" all-of ");
+        label.push_str(factor);
+    }
+    let mut key = RootKey([0; 32]);
+    crate::derive(&input, label.as_bytes(), &mut key.0);
+    key
 }
 
 impl<'a> KeyFile<'a> {
@@ -62,24 +178,24 @@ impl<'a> KeyFile<'a> {
         &self.path
     }
 
-    /// Generates a secret (enrolling the factor, if any), writes a new file
-    /// (mode 0400, never overwriting), and returns the root key it yields.
-    pub fn create<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<RootKey, Error> {
-        let (root, text) = self.generate(rng)?;
+    /// Generates a secret (enrolling the factor twice, once per gated tier),
+    /// writes a new file (mode 0400, never overwriting), and returns it.
+    pub fn create<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<Fresh, Error> {
+        let (fresh, text) = self.generate(rng)?;
         crate::fs::write_new(&self.path, text.as_bytes(), 0o400)?;
-        Ok(root)
+        Ok(fresh)
     }
 
     /// As [`KeyFile::create`], but written beside the current file as
     /// `<path>.next`, to be put in place by [`Staged::commit`] once the vault
     /// has been resealed for it. An existing `.next` means an earlier rekey
     /// was interrupted; it is refused so neither key is lost.
-    pub fn stage<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<(RootKey, Staged), Error> {
+    pub fn stage<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<(Fresh, Staged), Error> {
         let next = self.next_path();
-        let (root, text) = self.generate(rng)?;
+        let (fresh, text) = self.generate(rng)?;
         crate::fs::write_new(&next, text.as_bytes(), 0o400)?;
         Ok((
-            root,
+            fresh,
             Staged {
                 path: self.path.clone(),
                 next,
@@ -87,26 +203,58 @@ impl<'a> KeyFile<'a> {
         ))
     }
 
-    fn generate<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<(RootKey, Zeroizing<String>), Error> {
+    fn generate<R: rand_core::CryptoRng + ?Sized>(&self, rng: &mut R) -> Result<(Fresh, Zeroizing<String>), Error> {
         use base64::Engine;
         let secret = RootKey::generate(rng);
-        let mut text = Zeroizing::new(String::with_capacity(256));
+        let mut text = Zeroizing::new(String::with_capacity(1024));
         text.push_str(PREFIX);
         base64::engine::general_purpose::STANDARD.encode_string(secret.0, &mut text);
         text.push('\n');
-        let root = match self.factor {
-            None => secret,
-            Some(factor) => {
-                let (record, output) = factor.enroll()?;
-                text.push_str(&format!(
-                    "{FACTOR}{}:{}\n",
-                    factor.name(),
-                    base64::engine::general_purpose::STANDARD.encode(record)
-                ));
-                combine(&secret, factor.name(), &output)
-            }
+        // Two device keys, so the standard one's session never opens guarded.
+        // Each tier's key is derived from enrolment's own output: no extra touch.
+        let enrol = |tier: Tier| -> Result<Option<(Enrolment, RootKey)>, Error> {
+            self.factor
+                .map(|factor| {
+                    let (record, output) = factor.enroll()?;
+                    Ok((
+                        Enrolment {
+                            factor: factor.name().to_owned(),
+                            record,
+                        },
+                        tier_key(&secret, tier, Some((factor.name(), &*output))),
+                    ))
+                })
+                .transpose()
         };
-        Ok((root, text))
+        let (standard, guarded) = (enrol(Tier::Standard)?, enrol(Tier::Guarded)?);
+        [(Tier::Standard, &standard), (Tier::Guarded, &guarded)]
+            .iter()
+            .filter_map(|(tier, enrolled)| enrolled.as_ref().map(|(enrolment, _)| (tier, enrolment)))
+            .for_each(|(tier, enrolment)| {
+                text.push_str(&format!(
+                    "{tier}:{}:{}\n",
+                    enrolment.factor,
+                    base64::engine::general_purpose::STANDARD.encode(&enrolment.record)
+                ));
+            });
+        let (standard_record, standard_key) = standard.map_or_else(
+            || (None, tier_key(&secret, Tier::Standard, None)),
+            |(enrolment, key)| (Some(enrolment), key),
+        );
+        let (guarded_record, guarded_key) =
+            guarded.map_or((None, None), |(enrolment, key)| (Some(enrolment), Some(key)));
+        Ok((
+            Fresh {
+                standard: standard_key,
+                guarded: guarded_key,
+                node: NodeKey {
+                    secret,
+                    standard: standard_record,
+                    guarded: guarded_record,
+                },
+            },
+            text,
+        ))
     }
 
     fn next_path(&self) -> PathBuf {
@@ -114,51 +262,11 @@ impl<'a> KeyFile<'a> {
         next.push(".next");
         PathBuf::from(next)
     }
-}
 
-/// Root key = HKDF(file secret ‖ factor output), labelled by factor.
-fn combine(secret: &RootKey, factor: &str, output: &[u8; 32]) -> RootKey {
-    let mut input = Zeroizing::new([0; 64]);
-    input[..32].copy_from_slice(&secret.0);
-    input[32..].copy_from_slice(output);
-    let mut root = RootKey([0; 32]);
-    crate::derive(
-        &input[..],
-        format!("control-secrets v1 all-of {factor}").as_bytes(),
-        &mut root.0,
-    );
-    root
-}
-
-/// A staged replacement key file.
-pub struct Staged {
-    path: PathBuf,
-    next: PathBuf,
-}
-
-impl Staged {
-    /// Moves the staged key over the current one.
-    pub fn commit(self) -> Result<(), Error> {
-        std::fs::rename(&self.next, &self.path).map_err(crate::fs::io("replace the key file"))
-    }
-
-    /// Removes the staged key when the reseal failed and the old key still opens the vault.
-    pub fn abandon(self) -> Result<(), Error> {
-        crate::fs::remove(&self.next)
-    }
-}
-
-impl KeySource for KeyFile<'_> {
-    fn unlock(&self) -> Result<RootKey, Error> {
-        self.unlock_with_factor().map(|(root, _)| root)
-    }
-}
-
-impl KeyFile<'_> {
-    /// The root key, and the name of the factor the file required, if any.
-    pub fn unlock_with_factor(&self) -> Result<(RootKey, Option<&'static str>), Error> {
+    /// Reads the file. Never calls a factor: deriving a gated tier's key is
+    /// a separate, explicit step on the returned [`NodeKey`].
+    pub fn read(&self) -> Result<NodeKey, Error> {
         use base64::Engine;
-        let not_a_key = Error::UnsafeKeyFile("it is not a vault key file");
         // O_NOFOLLOW refuses a symlink; the checks run on the opened file, so
         // the file cannot be swapped between check and read.
         let file = std::fs::OpenOptions::new()
@@ -178,45 +286,68 @@ impl KeyFile<'_> {
         file.take(KEY_FILE_LIMIT as u64)
             .read_to_end(&mut text)
             .map_err(crate::fs::io("read the key file"))?;
-        let text = std::str::from_utf8(&text).map_err(|_| Error::UnsafeKeyFile("it is not a vault key file"))?;
+        let text = std::str::from_utf8(&text).map_err(|_| NOT_A_KEY)?;
+        if text.starts_with(OLD_PREFIX) {
+            return Err(Error::OldFormat);
+        }
         let mut lines = text.lines();
         let encoded = lines
             .next()
             .and_then(|line| line.strip_prefix(PREFIX))
-            .ok_or(not_a_key)?;
+            .ok_or(NOT_A_KEY)?;
         let decoded = Zeroizing::new(
             base64::engine::general_purpose::STANDARD
                 .decode(encoded)
-                .map_err(|_| Error::UnsafeKeyFile("it is not a vault key file"))?,
+                .map_err(|_| NOT_A_KEY)?,
         );
         let mut secret = RootKey([0; 32]);
         if decoded.len() != secret.0.len() {
-            return Err(Error::UnsafeKeyFile("it is not a vault key file"));
+            return Err(NOT_A_KEY);
         }
         secret.0.copy_from_slice(&decoded);
-        match lines.next().map(|line| line.strip_prefix(FACTOR)) {
-            None => Ok((secret, None)),
-            Some(None) => Err(Error::UnsafeKeyFile("it is not a vault key file")),
-            Some(Some(line)) => {
-                let (name, record) = line
-                    .split_once(':')
-                    .ok_or(Error::UnsafeKeyFile("it is not a vault key file"))?;
-                let factor = self.factor.filter(|factor| factor.name() == name).ok_or_else(|| {
-                    Error::FactorRequired(if name == "secure-enclave" {
-                        "secure-enclave"
-                    } else {
-                        "an unknown factor"
-                    })
-                })?;
-                let record = base64::engine::general_purpose::STANDARD
-                    .decode(record)
-                    .map_err(|_| Error::UnsafeKeyFile("it is not a vault key file"))?;
-                Ok((
-                    combine(&secret, factor.name(), &*factor.derive(&record)?),
-                    Some(factor.name()),
-                ))
+        let mut key = NodeKey {
+            secret,
+            standard: None,
+            guarded: None,
+        };
+        lines.try_for_each(|line| {
+            let mut fields = line.splitn(3, ':');
+            let (tier, factor, record) = (fields.next(), fields.next(), fields.next());
+            let enrolment = Enrolment {
+                factor: factor.filter(|factor| !factor.is_empty()).ok_or(NOT_A_KEY)?.to_owned(),
+                record: base64::engine::general_purpose::STANDARD
+                    .decode(record.ok_or(NOT_A_KEY)?)
+                    .map_err(|_| NOT_A_KEY)?,
+            };
+            let slot = match tier.map(Tier::try_from) {
+                Some(Ok(Tier::Standard)) => &mut key.standard,
+                Some(Ok(Tier::Guarded)) => &mut key.guarded,
+                _ => return Err(NOT_A_KEY),
+            };
+            match slot.replace(enrolment) {
+                None => Ok(()),
+                Some(_) => Err(NOT_A_KEY),
             }
-        }
+        })?;
+        Ok(key)
+    }
+}
+
+/// A staged replacement key file.
+pub struct Staged {
+    path: PathBuf,
+    next: PathBuf,
+}
+
+impl Staged {
+    /// Moves the staged key over the current one.
+    pub fn commit(self) -> Result<(), Error> {
+        std::fs::rename(&self.next, &self.path).map_err(crate::fs::io("replace the key file"))
+    }
+
+    /// Removes the staged key when the reseal failed and the old key still opens the vault.
+    pub fn abandon(self) -> Result<(), Error> {
+        crate::fs::remove(&self.next)
     }
 }
 

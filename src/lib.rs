@@ -73,6 +73,7 @@ mod mcp_http;
 mod mcp_stdio;
 mod model_calls;
 mod navigation;
+mod node_secrets;
 mod packages;
 mod pages;
 #[cfg(test)]

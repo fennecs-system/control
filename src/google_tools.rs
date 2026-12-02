@@ -84,19 +84,15 @@ pub(crate) enum Plan {
 pub(crate) fn execute_plan(shared: &crate::store::Store, plan: Plan) -> Value {
     match plan {
         Plan::Create { chat, draft } => {
-            let vault = crate::google_connect::Vault::node();
+            let now = UnixSeconds(crate::config::unix_seconds());
+            let vault = crate::google_connect::Vault::new(shared.integrations().secrets(), now);
             let tokens = Tokens {
                 connection: shared.integrations().google(),
                 transport: &crate::google_connect::Https,
                 vault: &vault,
             };
-            match control_google::create_document(
-                &draft,
-                &crate::google_connect::Https,
-                &tokens,
-                &Limits::DEFAULT,
-                UnixSeconds(crate::config::unix_seconds()),
-            ) {
+            match control_google::create_document(&draft, &crate::google_connect::Https, &tokens, &Limits::DEFAULT, now)
+            {
                 Ok(created) => {
                     if created.initialization_error.is_none() {
                         cache_document(
@@ -117,18 +113,14 @@ pub(crate) fn execute_plan(shared: &crate::store::Store, plan: Plan) -> Value {
         }
         Plan::Document { chat, authorized } => execute_document(shared, &chat, &authorized),
         Plan::Run(authorized) => {
-            let vault = crate::google_connect::Vault::node();
+            let now = UnixSeconds(crate::config::unix_seconds());
+            let vault = crate::google_connect::Vault::new(shared.integrations().secrets(), now);
             let tokens = Tokens {
                 connection: shared.integrations().google(),
                 transport: &crate::google_connect::Https,
                 vault: &vault,
             };
-            run(
-                &authorized,
-                &crate::google_connect::Https,
-                &tokens,
-                control_google::UnixSeconds(crate::config::unix_seconds()),
-            )
+            run(&authorized, &crate::google_connect::Https, &tokens, now)
         }
         Plan::Ask { chat, access } => {
             let id = control_grants::RequestId(format!("g-{}", crate::ids::stamp()));
@@ -165,14 +157,14 @@ fn cache_document(shared: &crate::store::Store, chat: &str, document: control_co
 }
 
 fn execute_document(shared: &crate::store::Store, chat: &str, authorized: &Authorized) -> Value {
-    let vault = crate::google_connect::Vault::node();
+    let now = UnixSeconds(crate::config::unix_seconds());
+    let vault = crate::google_connect::Vault::new(shared.integrations().secrets(), now);
     let transport = crate::google_connect::Https;
     let tokens = Tokens {
         connection: shared.integrations().google(),
         transport: &transport,
         vault: &vault,
     };
-    let now = UnixSeconds(crate::config::unix_seconds());
     let outcome = match control_google::execute(authorized, &transport, &tokens, &Limits::DEFAULT, now) {
         Ok(outcome) => outcome,
         Err(error) => return control_mcp::failure(&error.to_string()),

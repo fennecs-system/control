@@ -1,9 +1,9 @@
 //! The GitHub checkout capability uses an operator-selected vault name for an
 //! exact repository, separate from the improvement PR integration.
 use base64::Engine as _;
-use control_secrets::{Secret, SecretName};
+use control_secrets::{Secret, SecretName, Store, Tier, UnixSeconds, Unlock};
 use serde::{Deserialize, Serialize};
-use std::{io, process::Command};
+use std::{io, process::Command, time::Duration};
 use zeroize::Zeroizing;
 
 const CONFIG: &str = "github-checkout.json";
@@ -49,17 +49,36 @@ pub(super) fn with_secret<T>(repository: &str, use_secret: impl FnOnce(&Secret) 
     let binding: Binding =
         serde_json::from_slice(&bytes).map_err(|_| io::Error::other("Invalid GitHub checkout binding."))?;
     let secret = binding.secret_for(repository)?;
-    let vault = crate::secrets_cli::node_store().map_err(|_| {
-        io::Error::other(
-            "Could not unlock the secrets vault. Check vault setup under Integrations and confirm Touch ID if prompted, then retry.",
-        )
-    })?;
-    let (outcome, _) = vault.with_secret(&secret, use_secret).map_err(|_| {
-        io::Error::other(
-            "Could not read the GitHub checkout vault entry. Add or replace the bound secret under Integrations.",
-        )
-    })?;
-    outcome
+    crate::secrets_cli::with_factor(|factor| {
+        let vault = Store::unlock(crate::secrets_cli::node_paths()?).map_err(io::Error::other)?;
+        let tier = vault
+            .list()
+            .map_err(io::Error::other)?
+            .into_iter()
+            .find(|(name, _)| *name == secret)
+            .map(|(_, entry)| entry.tier)
+            .ok_or_else(|| io::Error::other("Add the bound GitHub checkout secret to the vault."))?;
+        let now = || UnixSeconds(crate::config::unix_seconds());
+        let session;
+        let unlock = match tier {
+            Tier::Everyday => Unlock::Everyday,
+            Tier::Standard => {
+                session = vault
+                    .unlock_standard_with_clock(factor, Duration::from_secs(60), now)
+                    .map_err(io::Error::other)?;
+                Unlock::Standard(&session)
+            }
+            Tier::Guarded => {
+                return Err(io::Error::other(
+                    "Private GitHub checkout requires an Everyday or Standard vault entry.",
+                ));
+            }
+        };
+        let (outcome, _) = vault
+            .with_secret(&secret, unlock, now(), use_secret)
+            .map_err(io::Error::other)?;
+        outcome
+    })
 }
 
 /// Only the trusted Git subprocess receives the header, scoped to the exact

@@ -170,6 +170,7 @@ fn ui_previews() {
             connected: Some(connected),
             client_secret,
             callback: "http://127.0.0.1:8080/google/callback".into(),
+            standing: crate::node_secrets::Standing::PerUse,
             note: "",
         });
         write(&directory, file, &page);

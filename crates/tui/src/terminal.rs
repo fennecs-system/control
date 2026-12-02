@@ -90,7 +90,7 @@ fn failure(message: impl std::fmt::Display) -> io::Error {
 
 #[derive(Default)]
 struct App {
-    private_secret: Option<(String, bool)>,
+    private_secret: Option<(String, String, bool)>,
     history: history::layout::Cache,
     show_activity: bool,
     command_selection: usize,

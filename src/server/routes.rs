@@ -286,7 +286,7 @@ pub(crate) fn respond(
     if let Some(response) = crate::operator_integrations::http(state, method, target, body) {
         return response;
     }
-    if let Some(response) = crate::google_connect::http(state.integrations().google(), method, target, body) {
+    if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body) {
         return response;
     }
     if browser_ui::handle(&mut out, method, target, body) {

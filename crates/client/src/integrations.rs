@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::io;
 
-pub const USAGE: &str = "google status | client ID | connect | disconnect | secret | doc CHAT JSON | sheet CHAT JSON; tool NAME JSON; secrets [CLI-style arguments] (add NAME --source /private/file for MCP/TUI)";
+pub const USAGE: &str = "google status | client ID | connect | unlock | disconnect | secret | doc CHAT JSON | sheet CHAT JSON; tool NAME JSON; secrets [CLI-style arguments] (add NAME --tier TIER --source /private/file for MCP/TUI)";
 
 pub fn request(command: &str, input: &str) -> io::Result<(&'static str, Value)> {
     let invalid = || io::Error::other(USAGE);
@@ -13,7 +13,7 @@ pub fn request(command: &str, input: &str) -> io::Result<(&'static str, Value)> 
     match command {
         "google" => match (action, rest.trim()) {
             ("" | "status", "") => Ok(("control.google", json!({"action":"status"}))),
-            ("connect" | "disconnect", "") => Ok(("control.google", json!({"action":action}))),
+            ("connect" | "unlock" | "disconnect", "") => Ok(("control.google", json!({"action":action}))),
             ("client", id) if !id.is_empty() => Ok(("control.google", json!({"action":"client","client_id":id}))),
             ("secret", "") => Ok(("control.secrets", json!({}))),
             ("doc" | "sheet", args) => {

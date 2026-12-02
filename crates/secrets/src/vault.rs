@@ -15,12 +15,12 @@ use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Backend, Error, Generation, Metadata, RootKey, Sealed, Secret, SecretName, UnixSeconds};
+use crate::{Backend, Error, Generation, Metadata, RootKey, Sealed, Secret, SecretName, Tier, UnixSeconds};
 
 const INDEX: &str = "index.json";
 const INDEX_LIMIT: usize = 1 << 20;
 const SEALED_LIMIT: usize = crate::VALUE_LIMIT + 64 * 1024;
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// An index MAC key, derived from a root or recovery key; zeroed on drop.
 pub struct IndexKey([u8; 32]);
@@ -28,7 +28,7 @@ pub struct IndexKey([u8; 32]);
 impl IndexKey {
     pub fn derive(root: &RootKey) -> Self {
         let mut key = [0; 32];
-        crate::derive(&root.0, b"control-secrets v1 index mac", &mut key);
+        crate::derive(&root.0, b"control-secrets v2 index mac", &mut key);
         Self(key)
     }
 
@@ -49,11 +49,11 @@ impl Drop for IndexKey {
 /// root-key holder can keep the recovery MAC current without the offline key.
 fn wrap_key(root: &RootKey) -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0; 32]);
-    crate::derive(&root.0, b"control-secrets v1 recovery mac wrap", &mut key[..]);
+    crate::derive(&root.0, b"control-secrets v2 recovery mac wrap", &mut key[..]);
     key
 }
 
-const WRAP_AAD: &[u8] = b"control-secrets v1 recovery index key";
+const WRAP_AAD: &[u8] = b"control-secrets v2 recovery index key";
 
 fn wrap_recovery<R: CryptoRng + ?Sized>(root: &RootKey, recovery: &IndexKey, rng: &mut R) -> String {
     let mut nonce = [0; 24];
@@ -86,9 +86,9 @@ fn unwrap_recovery(root: &RootKey, wrapped: &str) -> Result<IndexKey, Error> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    /// The key the node unlocks with.
-    Root,
-    /// An offline key that can still open every file if the root key is lost.
+    /// The node's key for one tier.
+    Node(Tier),
+    /// An offline key that can still open every file if the node's key is lost.
     Recovery,
 }
 
@@ -102,6 +102,7 @@ pub struct RecipientEntry {
 /// What the index knows about one secret. Never holds the value.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
+    pub tier: Tier,
     pub generation: Generation,
     pub created: UnixSeconds,
     pub updated: UnixSeconds,
@@ -170,8 +171,8 @@ fn digest(sealed: &Sealed) -> String {
     base64(&Sha256::digest(&sealed.0))
 }
 
-const ROOT_DOMAIN: &[u8] = b"control-secrets index v1 root\0";
-const RECOVERY_DOMAIN: &[u8] = b"control-secrets index v1 recovery\0";
+const ROOT_DOMAIN: &[u8] = b"control-secrets index v2 root\0";
+const RECOVERY_DOMAIN: &[u8] = b"control-secrets index v2 recovery\0";
 
 /// Both MAC keys: whoever writes the index must keep both MACs valid.
 struct MacKeys {
@@ -226,7 +227,7 @@ pub fn encode_anchor(epoch: Epoch, root: &RootKey) -> Vec<u8> {
 
 fn anchor_hmac(epoch: Epoch, root: &RootKey) -> Hmac<Sha256> {
     let mut key = Zeroizing::new([0; 32]);
-    crate::derive(&root.0, b"control-secrets v1 anchor mac", &mut key[..]);
+    crate::derive(&root.0, b"control-secrets v2 anchor mac", &mut key[..]);
     <Hmac<Sha256> as KeyInit>::new_from_slice(&key[..])
         .expect("HMAC takes any key length")
         .chain_update(epoch.0.to_be_bytes())
@@ -293,7 +294,8 @@ pub struct Recovered<B, D> {
 }
 
 impl<B: Backend, D: DirMut> Vault<B, D> {
-    /// Starts an empty vault in `dir`; refuses if one exists.
+    /// Starts an empty vault in `dir`; refuses if one exists. `root` is the
+    /// key the index is authenticated with (the node's everyday key).
     pub fn create<R: CryptoRng + ?Sized>(
         dir: D,
         backend: B,
@@ -325,11 +327,43 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
         })
     }
 
-    /// Seals `value` under `name` if `expect` holds, as the next generation,
-    /// and retires the previous file.
+    /// Seals `value` under `name` at `tier` if `expect` holds, as the next
+    /// generation, and retires the previous file. Sealing needs only public
+    /// keys, so no tier has to be unlocked; an existing secret keeps its
+    /// tier ([`Error::TierChange`] otherwise; see [`Vault::retier`]).
     pub fn put<R: CryptoRng + ?Sized>(
         &mut self,
         name: SecretName,
+        tier: Tier,
+        value: &Secret,
+        expect: Expect,
+        now: UnixSeconds,
+        rng: &mut R,
+    ) -> Result<Entry, Error> {
+        match self.body.secrets.get(&name) {
+            Some(entry) if entry.tier != tier => Err(Error::TierChange { name, tier: entry.tier }),
+            _ => self.write_generation(name, tier, value, expect, now, rng),
+        }
+    }
+
+    /// Moves `name` to `tier`: `value` (read by the caller with the old
+    /// tier's unlock) is sealed afresh for the new one, as the next generation.
+    pub fn retier<R: CryptoRng + ?Sized>(
+        &mut self,
+        name: SecretName,
+        seen: Generation,
+        tier: Tier,
+        value: &Secret,
+        now: UnixSeconds,
+        rng: &mut R,
+    ) -> Result<Entry, Error> {
+        self.write_generation(name, tier, value, Expect::Current(seen), now, rng)
+    }
+
+    fn write_generation<R: CryptoRng + ?Sized>(
+        &mut self,
+        name: SecretName,
+        tier: Tier,
         value: &Secret,
         expect: Expect,
         now: UnixSeconds,
@@ -348,6 +382,7 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
             name: name.clone(),
             generation: Generation(found.map_or(1, |generation| generation.0 + 1)),
             created: previous.as_ref().map_or(now, |entry| entry.created),
+            tier,
         };
         let sealed = self.backend.seal(&meta, value, rng)?;
         let entry = write(&self.dir, &meta, &sealed, now)?;
@@ -375,9 +410,12 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
         self.dir.remove(&file_name(name, entry.generation))
     }
 
-    /// Reseals every secret for `backend` under `root`; see [`reseal`].
-    pub fn rekey<B2: Backend, R: CryptoRng + ?Sized>(
+    /// Reseals every secret for `backend` under `root`, opening each with
+    /// its tier's key from `keys`; see [`reseal`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn rekey<'k, B2: Backend, R: CryptoRng + ?Sized>(
         self,
+        keys: &dyn Fn(Tier) -> Option<&'k RootKey>,
         backend: B2,
         root: &RootKey,
         recipients: Vec<RecipientEntry>,
@@ -388,16 +426,19 @@ impl<B: Backend, D: DirMut> Vault<B, D> {
         let Self {
             dir,
             backend: old,
-            keys,
+            keys: mac,
             body,
         } = self;
         reseal(
             dir,
-            &old,
-            &body,
+            Old {
+                backend: &old,
+                body: &body,
+                keys,
+            },
             backend,
             root,
-            keys.recovery,
+            mac.recovery,
             recipients,
             now,
             rng,
@@ -450,9 +491,26 @@ impl<B: Backend, D: Dir> Vault<B, D> {
         self.body.epoch
     }
 
-    /// Opens `name` with its generation, refusing a file that is not exactly the indexed one.
-    pub fn open_secret(&self, name: &SecretName) -> Result<(Secret, Generation), Error> {
-        open_indexed(&self.dir, &self.backend, &self.body, name)
+    /// The tier `name` is stored at.
+    pub fn tier(&self, name: &SecretName) -> Result<Tier, Error> {
+        self.body
+            .secrets
+            .get(name)
+            .map(|entry| entry.tier)
+            .ok_or_else(|| Error::Missing(name.clone()))
+    }
+
+    /// Opens `name` with `key`, the key of `tier`, refusing a secret of
+    /// another tier and a file that is not exactly the indexed one.
+    pub fn open_secret(&self, name: &SecretName, tier: Tier, key: &RootKey) -> Result<(Secret, Generation), Error> {
+        let stored = self.tier(name)?;
+        if stored != tier {
+            return Err(Error::WrongTier {
+                name: name.clone(),
+                tier: stored,
+            });
+        }
+        open_indexed(&self.dir, &self.backend, &self.body, name, key)
     }
 }
 
@@ -483,9 +541,12 @@ impl<B: Backend, D: DirMut> Recovered<B, D> {
         &self.body.recipients
     }
 
-    /// Reseals everything under a new root key; see [`reseal`].
+    /// Reseals everything under a new node key, opening every tier with
+    /// the recovery key; see [`reseal`].
+    #[allow(clippy::too_many_arguments)]
     pub fn rekey<B2: Backend, R: CryptoRng + ?Sized>(
         self,
+        recovery: &RootKey,
         backend: B2,
         root: &RootKey,
         recipients: Vec<RecipientEntry>,
@@ -496,11 +557,23 @@ impl<B: Backend, D: DirMut> Recovered<B, D> {
         let Self {
             dir,
             backend: old,
-            recovery,
+            recovery: mac,
             body,
         } = self;
         reseal(
-            dir, &old, &body, backend, root, recovery, recipients, now, rng, committed,
+            dir,
+            Old {
+                backend: &old,
+                body: &body,
+                keys: &|_| Some(recovery),
+            },
+            backend,
+            root,
+            mac,
+            recipients,
+            now,
+            rng,
+            committed,
         )
     }
 }
@@ -510,6 +583,7 @@ fn open_indexed<B: Backend, D: Dir>(
     backend: &B,
     body: &Body,
     name: &SecretName,
+    key: &RootKey,
 ) -> Result<(Secret, Generation), Error> {
     let entry = body.secrets.get(name).ok_or_else(|| Error::Missing(name.clone()))?;
     let expected = meta(name, entry);
@@ -523,7 +597,37 @@ fn open_indexed<B: Backend, D: Dir>(
     if digest(&sealed) != entry.sha256 {
         return Err(Error::NotIndexed(name.clone()));
     }
-    Ok((backend.open(&expected, &sealed)?, entry.generation))
+    Ok((backend.open(key, &expected, &sealed)?, entry.generation))
+}
+
+/// The vault being resealed: its backend, index and a key per tier (`None`
+/// where the caller has none, e.g. guarded without a presence confirmation).
+struct Old<'a, 'k, B> {
+    backend: &'a B,
+    body: &'a Body,
+    keys: &'a dyn Fn(Tier) -> Option<&'k RootKey>,
+}
+
+/// What happens to one secret in a reseal.
+enum Step<'k> {
+    /// Opened with its tier's key and sealed afresh.
+    Reseal(&'k RootKey),
+    /// Sealed to the recovery key alone (no node key for its tier existed),
+    /// so nothing in it depends on the node key: kept as it is.
+    Keep,
+}
+
+/// What `entry` needs: a key for its tier if the old node had one.
+fn step<'k, B>(old: &Old<'_, 'k, B>, entry: &Entry) -> Result<Step<'k>, Error> {
+    let node_had_key = old.body.recipients.iter().any(|r| r.role == Role::Node(entry.tier));
+    match ((old.keys)(entry.tier), node_had_key) {
+        (Some(key), _) => Ok(Step::Reseal(key)),
+        (None, false) => Ok(Step::Keep),
+        (None, true) => Err(match entry.tier {
+            Tier::Guarded => Error::PresenceRequired,
+            Tier::Everyday | Tier::Standard => Error::Locked,
+        }),
+    }
 }
 
 /// Reseals every secret for `backend` (fresh data keys, next generation) and
@@ -535,8 +639,7 @@ fn open_indexed<B: Backend, D: Dir>(
 #[allow(clippy::too_many_arguments)]
 fn reseal<B1: Backend, B2: Backend, D: DirMut, R: CryptoRng + ?Sized>(
     dir: D,
-    old_backend: &B1,
-    old: &Body,
+    old: Old<'_, '_, B1>,
     backend: B2,
     root: &RootKey,
     recovery: IndexKey,
@@ -545,23 +648,30 @@ fn reseal<B1: Backend, B2: Backend, D: DirMut, R: CryptoRng + ?Sized>(
     rng: &mut R,
     committed: impl FnOnce() -> Result<(), Error>,
 ) -> Result<Vault<B2, D>, Error> {
-    let secrets = old
+    let steps = old
+        .body
         .secrets
         .iter()
-        .map(|(name, entry)| {
-            let (value, _) = open_indexed(&dir, old_backend, old, name)?;
-            let next = Metadata {
-                name: name.clone(),
-                generation: Generation(entry.generation.0 + 1),
-                created: entry.created,
-            };
-            let sealed = backend.seal(&next, &value, rng)?;
-            Ok((name.clone(), write(&dir, &next, &sealed, now)?))
+        .map(|(name, entry)| step(&old, entry).map(|step| (name, entry, step)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    let secrets = steps
+        .iter()
+        .map(|(name, entry, step)| match step {
+            Step::Keep => Ok(((*name).clone(), (*entry).clone())),
+            Step::Reseal(key) => {
+                let (value, _) = open_indexed(&dir, old.backend, old.body, name, key)?;
+                let next = Metadata {
+                    generation: Generation(entry.generation.0 + 1),
+                    ..meta(name, entry)
+                };
+                let sealed = backend.seal(&next, &value, rng)?;
+                Ok(((*name).clone(), write(&dir, &next, &sealed, now)?))
+            }
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
     let body = Body {
         format: FORMAT,
-        epoch: Epoch(old.epoch.0 + 1),
+        epoch: Epoch(old.body.epoch.0 + 1),
         recipients,
         recovery_mac_key: wrap_recovery(root, &recovery, rng),
         secrets,
@@ -572,9 +682,10 @@ fn reseal<B1: Backend, B2: Backend, D: DirMut, R: CryptoRng + ?Sized>(
     };
     dir.replace(INDEX, &encode_index(&body, &keys)?)?;
     committed()?;
-    old.secrets
+    steps
         .iter()
-        .try_for_each(|(name, entry)| dir.remove(&file_name(name, entry.generation)))?;
+        .filter(|(_, _, step)| matches!(step, Step::Reseal(_)))
+        .try_for_each(|(name, entry, _)| dir.remove(&file_name(name, entry.generation)))?;
     Ok(Vault {
         dir,
         backend,
@@ -588,6 +699,7 @@ fn write<D: DirMut>(dir: &D, meta: &Metadata, sealed: &Sealed, now: UnixSeconds)
     // and safe to overwrite.
     dir.replace(&file_name(&meta.name, meta.generation), &sealed.0)?;
     Ok(Entry {
+        tier: meta.tier,
         generation: meta.generation,
         created: meta.created,
         updated: now,
@@ -600,5 +712,6 @@ fn meta(name: &SecretName, entry: &Entry) -> Metadata {
         name: name.clone(),
         generation: entry.generation,
         created: entry.created,
+        tier: entry.tier,
     }
 }

@@ -7,8 +7,8 @@ use std::io;
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut definitions = vec![
-        json!({"name":"control.google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
-            "inputSchema":{"type":"object","properties":{"action":{"enum":["status","client","connect","disconnect"]},"client_id":{"type":"string"}},"required":["action"],"additionalProperties":false},
+        json!({"name":"control.google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
+            "inputSchema":{"type":"object","properties":{"action":{"enum":["status","client","connect","unlock","disconnect"]},"client_id":{"type":"string"}},"required":["action"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
         json!({"name":"control.secrets", "description":"Manage the same node vault as control secrets and /secrets. list returns metadata only. add reads a private, owner-only local source file; never send its contents as arguments. init/recover/rekey use local paths. With no args, returns the private entry page. google-refresh-token is written only by Google sign-in.",
             "inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"}},"source":{"type":"string","description":"Owner-only local file containing the value for add; never the value itself."}},"additionalProperties":false},
@@ -37,7 +37,7 @@ pub(crate) fn call(shared: &crate::store::Store, name: &str, arguments: &Value) 
 }
 
 fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::Result<Value> {
-    let google = shared.integrations().google();
+    let (google, secrets) = (shared.integrations().google(), shared.integrations().secrets());
     match name {
         "control.google" => {
             #[derive(serde::Deserialize)]
@@ -48,8 +48,9 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
             }
             let input: Input = serde_json::from_value(arguments.clone())
                 .map_err(|_| io::Error::other("Expected action and optional client_id; never a secret value."))?;
+            let now = control_google::UnixSeconds(crate::config::unix_seconds());
             match input.action.as_str() {
-                "status" => Ok(google.status()),
+                "status" => Ok(google.status(secrets, now)),
                 "client" => {
                     let client = control_google::ClientId::try_from(input.client_id.as_deref().unwrap_or(""))
                         .map_err(io::Error::other)?;
@@ -57,13 +58,17 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
                     Ok(json!({"saved":true}))
                 }
                 "connect" => Ok(
-                    json!({"authorization_url":google.connect()?, "message":"Open this URL in your browser to approve Google access. The callback completes the same connection used by every interface."}),
+                    json!({"authorization_url":google.connect(secrets, now)?, "message":"Open this URL in your browser to approve Google access. The callback completes the same connection used by every interface."}),
                 ),
+                "unlock" => {
+                    google.unlock(secrets)?;
+                    Ok(google.status(secrets, control_google::UnixSeconds(crate::config::unix_seconds())))
+                }
                 "disconnect" => {
-                    google.disconnect()?;
+                    google.disconnect(secrets)?;
                     Ok(json!({"connected":false}))
                 }
-                _ => Err(io::Error::other("Use status, client, connect or disconnect.")),
+                _ => Err(io::Error::other("Use status, client, connect, unlock or disconnect.")),
             }
         }
         "control.secrets" => {

@@ -443,16 +443,31 @@ pub(crate) struct GoogleView {
     pub client_id: Option<String>,
     /// `None` when the secrets vault is not set up or cannot be opened.
     pub connected: Option<bool>,
+    /// Whether the standard tier (the refresh token, the client secret) is open.
+    pub standing: crate::node_secrets::Standing,
     pub client_secret: bool,
     pub callback: String,
     pub note: &'static str,
 }
 /// Integrations → Google: the client id, then Connect Google.
 pub(crate) fn google(view: &GoogleView) -> String {
+    use crate::node_secrets::Standing;
     let status = match view.connected {
         Some(true) => "Connected. Doc creation and reads are allowed; edits need per-chat approval.",
         Some(false) => "Not connected.",
         None => "The secrets vault could not be opened. Open the vault to initialize, unlock or recover it.",
+    };
+    let vault = match view.standing {
+        Standing::Unavailable => String::new(),
+        Standing::PerUse => {
+            "<p class='muted'>Standard secrets are read from the key file at each use (no hardware factor).</p>".into()
+        }
+        Standing::Locked => "<p>Standard secrets are locked. Google tools wait until you unlock; unlocking asks for Touch ID on this Mac.</p><form method='post' action='/google/unlock'><button>Unlock</button></form>".into(),
+        Standing::Unlocked { seconds_left } => format!(
+            "<p>Standard secrets are unlocked: they lock again in {} min {} s.</p>",
+            seconds_left / 60,
+            seconds_left % 60
+        ),
     };
     let client = view.client_id.as_deref().map(escape).unwrap_or_default();
     let connect = if view.client_id.is_some() && view.connected.is_some() && view.client_secret {
@@ -463,10 +478,10 @@ pub(crate) fn google(view: &GoogleView) -> String {
     let secret = if view.client_secret {
         "<p class='muted'>Matching client secret: stored in the vault.</p>"
     } else {
-        "<p class='muted'><strong>Client secret needed.</strong> Save the matching secret below, or run <code>control secrets add google-client-secret</code> at a hidden terminal prompt. Both save the same vault entry.</p>"
+        "<p class='muted'><strong>Client secret needed.</strong> Save the matching secret below, or run <code>control secrets add google-client-secret --tier standard</code> at a hidden terminal prompt. Both save the same vault entry.</p>"
     };
     let secret_form = if view.connected.is_some() {
-        "<form method='post' action='/secrets'><input type='hidden' name='action' value='add'><input type='hidden' name='name' value='google-client-secret'><input type='hidden' name='return' value='google'><label>OAuth client secret<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing client secret</label><button class='primary'>Save client secret</button></form>"
+        "<form method='post' action='/secrets'><input type='hidden' name='action' value='add'><input type='hidden' name='name' value='google-client-secret'><input type='hidden' name='tier' value='standard'><input type='hidden' name='return' value='google'><label>OAuth client secret<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing client secret</label><button class='primary'>Save client secret</button></form>"
     } else {
         ""
     };
@@ -485,7 +500,7 @@ pub(crate) fn google(view: &GoogleView) -> String {
     shell(
         "integrations",
         &format!(
-            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p><h2>Google Docs and Sheets</h2>{note}<p>{status}</p>{operations}<details{setup_open}><summary>Connection setup</summary><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md).</p><p class='muted'>Callback address: <code>{callback}</code>. If using a Web application client, add this exact address under Authorized redirect URIs.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button class='primary'>Save client id</button></form>{secret}{secret_form}{connect}</details><p class='muted'>CLI: <code>control google status</code> · TUI: <code>/google status</code> · MCP: <code>control.google</code>. All use this node's connection.</p>"
+            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p><h2>Google Docs and Sheets</h2>{note}<p>{status}</p>{vault}{operations}<details{setup_open}><summary>Connection setup</summary><p class='muted'>Use your own Google Cloud Desktop app client (see docs/GOOGLE.md).</p><p class='muted'>Callback address: <code>{callback}</code>. If using a Web application client, add this exact address under Authorized redirect URIs.</p><form method='post' action='/google/client'><label>OAuth client id<input name='client_id' value='{client}' placeholder='….apps.googleusercontent.com' required maxlength='250'></label><button class='primary'>Save client id</button></form>{secret}{secret_form}{connect}</details><p class='muted'>CLI: <code>control google status</code> · TUI: <code>/google status</code> · MCP: <code>control.google</code>. All use this node's connection.</p>"
         ),
     )
 }

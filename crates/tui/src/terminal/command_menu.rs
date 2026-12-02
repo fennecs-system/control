@@ -12,7 +12,7 @@ pub(super) struct Entry {
 const LOCAL: &[Entry] = &[
     Entry {
         text: "/google",
-        usage: "/google status | client ID | connect | disconnect | secret | doc CHAT JSON | sheet CHAT JSON",
+        usage: "/google status | client ID | connect | unlock | disconnect | secret | doc CHAT JSON | sheet CHAT JSON",
         description: "Google setup and Docs/Sheets through the shared operator service",
     },
     Entry {

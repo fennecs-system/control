@@ -89,11 +89,12 @@ fn operator_client(address: &ServerAddress, cookie: HeaderValue) -> io::Result<C
 impl Hive {
     /// Private value entry, outside MCP transcripts. The server returns only
     /// metadata and never reflects the request body on failure.
-    pub fn save_secret(&self, name: &str, replace: bool, value: &[u8]) -> io::Result<Value> {
+    pub fn save_secret(&self, name: &str, tier: &str, replace: bool, value: &[u8]) -> io::Result<Value> {
         let endpoint = Url::parse(&self.endpoint).map_err(failure)?;
         let mut url = endpoint.join("/secrets/value").map_err(failure)?;
         url.query_pairs_mut()
             .append_pair("name", name)
+            .append_pair("tier", tier)
             .append_pair("replace", if replace { "yes" } else { "no" });
         let response = self
             .client

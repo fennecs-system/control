@@ -50,7 +50,7 @@ source stays unchanged.
 
 For a private GitHub repository, store a GitHub token with read access to
 that repository in the secrets vault, using Integrations or
-`control secrets add github-read`. Then bind it on the Control node with
+`control secrets add github-read --tier standard`. Then bind it on the Control node with
 `control github allow-checkout OWNER/REPO --secret github-read` and request
 `/open github:OWNER/REPO`. Approve the request and confirm Touch ID if your
 vault requires it. This checkout binding applies to one repository. The GitHub

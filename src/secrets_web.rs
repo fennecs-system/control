@@ -14,7 +14,8 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
         ("POST", "/secrets/value") => {
             let fields = crate::fields(query);
             let name = fields.get("name").map(String::as_str).unwrap_or("");
-            let mut args = vec!["add".into(), name.into()];
+            let tier = fields.get("tier").map(String::as_str).unwrap_or("");
+            let mut args = vec!["add".into(), name.into(), "--tier".into(), tier.into()];
             if fields.get("replace").is_some_and(|v| v == "yes") {
                 args.push("--replace".into());
             }
@@ -65,7 +66,13 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
 fn form_args(fields: &std::collections::HashMap<String, String>) -> std::io::Result<Vec<String>> {
     let field = |name| fields.get(name).map(String::as_str).unwrap_or("");
     let mut args = match field("action") {
-        "add" | "remove" => vec![field("action").into(), field("name").into()],
+        "add" | "retier" => vec![
+            field("action").into(),
+            field("name").into(),
+            "--tier".into(),
+            field("tier").into(),
+        ],
+        "remove" => vec![field("action").into(), field("name").into()],
         "init" => vec!["init".into(), "--recovery-out".into(), field("recovery").into()],
         "recover" => vec!["recover".into(), "--recovery-key".into(), field("recovery").into()],
         "rekey" => vec!["rekey".into()],
@@ -96,10 +103,11 @@ fn page(note: &str) -> Response {
         });
     let metadata = crate::pages::escape(&metadata);
     let note = crate::pages::escape(note);
+    let tier = "<label>Access tier<select name='tier' required><option value=''>Choose an access tier</option><option value='everyday'>Everyday · available while Control runs</option><option value='standard'>Standard · unlock session with hardware</option><option value='guarded'>Guarded · hardware approval per use</option></select></label>";
     let body = crate::pages::shell(
         "integrations",
         &format!(
-            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/google'>Google Docs &amp; Sheets</a></p><h2>Secrets vault</h2><p>Every Control interface uses this vault. Values are accepted here or at a hidden terminal prompt and are never displayed. Touch ID unlocks the vault; it does not create an entry.</p><p role='status'>{note}</p><pre>{metadata}</pre><h3>Add or replace a secret</h3><form method='post' action='/secrets'><input type='hidden' name='action' value='add'><label>Name<input name='name' value='google-client-secret' required maxlength='64'></label><label>Value<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing value</label><button class='primary'>Save secret</button></form><details><summary>Vault setup and recovery</summary><p>The recovery path is on the server. Move the recovery key off this machine after initialization. Rekey reseals all entries; recovery needs the offline recovery key.</p><form method='post' action='/secrets'><label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey existing vault</option><option value='recover'>Recover existing vault</option></select></label><label>Recovery key path (init / recover)<input name='recovery' placeholder='/absolute/path/recovery.key'></label><label><input type='checkbox' name='enclave' value='yes'> Require this Mac's Secure Enclave</label><button class='primary'>Apply vault action</button></form></details><details><summary>Remove a secret</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='remove'><label>Name<input name='name' required></label><button>Remove secret</button></form><p>Use Disconnect on the Google page to forget a Google sign-in.</p></details>"
+            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/google'>Google Docs &amp; Sheets</a></p><h2>Secrets vault</h2><p>Every Control interface uses this vault. Values are accepted here or at a hidden terminal prompt and are never displayed. Touch ID unlocks the vault; it does not create an entry.</p><p role='status'>{note}</p><pre>{metadata}</pre><h3>Add or replace a secret</h3><form method='post' action='/secrets'><input type='hidden' name='action' value='add'><label>Name<input name='name' required maxlength='64'></label>{tier}<label>Value<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing value</label><button class='primary'>Save secret</button></form><details><summary>Vault setup and recovery</summary><p>The recovery path is on the server. Move the recovery key off this machine after initialization. Rekey reseals all entries; recovery needs the offline recovery key.</p><form method='post' action='/secrets'><label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey existing vault</option><option value='recover'>Recover existing vault</option></select></label><label>Recovery key path (init / recover)<input name='recovery' placeholder='/absolute/path/recovery.key'></label><label><input type='checkbox' name='enclave' value='yes'> Require this Mac's Secure Enclave</label><button class='primary'>Apply vault action</button></form></details><details><summary>Change a secret’s access tier</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='retier'><label>Name<input name='name' required></label>{tier}<button>Change access tier</button></form></details><details><summary>Remove a secret</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='remove'><label>Name<input name='name' required></label><button>Remove secret</button></form><p>Use Disconnect on the Google page to forget a Google sign-in.</p></details>"
         ),
     );
     Response::built(
@@ -121,10 +129,10 @@ mod tests {
             form_args(&fields).unwrap(),
             ["init", "--recovery-out", "/tmp/my offline key", "--secure-enclave"]
         );
-        let fields = crate::fields("action=add&name=google-client-secret&replace=yes&value=CANARY");
+        let fields = crate::fields("action=add&name=google-client-secret&tier=standard&replace=yes&value=CANARY");
         assert_eq!(
             form_args(&fields).unwrap(),
-            ["add", "google-client-secret", "--replace"]
+            ["add", "google-client-secret", "--tier", "standard", "--replace"]
         );
     }
 }

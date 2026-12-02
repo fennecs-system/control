@@ -8,7 +8,7 @@
 //! MAGIC (16)                         ┐
 //! name length (1) | name             │ header: authenticated as associated
 //! generation (8, BE) | created (8)   │ data of every wrap and of the value
-//! stanza count (1)                   ┘
+//! tier (1) | stanza count (1)        ┘
 //! per recipient: fingerprint (32) | X-Wing ciphertext (1120)
 //!                | wrap nonce (24) | wrapped data key (32 + 16)
 //! value nonce (24) | value ciphertext + tag (16)
@@ -24,9 +24,10 @@ use sha2::{Digest, Sha256};
 use x_wing::{Decapsulate, Decapsulator, Encapsulate, KeyExport};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Backend, Error, Generation, Metadata, RootKey, Sealed, Secret, SecretName, UnixSeconds};
+use crate::vault::Role;
+use crate::{Backend, Error, Generation, Metadata, RootKey, Sealed, Secret, SecretName, Tier, UnixSeconds};
 
-const MAGIC: &[u8; 16] = b"control-secret\x00\x01";
+const MAGIC: &[u8; 16] = b"control-secret\x00\x02";
 const KEM_CIPHERTEXT: usize = x_wing::CIPHERTEXT_SIZE;
 const PUBLIC_KEY: usize = x_wing::ENCAPSULATION_KEY_SIZE;
 const NONCE: usize = 24;
@@ -106,30 +107,41 @@ impl Identity {
     }
 }
 
-/// The backend: seals to every recipient, opens with its identity.
+/// The backend: seals each value to its tier's recipient and the recovery
+/// recipient, and opens with whichever key it is handed. Holds public keys only.
 pub struct XWing {
-    identity: Identity,
-    recipients: Vec<Recipient>,
+    recipients: Vec<(Role, Recipient)>,
 }
 
 impl XWing {
-    /// Seals to `recipients`, which must include `identity`'s own so the
-    /// holder can read back what it wrote.
-    pub fn new(identity: Identity, recipients: Vec<Recipient>) -> Result<Self, Error> {
-        let valid = recipients.contains(identity.recipient()) && recipients.len() <= MAX_RECIPIENTS;
-        valid
-            .then_some(Self { identity, recipients })
-            .ok_or(Error::BadRecipient)
+    /// One recipient per role, exactly one of them the recovery key.
+    pub fn new(recipients: Vec<(Role, Recipient)>) -> Result<Self, Error> {
+        let count = |role: Role| recipients.iter().filter(|(found, _)| *found == role).count();
+        let valid = recipients.len() <= MAX_RECIPIENTS
+            && count(Role::Recovery) == 1
+            && recipients.iter().all(|(role, _)| count(*role) == 1);
+        valid.then_some(Self { recipients }).ok_or(Error::BadRecipient)
+    }
+
+    /// Who can open a value of `tier`: that tier's key, if this node has
+    /// one, and the recovery key. A guarded value on a node without a
+    /// presence factor has only the recovery key.
+    pub fn recipients_for(&self, tier: Tier) -> Vec<Recipient> {
+        self.recipients
+            .iter()
+            .filter(|(role, _)| *role == Role::Recovery || *role == Role::Node(tier))
+            .map(|(_, recipient)| recipient.clone())
+            .collect()
     }
 }
 
 impl Backend for XWing {
     fn seal<R: CryptoRng + ?Sized>(&self, meta: &Metadata, value: &Secret, rng: &mut R) -> Result<Sealed, Error> {
-        seal(meta, value, &self.recipients, rng)
+        seal(meta, value, &self.recipients_for(meta.tier), rng)
     }
 
-    fn open(&self, expected: &Metadata, sealed: &Sealed) -> Result<Secret, Error> {
-        let (found, secret) = open(sealed, &self.identity)?;
+    fn open(&self, key: &RootKey, expected: &Metadata, sealed: &Sealed) -> Result<Secret, Error> {
+        let (found, secret) = open(sealed, &Identity::derive(key))?;
         expected.expect(&found)?;
         Ok(secret)
     }
@@ -146,12 +158,13 @@ impl Backend for XWing {
 
 fn header(meta: &Metadata, stanzas: u8) -> Vec<u8> {
     let name = meta.name.as_str().as_bytes();
-    let mut header = Vec::with_capacity(MAGIC.len() + 1 + name.len() + 17);
+    let mut header = Vec::with_capacity(MAGIC.len() + 1 + name.len() + 18);
     header.extend_from_slice(MAGIC);
     header.push(u8::try_from(name.len()).expect("names are at most 64 bytes"));
     header.extend_from_slice(name);
     header.extend_from_slice(&meta.generation.0.to_be_bytes());
     header.extend_from_slice(&meta.created.0.to_be_bytes());
+    header.push(meta.tier.byte());
     header.push(stanzas);
     header
 }
@@ -230,6 +243,8 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
     let name = SecretName::try_from(name).map_err(|_| Error::Malformed)?;
     let (generation, rest) = rest.split_first_chunk::<8>().ok_or(Error::Malformed)?;
     let (created, rest) = rest.split_first_chunk::<8>().ok_or(Error::Malformed)?;
+    let (&tier, rest) = rest.split_first().ok_or(Error::Malformed)?;
+    let tier = Tier::from_byte(tier).ok_or(Error::Malformed)?;
     let (&count, rest) = rest.split_first().ok_or(Error::Malformed)?;
     if count == 0 || usize::from(count) > MAX_RECIPIENTS {
         return Err(Error::Malformed);
@@ -246,6 +261,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
         name,
         generation: Generation(u64::from_be_bytes(*generation)),
         created: UnixSeconds(u64::from_be_bytes(*created)),
+        tier,
     };
     Ok(Parsed {
         meta,

@@ -413,9 +413,14 @@ fn secrets_never_appear_in_debug_or_errors() {
         format!("{exchange:?}"),
         format!("{refresh:?}"),
         CallbackError::ALL.map(|e| format!("{e} {e:?}")).join(" "),
-        [TokenError::NotConnected, TokenError::Unavailable, TokenError::Revoked]
-            .map(|e| format!("{e:?} {}", crate::Error::Token(e)))
-            .join(" "),
+        [
+            TokenError::NotConnected,
+            TokenError::Unavailable,
+            TokenError::Locked,
+            TokenError::Revoked,
+        ]
+        .map(|e| format!("{e:?} {}", crate::Error::Token(e)))
+        .join(" "),
     ]
     .join("\n");
     for canary in [SECRET, REFRESH, CODE, ACCESS, verifier.as_str()] {

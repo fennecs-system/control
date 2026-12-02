@@ -74,6 +74,7 @@ fn google_setup_and_vault_entries_are_shared_across_operator_interfaces() {
         .form(&[
             ("action", "add"),
             ("name", "google-client-secret"),
+            ("tier", "standard"),
             ("value", "CANARY-fixture-only"),
             ("return", "google"),
         ])
@@ -93,6 +94,10 @@ fn google_setup_and_vault_entries_are_shared_across_operator_interfaces() {
     let status: Value = serde_json::from_str(&cli(&["google", "status"])).unwrap();
     assert_eq!(status["client_secret_stored"], true);
     assert_eq!(status["connected"], false);
+    assert_eq!(status["vault_access"], "per_use");
+    let unlocked: Value = serde_json::from_str(&cli(&["google", "unlock"])).unwrap();
+    assert_eq!(unlocked["vault_access"], "per_use");
+    assert_eq!(unlocked["connected"], false);
     let listing = cli(&["secrets", "list"]);
     assert!(listing.contains("google-client-secret") && !listing.contains("CANARY-fixture-only"));
     for mode in [vec!["mcp"], vec!["mcp", "--chat"]] {

@@ -20,8 +20,9 @@
 //! through HKDF. This is classical (P-256): see `key_file.rs` for why it is
 //! combined with the key file rather than used alone.
 //!
-//! Unlock policy: one presence check per unlock, i.e. once per server start
-//! (the store keeps the root key for the process) or once per CLI command.
+//! Each `derive` is one presence check. Two enclave keys are enrolled, one
+//! for the standard tier (one check opens a session until its auto-lock) and
+//! one for the guarded tier (one check per use); see `key_file.rs`.
 //! Without a desktop session nobody can answer the prompt, so unlock refuses
 //! at once; with one, an unanswered prompt is abandoned after
 //! [`PRESENCE_WAIT`].
@@ -341,5 +342,63 @@ mod tests {
         assert_eq!(enclave.derive(&record).unwrap()[..], output[..]);
         eprintln!("Now press Cancel on the prompt…");
         assert!(enclave.derive(&record).is_err());
+    }
+
+    /// Needs a person: the tiers on the real enclave, in a scratch vault.
+    /// Touches: 2 at init (one per tier's device key), 1 to open the
+    /// standard session, 1 per guarded use (2 uses), then Cancel once.
+    #[test]
+    #[ignore = "needs Touch ID touches"]
+    fn touch_id_tiers() {
+        use crate::{Expect, Paths, Secret, SecretName, Store, Tier, UnixSeconds, Unlock};
+        let enclave = threads();
+        let root = std::env::temp_dir().join(format!("control-secrets-touch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            vault: root.join("vault"),
+            key: root.join("vault.key"),
+            anchor: root.join("vault.anchor"),
+        };
+        let now = UnixSeconds(1_800_000_000);
+        let mut rng = crate::system_rng();
+        eprintln!("Touch the sensor twice (enrolling the standard and guarded device keys)…");
+        let store = Store::init(paths.clone(), &root.join("recovery.key"), Some(&enclave), &mut rng).unwrap();
+        for tier in Tier::ALL {
+            let value = Secret::read_from(&b"touch-test"[..]).unwrap();
+            store
+                .put(
+                    SecretName::try_from(tier.as_str()).unwrap(),
+                    tier,
+                    &value,
+                    Expect::Absent,
+                    now,
+                    &mut rng,
+                )
+                .unwrap();
+        }
+        let name = |text| SecretName::try_from(text).unwrap();
+        let read = |name: &SecretName, unlock| store.with_secret(name, unlock, now, |v| v.expose().to_vec());
+        assert!(
+            read(&name("everyday"), Unlock::Everyday).is_ok(),
+            "everyday needs no touch"
+        );
+        eprintln!("Touch once (standard session)…");
+        let session = store
+            .unlock_standard(Some(&enclave), now, std::time::Duration::from_secs(60))
+            .unwrap();
+        assert!(read(&name("standard"), Unlock::Standard(&session)).is_ok());
+        assert!(
+            read(&name("standard"), Unlock::Standard(&session)).is_ok(),
+            "no second touch"
+        );
+        for use_number in 1..=2 {
+            eprintln!("Touch once (guarded use {use_number})…");
+            let presence = store.presence(&enclave).unwrap();
+            assert!(read(&name("guarded"), Unlock::Guarded(presence)).is_ok());
+        }
+        eprintln!("Now press Cancel on the prompt…");
+        assert!(store.presence(&enclave).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
