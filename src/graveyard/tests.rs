@@ -109,7 +109,7 @@ fn dead_bots_are_listed_newest_first_with_why_they_stopped() {
     );
     let rows = html.split("<li class='grave'").skip(1).collect::<Vec<_>>();
     assert_eq!(rows.len(), 5);
-    assert!(rows[1].starts_with(" data-reason='cancelled'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#grave-diamond'/></svg>"));
+    assert!(rows[1].starts_with(" data-reason='cancelled'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#grave-hexagon'/></svg>"));
     assert!(rows[1].contains("Map the caves") && rows[1].contains("<span class='grave-reason'>cancelled</span>"));
     assert!(
         rows[2].contains("<span class='grave-reason'>timeout</span>")
@@ -405,7 +405,7 @@ fn load_more_walks_the_whole_graveyard_and_search_covers_every_page() {
 }
 
 #[test]
-fn headstones_form_a_grid_sharing_one_diamond() {
+fn headstones_form_a_grid_sharing_one_hexagon() {
     let mut state = State::default();
     let mut newest = String::new();
     for index in 0..(PAGE + 5) {
@@ -425,10 +425,10 @@ fn headstones_form_a_grid_sharing_one_diamond() {
         "one grid of stones, not table rows"
     );
     assert!(!html.contains("graveyard-rows") && !html.contains("grave-x") && !html.contains("tombstone"));
-    // The diamond is defined once and every stone reuses it.
+    // The hexagon is defined once and every stone reuses it.
     assert_eq!(page.matches("<symbol").count(), 1);
-    assert_eq!(page.matches("id='grave-diamond'").count(), 1);
-    assert_eq!(page.matches("href='#grave-diamond'").count(), PAGE, "one use per stone");
+    assert_eq!(page.matches("id='grave-hexagon'").count(), 1);
+    assert_eq!(page.matches("href='#grave-hexagon'").count(), PAGE, "one use per stone");
     assert!(
         !html.split("</symbol>").nth(1).unwrap().contains("<path d="),
         "stones carry no repeated marker paths"
@@ -471,7 +471,7 @@ fn headstones_form_a_grid_sharing_one_diamond() {
         },
     );
     assert_eq!(more.matches("<li class='grave'").count(), 5);
-    assert_eq!(more.matches("href='#grave-diamond'").count(), 5);
+    assert_eq!(more.matches("href='#grave-hexagon'").count(), 5);
     assert!(
         !more.contains("<symbol") && !more.contains("<path"),
         "fragments never redefine the marker"
@@ -486,7 +486,7 @@ fn headstones_form_a_grid_sharing_one_diamond() {
     );
     assert!(
         found.contains("<ol class='graveyard-grid'><li class='grave'")
-            && found.matches("id='grave-diamond'").count() == 1
+            && found.matches("id='grave-hexagon'").count() == 1
     );
 }
 
@@ -774,7 +774,7 @@ fn one_search_filters_live_trees_and_graves() {
         empty.contains("No bots, services or active agents")
             && empty.contains("No dead bots. Stopped bots and finished agents rest here.")
     );
-    assert_eq!(empty.matches("id='grave-diamond'").count(), 1);
+    assert_eq!(empty.matches("id='grave-hexagon'").count(), 1);
     assert!(!empty.contains("Clear"));
     for html in [&page, &searched, &miss, &empty] {
         assert!(
@@ -1036,37 +1036,19 @@ fn headstones_are_small_low_poly_stones_in_staggered_rows() {
     // A low-poly silhouette in one unbroken outline: the body's straight
     // sides rise into chamfered shoulders and a flat top, with no overhang,
     // step or seam. One six-point polygon; the inner layer repeats it.
-    let shape = "clip-path:polygon(26% 0,74% 0,92% 16%,92% 100%,8% 100%,8% 16%)";
+    let shape = "clip-path:polygon(calc(8% + 17.32px) 0,calc(92% - 17.32px) 0,92% 10px,92% 100%,8% 100%,8% 10px)";
     assert!(graveyard.contains(&format!(
         ".grave:before,.grave:after{{content:'';position:absolute;z-index:-1;{shape};"
     )));
     assert_eq!(graveyard.matches("clip-path").count(), 1, "one shape for both layers");
-    let points = shape
-        .trim_start_matches("clip-path:polygon(")
-        .trim_end_matches(')')
-        .split(',')
-        .map(|point| {
-            let (x, y) = point.split_once(' ').unwrap();
-            (
-                x.trim_end_matches('%').parse::<f64>().unwrap(),
-                y.trim_end_matches('%').parse::<f64>().unwrap(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(points.len(), 6);
-    assert!(
-        points[0].1 == 0.0 && points[1].1 == 0.0 && points[0].0 > points[5].0 && points[1].0 < points[2].0,
-        "a flat top narrower than the body"
-    );
-    assert!(
-        points[2].0 == points[3].0 && points[4].0 == points[5].0,
-        "straight vertical sides from shoulder to base"
-    );
-    assert!(
-        points.iter().map(|p| p.0).fold(0.0, f64::max) == points[2].0,
-        "nothing overhangs the body"
-    );
-    // Quiet at rest: a dim outline and fill, muted skull, name and date; the
+    let (_, after) = MARKER_SYMBOL.split_once("<path d='").unwrap();
+    let path = after.split_once('\'').unwrap().0;
+    let points = polygons(path);
+    let marker = &points[0];
+    let marker_slope = (marker[1].1 - marker[0].1) / (marker[1].0 - marker[0].0);
+    let shoulder_slope = 10.0 / 17.32;
+    assert!((marker_slope - shoulder_slope).abs() < 0.001, "matching chamfer angles");
+    // Quiet at rest: a dim outline and fill, muted marker, name and date; the
     // status stays readable. Hover or keyboard focus inside a stone brings it
     // back up within about 120ms, without motion when reduced motion is asked.
     assert!(graveyard.contains(".grave:before{inset:0;background:#8f81ac4d;transition:background-color .12s}"));

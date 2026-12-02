@@ -93,7 +93,7 @@ pub(crate) fn read() -> io::Result<Store<Backend>> {
     crate::accounts::read(&crate::config::directory().map_err(io::Error::other)?)
 }
 /// Saves accounts.json privately; the server picks the change up (`refresh`).
-pub(crate) fn write(store: &Store<Backend>) -> io::Result<()> {
+fn write(store: &Store<Backend>) -> io::Result<()> {
     crate::config::write_private("accounts.json", &store.encode()).map_err(|error| match error.kind() {
         // Setup creates the private configuration folder; say so instead of a bare OS error.
         io::ErrorKind::NotFound => {
@@ -102,6 +102,60 @@ pub(crate) fn write(store: &Store<Backend>) -> io::Result<()> {
         _ => error,
     })
 }
+/// Serialize account changes made by the standalone CLI and operator forms.
+fn edit<T>(change: impl FnOnce(Store<Backend>) -> io::Result<T>) -> io::Result<T> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let directory = crate::config::directory().map_err(io::Error::other)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(".accounts.lock"))?;
+    let metadata = lock.metadata()?;
+    if !metadata.is_file() || metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::getuid() } {
+        return Err(io::Error::other(
+            "Account configuration lock must be an owner-only regular file.",
+        ));
+    }
+    lock.lock()?;
+    change(read()?)
+}
+
+pub(crate) fn ensure_account(
+    backend: Backend,
+    name: &AccountName,
+    kind: AccountKind,
+) -> io::Result<crate::logins::Account> {
+    edit(|store| {
+        if let Some(account) = store.get(backend, name) {
+            return if account.kind == kind {
+                Ok(account)
+            } else {
+                Err(io::Error::other(
+                    "That account uses a different sign-in method. Choose another name.",
+                ))
+            };
+        }
+        let entry = crate::accounts::Entry {
+            backend,
+            name: name.clone(),
+            kind,
+            cap: None,
+            enabled: true,
+            label: None,
+            agents: Default::default(),
+        };
+        let changed = store
+            .add(entry.clone())
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        write(&changed)?;
+        Ok(entry.into())
+    })
+}
+
 /// Reloads accounts.json when it changed on disk since it was read, so
 /// `control accounts` changes apply without a restart. An invalid file keeps
 /// the accounts already loaded and says why.
@@ -443,9 +497,9 @@ impl TryFrom<&[String]> for Command {
 /// cooldown is node state, so listing and clearing ask the running server.
 pub(crate) fn command(args: &[String]) -> io::Result<()> {
     let command = Command::try_from(args).map_err(io::Error::other)?;
-    let store = read()?;
-    let changed = match &command {
+    match &command {
         Command::List => {
+            let store = read()?;
             let cooling = live();
             let notes = cooling.as_deref().unwrap_or_default();
             Backend::hosted()
@@ -455,6 +509,7 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
             return Ok(());
         }
         Command::Clear(backend, name) => {
+            let store = read()?;
             store
                 .get(*backend, name)
                 .ok_or_else(|| io::Error::other(format!("{} has no account {name}", backend.id())))?;
@@ -462,12 +517,18 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
             println!("Cleared {}+{name}: its held turns may start.", backend.id());
             return Ok(());
         }
-        Command::Add(entry) => store.add(entry.clone()),
-        Command::Remove(backend, name) => store.remove(*backend, name),
-        Command::Default(backend, name) => store.set_default(*backend, name),
-        Command::Agents(backend, name, agents) => store.set_agents(*backend, name, *agents),
-    }?;
-    write(&changed)?;
+        _ => {}
+    }
+    edit(|store| {
+        let changed = match &command {
+            Command::Add(entry) => store.add(entry.clone()),
+            Command::Remove(backend, name) => store.remove(*backend, name),
+            Command::Default(backend, name) => store.set_default(*backend, name),
+            Command::Agents(backend, name, agents) => store.set_agents(*backend, name, *agents),
+            Command::List | Command::Clear(..) => unreachable!("read or server action completed above"),
+        }?;
+        write(&changed)
+    })?;
     match command {
         Command::Add(entry) => println!(
             "Added {}+{} ({}). Set it up with {}.",

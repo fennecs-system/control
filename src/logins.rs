@@ -329,6 +329,12 @@ pub(crate) fn command(
             sign_in_command(&account),
         )));
     }
+    if backend == Backend::Codex && args.as_slice() == ["login"] {
+        crate::shutdown::install(spawner)?;
+        return codex_device(&account, &crate::shutdown::requested, |prompt| {
+            println!("Open {} and enter {}", prompt.verification_url(), prompt.code());
+        });
+    }
     if action == Some("check") {
         let cooling = crate::providers::accounts::live();
         report(backend, &store, cooling.as_deref().unwrap_or_default())
@@ -336,37 +342,54 @@ pub(crate) fn command(
             .chain(cooling.err())
             .for_each(|line| println!("{line}"));
     }
+    if action == Some("key") {
+        if args.len() != 1 {
+            return Err(fail(&format!(
+                "Use control {id} key --account NAME, with the key on standard input"
+            )));
+        }
+        let key = key_for(&account)?;
+        save_key(spawner, &account, &key)?;
+        println!("key saved");
+        return Ok(());
+    }
     let directory = directory(backend, &name)?;
     let node = crate::agent_host::ThisNode(spawner);
-    let backend_command = |key| control_agent::Command {
+    run(control_agent::Command {
         args: &args,
         node: &node,
         isolation: crate::engine::isolation(),
         image: backend.image(),
-        directory: directory.clone(),
+        directory,
         login: locate(&account),
-        key,
-    };
-    if action != Some("key") {
-        return run(backend_command(None));
+        key: None,
+    })
+}
+
+pub(crate) fn save_key(spawner: &control_effect::spawn::Spawner, account: &Account, key: &ApiKey) -> io::Result<()> {
+    if account.kind != AccountKind::ApiKey {
+        return Err(fail("Choose a named API-key account."));
     }
-    if args.len() != 1 {
-        return Err(fail(&format!(
-            "Use control {id} key --account NAME, with the key on standard input"
-        )));
-    }
-    let key = key_for(&account)?;
-    let file = crate::accounts::Backend::key_file(backend).ok_or_else(|| fail(&format!("{id} takes no API key")))?;
+    let backend = account.id.backend;
+    let directory = directory(backend, &account.id.name)?;
+    let file =
+        crate::accounts::Backend::key_file(backend).ok_or_else(|| fail("This provider does not take an API key."))?;
     match file.writer {
         KeyWriter::Host => {
             private_directory(&directory)?;
             crate::config::write_in(&directory, file.name, key.expose())?;
         }
-        KeyWriter::Cli { .. } => run(backend_command(Some(&key)))?,
+        KeyWriter::Cli { .. } => control_codex::command(control_agent::Command {
+            args: &["key".into()],
+            node: &crate::agent_host::ThisNode(spawner),
+            isolation: crate::engine::isolation(),
+            image: backend.image(),
+            directory,
+            login: locate(account),
+            key: Some(key),
+        })?,
     }
-    locate(&account)?;
-    println!("key saved");
-    Ok(())
+    locate(account).map(drop)
 }
 
 /// The key for an API-key account, read once from standard input: never
@@ -403,6 +426,78 @@ fn private_directory(directory: &Path) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Run the provider's own device login and publish its completed credential
+/// by rename. Neither UI nor Control reads the credential value.
+pub(crate) fn codex_device(
+    account: &Account,
+    cancelled: &dyn Fn() -> bool,
+    prompt: impl FnOnce(control_codex::DeviceCode),
+) -> io::Result<()> {
+    if account.id.backend != Backend::Codex
+        || account.kind != AccountKind::Subscription
+        || account.id.name.is_implicit()
+    {
+        return Err(fail("Choose a named Codex subscription account."));
+    }
+    let image = Backend::Codex
+        .image()
+        .ok_or_else(|| fail("Build and pin the Codex worker image first."))?;
+    let node = crate::config::node_id().map_err(fail)?;
+    let directory = directory(Backend::Codex, &account.id.name)?;
+    private_directory(&directory)?;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let pending = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(".device-login.lock"))?;
+    let lock = pending.metadata()?;
+    if !lock.is_file() || lock.mode() & 0o077 != 0 || lock.uid() != unsafe { libc::getuid() } {
+        return Err(fail("Codex login lock must be an owner-only regular file."));
+    }
+    pending
+        .try_lock()
+        .map_err(|_| fail("A sign-in is already running for this Codex account."))?;
+    let tag = format!("{}-{}", std::process::id(), crate::ids::stamp());
+    let stage = directory.join(format!(".device-{tag}"));
+    fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let stage = Scratch(stage);
+    let metadata = fs::symlink_metadata(&stage.0)?;
+    let name = format!("control-codex-login-{tag}");
+    control_codex::device_login(
+        control_codex::DeviceLogin {
+            isolation: crate::engine::isolation(),
+            name: &name,
+            node: &node,
+            owner: owner(&metadata),
+            directory: &stage.0,
+            image: &image,
+        },
+        cancelled,
+        prompt,
+    )?;
+    if cancelled() {
+        return Err(fail("Codex sign-in was cancelled."));
+    }
+    let live = crate::providers::accounts::read()?.get(Backend::Codex, &account.id.name);
+    if live.is_none_or(|current| current.kind != AccountKind::Subscription) {
+        return Err(fail("The Codex account changed during sign-in."));
+    }
+    let credential = stage.0.join("auth.json");
+    codex_validate(&credential, Form::Session).map_err(fail)?;
+    fs::rename(credential, directory.join("auth.json"))?;
+    fs::File::open(directory)?.sync_all()
 }
 
 #[cfg(test)]

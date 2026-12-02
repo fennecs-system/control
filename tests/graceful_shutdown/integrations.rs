@@ -67,6 +67,23 @@ fn google_setup_and_vault_entries_are_shared_across_operator_interfaces() {
         .next()
         .unwrap();
     let origin = format!("http://{addr}");
+    let sign_in = client
+        .post(format!("{origin}/providers/sign-in"))
+        .header("Cookie", cookie)
+        .header("Origin", &origin)
+        .form(&[
+            ("action", "key"),
+            ("provider", "claude"),
+            ("account", "web-fixture"),
+            ("key", "CANARY-provider-key"),
+        ])
+        .send()
+        .unwrap();
+    assert_eq!(sign_in.status(), reqwest::StatusCode::SEE_OTHER);
+    assert!(!sign_in.text().unwrap().contains("CANARY-provider-key"));
+    let accounts = cli(&["accounts", "list"]);
+    assert!(accounts.contains("claude+web-fixture") && accounts.contains("api-key: present"));
+    assert!(!accounts.contains("CANARY-provider-key"));
     let save = client
         .post(format!("{origin}/secrets"))
         .header("Cookie", cookie)

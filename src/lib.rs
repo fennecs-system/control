@@ -87,6 +87,7 @@ mod posts;
 mod previews;
 mod process_tree;
 mod projects;
+mod provider_sign_in;
 mod providers;
 mod recovery;
 mod rooms;
