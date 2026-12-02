@@ -55,6 +55,12 @@ impl Composer {
         let matches = self.completions(&value);
         let visible = self.menu.is_some() && !self.dismissed.get() && !matches.is_empty();
         if let Some(menu) = &self.menu {
+            if let (Some(form), Some(element)) = (self.input.form(), menu.dyn_ref::<web_sys::HtmlElement>()) {
+                element.style().set_property(
+                    "--command-menu-space",
+                    &format!("{}px", (form.get_bounding_client_rect().top() - 8.0).max(0.0)),
+                )?;
+            }
             menu.toggle_attribute_with_force("hidden", !visible)?;
             self.input
                 .set_attribute("aria-expanded", if visible { "true" } else { "false" })?;
@@ -74,8 +80,21 @@ impl Composer {
             if let Some(index) = self.selected.get() {
                 self.input
                     .set_attribute("aria-activedescendant", &self.options[index].id())?;
+                if let Some(menu) = &self.menu {
+                    let bounds = menu.get_bounding_client_rect();
+                    let option = self.options[index].get_bounding_client_rect();
+                    let offset = if option.top() < bounds.top() + 5.0 {
+                        option.top() - bounds.top() - 5.0
+                    } else {
+                        (option.bottom() - bounds.bottom() + 5.0).max(0.0)
+                    };
+                    menu.set_scroll_top(menu.scroll_top() + offset.round() as i32);
+                }
             } else {
                 self.input.remove_attribute("aria-activedescendant")?;
+                if let Some(menu) = &self.menu {
+                    menu.set_scroll_top(0);
+                }
             }
         } else {
             self.input.remove_attribute("aria-activedescendant")?;
@@ -139,6 +158,19 @@ fn attach_composer(document: &web_sys::Document, input: web_sys::HtmlTextAreaEle
         dismissed: Cell::new(false),
     });
     composer.refresh()?;
+    let resized = composer.clone();
+    let resize = Closure::<dyn FnMut()>::new(move || {
+        let _ = resized.refresh();
+    });
+    let observer = web_sys::ResizeObserver::new(resize.as_ref().unchecked_ref())?;
+    if let Some(form) = input.form() {
+        observer.observe(&form);
+    }
+    if let Some(window) = web_sys::window() {
+        window.add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref())?;
+    }
+    std::mem::forget(observer);
+    resize.forget();
     let target = composer.clone();
     let changed = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         target.selected.set(None);
