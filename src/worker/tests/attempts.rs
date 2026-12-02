@@ -222,6 +222,16 @@ fn attempt_in(
     account: &str,
     kind: crate::accounts::AccountKind,
 ) -> Finished {
+    attempt_in_chat(engine, image, backend, account, kind, |_, _| {})
+}
+fn attempt_in_chat(
+    engine: &dyn control_isolation::Isolation,
+    image: &str,
+    backend: Backend,
+    account: &str,
+    kind: crate::accounts::AccountKind,
+    setup: impl FnOnce(&mut State, &str),
+) -> Finished {
     NODE_STATE.get_or_init(|| storage::initialize().unwrap());
     let account = crate::accounts::AccountName::try_from(account).unwrap();
     let mut state = State::default();
@@ -241,6 +251,7 @@ fn attempt_in(
             .unwrap();
     }
     let chat = crate::chat::create(&mut state);
+    setup(&mut state, &chat);
     crate::chat::send(&mut state, &chat, "Build a stone castle", "test").unwrap();
     state.runtime.runs[0].target.backend = backend;
     state.runtime.runs[0].target.account = account;
@@ -416,6 +427,57 @@ fn a_codex_attempt_runs_from_probe_to_published_workspace() {
     let restored = finished.root.join("restored");
     crate::artifacts::restore(finished.attempt.artifact.as_deref().unwrap(), &[&restored]).unwrap();
     assert_eq!(fs::read_to_string(restored.join("castle.txt")).unwrap(), "stone");
+}
+
+#[test]
+fn a_project_preview_failure_is_visible_in_chat_and_keeps_the_checkpoint() {
+    let recorded = include_str!("../../../crates/ai/tests/fixtures/codex-handoff-completed.jsonl");
+    let (before, after) = recorded.split_at(recorded.match_indices('\n').nth(2).unwrap().0 + 1);
+    let after = after.replace("Handed off; waiting for the build watch.", REPLY);
+    credential(Backend::Codex);
+    let engine = Scripted::new(|call: &Call| match call {
+        Call::Spawn(spec) if spec.name.ends_with("-probe") => Answer::Run(probe(spec)),
+        Call::Spawn(spec) => Answer::Run(cli(spec, before, &after, &[("castle.txt", "stone")])),
+        _ => Answer::Model,
+    })
+    .image(IMAGE, &[]);
+    let finished = attempt_in_chat(
+        &engine,
+        IMAGE,
+        Backend::Codex,
+        "default",
+        crate::accounts::AccountKind::Subscription,
+        |state, _| {
+            let grant = crate::test_support::unique("project-preview-limit");
+            let output = crate::config::state("projects")
+                .unwrap()
+                .join("grants")
+                .join(&grant)
+                .join("seed/outputs");
+            fs::create_dir_all(&output).unwrap();
+            fs::File::create(output.join("too-big.bin"))
+                .unwrap()
+                .set_len(2 * 1024 * 1024 + 1)
+                .unwrap();
+            state.chats[0].project = Some(crate::projects::Project {
+                grant: Some(grant),
+                ..Default::default()
+            });
+        },
+    );
+    let chat = &finished.state.chats[0];
+    assert_eq!(finished.state.runtime.runs[0].status, RunStatus::Completed);
+    assert_eq!(
+        chat.project.as_ref().unwrap().head.as_deref(),
+        Some(finished.generation.as_str())
+    );
+    assert!(finished.attempt.artifact.is_none());
+    let detail = crate::chat::detail(&finished.state, &chat.id).unwrap();
+    let reply = detail["messages"][0]["reply"].as_str().unwrap();
+    assert!(reply.starts_with(REPLY));
+    assert!(reply.contains("outputs/too-big.bin: Larger than the 2 MiB file limit"));
+    assert!(reply.contains("/workspace/outputs"));
+    assert!(!reply.contains(&finished.root.display().to_string()));
 }
 
 /// A plain chat turn that writes a web page lists it in the DM's artifact

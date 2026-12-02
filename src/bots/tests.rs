@@ -2441,6 +2441,25 @@ fn an_unmet_goal_continues_a_waiting_bot_once_per_turn_end() {
     }
 }
 #[test]
+fn an_unmet_goal_continues_from_a_project_checkpoint_without_a_preview() {
+    let (mut state, chat) = goal_turn_end(control_context::turn_mailbox::Disposition::Done, 2);
+    state.chats[0].workspace = None;
+    state.chats[0].project = Some(crate::projects::Project {
+        grant: Some("project".into()),
+        head: Some("published".into()),
+        ..Default::default()
+    });
+    let attempt = &mut state.runtime.runs[0].attempts[0];
+    attempt.project = Some("project".into());
+    attempt.project_checkpoint = Some("published".into());
+    assert!(attempt.artifact.is_none());
+    reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
+    let runs = bot_runs(&state);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].chat_id.as_deref(), Some(chat.as_str()));
+    assert!(runs[0].objective.contains("Goal not met: stone_placed >= 300"));
+}
+#[test]
 fn a_parked_goal_holds_a_bot_whose_handoff_asked_to_continue() {
     use control_context::turn_mailbox::Disposition;
     let (mut state, chat) = goal_turn_end(Disposition::Continue, 0);
