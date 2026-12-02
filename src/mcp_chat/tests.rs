@@ -371,10 +371,15 @@ fn json_rpc_lists_tools_and_reports_unavailable_control_as_a_tool_error() {
         &mut connection,
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     );
+    let tools = listed["result"]["tools"].as_array().unwrap();
     assert_eq!(
-        listed["result"]["tools"].as_array().unwrap().len(),
-        TOOLS.len() - 1 + crate::operator_integrations::definitions().len(),
-        "chat_decide is hidden by default"
+        tools.len(),
+        TOOLS.len() - 2 + crate::operator_integrations::definitions().len()
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| matches!(tool["name"].as_str(), Some("chat_decide" | "chat_schedule")))
     );
     let init = dispatch(
         &mut connect,

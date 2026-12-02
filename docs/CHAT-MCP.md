@@ -76,7 +76,7 @@ folder approvals enabled, `chat_open` requests and approves each path in turn.
 
 ## Recurring tasks
 
-Enable **Persistent bots and recurring tasks** in Manage → Permissions for
+Enable **Persistent bots** in Manage → Permissions for
 the chat MCP bridge to start recurring work. Use `chat_schedule` with a stable
 key such as `daily-report`, an objective describing one occurrence, and any
 standing context such as a destination document link or report format.
@@ -86,8 +86,8 @@ with the usual tool permissions and approval prompts. A retry with the same key 
 settings returns the existing chat, including after restart or stop.
 
 The schedule follows the bot supervisor's queue, cooldown and turn budget.
-Missed ticks coalesce, so resuming or restarting Control does not replay each
-missed occurrence. Pause retains queued work. Stop cancels future callbacks
+Control combines missed intervals into one pending occurrence after resume
+or restart. Pause retains queued work. Stop cancels future callbacks
 and lets any running turn finish. To create a new schedule after stopping one,
 use a new key. The authenticated operator endpoint and native CLI expose
 these operations as `control.chat.schedule` and `control.chat.schedule.manage`.

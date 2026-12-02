@@ -5,6 +5,7 @@ use crate::State;
 use crate::application::effects::Effects;
 use crate::application::runs::Tx;
 use crate::identity::{self, Action, Actor};
+use control_effect::machine::Machine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -33,10 +34,10 @@ impl Task {
         let context = if self.context.is_empty() {
             String::new()
         } else {
-            format!("\n\nStanding context:\n{}", self.context)
+            format!("\n\nStanding context\n{}", self.context)
         };
         format!(
-            "Scheduled task:\n{}{context}\n\nDo the work for this occurrence. Once it is handled, end the turn; Control schedules later occurrences.",
+            "Scheduled task\n{}{context}\n\nDo the work for this occurrence. Once it is handled, end the turn. Control schedules later occurrences.",
             self.objective
         )
     }
