@@ -145,13 +145,16 @@ fn printed_browser_link_is_private_single_use_and_needs_no_browser_opener() {
         cookie.starts_with("control_operator=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict")
     );
     let setup_url = format!("http://{addr}/desktop-setup");
-    assert_eq!(
-        client.get(&setup_url).send().unwrap().status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
-    let setup = || {
+    let status_url = format!("{setup_url}/status");
+    for url in [&setup_url, &status_url] {
+        assert_eq!(
+            client.get(url).send().unwrap().status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+    }
+    let setup = |url: &str| {
         client
-            .get(&setup_url)
+            .get(url)
             .header(reqwest::header::COOKIE, cookie.split(';').next().unwrap())
             .send()
             .unwrap_or_else(|_| panic!("desktop setup request failed"))
@@ -159,11 +162,16 @@ fn printed_browser_link_is_private_single_use_and_needs_no_browser_opener() {
     let status_path = fixture.0.join("state/desktop-setup-status");
     fs::write(&status_path, "building\n").unwrap();
     fs::set_permissions(&status_path, fs::Permissions::from_mode(0o600)).unwrap();
-    let progress = setup();
-    assert_eq!(progress.headers()["refresh"], "3");
-    assert!(progress.text().unwrap().contains("getting its worker images ready"));
+    let progress = setup(&setup_url);
+    assert_eq!(progress.status(), reqwest::StatusCode::OK);
+    assert!(!progress.headers().contains_key("refresh"));
+    let page = progress.text().unwrap();
+    assert!(page.contains("data-desktop-setup=\"/desktop-setup/status\""));
+    assert!(page.contains("Preparing worker images"));
+    assert_eq!(setup(&status_url).text().unwrap(), "building");
     fs::write(&status_path, "ready\n").unwrap();
-    let ready = setup();
+    assert_eq!(setup(&status_url).text().unwrap(), "ready");
+    let ready = setup(&setup_url);
     assert_eq!(ready.status(), reqwest::StatusCode::SEE_OTHER);
     assert_eq!(ready.headers()[reqwest::header::LOCATION], "/?view=providers");
     assert!(!unlock_path.exists());
