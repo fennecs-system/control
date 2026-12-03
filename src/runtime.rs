@@ -459,7 +459,9 @@ pub fn workspace(id: &str) -> Result<PathBuf, &'static str> {
 }
 /// The Discord access page. It reads the access policy file and no state.
 pub(crate) fn discord_access() -> String {
-    let mut h="<span class='eyebrow'>DISCORD</span><h2>Access</h2><p class='muted'>Access uses Discord IDs. Display names cannot grant permissions.</p>".to_owned();
+    let mut h =
+        "<h2>Discord access</h2><p class='muted'>Access uses Discord IDs. Display names cannot grant permissions.</p>"
+            .to_owned();
     match identity::Policy::load() {
         Ok(policy) => {
             h.push_str("<p>DMs only. Server messages are ignored.</p>");

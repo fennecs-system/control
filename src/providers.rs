@@ -477,23 +477,27 @@ impl AccountPage {
     }
     /// Check sign-ins outside the state lock and show presence only.
     pub(crate) fn render(&self) -> String {
+        self.render_with(|account| crate::logins::locate(account).is_ok())
+    }
+
+    fn render_with(&self, connected: impl Fn(&Account) -> bool) -> String {
         use crate::backend::Backend::{Claude, Codex};
 
         let claude_id = Claude.id();
-        let claude_login = crate::escape(&crate::logins::sign_in_command(&crate::accounts::default_for(Claude)));
         let rows: String = self.accounts.iter()
-            .map(|(account, default)| {
+            .filter_map(|(account, default)| {
                 use crate::accounts::AccountKind::{ApiKey, Cloud, Subscription};
-                let login = match (crate::logins::locate(account).is_ok(), account.kind) {
-                    (true, ApiKey) => {
+                let name = &account.id.name;
+                if !connected(account) {
+                    return None;
+                }
+                let login = match account.kind {
+                    ApiKey => {
                         let delivery = crate::ports::key_relay::decision(account.id.backend).describe();
                         format!("Key saved · {}", crate::escape(&delivery))
                     }
-                    (true, Subscription | Cloud) => "Signed in".to_owned(),
-                    (false, ApiKey) => "No key yet".to_owned(),
-                    (false, Subscription | Cloud) => "No login yet".to_owned(),
+                    Subscription | Cloud => "Signed in".to_owned(),
                 };
-                let name = &account.id.name;
                 let backend = account.id.backend;
                 let id = backend.id();
                 let kind = match account.kind {
@@ -502,14 +506,14 @@ impl AccountPage {
                     Cloud => "Cloud",
                 };
                 let sign_in = match (backend, account.kind) {
-                    (Codex | Claude, ApiKey) => Some(("api-key", "Set API key")),
-                    (Codex, Subscription) => Some(("codex-subscription", "Sign in")),
+                    (Codex | Claude, ApiKey) => Some(format!("<a href='/providers/api-key?provider={id}&amp;account={name}'>Set API key</a>")),
+                    (Codex, Subscription) => Some(format!("<a href='/providers/sign-in?account={name}'>Sign in</a>")),
                     _ => None,
                 };
                 let cooling = self.notes.iter().find(|note| note.backend == backend && note.account == *name).map(|note| {
                     format!("<form method='post' action='/providers'><input type='hidden' name='action' value='account-clear'><input type='hidden' name='provider' value='{id}'><input type='hidden' name='account' value='{name}'><span class='provider-description'>{}</span> <button class='provider-secondary'>Clear</button></form>", crate::escape(&note.note))
                 });
-                format!(
+                Some(format!(
                     "<tr><td><code>{id}+{name}</code>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     if name == default { " <span class='model-default'>Primary</span>" } else { "" },
                     kind,
@@ -519,18 +523,74 @@ impl AccountPage {
                         (true, Some(cooling)) => cooling,
                         (true, None) => "Enabled".to_owned(),
                     } + &accounts::agent_use(account).map(|using| format!(" · {using}")).unwrap_or_default(),
-                    if let Some((section, label)) = sign_in.filter(|_| !name.is_implicit()) {
-                        format!("<a href='/providers/sign-in?provider={id}&amp;account={name}#{section}'>{label}</a>")
-                    } else {
-                        crate::escape(&crate::logins::sign_in_command(account))
-                    }
-                )
+                    sign_in.filter(|_| !name.is_implicit()).unwrap_or_else(|| crate::escape(&crate::logins::sign_in_command(account)))
+                ))
             })
             .collect();
+        let accounts = if rows.is_empty() {
+            "<p class='provider-description'>No accounts connected yet.</p>".to_owned()
+        } else {
+            format!(
+                "<p class='provider-description'>Each provider uses its primary account when you don’t specify one. In the model picker, use <code>{claude_id}:sonnet</code> or select a named account with <code>{claude_id}+work:sonnet</code>.</p><div class='provider-account-list'><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Authentication</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table></div>"
+            )
+        };
+        let desktop = cfg!(target_os = "macos")
+            && std::env::current_exe().is_ok_and(|path| {
+                path.parent()
+                    .is_some_and(|bin| bin.join("../Resources/setup-workers").is_file())
+            });
+        let runtimes = provider_runtimes(desktop, |backend| backend.image().is_some());
         format!(
-            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>For Claude Code, run <code>{claude_login}</code> on the Control server. Open the sign-in link in your browser.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3><p class='provider-description'>Each provider uses its primary account when you don’t specify one. In the model picker, use <code>{claude_id}:sonnet</code> or select a named account with <code>{claude_id}+work:sonnet</code>.</p><div class='provider-account-list'><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Authentication</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table></div></div>"
+            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>Connect your ChatGPT subscription to use Codex.</p><a class='provider-secondary' href='/providers/sign-in'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Use an API key to run Codex or Claude Code.</p><a class='provider-secondary' href='/providers/api-key'>Add an API key</a></section></div><h3>Accounts</h3>{accounts}{runtimes}</div>"
         )
     }
+}
+
+fn provider_runtimes(desktop: bool, pinned: impl Fn(crate::backend::Backend) -> bool) -> String {
+    use crate::backend::Backend;
+
+    let workers: String = Backend::hosted()
+        .map(|backend| {
+            let id = backend.id();
+            let label = crate::escape(backend.label());
+            let (status, setup) = if pinned(backend) {
+                ("Image pinned", String::new())
+            } else {
+                let (command, separator) = if desktop {
+                    ("\"/Applications/Control.app/Contents/Resources/setup-workers\"", "")
+                } else {
+                    ("nix run .#setup", " --")
+                };
+                let flag = if backend == Backend::Codex || (desktop && backend == Backend::Claude) {
+                    String::new()
+                } else {
+                    format!("{separator} --{id}")
+                };
+                (
+                    "Needs image setup",
+                    format!(
+                        "<dt>Build image</dt><dd><code>{}</code></dd>",
+                        crate::escape(&format!("{command}{flag}"))
+                    ),
+                )
+            };
+            let sign_in = if backend == Backend::Codex {
+                String::new()
+            } else {
+                let command = crate::logins::sign_in_command(&crate::accounts::default_for(backend));
+                format!("<dt>Sign in</dt><dd><code>{}</code></dd>", crate::escape(&command))
+            };
+            let commands = if setup.is_empty() && sign_in.is_empty() {
+                String::new()
+            } else {
+                format!("<dl class='provider-runtime-commands'>{setup}{sign_in}</dl>")
+            };
+            format!("<li><div><strong>{label}</strong><span>{status}</span></div>{commands}</li>")
+        })
+        .collect();
+    format!(
+        "<section class='provider-runtimes'><h3>Provider runtimes</h3><p class='provider-description'>Worker image status and setup commands. Run commands on the Control server.</p><ul>{workers}</ul></section>"
+    )
 }
 const NEW_CHAT_MARK: &str = "<span class='model-default'>New chats</span>";
 /// One endpoint entry as a compact row: an agent-capable local endpoint leads

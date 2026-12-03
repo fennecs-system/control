@@ -94,13 +94,17 @@ pub(crate) fn read() -> io::Result<Store<Backend>> {
 }
 /// Saves accounts.json privately; the server picks the change up (`refresh`).
 fn write(store: &Store<Backend>) -> io::Result<()> {
-    crate::config::write_private("accounts.json", &store.encode()).map_err(|error| match error.kind() {
-        // Setup creates the private configuration folder; say so instead of a bare OS error.
-        io::ErrorKind::NotFound => {
-            io::Error::other("Control's configuration folder does not exist yet: run nix run .#setup first")
-        }
-        _ => error,
-    })
+    crate::config::write_private("accounts.json", &store.encode()).map_err(config_error)
+}
+fn config_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        io::Error::new(
+            error.kind(),
+            "Initialize this node’s configuration with control config init.",
+        )
+    } else {
+        error
+    }
 }
 /// Serialize account changes made by the standalone CLI and operator forms.
 fn edit<T>(change: impl FnOnce(Store<Backend>) -> io::Result<T>) -> io::Result<T> {
@@ -113,7 +117,8 @@ fn edit<T>(change: impl FnOnce(Store<Backend>) -> io::Result<T>) -> io::Result<T
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(directory.join(".accounts.lock"))?;
+        .open(directory.join(".accounts.lock"))
+        .map_err(config_error)?;
     let metadata = lock.metadata()?;
     if !metadata.is_file() || metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::getuid() } {
         return Err(io::Error::other(
@@ -153,6 +158,19 @@ pub(crate) fn ensure_account(
             .map_err(|error| io::Error::other(error.to_string()))?;
         write(&changed)?;
         Ok(entry.into())
+    })
+}
+
+/// A completed device sign-in may become primary only while the account
+/// still holds a subscription credential.
+pub(crate) fn primary_codex_subscription(name: &AccountName) -> io::Result<()> {
+    edit(|store| {
+        let account = store
+            .get(Backend::Codex, name)
+            .filter(|account| account.kind == AccountKind::Subscription)
+            .ok_or_else(|| io::Error::other("The Codex subscription account has changed. Check Providers."))?;
+        crate::logins::locate(&account)?;
+        write(&store.set_default(Backend::Codex, name)?)
     })
 }
 

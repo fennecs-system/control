@@ -58,40 +58,15 @@ control=$package_path/bin/control
 "$control" config init
 config_dir=$("$control" config path)
 
-verify_pin() {
-  local digest=${1#sha256:}
-  if [ "${1#sha256:}" = "$1" ] || [ "${#digest}" -ne 64 ] || [[ "$digest" = *[!0-9a-f]* ]]; then
-    printf '%s\n' 'The engine did not return an immutable SHA-256 image ID; existing pins were preserved.' >&2
-    exit 1
-  fi
-}
-check_pin_target() {
-  if [ -L "$config_dir/$1" ]; then
-    printf '%s\n' "Refusing a symlink image pin: $1" >&2
-    exit 1
-  fi
-}
 for image in "${images[@]}"; do
+  check_image_pin "$config_dir/$image-image-id"
   docker load -i "${image_path[$image]}"
   image_tag=nix
   if [ "$profile" = full ] && [[ "$image" = worker || "$image" = claude || "$image" = grok || "$image" = antigravity ]]; then image_tag=nix-full; fi
-  image_id[$image]=$(docker image inspect "control-${image}:${image_tag}" --format '{{.Id}}')
-  verify_pin "${image_id[$image]}"
-  check_pin_target "${image}-image-id"
+  image_id[$image]=$(read_image_id "control-${image}:${image_tag}")
 done
 
-umask 077
-pin_temp=''
-trap 'if [ -n "$pin_temp" ]; then rm -f -- "$pin_temp"; fi' EXIT
-save_pin() {
-  local name=$1 id=$2
-  check_pin_target "$name"
-  pin_temp=$(mktemp "$config_dir/.$name.XXXXXXXX")
-  printf '%s\n' "$id" > "$pin_temp"
-  mv -f -- "$pin_temp" "$config_dir/$name"
-  pin_temp=''
-}
-for image in "${images[@]}"; do save_pin "${image}-image-id" "${image_id[$image]}"; done
+for image in "${images[@]}"; do write_image_pin "$config_dir/$image-image-id" "${image_id[$image]}"; done
 "$control" config init --provider "$provider" --source-root "$(pwd -P)"
 
 printf '%s\n' 'Setup complete. Checking prerequisites (no model call or credential contents read)…' \

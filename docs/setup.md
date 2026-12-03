@@ -4,9 +4,38 @@ Start with the [README quick start](../README.md). This guide covers the Linux
 builder, manual builds, credentials, configuration, background services and
 Discord. On Linux/NixOS, use the [NixOS guide](NIXOS.md).
 
+## Apple Silicon DMG
+
+Install the app and start a Docker-compatible engine. Use the same Control
+environment variables that you use to start the packaged server, then run:
+
+```sh
+/Applications/Control.app/Contents/Resources/setup-workers
+```
+
+The package includes an XZ-compressed Linux arm64 builder pinned to an upstream
+Nix image digest, plus the source for the app revision. Setup checks the archive
+checksum, loads the builder, and runs it by its local Docker image ID. The
+preview builds the Codex and Claude Code workers and the build-tool image.
+Use `--claude` to select Claude Code on a fresh node. Add `--grok` or
+`--antigravity` to prepare another provider for CLI sign-in.
+Add `--browser` for browser capture or `--full` for expanded worker images.
+Grok builds require at least 8 GiB of Linux builder memory. The first run
+downloads build inputs.
+
+The builder mounts a Docker-managed `/nix` volume keyed to its image ID. Docker
+seeds a new volume from the image. Control releases with the same builder reuse
+that cache. A different builder gets its own volume. Nix deduplicates store
+files and compresses build logs in the volume.
+
+Setup copies source into the short-lived builder and uses a dedicated Docker
+network for downloads. The cache is its sole mount. The container runs with
+`no-new-privileges` and only the `DAC_OVERRIDE` capability required by Nix 2.36
+store imports in this setup.
+
 ## Prerequisites
 
-On macOS you need Nix with flakes, Git, a running Docker-compatible Linux engine
+To build from a checkout on macOS, you need Nix with flakes, Git, a running Docker-compatible Linux engine
 and a Linux Nix builder of the matching architecture: `aarch64-linux` for Apple
 Silicon, `x86_64-linux` for Intel. A Linux host builds its own images.
 

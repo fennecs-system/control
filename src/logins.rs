@@ -331,9 +331,14 @@ pub(crate) fn command(
     }
     if backend == Backend::Codex && args.as_slice() == ["login"] {
         crate::shutdown::install(spawner)?;
-        return codex_device(&account, &crate::shutdown::requested, |prompt| {
-            println!("Open {} and enter {}", prompt.verification_url(), prompt.code());
-        });
+        return codex_device(
+            &account,
+            &codex_device_image()?,
+            &crate::shutdown::requested,
+            |prompt| {
+                println!("Open {} and enter {}", prompt.verification_url(), prompt.code());
+            },
+        );
     }
     if action == Some("check") {
         let cooling = crate::providers::accounts::live();
@@ -428,10 +433,23 @@ fn private_directory(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const WORKER_SETUP: &str =
+    "Open Control.app on macOS to finish worker setup, or run nix run .#setup from a Control checkout.";
+
+pub(crate) fn codex_device_image() -> io::Result<String> {
+    Backend::Codex.image().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("The Codex worker image is not configured. {WORKER_SETUP}"),
+        )
+    })
+}
+
 /// Run the provider's own device login and publish its completed credential
 /// by rename. Neither UI nor Control reads the credential value.
 pub(crate) fn codex_device(
     account: &Account,
+    image: &str,
     cancelled: &dyn Fn() -> bool,
     prompt: impl FnOnce(control_codex::DeviceCode),
 ) -> io::Result<()> {
@@ -441,9 +459,20 @@ pub(crate) fn codex_device(
     {
         return Err(fail("Choose a named Codex subscription account."));
     }
-    let image = Backend::Codex
-        .image()
-        .ok_or_else(|| fail("Build and pin the Codex worker image first."))?;
+    let isolation = crate::engine::isolation();
+    if isolation.image_labels(&image.into()).is_err() {
+        return Err(if isolation.ready_cancellable(cancelled) {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Docker cannot find the pinned Codex worker image. {WORKER_SETUP}"),
+            )
+        } else {
+            io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Control cannot reach Docker. Start a Linux Docker engine and make the docker command available to Control, then retry sign-in.",
+            )
+        });
+    }
     let node = crate::config::node_id().map_err(fail)?;
     let directory = directory(Backend::Codex, &account.id.name)?;
     private_directory(&directory)?;
@@ -477,12 +506,12 @@ pub(crate) fn codex_device(
     let name = format!("control-codex-login-{tag}");
     control_codex::device_login(
         control_codex::DeviceLogin {
-            isolation: crate::engine::isolation(),
+            isolation,
             name: &name,
             node: &node,
             owner: owner(&metadata),
             directory: &stage.0,
-            image: &image,
+            image,
         },
         cancelled,
         prompt,

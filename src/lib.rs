@@ -47,6 +47,7 @@ use control_url_names as url_names;
 mod attempt_control;
 mod cli;
 mod compaction;
+mod desktop_setup;
 mod doctor;
 mod engine;
 mod federation;

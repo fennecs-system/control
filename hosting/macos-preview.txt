@@ -1,8 +1,16 @@
 Control preview for Apple Silicon (macOS 14.0 or later)
 
-Drag Control.app to Applications. This local test build is ad hoc signed.
-For a preview alongside an existing Control installation, start a separate
-node in Terminal using the four commands below. Keep that terminal open.
+Drag Control.app to Applications, then open it. This test build is ad hoc signed.
+On first launch, choose Set Up. Control opens a progress page in your browser
+while its bundled Nix container builds the worker and build-tool images.
+The page opens Providers when setup finishes. Docker must be installed.
+
+To use the control command from Terminal, double-click Install Control CLI
+on the mounted disk image after dragging Control.app into Applications.
+The installer offers to add ~/.local/bin to PATH for new terminals.
+
+The Finder launcher uses a separate preview node on port 18080. To start the
+same node from Terminal, run the four commands below and keep Terminal open.
 
   export CONTROL_CONFIG_DIR="$HOME/Library/Application Support/Control Preview/config"
   export CONTROL_STATE_DIR="$HOME/Library/Application Support/Control Preview/state"
@@ -16,6 +24,22 @@ In another terminal, set the same three variables and run:
 Use `tui` instead of `open` for the terminal UI. Use `doctor` to inspect
 runtime prerequisites. Stop the preview server with Ctrl-C.
 
-The app was built with Nix. The CLI and web UI run without host Nix.
-Running Linux workers requires a compatible Docker engine and provisioned
-worker images. The preview does not provision Docker or builder images.
+Manual worker setup
+
+Start Docker Desktop or another Docker-compatible engine with its docker
+command available in Terminal. In a terminal with the same Control variables
+as the preview server, run:
+
+  /Applications/Control.app/Contents/Resources/setup-workers
+
+This uses the bundled Linux Nix builder to install the Codex and Claude Code
+workers and the offline build-tool image. Run control claude login to sign in
+to Claude Code. Use --claude to select Claude Code on a fresh node. Add --grok
+or --antigravity for another provider, --browser for browser capture, or --full
+for workers with additional runtimes. The first run needs
+internet access for build inputs and can take a while. A Docker volume caches
+the Nix store for this builder image. An updated builder starts a fresh cache.
+No macOS Nix installation or separate Linux VM
+is required. Run the check below after setup, then sign in to your provider.
+
+  /Applications/Control.app/Contents/MacOS/control doctor
