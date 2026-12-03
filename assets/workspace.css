@@ -135,16 +135,22 @@
 .drawer-toolbar button{padding:4px 8px;border:1px solid var(--line);background:transparent;color:var(--muted);font:inherit;font-size:12px}
 .drawer-toolbar button:hover,.drawer-toolbar button[aria-pressed=true]{color:var(--purple);border-color:#b5a0ff55;background:#b5a0ff0a}
 .session-view:has([name=chat-drawer][open][data-expanded]){--focus-composer-height:88px;overflow:hidden}
-.session-view:has([name=chat-drawer][open][data-expanded])>.sidebar,
-.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header,
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell{margin-inline-start:0}
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header{position:fixed;inset:6px auto auto 6px;z-index:102;height:auto;padding:0;border:0;background:none}
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header .header-left>:not(.workspace-menu-toggle),
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header .header-right,
 .session-view:has([name=chat-drawer][open][data-expanded]) .conversation-toggle{display:none}
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header .workspace-menu-toggle{display:inline-flex}
 .session-view:has([name=chat-drawer][open][data-expanded]) .conversation-heading>:not([open][data-expanded]),
 .session-view:has([name=chat-drawer][open][data-expanded]) .chat-transcript{visibility:hidden}
 [name=chat-drawer][open][data-expanded] .artifact-drawer{position:fixed;inset:0 0 var(--focus-composer-height);width:auto;border:0;box-shadow:none;z-index:100;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr);gap:4px;padding:6px}
 [name=chat-drawer][open][data-expanded] .drawer-toolbar{grid-column:2;grid-row:1;align-items:center}
-[name=chat-drawer][open][data-expanded] .artifact-pane-files{grid-column:1;grid-row:1;display:flex;gap:8px;align-items:center;min-width:0;max-height:38px;white-space:nowrap;overflow:auto}
+[name=chat-drawer][open][data-expanded] .artifact-pane-files{grid-column:1;grid-row:1;display:flex;gap:8px;align-items:center;min-width:0;max-height:38px;margin-inline-start:40px;white-space:nowrap;overflow:auto}
 [name=chat-drawer][open][data-expanded] .artifact-pane-files p{margin:0}
 [name=chat-drawer][open][data-expanded] .artifact-pane-files button{width:auto;flex:0 0 auto;white-space:nowrap}
+@media(max-width:580px){
+  [name=chat-drawer][open][data-expanded] .artifact-pane-files{margin-inline-start:50px}
+}
 [name=chat-drawer][open][data-expanded] .artifact-pane-view{grid-column:1/-1;grid-row:2;min-width:0;min-height:0;padding-top:4px;gap:4px}
 [name=chat-drawer][open][data-expanded] .artifact-pane-view>h3{display:none}
 [name=chat-drawer][open][data-expanded] .preview-pane-view{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr);gap:4px}
