@@ -117,18 +117,25 @@ kept). A running Control picks changes up by itself. The file they write:
 `kind` is `subscription`, `api_key` (typed `api-key`) or `cloud`; `cap`, `enabled` (default true) and `label` are optional,
 `default` cannot be redefined, and `defaults` names an enabled account.
 
-**Web sign-in.** Open **Manage → Models & providers → Connect a provider**.
+**Web sign-in.** Open **Manage → Providers → Connect a Codex subscription**.
 Codex subscription sign-in starts the same device flow as the Control CLI.
 Continue in the provider's browser page, enter the code, then check status
 in Control. The node saves the credential when the provider confirms.
-The web form also accepts a private API key for a named Codex or Claude account.
+Choose **Add an API key** in Providers to save a private key for a named
+Codex or Claude Code account.
 Claude subscriptions use the native Claude Code sign-in. The standalone CLI
 runs on the node even when its web service is unavailable. A remote browser
 needs access to the Control node to start a login or save a key.
 
 **API keys.** An API-key account bills the key's owner per use instead of a
-subscription's allowance. Add it with `--kind api-key`, then pipe its key into
-`control BACKEND key --account NAME`: the key is read once from standard input
+subscription's allowance. Both account kinds select the same CLI runtime.
+For example, `codex+work:MODEL` runs the model through Codex with the named
+`work` account. A tool-capable `local:NAME` endpoint instead runs turns
+through Control's native HTTP tool loop. The model selector currently has
+no `openai:` backend.
+
+Add a CLI API-key account with `--kind api-key`, then pipe its key into
+`control BACKEND key --account NAME`. The key is read once from standard input
 (never a terminal or an argument), checked only for shape, written 0600 into
 the account's directory, and the command prints only `key saved`. `check` and
 `control accounts list` then report `api-key: present` from file metadata, with

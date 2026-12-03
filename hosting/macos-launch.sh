@@ -25,7 +25,7 @@ running() {
 images_ready() {
     local image pin
     command -v docker >/dev/null && docker info >/dev/null 2>&1 || return 1
-    for image in worker build; do
+    for image in worker build claude; do
         pin=$(cat "$CONTROL_CONFIG_DIR/$image-image-id" 2>/dev/null) || return 1
         [[ "$pin" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
         docker image inspect "$pin" >/dev/null 2>&1 || return 1

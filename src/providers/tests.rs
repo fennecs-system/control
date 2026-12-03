@@ -788,7 +788,7 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
     assert!(!lines[0].contains("cooling"), "{lines:?}");
     assert!(page.contains("<code>claude+second</code>"), "{page}");
     assert!(
-        page.contains("/providers/sign-in?provider=claude&amp;account=second#api-key"),
+        page.contains("/providers/api-key?provider=claude&amp;account=second"),
         "{page}"
     );
     assert!(
@@ -822,8 +822,8 @@ fn a_providers_page_without_saved_logins_offers_sign_in_and_hides_placeholder_ac
     };
     let page = AccountPage::of(&runtime, super::accounts::now()).render_with(|_| false);
     assert!(page.contains("No accounts connected yet."));
-    assert!(page.contains("/providers/sign-in#codex-subscription"));
-    assert!(page.contains("/providers/sign-in#api-key"));
+    assert!(page.contains("href='/providers/sign-in'"));
+    assert!(page.contains("href='/providers/api-key'"));
     assert!(!page.contains("<table"));
     assert!(!page.contains("codex+pending"));
 }
@@ -834,7 +834,10 @@ fn provider_runtime_status_and_commands_are_independent_of_accounts() {
     let page = provider_runtimes(true, |backend| backend == Backend::Codex);
     assert!(page.contains("Image pinned"));
     assert_eq!(page.matches("Needs image setup").count(), 3);
-    for backend in [Backend::Claude, Backend::Grok, Backend::Antigravity] {
+    assert_eq!(page.matches("<dt>Build image</dt>").count(), 3);
+    assert_eq!(page.matches("<dt>Sign in</dt>").count(), 3);
+    assert!(page.contains("setup-workers&quot;</code></dd><dt>Sign in</dt><dd><code>control claude login"));
+    for backend in [Backend::Grok, Backend::Antigravity] {
         assert!(page.contains(&format!("setup-workers&quot; --{}", backend.id())));
         assert!(page.contains(&format!("control {} login", backend.id())));
     }

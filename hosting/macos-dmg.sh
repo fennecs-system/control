@@ -101,6 +101,11 @@ hdiutil create -volname 'Control Preview' -srcfolder "$staging" -format UDRW "$w
 hdiutil attach -nobrowse -noautoopen -mountpoint "$mount_dir" "$work/Control.dmg" >/dev/null
 mounted=true
 SetFile -a C "$mount_dir"
+cp "$here/macos-cli-icon.png" "$work/cli-icon.png"
+sips -i "$work/cli-icon.png" >/dev/null
+cli_installer="$mount_dir/Install Control CLI.command"
+cat "$work/cli-icon.png/..namedfork/rsrc" > "$cli_installer/..namedfork/rsrc"
+SetFile -a C "$cli_installer"
 hdiutil detach "$mount_dir" >/dev/null
 mounted=false
 hdiutil convert "$work/Control.dmg" -format UDZO -o "$output"

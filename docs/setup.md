@@ -15,8 +15,10 @@ environment variables that you use to start the packaged server, then run:
 
 The package includes an XZ-compressed Linux arm64 builder pinned to an upstream
 Nix image digest, plus the source for the app revision. Setup checks the archive
-checksum, loads the builder, and runs it by its local Docker image ID. Add
-`--claude`, `--grok`, or `--antigravity` to prepare a provider for CLI sign-in.
+checksum, loads the builder, and runs it by its local Docker image ID. The
+preview builds the Codex and Claude Code workers and the build-tool image.
+Use `--claude` to select Claude Code on a fresh node. Add `--grok` or
+`--antigravity` to prepare another provider for CLI sign-in.
 Add `--browser` for browser capture or `--full` for expanded worker images.
 Grok builds require at least 8 GiB of Linux builder memory. The first run
 downloads build inputs.

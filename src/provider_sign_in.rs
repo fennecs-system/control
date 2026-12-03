@@ -16,6 +16,7 @@ use std::{
 };
 
 const PAGE: &str = "/providers/sign-in";
+const KEYS: &str = "/providers/api-key";
 const STATUS: &str = "/providers/sign-in/status";
 const PROVIDERS: &str = "/?view=providers";
 const API_KEY_BACKENDS: [Backend; 2] = [Backend::Codex, Backend::Claude];
@@ -122,34 +123,36 @@ pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: 
             Policy::Restricted,
         ));
     }
-    if path != PAGE {
+    if !matches!(path, PAGE | KEYS) {
         return None;
     }
     Some(match method {
         "GET" => {
             let fields = crate::fields(query);
-            page(
-                sign_ins,
-                field(&fields, "provider"),
-                field(&fields, "account"),
-                field(&fields, "saved"),
-                "",
-            )
+            let name = field(&fields, "account");
+            if path == KEYS {
+                key_page(field(&fields, "provider"), name, field(&fields, "saved"), "")
+            } else {
+                page(sign_ins, name, "")
+            }
         }
         "POST" => {
             let mut fields = crate::fields(&String::from_utf8_lossy(body));
             let bytes = zeroize::Zeroizing::new(fields.remove("key").unwrap_or_default());
             let provider = field(&fields, "provider");
             let name = field(&fields, "account");
-            let result = match field(&fields, "action") {
-                "key" => save_key(spawner, provider, name, bytes.as_bytes()).map(|()| "/providers/sign-in?saved=yes"),
-                "codex" => named(name)
+            let action = field(&fields, "action");
+            let result = match (path, action) {
+                (_, "key") => {
+                    save_key(spawner, provider, name, bytes.as_bytes()).map(|()| "/providers/api-key?saved=yes")
+                }
+                (PAGE, "codex") => named(name)
                     .and_then(|name| sign_ins.start(spawner, name))
                     .map(|()| PAGE),
-                "primary" => sign_ins
+                (PAGE, "primary") => sign_ins
                     .make_primary(field(&fields, "attempt"))
                     .map(|()| "/?view=providers#saved"),
-                "cancel" => {
+                (PAGE, "cancel") => {
                     if let Some(attempt) = sign_ins.latest()
                         && field(&fields, "attempt").parse::<u64>().ok() == Some(attempt.id)
                     {
@@ -167,7 +170,8 @@ pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: 
                     &format!("Location: {location}\r\n"),
                     Policy::Restricted,
                 ),
-                Err(error) => page(sign_ins, provider, name, "", &error.to_string()),
+                Err(error) if path == KEYS || action == "key" => key_page(provider, name, "", &error.to_string()),
+                Err(error) => page(sign_ins, name, &error.to_string()),
             }
         }
         _ => Response::built(
@@ -238,18 +242,7 @@ fn progress(attempt: &Attempt) -> (&'static str, bool, String) {
     (phase, progress.active(), html)
 }
 
-fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &str) -> Response {
-    let options: String = API_KEY_BACKENDS
-        .into_iter()
-        .map(|backend| {
-            let id = backend.id();
-            let selected = if provider == id { " selected" } else { "" };
-            format!(
-                "<option value='{id}'{selected}>{}</option>",
-                crate::escape(backend.label())
-            )
-        })
-        .collect();
+fn page(sign_ins: &SignIns, account: &str, error: &str) -> Response {
     let account = crate::escape(account);
     let (active, progress) = sign_ins.latest().map_or_else(
         || (false, String::new()),
@@ -263,17 +256,46 @@ fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &
             (active, format!("<div data-sign-in-phase='{phase}'{live}>{html}</div>"))
         },
     );
-    let status = if !error.is_empty() {
-        format!("<p role='alert'>{}</p>", crate::escape(error))
-    } else if saved == "yes" {
-        "<p class='save-confirmation' role='status'>API key saved. Choose the account in the model picker.</p>".into()
+    let content = format!(
+        "<section id='codex-subscription' class='provider-section'><p class='provider-description'>Choose an account nickname to sign in with ChatGPT.</p>{progress}<form class='provider-credentials provider-connect-form' method='post' action='{PAGE}'><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><div class='provider-actions'><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></div></form></section>"
+    );
+    form_page("Connect a Codex subscription", &content, error, active)
+}
+
+fn key_page(provider: &str, account: &str, saved: &str, error: &str) -> Response {
+    let options: String = API_KEY_BACKENDS
+        .into_iter()
+        .map(|backend| {
+            let id = backend.id();
+            let selected = if provider == id { " selected" } else { "" };
+            format!(
+                "<option value='{id}'{selected}>{}</option>",
+                crate::escape(backend.label())
+            )
+        })
+        .collect();
+    let account = crate::escape(account);
+    let status = if error.is_empty() && saved == "yes" {
+        "<p class='save-confirmation' role='status'>API key saved. Choose the account in the model picker.</p>"
     } else {
+        ""
+    };
+    let content = format!(
+        "<section id='api-key' class='provider-section'><p class='provider-description'>Use an API key to run Codex or Claude Code. Usage is billed to the key owner.</p>{status}<form class='provider-credentials' method='post' action='{KEYS}'><label>Run turns with<select name='provider'>{options}</select></label><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><div class='provider-actions'><button class='primary' name='action' value='key'>Save API key</button></div></form></section>"
+    );
+    form_page("Add an API key", &content, error, false)
+}
+
+fn form_page(title: &str, content: &str, error: &str, active: bool) -> Response {
+    let alert = if error.is_empty() {
         String::new()
+    } else {
+        format!("<p role='alert'>{}</p>", crate::escape(error))
     };
     let body = crate::pages::shell(
         "providers",
         &format!(
-            "<div class='providers-page provider-sign-in'><p><a href='{PROVIDERS}'>← Providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-sign-in-options'><section id='codex-subscription' class='provider-section'><h3>Codex subscription</h3><p class='provider-description'>Choose an account nickname to sign in with ChatGPT.</p>{progress}<form class='provider-credentials provider-connect-form' method='post' action='{PAGE}'><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><div class='provider-actions'><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></div></form></section><section id='api-key' class='provider-section'><h3>API key</h3><p class='provider-description'>Usage is billed to the key owner.</p><form class='provider-credentials' method='post' action='{PAGE}'><label>Provider<select name='provider'>{options}</select></label><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><div class='provider-actions'><button class='primary' name='action' value='key'>Save API key</button></div></form></section></div></div>",
+            "<div class='providers-page provider-sign-in'><p><a href='{PROVIDERS}'>← Providers</a></p><h2>{title}</h2>{alert}{content}</div>",
         ),
     );
     let (body, policy) = if active {
@@ -326,7 +348,7 @@ mod tests {
             &SignIns::default(),
             &spawner,
             "POST",
-            PAGE,
+            KEYS,
             b"action=key&provider=claude&account=test&key=PRIVATE-CANARY%20bad",
         )
         .unwrap();
@@ -337,6 +359,25 @@ mod tests {
         assert!(page.starts_with("HTTP/1.1 400"));
         assert!(page.contains("type='password'"));
         assert!(!page.contains("PRIVATE-CANARY"));
+    }
+
+    #[test]
+    fn subscription_and_key_forms_have_separate_destinations() {
+        let spawner = Spawner::new(Arc::new(Inline::default()));
+        let get = |target| {
+            let Response::Built(bytes) = http(&SignIns::default(), &spawner, "GET", target, &[]).unwrap() else {
+                panic!("expected a built page");
+            };
+            String::from_utf8(bytes).unwrap()
+        };
+        let subscription = get(PAGE);
+        assert!(subscription.contains("Sign in with ChatGPT"));
+        assert!(!subscription.contains("type='password'"));
+        let keys = get("/providers/api-key?provider=claude&account=work");
+        assert!(keys.contains("action='/providers/api-key'"));
+        assert!(keys.contains("value='claude' selected"));
+        assert!(keys.contains("value='work'"));
+        assert!(!keys.contains("Sign in with ChatGPT"));
     }
 
     #[test]
@@ -351,7 +392,7 @@ mod tests {
         assert!(sign_ins.make_primary("42").is_err());
         *attempt.progress() = Progress::Saved;
         assert!(sign_ins.make_primary("41").is_err());
-        let Response::Built(bytes) = page(&sign_ins, "", "", "", "") else {
+        let Response::Built(bytes) = page(&sign_ins, "", "") else {
             panic!("expected the sign-in page")
         };
         let page = String::from_utf8(bytes).unwrap();
@@ -376,7 +417,7 @@ mod tests {
             };
             String::from_utf8(bytes).unwrap()
         };
-        let page = body(page(&sign_ins, "", "", "", ""));
+        let page = body(page(&sign_ins, "", ""));
         assert!(page.contains("data-sign-in-status='/providers/sign-in/status?attempt=42'"));
         assert!(!page.contains("Refresh:"));
         let status = |id| {

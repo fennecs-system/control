@@ -15,6 +15,7 @@ on:
       - flake.lock
       - hosting/macos-builder-image.sh
       - hosting/macos-builder.nix
+      - hosting/macos-cli-icon.png
       - hosting/macos-dmg.sh
       - hosting/macos-icon.png
       - hosting/macos-install-cli.command

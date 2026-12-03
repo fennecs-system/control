@@ -5,7 +5,8 @@ set -euo pipefail
 usage() {
     printf '%s\n' \
         'Usage: setup-workers [--claude] [--grok] [--antigravity] [--browser] [--full]' \
-        'Builds and installs Control worker and build-tool images with the bundled Nix container.' \
+        'Builds the Codex, Claude Code, and build-tool images with the bundled Nix container.' \
+        '--claude selects Claude Code as the initial provider for a new node.' \
         'Reuses a Docker volume for the Nix store. No host Nix or Git checkout is needed.'
 }
 profile=lite
@@ -52,8 +53,7 @@ builder_id=$(read_image_id "$builder_tag")
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_id")" = "$system"
 store_volume="control-nix-arm64-${builder_id#sha256:}"
 
-images=(worker build)
-if [[ "$provider" == claude ]]; then images+=(claude); fi
+images=(worker build claude)
 if "$grok"; then images+=(grok); fi
 if "$antigravity"; then images+=(antigravity); fi
 if "$browser"; then images+=(browser); fi

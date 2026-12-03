@@ -506,8 +506,8 @@ impl AccountPage {
                     Cloud => "Cloud",
                 };
                 let sign_in = match (backend, account.kind) {
-                    (Codex | Claude, ApiKey) => Some(("api-key", "Set API key")),
-                    (Codex, Subscription) => Some(("codex-subscription", "Sign in")),
+                    (Codex | Claude, ApiKey) => Some(format!("<a href='/providers/api-key?provider={id}&amp;account={name}'>Set API key</a>")),
+                    (Codex, Subscription) => Some(format!("<a href='/providers/sign-in?account={name}'>Sign in</a>")),
                     _ => None,
                 };
                 let cooling = self.notes.iter().find(|note| note.backend == backend && note.account == *name).map(|note| {
@@ -523,11 +523,7 @@ impl AccountPage {
                         (true, Some(cooling)) => cooling,
                         (true, None) => "Enabled".to_owned(),
                     } + &accounts::agent_use(account).map(|using| format!(" · {using}")).unwrap_or_default(),
-                    if let Some((section, label)) = sign_in.filter(|_| !name.is_implicit()) {
-                        format!("<a href='/providers/sign-in?provider={id}&amp;account={name}#{section}'>{label}</a>")
-                    } else {
-                        crate::escape(&crate::logins::sign_in_command(account))
-                    }
+                    sign_in.filter(|_| !name.is_implicit()).unwrap_or_else(|| crate::escape(&crate::logins::sign_in_command(account)))
                 ))
             })
             .collect();
@@ -545,7 +541,7 @@ impl AccountPage {
             });
         let runtimes = provider_runtimes(desktop, |backend| backend.image().is_some());
         format!(
-            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>Connect your ChatGPT subscription to use Codex.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3>{accounts}{runtimes}</div>"
+            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>Connect your ChatGPT subscription to use Codex.</p><a class='provider-secondary' href='/providers/sign-in'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Use an API key to run Codex or Claude Code.</p><a class='provider-secondary' href='/providers/api-key'>Add an API key</a></section></div><h3>Accounts</h3>{accounts}{runtimes}</div>"
         )
     }
 }
@@ -565,25 +561,31 @@ fn provider_runtimes(desktop: bool, pinned: impl Fn(crate::backend::Backend) -> 
                 } else {
                     ("nix run .#setup", " --")
                 };
-                let flag = if backend == Backend::Codex {
+                let flag = if backend == Backend::Codex || (desktop && backend == Backend::Claude) {
                     String::new()
                 } else {
                     format!("{separator} --{id}")
                 };
                 (
                     "Needs image setup",
-                    format!("<code>{}</code>", crate::escape(&format!("{command}{flag}"))),
+                    format!(
+                        "<dt>Build image</dt><dd><code>{}</code></dd>",
+                        crate::escape(&format!("{command}{flag}"))
+                    ),
                 )
             };
             let sign_in = if backend == Backend::Codex {
                 String::new()
             } else {
                 let command = crate::logins::sign_in_command(&crate::accounts::default_for(backend));
-                format!("<code>{}</code>", crate::escape(&command))
+                format!("<dt>Sign in</dt><dd><code>{}</code></dd>", crate::escape(&command))
             };
-            format!(
-                "<li><div><strong>{label}</strong><span>{status}</span></div><div class='provider-runtime-commands'>{setup}{sign_in}</div></li>"
-            )
+            let commands = if setup.is_empty() && sign_in.is_empty() {
+                String::new()
+            } else {
+                format!("<dl class='provider-runtime-commands'>{setup}{sign_in}</dl>")
+            };
+            format!("<li><div><strong>{label}</strong><span>{status}</span></div>{commands}</li>")
         })
         .collect();
     format!(
