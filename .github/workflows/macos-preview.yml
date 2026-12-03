@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/macos-preview.yml
+      - assets/desktop-setup.*
       - flake.lock
       - hosting/macos-builder-image.sh
       - hosting/macos-builder.nix
@@ -20,6 +21,8 @@ on:
       - hosting/macos-preview.txt
       - hosting/macos-setup-workers.sh
       - hosting/setup-image-pins.sh
+      - src/desktop_setup.rs
+      - web/src/desktop_setup.rs
 
 permissions:
   contents: read

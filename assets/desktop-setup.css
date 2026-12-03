@@ -1,0 +1,98 @@
+:root {
+    color-scheme: dark;
+    background: #121019;
+    color: #f1eafd;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    min-height: 100svh;
+    margin: 0;
+    padding: 2rem 1.25rem;
+    background: radial-gradient(ellipse at 50% 42%, #241a38 0%, #121019 62%);
+}
+
+.setup {
+    width: min(100%, 30rem);
+    text-align: center;
+}
+
+.setup-logo {
+    display: grid;
+    place-items: center;
+    position: relative;
+    width: 168px;
+    height: 168px;
+    margin: 0 auto 1.5rem;
+}
+
+.setup-spinner {
+    position: absolute;
+    inset: 0;
+    animation: setup-spin 1.5s steps(12, end) infinite;
+}
+
+.setup-spinner::before {
+    content: "";
+    position: absolute;
+    inset: calc(50% - 3px) auto auto calc(50% - 3px);
+    width: 6px;
+    height: 6px;
+    box-shadow:
+        0 -73px #e1caff, 37px -63px #4f3768, 63px -37px #4f3768,
+        73px 0 #4f3768, 63px 37px #4f3768, 37px 63px #4f3768,
+        0 73px #4f3768, -37px 63px #634482, -63px 37px #8156a9,
+        -73px 0 #a174cf, -63px -37px #bb90e9, -37px -63px #cfa9fb;
+}
+
+@keyframes setup-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .setup-spinner { animation: none; }
+}
+
+h1 {
+    margin: 0 0 1.25rem;
+    font-size: clamp(1.875rem, 7vw, 2.75rem);
+    line-height: 1.1;
+    letter-spacing: -0.045em;
+}
+
+h2 {
+    margin: 0;
+    color: #d8b9fa;
+    font: 600 0.875rem ui-monospace, monospace;
+}
+
+p {
+    max-width: 29rem;
+    margin: 0.75rem auto 0;
+    color: #c4b7d2;
+    line-height: 1.55;
+}
+
+.setup-check {
+    display: inline-block;
+    margin-top: 1.25rem;
+    padding: 0.45rem;
+    color: #d8b9fa;
+    font-size: 0.875rem;
+    text-underline-offset: 0.2em;
+}
+
+[data-message],
+[data-phase="failed"] :is(.setup-progress, .setup-spinner, .setup-check) {
+    display: none;
+}
+
+[data-phase="starting-docker"] [data-message="starting-docker"],
+[data-phase="building"] [data-message="building"],
+[data-phase="failed"] [data-message="failed"] {
+    display: block;
+}

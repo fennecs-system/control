@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Set up Control</title>
+  <link rel="stylesheet" href="/desktop-setup/style.css">
+</head>
+<body>
+  <main class="setup" data-desktop-setup="{{status}}" data-complete="{{providers}}" data-phase="{{phase}}">
+    <div class="setup-logo" aria-hidden="true">
+      <span class="setup-spinner"></span>
+      <img src="/desktop-setup/icon.png" alt="" width="104" height="104">
+    </div>
+    <h1>Set up Control</h1>
+    <div class="setup-progress" role="status">
+      <div data-message="starting-docker">
+        <h2>Waiting for Docker</h2>
+        <p>Control will start preparing its worker images as soon as Docker is ready.</p>
+      </div>
+      <div data-message="building">
+        <h2>Preparing worker images</h2>
+        <p>Control is downloading build inputs and preparing its worker and build-tool images in Docker. The first build can take a few minutes.</p>
+      </div>
+    </div>
+    <div data-message="failed" role="alert">
+      <h2>Worker setup stopped</h2>
+      <p>Check that Docker is running, then reopen Control to retry. Look for the error in <code>launcher.log</code> in the preview node’s state folder.</p>
+    </div>
+    <a class="setup-check" href="/desktop-setup">Check status</a>
+  </main>
+</body>
+</html>

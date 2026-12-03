@@ -45,7 +45,10 @@ prepare() {
             sleep 2
         done
     fi
-    if ! images_ready; then "$resources/setup-workers"; fi
+    if ! images_ready; then
+        write_status building
+        "$resources/setup-workers"
+    fi
 }
 
 lock="$CONTROL_STATE_DIR/.launcher-lock"
@@ -89,11 +92,11 @@ if ! images_ready; then
         alert 'Install and start Docker Desktop or another Docker-compatible engine, then reopen Control.'
         exit 1
     fi
-    if ! /usr/bin/osascript -e 'display dialog "Control needs to build its worker images in Docker. The first build downloads several gigabytes and can take a while." with title "Set Up Control" buttons {"Cancel", "Set Up"} default button "Set Up" cancel button "Cancel"' >/dev/null; then
+    if ! /usr/bin/osascript -e 'display dialog "Control needs to build its worker images in Docker. The first build needs an internet connection and can take a while." with title "Set Up Control" buttons {"Cancel", "Set Up"} default button "Set Up" cancel button "Cancel"' >/dev/null; then
         exit 0
     fi
     installing=true
-    write_status building
+    write_status starting-docker
     start_server
     "$control" open --desktop-setup
     if ! prepare >>"$log" 2>&1; then
