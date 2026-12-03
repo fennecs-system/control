@@ -9,6 +9,8 @@ mod canvas;
 mod desktop_setup;
 mod drawer;
 mod previews;
+mod provider_sign_in;
+mod status_poll;
 use control_context::commands::{self, DEFINITIONS as COMMANDS};
 
 fn completions(value: &str) -> Vec<usize> {
@@ -1584,7 +1586,7 @@ fn main() -> Result<(), JsValue> {
         .and_then(|w| w.document())
         .ok_or_else(|| JsValue::from_str("No document"))?;
     attach_confirmations(&document)?;
-    if desktop_setup::attach(&document)? {
+    if desktop_setup::attach(&document)? || provider_sign_in::attach(&document)? {
         return Ok(());
     }
     if attach_live(&document)? {

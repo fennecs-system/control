@@ -5,6 +5,10 @@ On first launch, choose Set Up. Control opens a progress page in your browser
 while its bundled Nix container builds the worker and build-tool images.
 The page opens Providers when setup finishes. Docker must be installed.
 
+To use the control command from Terminal, double-click Install Control CLI
+on the mounted disk image after dragging Control.app into Applications.
+The installer offers to add ~/.local/bin to PATH for new terminals.
+
 The Finder launcher uses a separate preview node on port 18080. To start the
 same node from Terminal, run the four commands below and keep Terminal open.
 

@@ -2,13 +2,9 @@
 # Finder entry point for the Apple Silicon preview.
 set -euo pipefail
 umask 077
-export PATH="${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:$HOME/.orbstack/bin:/Applications/Docker.app/Contents/Resources/bin"
-preview="$HOME/Library/Application Support/Control Preview"
-export CONTROL_CONFIG_DIR="${CONTROL_CONFIG_DIR:-$preview/config}"
-export CONTROL_STATE_DIR="${CONTROL_STATE_DIR:-$preview/state}"
-export CONTROL_ADDR="${CONTROL_ADDR:-127.0.0.1:18080}"
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 resources="$here/../Resources"
+source "$resources/node-env.sh"
 control="$here/control"
 mkdir -p "$CONTROL_STATE_DIR"
 log="$CONTROL_STATE_DIR/launcher.log"

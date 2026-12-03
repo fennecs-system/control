@@ -11,18 +11,24 @@ on:
     paths:
       - .github/workflows/macos-preview.yml
       - assets/desktop-setup.*
+      - assets/navigation.css
       - flake.lock
       - hosting/macos-builder-image.sh
       - hosting/macos-builder.nix
       - hosting/macos-dmg.sh
       - hosting/macos-icon.png
+      - hosting/macos-install-cli.command
       - hosting/macos-launch.sh
+      - hosting/macos-node-env.sh
       - hosting/macos-nix-builder.conf
       - hosting/macos-preview.txt
       - hosting/macos-setup-workers.sh
       - hosting/setup-image-pins.sh
       - src/desktop_setup.rs
+      - src/provider_sign_in.rs
       - web/src/desktop_setup.rs
+      - web/src/provider_sign_in.rs
+      - web/src/status_poll.rs
 
 permissions:
   contents: read

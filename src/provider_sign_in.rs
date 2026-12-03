@@ -16,6 +16,7 @@ use std::{
 };
 
 const PAGE: &str = "/providers/sign-in";
+const STATUS: &str = "/providers/sign-in/status";
 const PROVIDERS: &str = "/?view=providers";
 const API_KEY_BACKENDS: [Backend; 2] = [Backend::Codex, Backend::Claude];
 
@@ -99,6 +100,28 @@ impl SignIns {
 
 pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: &str, body: &[u8]) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if method == "GET" && path == STATUS {
+        let fields = crate::fields(query);
+        let id = field(&fields, "attempt").parse().ok();
+        let (phase, active, html) = sign_ins.latest().filter(|attempt| Some(attempt.id) == id).map_or_else(
+            || {
+                (
+                    "ended",
+                    false,
+                    "<p role='status'>This sign-in attempt has ended.</p>".into(),
+                )
+            },
+            |attempt| progress(&attempt),
+        );
+        let payload = serde_json::json!([phase, active, html]).to_string();
+        return Some(Response::built(
+            "200 OK",
+            "application/json",
+            payload.as_bytes(),
+            "",
+            Policy::Restricted,
+        ));
+    }
     if path != PAGE {
         return None;
     }
@@ -180,6 +203,41 @@ fn save_key(spawner: &Spawner, provider: &str, name: &str, bytes: &[u8]) -> io::
     crate::logins::save_key(spawner, &account, &key)
 }
 
+fn progress(attempt: &Attempt) -> (&'static str, bool, String) {
+    let progress = attempt.progress();
+    let name = crate::escape(attempt.account.as_str());
+    let id = attempt.id;
+    let check = format!("<a class='provider-secondary' href='{PAGE}'>Check status</a>");
+    let cancel = format!(
+        "<form method='post' action='{PAGE}'><input type='hidden' name='attempt' value='{id}'><button class='provider-secondary' name='action' value='cancel'>Cancel sign-in</button></form>"
+    );
+    let (phase, html) = match &*progress {
+        Progress::Starting => (
+            "starting",
+            format!(
+                "<p role='status'>Starting Codex sign-in for {name}…</p><div class='provider-actions'>{check}{cancel}</div>"
+            ),
+        ),
+        Progress::Approve(prompt) => (
+            "approve",
+            format!(
+                "<p role='status'>Enter <code class='provider-device-code'>{}</code> in ChatGPT to connect {name}.</p><div class='provider-actions'><a class='primary' href='{}' target='_blank' rel='noopener noreferrer'>Continue to ChatGPT ↗</a>{check}{cancel}</div>",
+                crate::escape(prompt.code()),
+                prompt.verification_url()
+            ),
+        ),
+        Progress::Saved => (
+            "saved",
+            format!(
+                "<p class='save-confirmation' role='status'>Codex account {name} is connected.</p><div class='provider-actions'><form method='post' action='{PAGE}'><input type='hidden' name='attempt' value='{id}'><button class='primary' name='action' value='primary'>Make {name} the primary Codex account</button></form><a class='provider-secondary' href='{PROVIDERS}'>Back to Providers</a></div>"
+            ),
+        ),
+        Progress::Failed(error) => ("failed", format!("<p role='alert'>{}</p>", crate::escape(error))),
+        Progress::Cancelled => ("cancelled", "<p role='status'>Codex sign-in cancelled.</p>".into()),
+    };
+    (phase, progress.active(), html)
+}
+
 fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &str) -> Response {
     let options: String = API_KEY_BACKENDS
         .into_iter()
@@ -193,45 +251,18 @@ fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &
         })
         .collect();
     let account = crate::escape(account);
-    let latest = sign_ins.latest();
-    let mut progress = String::new();
-    let mut refresh = "";
-    if let Some(attempt) = latest {
-        let name = crate::escape(attempt.account.as_str());
-        let check = "<a class='provider-secondary' href='/providers/sign-in'>Check status</a>";
-        let cancel = || {
-            format!(
-                "<form method='post' action='{PAGE}'><input type='hidden' name='attempt' value='{}'><button class='provider-secondary' name='action' value='cancel'>Cancel sign-in</button></form>",
-                attempt.id
-            )
-        };
-        progress = match &*attempt.progress() {
-            Progress::Starting => {
-                refresh = "Refresh: 2\r\n";
-                format!(
-                    "<p role='status'>Starting Codex sign-in for {name}…</p>{check}{}",
-                    cancel()
-                )
-            }
-            Progress::Approve(prompt) => {
-                refresh = "Refresh: 5\r\n";
-                format!(
-                    "<p role='status'>Continue in your browser and enter <code>{}</code> to connect {name}.</p><p><a class='provider-secondary' href='{}' target='_blank' rel='noopener noreferrer'>Continue to ChatGPT ↗</a> {check}</p>{}",
-                    crate::escape(prompt.code()),
-                    prompt.verification_url(),
-                    cancel()
-                )
-            }
-            Progress::Saved => {
-                format!(
-                    "<p class='save-confirmation' role='status'>Codex account {name} is connected.</p><p>Use {name} for Codex turns that do not specify an account.</p><form method='post' action='{PAGE}'><input type='hidden' name='attempt' value='{}'><button class='primary' name='action' value='primary'>Make {name} the primary Codex account</button></form>",
-                    attempt.id
-                )
-            }
-            Progress::Failed(error) => format!("<p role='alert'>{}</p>", crate::escape(error)),
-            Progress::Cancelled => "<p role='status'>Codex sign-in cancelled.</p>".into(),
-        };
-    }
+    let (active, progress) = sign_ins.latest().map_or_else(
+        || (false, String::new()),
+        |attempt| {
+            let (phase, active, html) = progress(&attempt);
+            let live = if active {
+                format!(" data-sign-in-status='{STATUS}?attempt={}'", attempt.id)
+            } else {
+                String::new()
+            };
+            (active, format!("<div data-sign-in-phase='{phase}'{live}>{html}</div>"))
+        },
+    );
     let status = if !error.is_empty() {
         format!("<p role='alert'>{}</p>", crate::escape(error))
     } else if saved == "yes" {
@@ -242,15 +273,20 @@ fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &
     let body = crate::pages::shell(
         "providers",
         &format!(
-            "<p><a href='{PROVIDERS}'>← Providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-page'><section id='codex-subscription' class='provider-section'><h3>Codex subscription</h3><p>Choose a nickname for this account in Control, then sign in with ChatGPT.</p>{progress}<form method='post' action='{PAGE}'><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></form></section><section id='api-key' class='provider-section'><h3>API key</h3><p>Usage is billed to the key owner.</p><form method='post' action='{PAGE}'><label>Provider<select name='provider'>{options}</select></label><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><button class='primary' name='action' value='key'>Save API key</button></form></section></div>",
+            "<div class='providers-page provider-sign-in'><p><a href='{PROVIDERS}'>← Providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-sign-in-options'><section id='codex-subscription' class='provider-section'><h3>Codex subscription</h3><p class='provider-description'>Choose an account nickname to sign in with ChatGPT.</p>{progress}<form class='provider-credentials provider-connect-form' method='post' action='{PAGE}'><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><div class='provider-actions'><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></div></form></section><section id='api-key' class='provider-section'><h3>API key</h3><p class='provider-description'>Usage is billed to the key owner.</p><form class='provider-credentials' method='post' action='{PAGE}'><label>Provider<select name='provider'>{options}</select></label><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><div class='provider-actions'><button class='primary' name='action' value='key'>Save API key</button></div></form></section></div></div>",
         ),
     );
+    let (body, policy) = if active {
+        (crate::web_assets::with_client(&body), Policy::Client)
+    } else {
+        (body, Policy::Restricted)
+    };
     Response::built(
         if error.is_empty() { "200 OK" } else { "400 Bad Request" },
         "text/html; charset=utf-8",
         body.as_bytes(),
-        refresh,
-        Policy::Restricted,
+        "",
+        policy,
     )
 }
 
@@ -322,5 +358,38 @@ mod tests {
         assert!(page.contains("Make work the primary Codex account"));
         assert!(page.contains("name='attempt' value='42'"));
         assert!(!page.contains("Refresh:"));
+    }
+
+    #[test]
+    fn an_active_attempt_polls_only_its_own_status_fragment() {
+        let attempt = Arc::new(Attempt {
+            id: 42,
+            account: AccountName::try_from("work").unwrap(),
+            cancelled: AtomicBool::new(false),
+            progress: Mutex::new(Progress::Starting),
+        });
+        let sign_ins = SignIns(Mutex::new(Some(Arc::clone(&attempt))));
+        let spawner = Spawner::new(Arc::new(Inline::default()));
+        let body = |response| {
+            let Response::Built(bytes) = response else {
+                panic!("expected a built response")
+            };
+            String::from_utf8(bytes).unwrap()
+        };
+        let page = body(page(&sign_ins, "", "", "", ""));
+        assert!(page.contains("data-sign-in-status='/providers/sign-in/status?attempt=42'"));
+        assert!(!page.contains("Refresh:"));
+        let status = |id| {
+            let response = body(http(&sign_ins, &spawner, "GET", &format!("{STATUS}?attempt={id}"), &[]).unwrap());
+            serde_json::from_str::<(String, bool, String)>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        assert_eq!(status(41).0, "ended");
+        assert_eq!(status(42).0, "starting");
+        assert!(status(42).1);
+        *attempt.progress() = Progress::Saved;
+        let (phase, active, html) = status(42);
+        assert_eq!(phase, "saved");
+        assert!(!active);
+        assert!(html.contains("Make work the primary Codex account"));
     }
 }
