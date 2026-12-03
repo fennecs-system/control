@@ -345,8 +345,8 @@ impl Stones {
 }
 
 /// One shared abstract marker, also reused by dynamically loaded rows.
-const MARKER: &str = "grave-diamond";
-const MARKER_SYMBOL: &str = "<svg class='svg-defs' aria-hidden='true' focusable='false'><symbol id='grave-diamond' viewBox='0 0 64 64'><path d='M32 10L49 32L32 54L15 32Z' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='miter'/></symbol></svg>";
+const MARKER: &str = "grave-hexagon";
+const MARKER_SYMBOL: &str = "<svg class='svg-defs' aria-hidden='true' focusable='false'><symbol id='grave-hexagon' viewBox='0 0 64 64'><path d='M32 8L52.785 20L52.785 44L32 56L11.215 44L11.215 20Z' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='miter'/></symbol></svg>";
 
 /// The graveyard: the ground beneath the live task trees on the Bots page,
 /// with the dead bots' headstones (the page selected by `query`, whose search

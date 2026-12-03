@@ -550,12 +550,18 @@ impl Checked {
                         (true, Some(cooling)) => cooling,
                         (true, None) => "Enabled".to_owned(),
                     } + &accounts::agent_use(account).map(|using| format!(" · {using}")).unwrap_or_default(),
-                    crate::escape(&crate::logins::sign_in_command(account))
+                    if !name.is_implicit() && (backend == crate::backend::Backend::Codex
+                        || backend == crate::backend::Backend::Claude && account.kind == crate::accounts::AccountKind::ApiKey)
+                    {
+                        format!("<a href='/providers/sign-in?provider={id}&amp;account={name}'>Connect</a>")
+                    } else {
+                        crate::escape(&crate::logins::sign_in_command(account))
+                    }
                 )
             })
             .collect();
         format!(
-            "<h4 class='model-group'>Accounts</h4><p class='provider-description'>Select one with <code>backend+account:model</code>. Add one with <code>control accounts add BACKEND NAME</code>, or <code>--kind api-key</code> for an API key, which bills per use.</p><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Kind</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table>"
+            "<h4 class='model-group'>Accounts</h4><p><a class='provider-secondary' href='/providers/sign-in'>Connect a provider</a></p><p class='provider-description'>Select one with <code>backend+account:model</code>. Add one with <code>control accounts add BACKEND NAME</code>, or <code>--kind api-key</code> for an API key, which bills per use.</p><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Kind</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table>"
         )
     }
 }

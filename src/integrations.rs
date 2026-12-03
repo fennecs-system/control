@@ -9,6 +9,7 @@ pub(crate) struct Integrations {
     search: Searcher,
     google: crate::google_connect::Connection,
     secrets: NodeSecrets,
+    provider_sign_ins: crate::provider_sign_in::SignIns,
 }
 impl Integrations {
     pub(crate) fn new() -> Self {
@@ -17,6 +18,7 @@ impl Integrations {
             search: Searcher::default(),
             google: crate::google_connect::Connection::detected(&secrets),
             secrets,
+            provider_sign_ins: Default::default(),
         }
     }
     /// Web search's limits and answer cache.
@@ -30,6 +32,9 @@ impl Integrations {
     /// The node's secrets vault as this process holds it.
     pub(crate) fn secrets(&self) -> &NodeSecrets {
         &self.secrets
+    }
+    pub(crate) fn provider_sign_ins(&self) -> &crate::provider_sign_in::SignIns {
+        &self.provider_sign_ins
     }
     /// What is connected, for the tools a turn lists.
     pub(crate) fn connected(&self) -> control_context::Connected {

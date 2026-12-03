@@ -1010,7 +1010,7 @@ pub fn command(command: control_agent::Command<'_>) -> std::io::Result<()> {
         // The key goes to the CLI's standard input only; its own output is
         // discarded and it never echoes the key.
         SignIn::Key(key) => {
-            let mut child = isolation.spawn(&spec, Streams::new(Stream::Piped, Stream::Null, Stream::Inherit))?;
+            let mut child = isolation.spawn(&spec, Streams::new(Stream::Piped, Stream::Null, Stream::Null))?;
             let written = child
                 .stdin
                 .take()
@@ -1099,3 +1099,6 @@ fn login_container(
     .env("CODEX_HOME", "/home/agent/.codex")
     .args(["codex", "login", method, "-c", "cli_auth_credentials_store=\"file\""]))
 }
+
+mod device_login;
+pub use device_login::{DeviceCode, DeviceLogin, device_login};
