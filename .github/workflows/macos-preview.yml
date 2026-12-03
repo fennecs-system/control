@@ -12,6 +12,8 @@ on:
       - .github/workflows/macos-preview.yml
       - hosting/macos-builder-image.sh
       - hosting/macos-dmg.sh
+      - hosting/macos-icon.png
+      - hosting/macos-launch.sh
       - hosting/macos-nix-builder.conf
       - hosting/macos-preview.txt
       - hosting/macos-setup-workers.sh

@@ -144,11 +144,42 @@ fn printed_browser_link_is_private_single_use_and_needs_no_browser_opener() {
     assert!(
         cookie.starts_with("control_operator=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict")
     );
+    let setup_url = format!("http://{addr}/desktop-setup");
+    assert_eq!(
+        client.get(&setup_url).send().unwrap().status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let setup = || {
+        client
+            .get(&setup_url)
+            .header(reqwest::header::COOKIE, cookie.split(';').next().unwrap())
+            .send()
+            .unwrap_or_else(|_| panic!("desktop setup request failed"))
+    };
+    let status_path = fixture.0.join("state/desktop-setup-status");
+    fs::write(&status_path, "building\n").unwrap();
+    fs::set_permissions(&status_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let progress = setup();
+    assert_eq!(progress.headers()["refresh"], "3");
+    assert!(progress.text().unwrap().contains("getting its worker images ready"));
+    fs::write(&status_path, "ready\n").unwrap();
+    let ready = setup();
+    assert_eq!(ready.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(ready.headers()[reqwest::header::LOCATION], "/?view=providers");
     assert!(!unlock_path.exists());
     assert_eq!(redeem(first.clone()).status(), reqwest::StatusCode::UNAUTHORIZED);
-    let second = link();
+    let mut second = link();
     assert!(first != second, "each invocation must generate a fresh link");
-    assert_eq!(redeem(second).status(), reqwest::StatusCode::SEE_OTHER);
+    second.set_query(Some("desktop-setup=1"));
+    let response = redeem(second);
+    assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[reqwest::header::LOCATION], "/desktop-setup");
+
+    let mut third = link();
+    third.set_query(Some("next=https://outside.example"));
+    let response = redeem(third);
+    assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[reqwest::header::LOCATION], "/");
 }
 
 #[test]

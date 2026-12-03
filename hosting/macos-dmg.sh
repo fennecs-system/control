@@ -20,6 +20,7 @@ contents=$staging/Control.app/Contents
 resources=$contents/Resources
 mkdir -p "$contents/MacOS" "$resources"
 install -m 755 "$binary" "$contents/MacOS/control"
+install -m 755 "$here/macos-launch.sh" "$contents/MacOS/launch-control"
 install -m 755 "$here/macos-setup-workers.sh" "$resources/setup-workers"
 install -m 644 "$here/macos-nix-builder.conf" "$here/setup-image-pins.sh" "$resources"
 if [[ $# == 3 ]]; then
@@ -30,6 +31,18 @@ fi
 gzip -t "$resources/builder.tar.gz"
 revision=$("$binary" --version --json | ruby -rjson -e 'j = JSON.parse(STDIN.read); abort "Expected a committed build" if j["dirty"] || j.fetch("revision") !~ /\A[0-9a-f]{40}\z/; puts j["revision"]')
 git -C "$here/.." archive "$revision" | gzip -n > "$resources/control-source.tar.gz"
+
+iconset="$staging/Control.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$here/macos-icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$here/macos-icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$resources/Control.icns"
+rm -r "$iconset"
+cp "$resources/Control.icns" "$staging/.VolumeIcon.icns"
+SetFile -a C "$staging"
 
 # Nix's Darwin toolchain records a load command for its Apple libiconv.
 # Control imports no symbols from it. Use the matching system install name
@@ -51,8 +64,9 @@ cat > "$contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>control</string>
+    <key>CFBundleExecutable</key><string>launch-control</string>
     <key>CFBundleIdentifier</key><string>dev.control.preview</string>
+    <key>CFBundleIconFile</key><string>Control.icns</string>
     <key>CFBundleName</key><string>Control</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -61,6 +75,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 plutil -lint "$contents/Info.plist"
+codesign --force --sign - "$contents/MacOS/control"
 codesign --force --sign - "$staging/Control.app"
 codesign --verify --deep --strict "$staging/Control.app"
 env -i PATH=/usr/bin:/bin "$contents/MacOS/control" --version --json

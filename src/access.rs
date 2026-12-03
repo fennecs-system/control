@@ -110,7 +110,13 @@ impl Access {
         if method == "GET"
             && let Some(rest) = target.strip_prefix("/unlock")
         {
-            let token = rest
+            let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+            let destination = if query == "desktop-setup=1" {
+                "/desktop-setup"
+            } else {
+                "/"
+            };
+            let token = path
                 .strip_prefix('/')
                 .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
             let unlocked = token.is_some_and(|token| {
@@ -126,7 +132,7 @@ impl Access {
                     "text/plain",
                     b"",
                     &format!(
-                        "Location: /\r\nSet-Cookie: control_operator={}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n",
+                        "Location: {destination}\r\nSet-Cookie: control_operator={}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n",
                         self.session
                     ),
                     control_http::Policy::Access,
@@ -138,7 +144,7 @@ impl Access {
                     "303 See Other",
                     "text/plain",
                     b"",
-                    "Location: /\r\n",
+                    &format!("Location: {destination}\r\n"),
                     control_http::Policy::Access,
                 );
             } else {
@@ -187,31 +193,36 @@ fn sign_in_link() -> io::Result<String> {
 #[derive(Debug, PartialEq, Eq)]
 enum OpenMode {
     Browser,
+    DesktopSetup,
     Link,
     Help,
 }
 fn open_mode(args: &[String]) -> io::Result<OpenMode> {
     match args {
         [] => Ok(OpenMode::Browser),
+        [flag] if flag == "--desktop-setup" => Ok(OpenMode::DesktopSetup),
         [flag] if flag == "--link" => Ok(OpenMode::Link),
         [flag] if matches!(flag.as_str(), "--help" | "-h") => Ok(OpenMode::Help),
-        _ => Err(io::Error::other("Use control open [--link]")),
+        _ => Err(io::Error::other("Use control open [--link | --desktop-setup]")),
     }
 }
 pub fn command(args: &[String]) -> io::Result<()> {
     let mode = open_mode(args)?;
     if mode == OpenMode::Help {
         println!(
-            "control open: open a local sign-in link in the default browser\ncontrol open --link: print a one-use local sign-in link without opening a browser"
+            "control open: open a local sign-in link in the default browser\ncontrol open --desktop-setup: open the desktop setup page after sign-in\ncontrol open --link: print a one-use local sign-in link without opening a browser"
         );
         return Ok(());
     }
-    let url = sign_in_link()?;
+    let mut url = sign_in_link()?;
     if mode == OpenMode::Link {
         // Only the explicitly requested one-use link is printed, never the
         // persistent operator credential. Ordinary open keeps its output quiet.
         writeln!(io::stdout().lock(), "{url}")?;
         return Ok(());
+    }
+    if mode == OpenMode::DesktopSetup {
+        url.push_str("?desktop-setup=1");
     }
     #[cfg(target_os = "macos")]
     let status = Command::new("open").arg(&url).status()?;
