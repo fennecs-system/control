@@ -380,14 +380,22 @@ pub(crate) fn respond(
         if method == "POST" && path == "/providers" {
             let f = fields(&String::from_utf8_lossy(body));
             // Clearing a cooldown changes node state, saved like any run change.
-            let result = if f.get("action").is_some_and(|a| a == "account-clear") {
+            let account = f.get("action").is_some_and(|a| a == "account-clear");
+            let result = if account {
                 providers::clear_account(&mut state.runtime, &f)
                     .and_then(|()| stage.save(state).map_err(|_| "Could not save the cleared account"))
             } else {
                 providers::save_with(&mut state.runtime, &f, providers::save_settings)
             };
             let (status, extra, body) = match result {
-                Ok(()) => ("303 See Other", "Location: /?view=providers#saved\r\n", String::new()),
+                Ok(()) => {
+                    let location = if account {
+                        "Location: /?view=providers#saved\r\n"
+                    } else {
+                        "Location: /?view=models#saved\r\n"
+                    };
+                    ("303 See Other", location, String::new())
+                }
                 Err(message) => ("400 Bad Request", "", message.to_owned()),
             };
             let _ = control_http::respond(

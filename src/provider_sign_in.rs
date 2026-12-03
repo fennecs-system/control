@@ -16,7 +16,7 @@ use std::{
 };
 
 const PAGE: &str = "/providers/sign-in";
-const MODELS: &str = "/?view=providers";
+const PROVIDERS: &str = "/?view=providers";
 
 #[derive(Default)]
 pub(crate) struct SignIns(Mutex<Option<Arc<Attempt>>>);
@@ -210,7 +210,7 @@ fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &
     let body = crate::pages::shell(
         "providers",
         &format!(
-            "<p><a href='{MODELS}'>← Models &amp; providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-page'><section class='provider-section'><h3>Codex subscription</h3>{progress}<form method='post' action='{PAGE}'><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></form></section><section class='provider-section'><h3>API key</h3><p>API usage is billed to the key owner. Claude subscriptions sign in through the Claude Code CLI.</p><form method='post' action='{PAGE}'><label>Provider<select name='provider'><option value='codex'{}>Codex</option><option value='claude'{}>Claude Code</option></select></label><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><button class='primary' name='action' value='key'>Save API key</button></form></section></div>",
+            "<p><a href='{PROVIDERS}'>← Providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-page'><section class='provider-section'><h3>Codex subscription</h3>{progress}<form method='post' action='{PAGE}'><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></form></section><section class='provider-section'><h3>API key</h3><p>Choose Claude Code or Codex. API usage is billed to the key owner.</p><form method='post' action='{PAGE}'><label>Provider<select name='provider'><option value='codex'{}>Codex</option><option value='claude'{}>Claude Code</option></select></label><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><button class='primary' name='action' value='key'>Save API key</button></form></section></div>",
             selected("codex"),
             selected("claude"),
         ),

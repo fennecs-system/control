@@ -127,7 +127,7 @@ fn sole_configured_model_is_selected_without_an_explicit_default() {
 }
 #[test]
 fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
-    let html = render(&crate::runtime::Runtime::default());
+    let html = Page::of(&crate::runtime::Runtime::default()).render();
     let form = html
         .split("<details class='model-add'>")
         .nth(1)
@@ -355,7 +355,11 @@ fn text_models_are_edited_in_place_and_validated_like_new_entries() {
             .unwrap()
             .contains(r#""thinking":"low""#)
     );
-    assert!(render(&state.runtime).contains("<option value='low' selected>low</option>"));
+    assert!(
+        Page::of(&state.runtime)
+            .render()
+            .contains("<option value='low' selected>low</option>")
+    );
     *fields.last_mut().unwrap() = ("thinking", "maximal");
     assert!(
         save_with(&mut state.runtime, &form(&fields), |_| panic!(
@@ -501,7 +505,7 @@ fn duplicate_role_entries_merge_on_load_keeping_settings_and_references() {
     assert!(merge_duplicates(&mut models, &mut settings).is_empty());
 }
 #[test]
-fn agent_models_group_integrations_and_local_and_summary_only_entries_sit_apart() {
+fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
     let mut state = crate::State::default();
     state
         .runtime
@@ -515,15 +519,12 @@ fn agent_models_group_integrations_and_local_and_summary_only_entries_sit_apart(
         ..crate::model_calls::tests::endpoint()
     };
     state.runtime.compaction.models.push(agent);
-    let html = render(&state.runtime);
+    let html = Page::of(&state.runtime).render();
     let (agents, summaries) = html.split_once("aria-labelledby='summary-models-heading'").unwrap();
-    let (integrations, local) = agents.split_once("<h4 class='model-group'>Local</h4>").unwrap();
-    // Integrations: the hosted default, selectable from its row.
-    assert!(
-        integrations.contains("<h4 class='model-group'>Integrations</h4>")
-            && integrations.contains("name='provider' value='codex'")
-    );
-    assert!(integrations.contains("aria-pressed='true'") && integrations.contains("class='model-default'>Default"));
+    let (hosted, local) = agents.split_once("<h4 class='model-group'>Local</h4>").unwrap();
+    // The hosted default is selectable from its row.
+    assert!(hosted.contains("<h4 class='model-group'>Hosted</h4>") && hosted.contains("name='provider' value='codex'"));
+    assert!(hosted.contains("aria-pressed='true'") && hosted.contains("class='model-default'>New chats"));
     // Local: the tool-serving endpoint, once, with the same one-click default
     // in its row; the text-only endpoint is not an agent model.
     let select = "name='action' value='select'><input type='hidden' name='provider' value='local'><input type='hidden' name='model' value='qwen-agent'><button class='model-choice' aria-pressed='false'>";
@@ -593,7 +594,7 @@ fn agent_models_group_integrations_and_local_and_summary_only_entries_sit_apart(
             .iter()
             .all(|m| m.backend != crate::backend::Backend::Local)
     );
-    assert!(row(&render(&state.runtime), "qwen-agent").contains("class='model-default'>Default"));
+    assert!(row(&Page::of(&state.runtime).render(), "qwen-agent").contains("class='model-default'>New chats"));
     // The saved settings load back: a local default is checked against its endpoint.
     let settings = migrate(serde_json::from_slice(&saved).unwrap(), &[]).unwrap();
     assert!(local_default(
@@ -640,12 +641,12 @@ fn local_endpoint_cards_carry_a_live_statistics_line_read_only_while_open() {
         ..crate::model_calls::tests::endpoint()
     };
     runtime.compaction.models.push(cli);
-    let html = render(&runtime);
+    let html = Page::of(&runtime).render();
     assert!(!html.contains("data-live-src") && !html.contains("data-live="));
     // A local endpoint's card gets a slot keyed by its name, filled from
     // /providers/live every 5 s while the page is open.
     runtime.compaction.models.push(crate::model_calls::tests::endpoint());
-    let html = render(&runtime);
+    let html = Page::of(&runtime).render();
     assert_eq!(
         html.matches("data-live-src='/providers/live' data-live-every='5'")
             .count(),
@@ -771,7 +772,7 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
         ),
         ..Default::default()
     };
-    let page = render(&runtime);
+    let page = AccountPage::of(&runtime, now).render();
     assert!(
         page.contains("cooling until ") && page.contains("UTC (in 5m)") && page.contains(">Clear</button>"),
         "{page}"
@@ -794,7 +795,7 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
         "{page}"
     );
     assert!(
-        page.contains("<code>codex+default</code> <span class='model-default'>Default</span>"),
+        page.contains("<code>codex+default</code> <span class='model-default'>Primary</span>"),
         "{page}"
     );
     assert!(page.contains("codex login (on the host)"), "{page}");
@@ -831,8 +832,12 @@ fn the_operator_opens_an_api_key_to_agents_by_command_and_sees_it_on_the_page() 
         accounts: crate::accounts::Store::default().add(closed).unwrap(),
         ..Default::default()
     };
-    assert!(render(&runtime).contains("Enabled · operator only"));
+    assert!(
+        AccountPage::of(&runtime, accounts::now())
+            .render()
+            .contains("Enabled · operator only")
+    );
     runtime.accounts = runtime.accounts.set_agents(codex, &key, AgentUse::Agents).unwrap();
-    let page = render(&runtime);
+    let page = AccountPage::of(&runtime, accounts::now()).render();
     assert!(page.contains("Enabled · agents may use"), "{page}");
 }

@@ -1009,6 +1009,8 @@ fn operator_pages_match_their_pinned_bytes() {
         ("view_authority", "/?view=authority", ""),
         ("view_knowledge_review", "/?view=knowledge-review", ""),
         ("view_providers", "/?view=providers", ""),
+        ("view_models", "/?view=models", ""),
+        ("provider_sign_in", "/providers/sign-in?provider=claude", ""),
         ("view_tools", "/?view=tools", ""),
         ("view_tools_search", "/?view=tools&q=room+read", ""),
         ("view_tools_lens", "/?view=tools&q=lens:gene-0001", ""),
@@ -1102,7 +1104,7 @@ fn models_page_matches_its_pinned_bytes() {
     runtime.backend = crate::backend::Backend::Local;
     runtime.model = Some("qwen-agent".into());
     let state = Store::new(state);
-    let pages = [("view_providers_models", "GET", "/?view=providers", "", "")];
+    let pages = [("view_models_configured", "GET", "/?view=models", "", "")];
     assert_pinned(changed(&state, &pages));
 }
 
