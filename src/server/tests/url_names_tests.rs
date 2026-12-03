@@ -185,6 +185,7 @@ fn current_names_serve_and_pages_link_only_to_current_names() {
         "/?view=agents".to_owned(),
         "/?view=rooms".to_owned(),
         "/?view=tools".to_owned(),
+        "/?view=models".to_owned(),
         "/?view=providers".to_owned(),
         "/knowledge".to_owned(),
         "/bots/history".to_owned(),

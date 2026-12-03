@@ -404,7 +404,7 @@ fn term_and_interrupt_save_state_and_release_the_single_writer_lock() {
             .next()
             .unwrap();
         let page = client
-            .get(format!("http://localhost:{}/?view=providers", addr.port()))
+            .get(format!("http://localhost:{}/?view=models", addr.port()))
             .header(reqwest::header::COOKIE, cookie)
             .send()
             .unwrap()

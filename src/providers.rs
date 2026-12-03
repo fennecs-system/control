@@ -379,82 +379,23 @@ pub(crate) struct Page {
     backend: crate::backend::Backend,
     /// The default model (`Runtime::configured_model`).
     model: String,
-    /// The saved agent models, each with its backend's default account.
-    saved: Vec<(Model, crate::accounts::AccountName)>,
-    /// Every hosted backend's accounts, each with its backend's default account.
-    accounts: Vec<(Account, crate::accounts::AccountName)>,
-    /// The cooling accounts' notes.
-    notes: Vec<accounts::Note>,
+    saved: Vec<Model>,
     endpoints: Vec<crate::model_calls::Endpoint>,
     settings: crate::compaction::Settings,
 }
 type Account = crate::accounts::Account<crate::backend::Backend>;
 impl Page {
-    pub(crate) fn of(runtime: &crate::runtime::Runtime, now: crate::accounts::UnixSeconds) -> Self {
+    pub(crate) fn of(runtime: &crate::runtime::Runtime) -> Self {
         Self {
             backend: runtime.backend,
             model: runtime.configured_model(),
-            saved: configured(runtime)
-                .into_iter()
-                .map(|entry| {
-                    let account = runtime.accounts.default_name(entry.backend);
-                    (entry, account)
-                })
-                .collect(),
-            accounts: crate::backend::Backend::hosted()
-                .flat_map(|backend| {
-                    let default = runtime.accounts.default_name(backend);
-                    runtime
-                        .accounts
-                        .of(backend)
-                        .map(move |account| (account, default.clone()))
-                })
-                .collect(),
-            notes: accounts::notes(runtime, now),
+            saved: configured(runtime),
             endpoints: runtime.compaction.models.clone(),
             settings: runtime.compaction.settings.clone(),
         }
     }
-    /// Whether each account has a login, and for an API key how it reaches
-    /// turns. This reads the login files and `permissions.json`, so the
-    /// server calls it after the state lock. It shows presence only.
-    pub(crate) fn sign_ins(self) -> Checked {
-        let logins = self
-            .accounts
-            .iter()
-            .map(
-                |(account, _)| match (crate::logins::locate(account).is_ok(), account.kind) {
-                    (true, crate::accounts::AccountKind::ApiKey) => {
-                        Login::Key(crate::ports::key_relay::decision(account.id.backend).describe())
-                    }
-                    (true, crate::accounts::AccountKind::Subscription | crate::accounts::AccountKind::Cloud) => {
-                        Login::SignedIn
-                    }
-                    (false, _) => Login::Missing,
-                },
-            )
-            .collect();
-        Checked { page: self, logins }
-    }
-}
-/// The Models page with each account's login checked: what it renders from.
-pub(crate) struct Checked {
-    page: Page,
-    /// One per account, in order.
-    logins: Vec<Login>,
-}
-enum Login {
-    Missing,
-    SignedIn,
-    /// An API key is saved; how it reaches turns.
-    Key(String),
-}
-pub fn render(runtime: &crate::runtime::Runtime) -> String {
-    Page::of(runtime, accounts::now()).sign_ins().render()
-}
-impl Checked {
     pub(crate) fn render(&self) -> String {
-        let page = &self.page;
+        let page = self;
         // While this page is open its client reads each local server's statistics
         // every few seconds; a closed or hidden page reads nothing.
         let live = if page.endpoints.iter().any(|m| m.cli.is_none()) {
@@ -463,25 +404,19 @@ impl Checked {
             ""
         };
         let mut html = format!(
-            "<div class='providers-page'{live}><h2>Models &amp; providers</h2><p class='provider-description'><a href='/google'>Google Docs and Sheets</a></p><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><section class='provider-section' aria-labelledby='agent-models-heading'><h3 id='agent-models-heading'>Agent models</h3><p class='provider-description'>Select the default for new DMs and spawned agents.</p><h4 class='model-group'>Integrations</h4><div class='model-list' aria-label='Integration models'>"
+            "<div class='providers-page'{live}><h2>Models</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><section class='provider-section' aria-labelledby='agent-models-heading'><h3 id='agent-models-heading'>Agent models</h3><p class='provider-description'>Choose the model for new DMs and spawned agents that don’t specify one.</p><h4 class='model-group'>Hosted</h4><div class='model-list' aria-label='Hosted models'>"
         );
-        for (entry, account) in &page.saved {
+        for entry in &page.saved {
             let model = crate::escape(&entry.model);
             let id = entry.backend.id();
             let label = entry.backend.label();
             let selected = entry.backend == page.backend && entry.model == page.model;
-            // The default runs on its backend's default account; name it when it is not the implicit one.
-            let marker = match (selected, account.is_implicit()) {
-                (false, _) => String::new(),
-                (true, true) => DEFAULT_MARK.to_owned(),
-                (true, false) => format!("<span class='model-default'>Default · {id}+{account}</span>"),
-            };
+            let marker = if selected { NEW_CHAT_MARK } else { "" };
             let capacity = entry.capacity;
             html.push_str(&format!("<section class='model-row'><form method='post' action='/providers'><input type='hidden' name='action' value='select'><input type='hidden' name='provider' value='{id}'><input type='hidden' name='model' value='{model}'><button class='model-choice' aria-pressed='{selected}'><span class='model-dot' aria-hidden='true'></span><span class='model-name'><span class='model-id' title='{model}'>{model}</span><span class='model-provider'>{label}</span></span>{marker}</button></form><details class='model-edit'><summary aria-label='Edit {label} model {model}'>Edit</summary><div class='model-edit-body'><form method='post' action='/providers'><input type='hidden' name='action' value='edit'><input type='hidden' name='provider' value='{id}'><input type='hidden' name='old_model' value='{model}'><label>Model ID<input name='model' required maxlength='100' value='{model}' spellcheck='false' autocapitalize='none'></label><button class='primary'>Save model</button></form>"));
             html.push_str(&format!("<form class='model-capacity' method='post' action='/providers'><input type='hidden' name='action' value='capacity'><input type='hidden' name='provider' value='{id}'><input type='hidden' name='model' value='{model}'><h4>Context capacity</h4><p class='provider-description'>Leave context tokens empty to use the provider policy. Instructions that cannot fit are reported, never truncated.</p><div class='provider-fields'><label>Context tokens<input name='context_tokens' type='number' min='1' placeholder='Unknown' value='{}'></label><label>Output token reserve<input name='output_tokens' type='number' min='1' value='{}'></label><label>Provider/tool token reserve<input name='overhead_tokens' type='number' min='0' value='{}'></label></div><p class='provider-description'>Input bytes conservatively count as tokens.</p><button class='primary'>Save capacity</button></form></div></details></section>",capacity.map(|c|c.context_tokens.to_string()).unwrap_or_default(),capacity.map_or(2048,|c|c.output_tokens),capacity.map_or(4096,|c|c.overhead_tokens)));
         }
         html.push_str("</div>");
-        html.push_str(&self.accounts());
         // Every local endpoint that serves tool calls runs agent turns too: it is
         // listed with the same one-click default, and its connection is edited here only.
         html.push_str("<h4 class='model-group'>Local</h4><div class='model-list' aria-label='Local models'>");
@@ -493,7 +428,7 @@ impl Checked {
             html.push_str(&endpoint_row(page, model));
         }
         // One form for every hosted backend, so the list does not grow with them.
-        html.push_str("</div><details class='model-add'><summary>+ New model</summary><form method='post' action='/providers'><input type='hidden' name='action' value='add'><h4>Integration</h4><div class='provider-fields'><label>Provider<select name='provider'>");
+        html.push_str("</div><details class='model-add'><summary>+ New model</summary><form method='post' action='/providers'><input type='hidden' name='action' value='add'><h4>Hosted model</h4><div class='provider-fields'><label>Provider<select name='provider'>");
         for backend in crate::backend::Backend::hosted() {
             html.push_str(&format!(
                 "<option value='{}'>{}</option>",
@@ -517,43 +452,75 @@ impl Checked {
         html.push_str("</div>");
         html
     }
-    /// The Integrations group's account rows: each backend's accounts with
-    /// their kind, whether a login is present, and the command that signs
-    /// one in. Metadata only.
-    fn accounts(&self) -> String {
-        let rows: String = self
-            .page
-            .accounts
-            .iter()
-            .zip(&self.logins)
-            .map(|((account, default), login)| {
+}
+
+/// Provider account metadata copied under the state lock.
+pub(crate) struct AccountPage {
+    accounts: Vec<(Account, crate::accounts::AccountName)>,
+    notes: Vec<accounts::Note>,
+}
+
+impl AccountPage {
+    pub(crate) fn of(runtime: &crate::runtime::Runtime, now: crate::accounts::UnixSeconds) -> Self {
+        Self {
+            accounts: crate::backend::Backend::hosted()
+                .flat_map(|backend| {
+                    let default = runtime.accounts.default_name(backend);
+                    runtime
+                        .accounts
+                        .of(backend)
+                        .map(move |account| (account, default.clone()))
+                })
+                .collect(),
+            notes: accounts::notes(runtime, now),
+        }
+    }
+    /// Check sign-ins outside the state lock and show presence only.
+    pub(crate) fn render(&self) -> String {
+        use crate::backend::Backend::{Claude, Codex};
+
+        let claude_id = Claude.id();
+        let claude_login = crate::escape(&crate::logins::sign_in_command(&crate::accounts::default_for(Claude)));
+        let rows: String = self.accounts.iter()
+            .map(|(account, default)| {
+                use crate::accounts::AccountKind::{ApiKey, Cloud, Subscription};
+                let login = match (crate::logins::locate(account).is_ok(), account.kind) {
+                    (true, ApiKey) => {
+                        let delivery = crate::ports::key_relay::decision(account.id.backend).describe();
+                        format!("Key saved · {}", crate::escape(&delivery))
+                    }
+                    (true, Subscription | Cloud) => "Signed in".to_owned(),
+                    (false, ApiKey) => "No key yet".to_owned(),
+                    (false, Subscription | Cloud) => "No login yet".to_owned(),
+                };
                 let name = &account.id.name;
                 let backend = account.id.backend;
                 let id = backend.id();
-                let cooling = self.page.notes.iter().find(|note| note.backend == backend && note.account == *name).map(|note| {
+                let kind = match account.kind {
+                    Subscription => "Subscription",
+                    ApiKey => "API key",
+                    Cloud => "Cloud",
+                };
+                let sign_in = match (backend, account.kind) {
+                    (Codex | Claude, ApiKey) => Some(("api-key", "Set API key")),
+                    (Codex, Subscription) => Some(("codex-subscription", "Sign in")),
+                    _ => None,
+                };
+                let cooling = self.notes.iter().find(|note| note.backend == backend && note.account == *name).map(|note| {
                     format!("<form method='post' action='/providers'><input type='hidden' name='action' value='account-clear'><input type='hidden' name='provider' value='{id}'><input type='hidden' name='account' value='{name}'><span class='provider-description'>{}</span> <button class='provider-secondary'>Clear</button></form>", crate::escape(&note.note))
                 });
                 format!(
                     "<tr><td><code>{id}+{name}</code>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    if name == default { " <span class='model-default'>Default</span>" } else { "" },
-                    account.kind.as_str(),
-                    match (login, account.kind) {
-                        (Login::Key(delivery), _) => format!("Key saved · {}", crate::escape(delivery)),
-                        (Login::Missing, crate::accounts::AccountKind::ApiKey) => "No key yet".to_owned(),
-                        (Login::SignedIn, _) => "Signed in".to_owned(),
-                        (Login::Missing, crate::accounts::AccountKind::Subscription | crate::accounts::AccountKind::Cloud) => {
-                            "No login yet".to_owned()
-                        }
-                    },
+                    if name == default { " <span class='model-default'>Primary</span>" } else { "" },
+                    kind,
+                    login,
                     match (account.enabled, cooling) {
                         (false, _) => "Disabled".to_owned(),
                         (true, Some(cooling)) => cooling,
                         (true, None) => "Enabled".to_owned(),
                     } + &accounts::agent_use(account).map(|using| format!(" · {using}")).unwrap_or_default(),
-                    if !name.is_implicit() && (backend == crate::backend::Backend::Codex
-                        || backend == crate::backend::Backend::Claude && account.kind == crate::accounts::AccountKind::ApiKey)
-                    {
-                        format!("<a href='/providers/sign-in?provider={id}&amp;account={name}'>Connect</a>")
+                    if let Some((section, label)) = sign_in.filter(|_| !name.is_implicit()) {
+                        format!("<a href='/providers/sign-in?provider={id}&amp;account={name}#{section}'>{label}</a>")
                     } else {
                         crate::escape(&crate::logins::sign_in_command(account))
                     }
@@ -561,11 +528,11 @@ impl Checked {
             })
             .collect();
         format!(
-            "<h4 class='model-group'>Accounts</h4><p><a class='provider-secondary' href='/providers/sign-in'>Connect a provider</a></p><p class='provider-description'>Select one with <code>backend+account:model</code>. Add one with <code>control accounts add BACKEND NAME</code>, or <code>--kind api-key</code> for an API key, which bills per use.</p><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Kind</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table>"
+            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>For Claude Code, run <code>{claude_login}</code> on the Control server. Open the sign-in link in your browser.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3><p class='provider-description'>Each provider uses its primary account when you don’t specify one. In the model picker, use <code>{claude_id}:sonnet</code> or select a named account with <code>{claude_id}+work:sonnet</code>.</p><div class='provider-account-list'><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Authentication</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table></div></div>"
         )
     }
 }
-const DEFAULT_MARK: &str = "<span class='model-default'>Default</span>";
+const NEW_CHAT_MARK: &str = "<span class='model-default'>New chats</span>";
 /// One endpoint entry as a compact row: an agent-capable local endpoint leads
 /// with the default control, any other entry with its name; everything else
 /// (statistics, limits, revision, connection, removal) is behind Edit.
@@ -590,7 +557,7 @@ fn endpoint_row(page: &Page, model: &crate::model_calls::Endpoint) -> String {
         format!(
             "<form method='post' action='/providers'><input type='hidden' name='action' value='select'><input type='hidden' name='provider' value='{}'><input type='hidden' name='model' value='{id}'><button class='model-choice' aria-pressed='{selected}'><span class='model-dot' aria-hidden='true'></span>{name}{compactor}{}</button></form>",
             crate::backend::Backend::Local.id(),
-            if selected { DEFAULT_MARK } else { "" }
+            if selected { NEW_CHAT_MARK } else { "" }
         )
     } else {
         format!("<div class='model-choice model-static'>{name}{compactor}</div>")

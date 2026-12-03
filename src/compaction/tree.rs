@@ -555,7 +555,7 @@ impl Overview {
         };
         Ok(format!(
             "<section class='memory-tree'><span class='eyebrow'>DM / MEMORY TREE</span><h2>Memory Tree</h2>\
-<p class='mt-links'><a href='{}'>Return to DM</a> · <a href='/?view=providers'>Memory Tree model and window settings</a> · <a href='{}'>Read retained evidence</a></p>\
+<p class='mt-links'><a href='{}'>Return to DM</a> · <a href='/?view=models'>Memory Tree model and window settings</a> · <a href='{}'>Read retained evidence</a></p>\
 <p class='mt-stats'>{len} entries · {summaries} summary block{} · {pending} pending · {verbatim} verbatim · compactor {} {status}{edited}</p>{surgery}\
 <div class='mt-legend' aria-label='Legend'><span><i class='mt-sw mt-sw-sum'></i>Summary</span><span><i class='mt-sw mt-sw-rev'></i>Operator revision</span><span><i class='mt-sw mt-sw-pending'></i>Not summarised yet</span><span><i class='mt-sw mt-sw-entry'></i>Verbatim entry</span><span><i class='mt-sw mt-sw-pin'></i>Pinned</span><span><i class='mt-sw mt-sw-drop'></i>Dropped from agent view</span></div>\
 <div class='mt-visual' tabindex='0' role='region' aria-label='Memory Tree diagram; scroll horizontally on small screens'>{}</div>{scores}\

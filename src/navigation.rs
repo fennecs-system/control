@@ -14,7 +14,8 @@ const PRIMARY: &[(&str, &str, &str, &str)] = &[
 const MANAGE: &[(&str, &str)] = &[
     ("nodes", "Nodes"),
     ("authority", "Permissions"),
-    ("providers", "Models &amp; providers"),
+    ("models", "Models"),
+    ("providers", "Providers"),
     ("discord-access", "Discord access"),
     ("integrations", "Integrations"),
 ];

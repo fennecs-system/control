@@ -90,7 +90,8 @@ pub(crate) fn render_with_content(
         })
     });
     let content = supplied.or_else(|| if view == "monitor" { Some(usage::render(state)) } else if view == "agents" { Some(bots::page(state, &graveyard::Query::default())) } else { state.runtime.render(view,lens) }).or_else(|| state.collective.render(view, channel)).unwrap_or_else(|| match view {
-        "providers" => providers::render(&state.runtime),
+        "models" => providers::Page::of(&state.runtime).render(),
+        "providers" => providers::AccountPage::of(&state.runtime, providers::accounts::now()).render(),
         "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
         "session" => chat::render(state,channel).unwrap_or_else(escape),
         "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
@@ -232,7 +233,8 @@ pub(crate) enum Content {
     Authority(permissions_page::Tab, String, permissions_page::Page, collective::Page),
     Collective(collective::Page),
     /// Its logins are checked after the state lock.
-    Providers(providers::Page),
+    Providers(providers::AccountPage),
+    Models(providers::Page),
     Tools(tool_catalog::Search),
     Knowledge(knowledge::Page),
     Rooms(rooms::Page),
@@ -249,7 +251,8 @@ impl Content {
             Self::Collective(page) => page.render(),
             Self::Tools(search) => search.render(),
             Self::Rooms(page) => page.render(),
-            Self::Providers(page) => page.sign_ins().render(),
+            Self::Providers(page) => page.render(),
+            Self::Models(page) => page.render(),
             Self::Knowledge(page) => page.render(),
             Self::Fixed(html) => html,
         }
@@ -294,7 +297,8 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
                 state.collective.access(),
             ),
             "knowledge-review" => Content::Collective(state.collective.review()),
-            "providers" => Content::Providers(providers::Page::of(&state.runtime, now)),
+            "providers" => Content::Providers(providers::AccountPage::of(&state.runtime, now)),
+            "models" => Content::Models(providers::Page::of(&state.runtime)),
             "tools" => Content::Tools(tool_catalog::Search::of(
                 state,
                 if channel == "general" { "" } else { channel },
@@ -341,8 +345,7 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             policy: control_http::Policy::Page,
         },
         Operator::Page { view, content, cookie } => {
-            let client =
-                view == "providers" || matches!(content.as_ref(), Content::Knowledge(page) if page.interactive());
+            let client = view == "models" || matches!(content.as_ref(), Content::Knowledge(page) if page.interactive());
             let page = shell(&view, &content.render());
             let (body, policy) = if client {
                 (web_assets::with_client(&page), control_http::Policy::Client)
@@ -368,7 +371,7 @@ pub(crate) fn public_page(
     lens: &str,
 ) -> (String, control_http::Policy) {
     let page = public_render(state, query, lens);
-    if matches!(query.get("view").map(String::as_str), Some("agents" | "providers"))
+    if matches!(query.get("view").map(String::as_str), Some("agents" | "models"))
         || (query.get("view").is_some_and(|view| view == "knowledge") && !state.documents.is_empty())
     {
         (web_assets::with_client(&page), control_http::Policy::Client)

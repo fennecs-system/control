@@ -187,6 +187,7 @@ fn every_document_declares_its_dark_scheme_before_styles_load() {
         "view=rooms",
         "view=tools",
         "view=monitor",
+        "view=models",
         "view=providers",
         "view=agents",
         "view=nodes",
