@@ -477,23 +477,28 @@ impl AccountPage {
     }
     /// Check sign-ins outside the state lock and show presence only.
     pub(crate) fn render(&self) -> String {
+        self.render_with(|account| crate::logins::locate(account).is_ok())
+    }
+
+    fn render_with(&self, connected: impl Fn(&Account) -> bool) -> String {
         use crate::backend::Backend::{Claude, Codex};
 
         let claude_id = Claude.id();
         let claude_login = crate::escape(&crate::logins::sign_in_command(&crate::accounts::default_for(Claude)));
         let rows: String = self.accounts.iter()
-            .map(|(account, default)| {
+            .filter_map(|(account, default)| {
                 use crate::accounts::AccountKind::{ApiKey, Cloud, Subscription};
-                let login = match (crate::logins::locate(account).is_ok(), account.kind) {
-                    (true, ApiKey) => {
+                let name = &account.id.name;
+                if !connected(account) {
+                    return None;
+                }
+                let login = match account.kind {
+                    ApiKey => {
                         let delivery = crate::ports::key_relay::decision(account.id.backend).describe();
                         format!("Key saved · {}", crate::escape(&delivery))
                     }
-                    (true, Subscription | Cloud) => "Signed in".to_owned(),
-                    (false, ApiKey) => "No key yet".to_owned(),
-                    (false, Subscription | Cloud) => "No login yet".to_owned(),
+                    Subscription | Cloud => "Signed in".to_owned(),
                 };
-                let name = &account.id.name;
                 let backend = account.id.backend;
                 let id = backend.id();
                 let kind = match account.kind {
@@ -509,7 +514,7 @@ impl AccountPage {
                 let cooling = self.notes.iter().find(|note| note.backend == backend && note.account == *name).map(|note| {
                     format!("<form method='post' action='/providers'><input type='hidden' name='action' value='account-clear'><input type='hidden' name='provider' value='{id}'><input type='hidden' name='account' value='{name}'><span class='provider-description'>{}</span> <button class='provider-secondary'>Clear</button></form>", crate::escape(&note.note))
                 });
-                format!(
+                Some(format!(
                     "<tr><td><code>{id}+{name}</code>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     if name == default { " <span class='model-default'>Primary</span>" } else { "" },
                     kind,
@@ -524,11 +529,18 @@ impl AccountPage {
                     } else {
                         crate::escape(&crate::logins::sign_in_command(account))
                     }
-                )
+                ))
             })
             .collect();
+        let accounts = if rows.is_empty() {
+            "<p class='provider-description'>No accounts connected yet.</p>".to_owned()
+        } else {
+            format!(
+                "<p class='provider-description'>Each provider uses its primary account when you don’t specify one. In the model picker, use <code>{claude_id}:sonnet</code> or select a named account with <code>{claude_id}+work:sonnet</code>.</p><div class='provider-account-list'><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Authentication</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table></div>"
+            )
+        };
         format!(
-            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>For Claude Code, run <code>{claude_login}</code> on the Control server. Open the sign-in link in your browser.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3><p class='provider-description'>Each provider uses its primary account when you don’t specify one. In the model picker, use <code>{claude_id}:sonnet</code> or select a named account with <code>{claude_id}+work:sonnet</code>.</p><div class='provider-account-list'><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Authentication</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table></div></div>"
+            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>For Claude Code, run <code>{claude_login}</code> on the Control server. Open the sign-in link in your browser.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3>{accounts}</div>"
         )
     }
 }

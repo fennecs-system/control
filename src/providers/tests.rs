@@ -772,7 +772,8 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
         ),
         ..Default::default()
     };
-    let page = AccountPage::of(&runtime, now).render();
+    let page = AccountPage::of(&runtime, now)
+        .render_with(|account| account.id.backend == crate::backend::Backend::Codex || account.id.name == second);
     assert!(
         page.contains("cooling until ") && page.contains("UTC (in 5m)") && page.contains(">Clear</button>"),
         "{page}"
@@ -791,7 +792,7 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
         "{page}"
     );
     assert!(
-        page.contains("<td>API key</td>") && page.contains("No key yet"),
+        page.contains("<td>API key</td>") && page.contains("Key saved"),
         "{page}"
     );
     assert!(
@@ -799,6 +800,32 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
         "{page}"
     );
     assert!(page.contains("codex login (on the host)"), "{page}");
+}
+
+#[test]
+fn a_providers_page_without_saved_logins_offers_sign_in_and_hides_placeholder_accounts() {
+    use crate::accounts::{AccountKind, AccountName, Entry, Store};
+    use crate::backend::Backend;
+    let runtime = crate::runtime::Runtime {
+        accounts: Store::default()
+            .add(Entry {
+                backend: Backend::Codex,
+                name: AccountName::try_from("pending").unwrap(),
+                kind: AccountKind::Subscription,
+                enabled: true,
+                cap: None,
+                label: None,
+                agents: Default::default(),
+            })
+            .unwrap(),
+        ..Default::default()
+    };
+    let page = AccountPage::of(&runtime, super::accounts::now()).render_with(|_| false);
+    assert!(page.contains("No accounts connected yet."));
+    assert!(page.contains("/providers/sign-in#codex-subscription"));
+    assert!(page.contains("/providers/sign-in#api-key"));
+    assert!(!page.contains("<table"));
+    assert!(!page.contains("codex+pending"));
 }
 
 #[test]
@@ -834,10 +861,10 @@ fn the_operator_opens_an_api_key_to_agents_by_command_and_sees_it_on_the_page() 
     };
     assert!(
         AccountPage::of(&runtime, accounts::now())
-            .render()
+            .render_with(|account| account.id.name == key)
             .contains("Enabled · operator only")
     );
     runtime.accounts = runtime.accounts.set_agents(codex, &key, AgentUse::Agents).unwrap();
-    let page = AccountPage::of(&runtime, accounts::now()).render();
+    let page = AccountPage::of(&runtime, accounts::now()).render_with(|account| account.id.name == key);
     assert!(page.contains("Enabled · agents may use"), "{page}");
 }
