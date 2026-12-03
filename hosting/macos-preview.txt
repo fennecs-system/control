@@ -33,8 +33,9 @@ as the preview server, run:
   /Applications/Control.app/Contents/Resources/setup-workers
 
 This uses the bundled Linux Nix builder to install the Codex worker and the
-offline build-tool image. Add --claude for Claude Code, --browser for browser
-capture, or --full for workers with additional runtimes. The first run needs
+offline build-tool image. Add --claude, --grok, or --antigravity to prepare
+another provider for CLI sign-in. Add --browser for browser capture or --full
+for workers with additional runtimes. The first run needs
 internet access for build inputs and can take a while. A Docker volume caches
 the Nix store for this builder image. An updated builder starts a fresh cache.
 No macOS Nix installation or separate Linux VM

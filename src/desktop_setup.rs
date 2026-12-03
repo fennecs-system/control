@@ -10,13 +10,17 @@ pub(crate) fn http(method: &str, path: &str) -> Option<Response> {
     if method != "GET" {
         return None;
     }
-    let (mime, asset): (&str, &[u8]) = match path {
-        "/desktop-setup/style.css" => ("text/css", include_bytes!("../assets/desktop-setup.css")),
-        "/desktop-setup/icon.png" => ("image/png", include_bytes!("../hosting/macos-icon.png")),
-        PAGE | STATUS => return Some(setup(path)),
-        _ => return None,
-    };
-    Some(Response::of("200 OK", mime, asset, "", Policy::Asset))
+    match path {
+        "/desktop-setup/style.css" => Some(Response::of(
+            "200 OK",
+            "text/css",
+            include_bytes!("../assets/desktop-setup.css"),
+            "",
+            Policy::Asset,
+        )),
+        PAGE | STATUS => Some(setup(path)),
+        _ => None,
+    }
 }
 
 fn setup(path: &str) -> Response {

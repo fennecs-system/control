@@ -4,16 +4,20 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' \
-        'Usage: setup-workers [--claude] [--browser] [--full]' \
+        'Usage: setup-workers [--claude] [--grok] [--antigravity] [--browser] [--full]' \
         'Builds and installs Control worker and build-tool images with the bundled Nix container.' \
         'Reuses a Docker volume for the Nix store. No host Nix or Git checkout is needed.'
 }
 profile=lite
 provider=codex
 browser=false
+grok=false
+antigravity=false
 for arg in "$@"; do
     case "$arg" in
         --claude) provider=claude ;;
+        --grok) grok=true ;;
+        --antigravity) antigravity=true ;;
         --browser) browser=true ;;
         --full) profile=full ;;
         --help|-h) usage; exit 0 ;;
@@ -24,12 +28,13 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     printf '%s\n' 'This bundle is for Apple Silicon Macs.' >&2
     exit 1
 fi
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+source "$here/node-env.sh"
+source "$here/setup-image-pins.sh"
 if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
     printf '%s\n' 'Start Docker and make its docker command available in this terminal.' >&2
     exit 1
 fi
-here=$(cd -- "$(dirname -- "$0")" && pwd -P)
-source "$here/setup-image-pins.sh"
 control="$here/../MacOS/control"
 system=linux/arm64
 builder_tag=$(cat "$here/builder.tag")
@@ -49,11 +54,13 @@ store_volume="control-nix-arm64-${builder_id#sha256:}"
 
 images=(worker build)
 if [[ "$provider" == claude ]]; then images+=(claude); fi
+if "$grok"; then images+=(grok); fi
+if "$antigravity"; then images+=(antigravity); fi
 if "$browser"; then images+=(browser); fi
 outputs=()
 tags=()
 for image in "${images[@]}"; do
-    if [[ "$profile" == full && ( "$image" == worker || "$image" == claude ) ]]; then
+    if [[ "$profile" == full && "$image" != build && "$image" != browser ]]; then
         outputs+=("$image-full")
         tags+=("control-$image:nix-full")
     else

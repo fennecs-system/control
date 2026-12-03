@@ -484,7 +484,6 @@ impl AccountPage {
         use crate::backend::Backend::{Claude, Codex};
 
         let claude_id = Claude.id();
-        let claude_login = crate::escape(&crate::logins::sign_in_command(&crate::accounts::default_for(Claude)));
         let rows: String = self.accounts.iter()
             .filter_map(|(account, default)| {
                 use crate::accounts::AccountKind::{ApiKey, Cloud, Subscription};
@@ -539,10 +538,57 @@ impl AccountPage {
                 "<p class='provider-description'>Each provider uses its primary account when you don’t specify one. In the model picker, use <code>{claude_id}:sonnet</code> or select a named account with <code>{claude_id}+work:sonnet</code>.</p><div class='provider-account-list'><table class='persona-table provider-accounts'><thead><tr><th>Account</th><th>Authentication</th><th>Login</th><th>State</th><th>Sign in with</th></tr></thead><tbody>{rows}</tbody></table></div>"
             )
         };
+        let desktop = cfg!(target_os = "macos")
+            && std::env::current_exe().is_ok_and(|path| {
+                path.parent()
+                    .is_some_and(|bin| bin.join("../Resources/setup-workers").is_file())
+            });
+        let runtimes = provider_runtimes(desktop, |backend| backend.image().is_some());
         format!(
-            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>For Claude Code, run <code>{claude_login}</code> on the Control server. Open the sign-in link in your browser.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3>{accounts}</div>"
+            "<div class='providers-page'><h2>Providers</h2><p id='saved' class='provider-saved save-confirmation' role='status'>Saved.</p><div class='provider-fields provider-setup'><section><h3>Subscriptions</h3><p class='provider-description'>Connect your ChatGPT subscription to use Codex.</p><a class='provider-secondary' href='/providers/sign-in#codex-subscription'>Connect a Codex subscription</a></section><section><h3>API keys</h3><p class='provider-description'>Add a key for Claude Code or Codex. Usage is billed to the key owner.</p><a class='provider-secondary' href='/providers/sign-in#api-key'>Add an API key</a></section></div><h3>Accounts</h3>{accounts}{runtimes}</div>"
         )
     }
+}
+
+fn provider_runtimes(desktop: bool, pinned: impl Fn(crate::backend::Backend) -> bool) -> String {
+    use crate::backend::Backend;
+
+    let workers: String = Backend::hosted()
+        .map(|backend| {
+            let id = backend.id();
+            let label = crate::escape(backend.label());
+            let (status, setup) = if pinned(backend) {
+                ("Image pinned", String::new())
+            } else {
+                let (command, separator) = if desktop {
+                    ("\"/Applications/Control.app/Contents/Resources/setup-workers\"", "")
+                } else {
+                    ("nix run .#setup", " --")
+                };
+                let flag = if backend == Backend::Codex {
+                    String::new()
+                } else {
+                    format!("{separator} --{id}")
+                };
+                (
+                    "Needs image setup",
+                    format!("<code>{}</code>", crate::escape(&format!("{command}{flag}"))),
+                )
+            };
+            let sign_in = if backend == Backend::Codex {
+                String::new()
+            } else {
+                let command = crate::logins::sign_in_command(&crate::accounts::default_for(backend));
+                format!("<code>{}</code>", crate::escape(&command))
+            };
+            format!(
+                "<li><div><strong>{label}</strong><span>{status}</span></div><div class='provider-runtime-commands'>{setup}{sign_in}</div></li>"
+            )
+        })
+        .collect();
+    format!(
+        "<section class='provider-runtimes'><h3>Provider runtimes</h3><p class='provider-description'>Worker image status and setup commands. Run commands on the Control server.</p><ul>{workers}</ul></section>"
+    )
 }
 const NEW_CHAT_MARK: &str = "<span class='model-default'>New chats</span>";
 /// One endpoint entry as a compact row: an agent-capable local endpoint leads

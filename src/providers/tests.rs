@@ -829,6 +829,21 @@ fn a_providers_page_without_saved_logins_offers_sign_in_and_hides_placeholder_ac
 }
 
 #[test]
+fn provider_runtime_status_and_commands_are_independent_of_accounts() {
+    use crate::backend::Backend;
+    let page = provider_runtimes(true, |backend| backend == Backend::Codex);
+    assert!(page.contains("Image pinned"));
+    assert_eq!(page.matches("Needs image setup").count(), 3);
+    for backend in [Backend::Claude, Backend::Grok, Backend::Antigravity] {
+        assert!(page.contains(&format!("setup-workers&quot; --{}", backend.id())));
+        assert!(page.contains(&format!("control {} login", backend.id())));
+    }
+    assert!(!page.contains("+default"));
+    let checkout = provider_runtimes(false, |_| false);
+    assert!(checkout.contains("nix run .#setup -- --grok"));
+}
+
+#[test]
 fn the_operator_opens_an_api_key_to_agents_by_command_and_sees_it_on_the_page() {
     use super::accounts::Command;
     use crate::accounts::AgentUse;
