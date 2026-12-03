@@ -13,8 +13,19 @@ output=$2
 binary=$package/bin/control
 [[ -x $binary && $(lipo -archs "$binary") == arm64 ]]
 
-staging=$(mktemp -d)
-trap 'rm -rf -- "$staging"' EXIT
+work=$(mktemp -d)
+staging=$work/files
+mount_dir=$work/mount
+mounted=false
+cleanup() {
+    if "$mounted" && ! hdiutil detach "$mount_dir" >/dev/null; then
+        printf 'Could not detach the scratch image at %s\n' "$mount_dir" >&2
+        return
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+mkdir "$staging" "$mount_dir"
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 contents=$staging/Control.app/Contents
 resources=$contents/Resources
@@ -42,7 +53,6 @@ done
 iconutil -c icns "$iconset" -o "$resources/Control.icns"
 rm -r "$iconset"
 cp "$resources/Control.icns" "$staging/.VolumeIcon.icns"
-SetFile -a C "$staging"
 
 # Nix's Darwin toolchain records a load command for its Apple libiconv.
 # Control imports no symbols from it. Use the matching system install name
@@ -82,5 +92,11 @@ env -i PATH=/usr/bin:/bin "$contents/MacOS/control" --version --json
 env -i PATH=/usr/bin:/bin "$resources/setup-workers" --help
 cp "$here/macos-preview.txt" "$staging/Read me.txt"
 ln -s /Applications "$staging/Applications"
-hdiutil create -volname 'Control Preview' -srcfolder "$staging" -format UDZO "$output"
+hdiutil create -volname 'Control Preview' -srcfolder "$staging" -format UDRW "$work/Control.dmg"
+hdiutil attach -nobrowse -noautoopen -mountpoint "$mount_dir" "$work/Control.dmg" >/dev/null
+mounted=true
+SetFile -a C "$mount_dir"
+hdiutil detach "$mount_dir" >/dev/null
+mounted=false
+hdiutil convert "$work/Control.dmg" -format UDZO -o "$output"
 hdiutil verify "$output"
