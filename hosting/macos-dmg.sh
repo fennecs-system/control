@@ -2,8 +2,8 @@
 # Package an existing Apple Silicon Nix build for local macOS testing.
 set -euo pipefail
 
-if [[ $# != 2 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    echo 'Usage on Apple Silicon: bash hosting/macos-dmg.sh NIX_PACKAGE OUTPUT.dmg' >&2
+if [[ ( $# != 2 && $# != 3 ) || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    echo 'Usage on Apple Silicon: bash hosting/macos-dmg.sh NIX_PACKAGE OUTPUT.dmg [BUILDER.tar.gz]' >&2
     exit 2
 fi
 
@@ -15,9 +15,21 @@ binary=$package/bin/control
 
 staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 contents=$staging/Control.app/Contents
-mkdir -p "$contents/MacOS"
+resources=$contents/Resources
+mkdir -p "$contents/MacOS" "$resources"
 install -m 755 "$binary" "$contents/MacOS/control"
+install -m 755 "$here/macos-setup-workers.sh" "$resources/setup-workers"
+install -m 644 "$here/macos-nix-builder.conf" "$here/setup-image-pins.sh" "$resources"
+if [[ $# == 3 ]]; then
+    install -m 644 "$3" "$resources/builder.tar.gz"
+else
+    bash "$here/macos-builder-image.sh" "$resources/builder.tar.gz"
+fi
+gzip -t "$resources/builder.tar.gz"
+revision=$("$binary" --version --json | ruby -rjson -e 'j = JSON.parse(STDIN.read); abort "Expected a committed build" if j["dirty"] || j.fetch("revision") !~ /\A[0-9a-f]{40}\z/; puts j["revision"]')
+git -C "$here/.." archive "$revision" | gzip -n > "$resources/control-source.tar.gz"
 
 # Nix's Darwin toolchain records a load command for its Apple libiconv.
 # Control imports no symbols from it. Use the matching system install name
@@ -52,7 +64,8 @@ plutil -lint "$contents/Info.plist"
 codesign --force --sign - "$staging/Control.app"
 codesign --verify --deep --strict "$staging/Control.app"
 env -i PATH=/usr/bin:/bin "$contents/MacOS/control" --version --json
-cp "$(dirname "$0")/macos-preview.txt" "$staging/Read me.txt"
+env -i PATH=/usr/bin:/bin "$resources/setup-workers" --help
+cp "$here/macos-preview.txt" "$staging/Read me.txt"
 ln -s /Applications "$staging/Applications"
 hdiutil create -volname 'Control Preview' -srcfolder "$staging" -format UDZO "$output"
 hdiutil verify "$output"

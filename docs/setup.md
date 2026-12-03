@@ -4,9 +4,24 @@ Start with the [README quick start](../README.md). This guide covers the Linux
 builder, manual builds, credentials, configuration, background services and
 Discord. On Linux/NixOS, use the [NixOS guide](NIXOS.md).
 
+## Apple Silicon DMG
+
+Install the app and start a Docker-compatible engine. Use the same Control
+environment variables that you use to start the packaged server, then run:
+
+```sh
+/Applications/Control.app/Contents/Resources/setup-workers
+```
+
+The package includes a pinned Linux arm64 Nix container and the exact source
+used for the app. The helper builds and loads the worker and offline build
+images through Docker. Add `--claude`, `--browser`, or `--full` as needed.
+The first run downloads build inputs. The `control-nix-builder-arm64` Docker
+volume keeps the Nix store for future runs.
+
 ## Prerequisites
 
-On macOS you need Nix with flakes, Git, a running Docker-compatible Linux engine
+To build from a checkout on macOS, you need Nix with flakes, Git, a running Docker-compatible Linux engine
 and a Linux Nix builder of the matching architecture: `aarch64-linux` for Apple
 Silicon, `x86_64-linux` for Intel. A Linux host builds its own images.
 

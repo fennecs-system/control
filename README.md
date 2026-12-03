@@ -7,11 +7,9 @@ Grok or Antigravity in isolated containers and keep their work between turns.
 ## Install
 
 Try the native Apple Silicon preview on macOS 14 or later. The DMG contains
-Control, its web UI, and the TUI. Follow the included Read me to start an
-isolated preview from Terminal. Linux workers require Docker and a worker
-image. The preview is ad hoc signed.
-[Download the macOS preview DMG](https://github.com/fennecs-system/control/releases/download/macos-preview-d3f7b4ee0f88/Control-preview-arm64.dmg)
-([release notes and checksum](https://github.com/fennecs-system/control/releases/tag/macos-preview-d3f7b4ee0f88)).
+Control, its web UI, and the TUI. Follow the included Read me to start a
+preview and set up Linux workers with Docker. The preview is ad hoc signed.
+[Find the macOS preview DMG and checksum on Releases](https://github.com/fennecs-system/control/releases).
 
 For a local NixOS machine, see the [NixOS deployment guide](docs/NIXOS.md)
 for one-command setup and an optional systemd user service.

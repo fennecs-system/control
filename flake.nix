@@ -29,6 +29,7 @@
             runtimeInputs = [ pkgs.nix pkgs.gitMinimal pkgs.coreutils ];
             text = ''
               export CONTROL_SETUP_LINUX_SYSTEM=${linuxSystem}
+              ${builtins.readFile ./hosting/setup-image-pins.sh}
               ${builtins.readFile ./hosting/setup.sh}
             '';
           };
