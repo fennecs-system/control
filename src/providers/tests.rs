@@ -787,11 +787,11 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
     assert!(!lines[0].contains("cooling"), "{lines:?}");
     assert!(page.contains("<code>claude+second</code>"), "{page}");
     assert!(
-        page.contains("/providers/sign-in?provider=claude&amp;account=second"),
+        page.contains("/providers/sign-in?provider=claude&amp;account=second#api-key"),
         "{page}"
     );
     assert!(
-        page.contains("<td>api-key</td>") && page.contains("No key yet"),
+        page.contains("<td>API key</td>") && page.contains("No key yet"),
         "{page}"
     );
     assert!(

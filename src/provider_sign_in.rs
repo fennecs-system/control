@@ -17,6 +17,7 @@ use std::{
 
 const PAGE: &str = "/providers/sign-in";
 const PROVIDERS: &str = "/?view=providers";
+const API_KEY_BACKENDS: [Backend; 2] = [Backend::Codex, Backend::Claude];
 
 #[derive(Default)]
 pub(crate) struct SignIns(Mutex<Option<Arc<Attempt>>>);
@@ -153,11 +154,10 @@ fn named(name: &str) -> io::Result<AccountName> {
 }
 
 fn save_key(spawner: &Spawner, provider: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let backend = match provider {
-        "codex" => Backend::Codex,
-        "claude" => Backend::Claude,
-        _ => return Err(io::Error::other("Choose Codex or Claude.")),
-    };
+    let backend = API_KEY_BACKENDS
+        .into_iter()
+        .find(|backend| backend.id() == provider)
+        .ok_or_else(|| io::Error::other("Choose Codex or Claude Code."))?;
     let name = named(name)?;
     let key = ApiKey::read(bytes).map_err(|error| io::Error::other(error.to_string()))?;
     let account = crate::providers::accounts::ensure_account(backend, &name, AccountKind::ApiKey)?;
@@ -165,7 +165,17 @@ fn save_key(spawner: &Spawner, provider: &str, name: &str, bytes: &[u8]) -> io::
 }
 
 fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &str) -> Response {
-    let selected = |id| if provider == id { " selected" } else { "" };
+    let options: String = API_KEY_BACKENDS
+        .into_iter()
+        .map(|backend| {
+            let id = backend.id();
+            let selected = if provider == id { " selected" } else { "" };
+            format!(
+                "<option value='{id}'{selected}>{}</option>",
+                crate::escape(backend.label())
+            )
+        })
+        .collect();
     let account = crate::escape(account);
     let latest = sign_ins.latest();
     let mut progress = String::new();
@@ -210,9 +220,7 @@ fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &
     let body = crate::pages::shell(
         "providers",
         &format!(
-            "<p><a href='{PROVIDERS}'>← Providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-page'><section class='provider-section'><h3>Codex subscription</h3>{progress}<form method='post' action='{PAGE}'><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></form></section><section class='provider-section'><h3>API key</h3><p>Choose Claude Code or Codex. API usage is billed to the key owner.</p><form method='post' action='{PAGE}'><label>Provider<select name='provider'><option value='codex'{}>Codex</option><option value='claude'{}>Claude Code</option></select></label><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><button class='primary' name='action' value='key'>Save API key</button></form></section></div>",
-            selected("codex"),
-            selected("claude"),
+            "<p><a href='{PROVIDERS}'>← Providers</a></p><h2>Connect a provider</h2>{status}<div class='provider-page'><section id='codex-subscription' class='provider-section'><h3>Codex subscription</h3>{progress}<form method='post' action='{PAGE}'><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></form></section><section id='api-key' class='provider-section'><h3>API key</h3><p>Usage is billed to the key owner.</p><form method='post' action='{PAGE}'><label>Provider<select name='provider'>{options}</select></label><label>Account name<input name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><button class='primary' name='action' value='key'>Save API key</button></form></section></div>",
         ),
     );
     Response::built(
