@@ -157,7 +157,6 @@ fn table() -> HashMap<&'static str, Entry> {
                 .map(move |name| (name, entry(Fence::Design, handler)))
         });
     let rooms = [
-        "control_room_list",
         "control_room_read",
         "control_room_post",
         "control_room_watch",
@@ -183,6 +182,7 @@ fn table() -> HashMap<&'static str, Entry> {
         .chain(knowledge)
         .chain(families)
         .chain(toolbox)
+        .chain([("control_room_list", entry(Fence::Design, Handler::Read(&ROOM_LIST)))])
         .chain(rooms)
         .fold(HashMap::new(), |mut table, (name, entry)| {
             table.entry(name).or_insert(entry);
@@ -207,6 +207,14 @@ static AGENT_RESULT: Read<Result<crate::delegated_results::Plan, &'static str>> 
     reply: |plan| match plan.and_then(crate::delegated_results::execute) {
         Ok(value) => text(&value.to_string()),
         Err(message) => failure(message),
+    },
+};
+
+static ROOM_LIST: Read<Result<crate::rooms::RoomList, &'static str>> = Read {
+    view: |state, caller, _| crate::rooms::worker_list(&state.chats, &state.collective.posts, caller.run(state)),
+    reply: |list| match list {
+        Ok(list) => as_text(&list.value()),
+        Err(error) => failure(error),
     },
 };
 
