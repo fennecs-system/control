@@ -59,6 +59,7 @@ impl SignIns {
         if slot.as_ref().is_some_and(|attempt| attempt.progress().active()) {
             return Err(io::Error::other("Finish or cancel the current Codex sign-in first."));
         }
+        let image = crate::logins::codex_device_image()?;
         let account = crate::providers::accounts::ensure_account(Backend::Codex, &name, AccountKind::Subscription)?;
         let attempt = Arc::new(Attempt {
             id: crate::ids::stamp(),
@@ -72,7 +73,7 @@ impl SignIns {
         spawner.run(
             Start::job(Some("codex-device-login".into()), move || {
                 let cancelled = || attempt.cancelled.load(Ordering::Acquire) || crate::shutdown::requested();
-                let result = crate::logins::codex_device(&account, &cancelled, |prompt| {
+                let result = crate::logins::codex_device(&account, &image, &cancelled, |prompt| {
                     *attempt.progress() = Progress::Approve(prompt);
                 });
                 *attempt.progress() = match result {
@@ -83,6 +84,16 @@ impl SignIns {
             })
             .or_else(move |_| *refused.progress() = Progress::Failed("Could not start the Codex login job.".into())),
         )
+    }
+
+    fn make_primary(&self, id: &str) -> io::Result<()> {
+        let attempt = self
+            .latest()
+            .filter(|attempt| {
+                id.parse::<u64>().ok() == Some(attempt.id) && matches!(*attempt.progress(), Progress::Saved)
+            })
+            .ok_or_else(|| io::Error::other("Finish signing in to this Codex account first."))?;
+        crate::providers::accounts::primary_codex_subscription(&attempt.account)
     }
 }
 
@@ -108,24 +119,29 @@ pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: 
             let provider = field(&fields, "provider");
             let name = field(&fields, "account");
             let result = match field(&fields, "action") {
-                "key" => save_key(spawner, provider, name, bytes.as_bytes()).map(|()| "yes"),
-                "codex" => named(name).and_then(|name| sign_ins.start(spawner, name)).map(|()| ""),
+                "key" => save_key(spawner, provider, name, bytes.as_bytes()).map(|()| "/providers/sign-in?saved=yes"),
+                "codex" => named(name)
+                    .and_then(|name| sign_ins.start(spawner, name))
+                    .map(|()| PAGE),
+                "primary" => sign_ins
+                    .make_primary(field(&fields, "attempt"))
+                    .map(|()| "/?view=providers#saved"),
                 "cancel" => {
                     if let Some(attempt) = sign_ins.latest()
                         && field(&fields, "attempt").parse::<u64>().ok() == Some(attempt.id)
                     {
                         attempt.cancelled.store(true, Ordering::Release);
                     }
-                    Ok("")
+                    Ok(PAGE)
                 }
                 _ => Err(io::Error::other("Choose a provider sign-in action.")),
             };
             match result {
-                Ok(saved) => Response::built(
+                Ok(location) => Response::built(
                     "303 See Other",
                     "text/plain",
                     b"",
-                    &format!("Location: {PAGE}?saved={saved}\r\n"),
+                    &format!("Location: {location}\r\n"),
                     Policy::Restricted,
                 ),
                 Err(error) => page(sign_ins, provider, name, "", &error.to_string()),
@@ -197,14 +213,20 @@ fn page(sign_ins: &SignIns, provider: &str, account: &str, saved: &str, error: &
                     cancel()
                 )
             }
-            Progress::Approve(prompt) => format!(
-                "<p role='status'>Continue in your browser and enter <code>{}</code> to connect {name}.</p><p><a class='provider-secondary' href='{}' target='_blank' rel='noopener noreferrer'>Continue to ChatGPT ↗</a> {check}</p>{}",
-                crate::escape(prompt.code()),
-                prompt.verification_url(),
-                cancel()
-            ),
+            Progress::Approve(prompt) => {
+                refresh = "Refresh: 5\r\n";
+                format!(
+                    "<p role='status'>Continue in your browser and enter <code>{}</code> to connect {name}.</p><p><a class='provider-secondary' href='{}' target='_blank' rel='noopener noreferrer'>Continue to ChatGPT ↗</a> {check}</p>{}",
+                    crate::escape(prompt.code()),
+                    prompt.verification_url(),
+                    cancel()
+                )
+            }
             Progress::Saved => {
-                format!("<p class='save-confirmation' role='status'>Codex account {name} is connected.</p>")
+                format!(
+                    "<p class='save-confirmation' role='status'>Codex account {name} is connected.</p><p>Use {name} for Codex turns that do not specify an account.</p><form method='post' action='{PAGE}'><input type='hidden' name='attempt' value='{}'><button class='primary' name='action' value='primary'>Make {name} the primary Codex account</button></form>",
+                    attempt.id
+                )
             }
             Progress::Failed(error) => format!("<p role='alert'>{}</p>", crate::escape(error)),
             Progress::Cancelled => "<p role='status'>Codex sign-in cancelled.</p>".into(),
@@ -279,5 +301,26 @@ mod tests {
         assert!(page.starts_with("HTTP/1.1 400"));
         assert!(page.contains("type='password'"));
         assert!(!page.contains("PRIVATE-CANARY"));
+    }
+
+    #[test]
+    fn primary_action_belongs_to_the_completed_sign_in() {
+        let attempt = Arc::new(Attempt {
+            id: 42,
+            account: AccountName::try_from("work").unwrap(),
+            cancelled: AtomicBool::new(false),
+            progress: Mutex::new(Progress::Starting),
+        });
+        let sign_ins = SignIns(Mutex::new(Some(Arc::clone(&attempt))));
+        assert!(sign_ins.make_primary("42").is_err());
+        *attempt.progress() = Progress::Saved;
+        assert!(sign_ins.make_primary("41").is_err());
+        let Response::Built(bytes) = page(&sign_ins, "", "", "", "") else {
+            panic!("expected the sign-in page")
+        };
+        let page = String::from_utf8(bytes).unwrap();
+        assert!(page.contains("Make work the primary Codex account"));
+        assert!(page.contains("name='attempt' value='42'"));
+        assert!(!page.contains("Refresh:"));
     }
 }
