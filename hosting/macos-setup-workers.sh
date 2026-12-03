@@ -29,14 +29,23 @@ if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
-source "$here/macos-nix-builder.conf"
 source "$here/setup-image-pins.sh"
 control="$here/../MacOS/control"
 system=linux/arm64
-if [[ "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$builder_id" 2>/dev/null || :)" != "$builder_id $system" ]]; then
-    docker load -i "$here/builder.tar.gz"
-    test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$builder_id")" = "$builder_id $system"
+builder_tag=$(cat "$here/builder.tag")
+expected=$(cat "$here/builder.sha256")
+actual=$(shasum -a 256 "$here/builder.tar.xz")
+if [[ ! "$builder_tag" =~ ^control-nix-builder:[0-9]+[.][0-9]+[.][0-9]+-arm64-[0-9a-f]{64}$ ||
+      ! "$expected" =~ ^[0-9a-f]{64}$ || "${actual%% *}" != "$expected" ]]; then
+    printf '%s\n' 'The bundled builder archive failed verification. Get a fresh copy of the Control DMG.' >&2
+    exit 1
 fi
+# Resolve the immutable ID on this Docker engine after loading the verified
+# archive. Docker image IDs can differ between classic and containerd stores.
+docker load -i "$here/builder.tar.xz"
+builder_id=$(read_image_id "$builder_tag")
+test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_id")" = "$system"
+store_volume="control-nix-arm64-${builder_id#sha256:}"
 
 images=(worker build)
 if [[ "$provider" == claude ]]; then images+=(claude); fi
@@ -65,9 +74,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 network=$(docker network create "${stage##*/}")
+# Nix 2.36 needs DAC_OVERRIDE during store imports in this container.
 container=$(docker create --platform "$system" --network "$network" \
-    --cap-drop ALL --security-opt no-new-privileges --user 0:0 \
-    --mount type=volume,src=control-nix-builder-arm64,dst=/nix \
+    --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges --user 0:0 \
+    --mount "type=volume,src=$store_volume,dst=/nix" \
     --env HOME=/tmp/control-home --env NIX_REMOTE=local \
     --entrypoint /bin/sh "$builder_id" -eu -c '
         mkdir -p "$HOME" /tmp/source

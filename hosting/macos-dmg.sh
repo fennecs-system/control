@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ ( $# != 2 && $# != 3 ) || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    echo 'Usage on Apple Silicon: bash hosting/macos-dmg.sh NIX_PACKAGE OUTPUT.dmg [BUILDER.tar.gz]' >&2
+    echo 'Usage on Apple Silicon: bash hosting/macos-dmg.sh NIX_PACKAGE OUTPUT.dmg [BUILDER_ARCHIVE_DIRECTORY]' >&2
     exit 2
 fi
 
@@ -33,13 +33,16 @@ mkdir -p "$contents/MacOS" "$resources"
 install -m 755 "$binary" "$contents/MacOS/control"
 install -m 755 "$here/macos-launch.sh" "$contents/MacOS/launch-control"
 install -m 755 "$here/macos-setup-workers.sh" "$resources/setup-workers"
-install -m 644 "$here/macos-nix-builder.conf" "$here/setup-image-pins.sh" "$resources"
+install -m 644 "$here/setup-image-pins.sh" "$resources"
 if [[ $# == 3 ]]; then
-    install -m 644 "$3" "$resources/builder.tar.gz"
+    builder_archive=$3
 else
-    bash "$here/macos-builder-image.sh" "$resources/builder.tar.gz"
+    builder_archive="$work/builder"
+    bash "$here/macos-builder-image.sh" "$builder_archive"
 fi
-gzip -t "$resources/builder.tar.gz"
+install -m 644 "$builder_archive/builder.tar.xz" "$builder_archive/builder.sha256" "$builder_archive/builder.tag" "$resources"
+builder_checksum=$(shasum -a 256 "$resources/builder.tar.xz")
+test "${builder_checksum%% *}" = "$(cat "$resources/builder.sha256")"
 revision=$("$binary" --version --json | ruby -rjson -e 'j = JSON.parse(STDIN.read); abort "Expected a committed build" if j["dirty"] || j.fetch("revision") !~ /\A[0-9a-f]{40}\z/; puts j["revision"]')
 git -C "$here/.." archive "$revision" | gzip -n > "$resources/control-source.tar.gz"
 

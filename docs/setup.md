@@ -13,11 +13,21 @@ environment variables that you use to start the packaged server, then run:
 /Applications/Control.app/Contents/Resources/setup-workers
 ```
 
-The package includes a pinned Linux arm64 Nix container and the exact source
-used for the app. The helper builds and loads the worker and offline build
-images through Docker. Add `--claude`, `--browser`, or `--full` as needed.
-The first run downloads build inputs. The `control-nix-builder-arm64` Docker
-volume keeps the Nix store for future runs.
+The package includes an XZ-compressed Linux arm64 builder pinned to an upstream
+Nix image digest, plus the source for the app revision. Setup checks the archive
+checksum, loads the builder, and runs it by its local Docker image ID. Add
+`--claude`, `--browser`, or `--full` as needed. The first run downloads build
+inputs.
+
+The builder mounts a Docker-managed `/nix` volume keyed to its image ID. Docker
+seeds a new volume from the image. Control releases with the same builder reuse
+that cache. A different builder gets its own volume. Nix deduplicates store
+files and compresses build logs in the volume.
+
+Setup copies source into the short-lived builder and uses a dedicated Docker
+network for downloads. The cache is its sole mount. The container runs with
+`no-new-privileges` and only the `DAC_OVERRIDE` capability required by Nix 2.36
+store imports in this setup.
 
 ## Prerequisites
 
