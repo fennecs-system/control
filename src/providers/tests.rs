@@ -129,7 +129,7 @@ fn sole_configured_model_is_selected_without_an_explicit_default() {
 fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
     let html = Page::of(&crate::runtime::Runtime::default()).render();
     let form = html
-        .split("<details class='model-add'>")
+        .split("<summary>+ New model</summary>")
         .nth(1)
         .unwrap()
         .split("</form>")
@@ -551,10 +551,11 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
             && tools.contains("name='tools' type='checkbox' checked")
     );
     assert_eq!(
-        html.matches("name='url'").count(),
+        html.matches("<input name='url'").count(),
         4,
         "one connection form per entry and per add form"
     );
+    assert_eq!(html.matches(">Add running endpoint</button>").count(), 3);
     // Nothing but the list is open on load, and the old section name is gone.
     assert!(!html.contains("<details open") && !html.contains("Text models"));
 
