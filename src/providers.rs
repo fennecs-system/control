@@ -801,7 +801,7 @@ fn local_model_setup(endpoints: &[crate::model_calls::Endpoint]) -> String {
         let size = bytes.parse::<f64>().expect("model download size") / 1e9;
         let _ = write!(
             html,
-            "<section class='model-row'><div class='model-name'><strong>{name} · {size:.1} GB</strong><code>nix run .#inference -- --preset {id}</code></div>"
+            "<section class='model-row model-preset'><div class='model-name'><strong>{name} · {size:.1} GB</strong><code class='model-provider'>nix run .#inference -- --preset {id}</code></div>"
         );
         if endpoints.iter().any(|model| model.id == *id) {
             html.push_str("<span class='model-provider'>Added</span>");
