@@ -457,7 +457,8 @@ to loopback only.
 From a checkout with Nix, list available presets with
 `nix run .#inference -- --list-presets`. To download, verify, and start the
 smallest preset, run `nix run .#inference -- --preset qwen3.5-4b`. Model weights
-are stored in `${XDG_DATA_HOME:-$HOME/.local/share}/control/models`. Once the
+are cached by revision under
+`${XDG_DATA_HOME:-$HOME/.local/share}/control/models/presets`. Once the
 server is running on the Control machine, open **Models → Install a local
 model** and select **Add running endpoint** for that preset. If you changed the
 alias, port, or context size, use **New model** and enter those values.

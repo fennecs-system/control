@@ -63,7 +63,7 @@ if [[ -n "$preset" ]]; then
     exit 2
   fi
   alias=${alias:-$id} ctx=${ctx:-$context} port=${port:-$listener} sha=$checksum
-  model="${XDG_DATA_HOME:-$HOME/.local/share}/control/models/$filename"
+  model="${XDG_DATA_HOME:-$HOME/.local/share}/control/models/presets/$commit/$filename"
 fi
 alias=${alias:-qwen-local} ctx=${ctx:-32768} port=${port:-8081}
 
