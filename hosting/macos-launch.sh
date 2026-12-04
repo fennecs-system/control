@@ -18,6 +18,40 @@ end run
 APPLESCRIPT
 }
 
+setup_dialog() {
+    /usr/bin/osascript - "$resources/Control.icns" "$1" <<'APPLESCRIPT'
+on run argv
+    set controlIcon to (POSIX file (item 1 of argv)) as alias
+    if item 2 of argv is "engine" then
+        return button returned of (display dialog "Install and start a Docker-compatible engine, then reopen Control." with title "Control needs Docker" buttons {"Cancel", "Get Docker Desktop", "Get OrbStack"} default button "Get OrbStack" cancel button "Cancel" with icon controlIcon)
+    end if
+    return button returned of (display dialog "Control will prepare its worker images in Docker. Set Up + CLI also installs the control command in ~/.local/bin and adds it to your login-shell PATH." with title "Set up Control" buttons {"Cancel", "Set Up", "Set Up + CLI"} default button "Set Up" cancel button "Cancel" with icon controlIcon)
+end run
+APPLESCRIPT
+}
+
+installed_engine() {
+    local context directory name
+    context=$(docker context show 2>/dev/null || :)
+    local apps=(OrbStack Docker)
+    if [[ "$context" == desktop-linux ]]; then apps=(Docker OrbStack); fi
+    for name in "${apps[@]}"; do
+        for directory in /Applications "$HOME/Applications"; do
+            if [[ -d "$directory/$name.app" ]]; then printf '%s\n' "$directory/$name.app"; return; fi
+        done
+    done
+    return 1
+}
+
+offer_engines() {
+    local choice
+    choice=$(setup_dialog engine) || return 0
+    case "$choice" in
+        "Get OrbStack") /usr/bin/open 'https://orbstack.dev/download' ;;
+        "Get Docker Desktop") /usr/bin/open 'https://www.docker.com/products/docker-desktop/' ;;
+    esac
+}
+
 running() {
     /usr/bin/curl -fsS --max-time 2 "http://$CONTROL_ADDR/health/build" >/dev/null
 }
@@ -33,9 +67,10 @@ images_ready() {
 }
 
 prepare() {
-    if ! docker info >/dev/null 2>&1 && [[ -d /Applications/Docker.app ]]; then
-        printf '%s\n' 'Starting Docker Desktop…'
-        /usr/bin/open -g -a Docker
+    local engine
+    if ! docker info >/dev/null 2>&1 && engine=$(installed_engine); then
+        printf 'Starting %s…\n' "${engine##*/}"
+        /usr/bin/open -g -a "$engine"
         for attempt in {1..45}; do
             if docker info >/dev/null 2>&1; then break; fi
             sleep 2
@@ -85,10 +120,18 @@ start_server() {
 
 if ! images_ready; then
     if ! command -v docker >/dev/null; then
-        alert 'Install and start Docker Desktop or another Docker-compatible engine, then reopen Control.'
-        exit 1
+        if engine=$(installed_engine); then
+            alert "Open ${engine##*/} and finish its setup so the Docker command is available. Then reopen Control."
+        else
+            offer_engines
+        fi
+        exit 0
     fi
-    if ! /usr/bin/osascript -e 'display dialog "Control needs to build its worker images in Docker. The first build needs an internet connection and can take a while." with title "Set Up Control" buttons {"Cancel", "Set Up"} default button "Set Up" cancel button "Cancel"' >/dev/null; then
+    if ! docker info >/dev/null 2>&1 && ! installed_engine >/dev/null; then
+        offer_engines
+        exit 0
+    fi
+    if ! setup_choice=$(setup_dialog install); then
         exit 0
     fi
     installing=true
@@ -100,6 +143,9 @@ if ! images_ready; then
     fi
     write_status ready
     installing=false
+    if [[ "$setup_choice" == "Set Up + CLI" ]] && ! "$resources/install-cli" --with-path >>"$log" 2>&1; then
+        alert "Control is ready. CLI installation could not finish. See $log for details."
+    fi
 else
     write_status ready
     start_server

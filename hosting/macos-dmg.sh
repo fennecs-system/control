@@ -34,6 +34,7 @@ install -m 755 "$binary" "$contents/MacOS/control"
 install -m 755 "$here/macos-launch.sh" "$contents/MacOS/launch-control"
 install -m 644 "$here/macos-node-env.sh" "$resources/node-env.sh"
 install -m 755 "$here/macos-setup-workers.sh" "$resources/setup-workers"
+install -m 755 "$here/macos-install-cli.command" "$resources/install-cli"
 install -m 644 "$here/setup-image-pins.sh" "$resources"
 if [[ $# == 3 ]]; then
     builder_archive=$3
@@ -95,7 +96,7 @@ codesign --verify --deep --strict "$staging/Control.app"
 env -i PATH=/usr/bin:/bin "$contents/MacOS/control" --version --json
 env -i PATH=/usr/bin:/bin "$resources/setup-workers" --help
 cp "$here/macos-preview.txt" "$staging/Read me.txt"
-install -m 755 "$here/macos-install-cli.command" "$staging/Install Control CLI.command"
+install -m 755 "$resources/install-cli" "$staging/Install Control CLI.command"
 ln -s /Applications "$staging/Applications"
 hdiutil create -volname 'Control Preview' -srcfolder "$staging" -format UDRW "$work/Control.dmg"
 hdiutil attach -nobrowse -noautoopen -mountpoint "$mount_dir" "$work/Control.dmg" >/dev/null

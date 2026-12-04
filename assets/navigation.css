@@ -197,6 +197,9 @@
 .model-name{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .model-id{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-provider{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.model-preset{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 12px}
+.model-preset>.model-name{flex-basis:15rem}
+.model-preset>form{width:auto}
 .model-choice .model-default{flex:0 1 auto;min-width:0;max-width:42%}.model-default{color:var(--purple);font-size:11px;margin-left:auto;max-width:100%;overflow-wrap:anywhere;border:1px solid #b5a0ff40;padding:3px 8px;line-height:20px}
 .model-edit>summary{position:absolute;right:var(--edit-inset);top:14px;width:var(--edit-width);display:flex;align-items:center;justify-content:center;height:36px;border:1px solid var(--line);color:var(--purple);cursor:pointer;font-size:12px;list-style:none}
 .model-edit>summary::-webkit-details-marker{display:none}

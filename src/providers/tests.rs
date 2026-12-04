@@ -129,7 +129,7 @@ fn sole_configured_model_is_selected_without_an_explicit_default() {
 fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
     let html = Page::of(&crate::runtime::Runtime::default()).render();
     let form = html
-        .split("<details class='model-add'>")
+        .split("<summary>+ New model</summary>")
         .nth(1)
         .unwrap()
         .split("</form>")
@@ -157,6 +157,29 @@ fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
         );
     }
     assert!(!form.contains("type='radio'"));
+}
+#[test]
+fn every_local_preset_form_saves_as_an_agent_model() {
+    let mut runtime = crate::runtime::Runtime::default();
+    let html = local_model_setup(&runtime.compaction.models);
+    let forms: Vec<_> = html.split("<form method='post' action='/providers'>").skip(1).collect();
+    assert_eq!(forms.len(), 3);
+    for form in forms {
+        let fields = form.split("</form>").next().unwrap();
+        let inputs: HashMap<_, _> = fields
+            .split("<input type='hidden' name='")
+            .skip(1)
+            .map(|input| {
+                let (name, rest) = input.split_once("' value='").unwrap();
+                let (value, _) = rest.split_once("'>").unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect();
+        save_with(&mut runtime, &inputs, |_| Ok(())).expect(&inputs["id"]);
+    }
+    assert!(runtime.compaction.models.iter().all(|model| model.tools));
+    let html = local_model_setup(&runtime.compaction.models);
+    assert_eq!(html.matches(">Added</span>").count(), 3);
 }
 #[test]
 fn init_options_are_explicit_and_reject_invalid_or_repeated_flags() {
@@ -551,10 +574,11 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
             && tools.contains("name='tools' type='checkbox' checked")
     );
     assert_eq!(
-        html.matches("name='url'").count(),
+        html.matches("<input name='url'").count(),
         4,
         "one connection form per entry and per add form"
     );
+    assert_eq!(html.matches(">Add running endpoint</button>").count(), 3);
     // Nothing but the list is open on load, and the old section name is gone.
     assert!(!html.contains("<details open") && !html.contains("Text models"));
 
