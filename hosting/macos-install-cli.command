@@ -3,6 +3,13 @@
 set -euo pipefail
 umask 077
 
+with_path=false
+case "${1:-}" in
+    '') ;;
+    --with-path) with_path=true ;;
+    *) printf '%s\n' 'Usage: Install Control CLI.command [--with-path]' >&2; exit 2 ;;
+esac
+
 app=/Applications/Control.app/Contents
 bin="$HOME/.local/bin"
 destination="$bin/control"
@@ -59,8 +66,12 @@ if [[ "$profile" == /* && ! -L "$profile" && ( ! -e "$profile" || -f "$profile" 
         printf '%s\n' 'Open a new Terminal window and try control --version.'
         exit 0
     else
-        printf 'Add %s to PATH in %s for new terminals? [Y/n] ' "$bin" "$profile"
-        read -r answer || answer=no
+        if "$with_path"; then
+            answer=yes
+        else
+            printf 'Add %s to PATH in %s for new terminals? [Y/n] ' "$bin" "$profile"
+            read -r answer || answer=no
+        fi
         case "$answer" in
             ''|[Yy]|[Yy][Ee][Ss])
                 printf '\n%s\n' "$setting" >> "$profile"

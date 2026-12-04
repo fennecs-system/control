@@ -3,15 +3,16 @@
 # backend this platform needs:
 # Metal as a host launchd agent on Apple Silicon (Docker on macOS has no GPU),
 # otherwise the Nix-built Linux container (CUDA when the NVIDIA runtime is present,
-# else CPU). The binary always comes from the pinned nixpkgs; weights are never
-# downloaded. The server binds loopback only.
-model='' alias=qwen-local ctx=32768 port=8081 parallel=1 sha='' action=start dry=false alias_set=false
+# else CPU). The binary comes from pinned nixpkgs; --preset downloads pinned
+# weights outside the checkout. The server binds loopback only.
+model='' preset='' alias='' ctx='' port='' parallel=1 sha='' action=start dry=false alias_set=false
 backend=${CONTROL_INFERENCE_BACKEND:-} acceleration=''
 extra=()
 usage() {
   printf '%s\n' 'Usage: nix run .#inference -- --model /abs/model.gguf [--backend auto|metal|container|cpu]' \
     '         [--acceleration cpu|vulkan|cuda] [--alias NAME] [--ctx-size N] [--port N] [--parallel N]' \
     '         [--sha256 HEX] [--dry-run] [-- extra llama-server flags]' \
+    '       nix run .#inference -- --list-presets | --preset NAME' \
     '       nix run .#inference -- --status | --stop [--alias NAME]' \
     'Each --alias is its own service: run it again with another --model, --alias and --port to serve' \
     'a second model. auto selects metal on aarch64-darwin, otherwise the container (cuda if the NVIDIA' \
@@ -23,6 +24,8 @@ usage() {
 while [ "$#" -ne 0 ]; do
   case "$1" in
     --model) model=$2; shift ;;
+    --preset) preset=$2; shift ;;
+    --list-presets) action=list ;;
     --backend) backend=$2; shift ;;
     --acceleration) acceleration=$2; shift ;;
     --alias) alias=$2; alias_set=true; shift ;;
@@ -40,11 +43,37 @@ while [ "$#" -ne 0 ]; do
   shift
 done
 
+if [[ "$action" == list ]]; then
+  while IFS=$'\t' read -r id model_name repo commit filename checksum bytes context listener; do
+    if [[ -n "$id" ]]; then printf '%s\t%s\t%s bytes\n' "$id" "$model_name" "$bytes"; fi
+  done <<< "${inference_presets:-}"
+  exit 0
+fi
+if [[ -n "$preset" ]]; then
+  if [[ "$action" != start || -n "$model" || -n "$sha" ]]; then
+    printf '%s\n' 'Use --preset in place of --model and --sha256 when starting a model.' >&2
+    exit 2
+  fi
+  found=false
+  while IFS=$'\t' read -r id model_name repo commit filename checksum bytes context listener; do
+    if [[ "$id" == "$preset" ]]; then found=true; break; fi
+  done <<< "${inference_presets:-}"
+  if ! "$found"; then
+    printf 'Unknown preset %s. Run with --list-presets.\n' "$preset" >&2
+    exit 2
+  fi
+  alias=${alias:-$id} ctx=${ctx:-$context} port=${port:-$listener} sha=$checksum
+  model="${XDG_DATA_HOME:-$HOME/.local/share}/control/models/$filename"
+fi
+alias=${alias:-qwen-local} ctx=${ctx:-32768} port=${port:-8081}
+
 config_dir=${CONTROL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/control}
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/control/inference"
 records="$config_dir/inference"
-mkdir -p "$config_dir" "$data_dir" "$records"
-chmod 700 "$config_dir" "$data_dir" "$records"
+if ! "$dry" || [[ "$action" != start ]]; then
+  mkdir -p "$config_dir" "$data_dir" "$records"
+  chmod 700 "$config_dir" "$data_dir" "$records"
+fi
 os=$(uname -s) arch=$(uname -m)
 case "$alias" in ''|*[!A-Za-z0-9._:-]*) printf '%s\n' 'Alias must use letters, digits, dots, colons, dashes or underscores.' >&2; exit 2 ;; esac
 
@@ -125,7 +154,6 @@ case "$action" in
 esac
 
 case "$model" in /*) ;; *) printf '%s\n' 'Pass --model with an absolute path to a GGUF file outside the checkout.' >&2; exit 2 ;; esac
-if [ ! -f "$model" ] || [ -L "$model" ]; then printf '%s\n' "Model is not a regular file: $model" >&2; exit 2; fi
 for value in "$ctx" "$port" "$parallel"; do
   case "$value" in ''|*[!0-9]*) printf '%s\n' 'ctx-size, port and parallel must be positive integers.' >&2; exit 2 ;; esac
 done
@@ -135,6 +163,35 @@ for file in "$records"/*.json; do
     printf '%s\n' "Port $port already serves $(field alias "$file"); pass another --port for $alias, or stop that model first." >&2; exit 2
   fi
 done
+verify_model() {
+  if [[ ! -f "$1" || -L "$1" ]]; then
+    printf 'Model must be a regular file at %s\n' "$1" >&2
+    return 1
+  fi
+  if [[ "$(sha256sum < "$1" | cut -d ' ' -f 1)" != "$sha" ]]; then
+    printf 'Model checksum failed for %s\n' "$1" >&2
+    return 1
+  fi
+}
+if [[ -n "$preset" ]] && ! "$dry"; then
+  if [[ ! -e "$model" && ! -L "$model" ]]; then
+    mkdir -p -- "$(dirname "$model")"
+    stage=$(mktemp "$model.part.XXXXXXXX")
+    trap 'rm -f -- "$stage"' EXIT
+    printf 'Downloading %s (%s bytes) to %s\n' "$model_name" "$bytes" "$model"
+    curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 \
+      "https://huggingface.co/$repo/resolve/$commit/$filename" --output "$stage"
+    verify_model "$stage"
+    if ! ln -T -- "$stage" "$model"; then verify_model "$model"; fi
+    rm -f -- "$stage"
+    trap - EXIT
+  else
+    verify_model "$model"
+  fi
+elif [[ -z "$preset" && ( ! -f "$model" || -L "$model" ) ]]; then
+  printf '%s\n' "Model is not a regular file: $model" >&2
+  exit 2
+fi
 if [ -z "$sha" ]; then
   size=$(wc -c < "$model" | tr -d ' ')
   if [ "$(saved model)" = "$model" ] && [ "$(saved bytes)" = "$size" ]; then sha=$(saved sha256); fi
@@ -227,12 +284,16 @@ printf '{\n  "backend": "%s",\n  "acceleration": "%s",\n  "model": "%s",\n  "byt
 printf '%s\n' "Waiting for the model to load on port $port…"
 for _ in $(seq 1 180); do
   if health "$port"; then
-    printf '%s\n' "Serving $alias on http://127.0.0.1:$port/v1 ($backend)." \
-      'Add it once in Manage → Models & providers → + New model → Local endpoint:' \
-      "  Name: $alias · Model ID: $alias · Endpoint: http://127.0.0.1:$port/v1" \
-      "  Revision: $revision" \
-      "  Context tokens: $ctx · tick \"Serves tool calls\" if this model runs agent turns" \
-      "Then make it the default there, use /model local:$alias in a DM, or pick it as the Memory Tree summary model."
+    printf '%s\n' "Serving $alias on http://127.0.0.1:$port/v1 ($backend)."
+    if [[ -n "$preset" && "$alias" == "$preset" && "$port" == "$listener" && "$ctx" == "$context" && "$parallel" == 1 ]]; then
+      printf '%s\n' 'Open Models → Install a local model and choose Add running endpoint.'
+    else
+      printf '%s\n' 'Open Models → + New model → Local endpoint:' \
+        "  Name: $alias · Model ID: $alias · Endpoint: http://127.0.0.1:$port/v1" \
+        "  Revision: $revision" \
+        "  Context tokens: $ctx across $parallel slots · tick \"Serves tool calls\" if this model runs agent turns"
+    fi
+    printf '%s\n' "Then make it the default there, use /model local:$alias in a DM, or pick it as the Memory Tree summary model."
     exit 0
   fi
   sleep 2
