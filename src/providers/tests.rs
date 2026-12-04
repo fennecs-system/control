@@ -159,6 +159,29 @@ fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
     assert!(!form.contains("type='radio'"));
 }
 #[test]
+fn every_local_preset_form_saves_as_an_agent_model() {
+    let mut runtime = crate::runtime::Runtime::default();
+    let html = local_model_setup(&runtime.compaction.models);
+    let forms: Vec<_> = html.split("<form method='post' action='/providers'>").skip(1).collect();
+    assert_eq!(forms.len(), 3);
+    for form in forms {
+        let fields = form.split("</form>").next().unwrap();
+        let inputs: HashMap<_, _> = fields
+            .split("<input type='hidden' name='")
+            .skip(1)
+            .map(|input| {
+                let (name, rest) = input.split_once("' value='").unwrap();
+                let (value, _) = rest.split_once("'>").unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect();
+        save_with(&mut runtime, &inputs, |_| Ok(())).expect(&inputs["id"]);
+    }
+    assert!(runtime.compaction.models.iter().all(|model| model.tools));
+    let html = local_model_setup(&runtime.compaction.models);
+    assert_eq!(html.matches(">Added</span>").count(), 3);
+}
+#[test]
 fn init_options_are_explicit_and_reject_invalid_or_repeated_flags() {
     let parse = |args: &[&str]| initialization_options(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert_eq!(parse(&[]).unwrap(), (None, None));

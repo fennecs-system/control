@@ -456,7 +456,7 @@ to loopback only.
 
 From a checkout with Nix, list available presets with
 `nix run .#inference -- --list-presets`. To download, verify, and start the
-smallest preset, run `nix run .#inference -- --preset qwen3.5-4b`. Model weights
+smallest preset, run `nix run .#inference -- --preset qwen3-5-4b`. Model weights
 are cached by revision under
 `${XDG_DATA_HOME:-$HOME/.local/share}/control/models/presets`. Once the
 server is running on the Control machine, open **Models → Install a local
