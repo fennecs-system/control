@@ -139,7 +139,7 @@ pub(crate) fn schedule(runs: &crate::runtime::Runs, chat: &str) -> Option<u64> {
 /// Capture persona `id`'s current revision, with its SOUL.md resolved.
 pub(crate) fn capture(
     personas: &control_context::persona::Library,
-    documents: &[crate::knowledge::Document],
+    documents: &[control_journal::snapshot::Part<crate::knowledge::Document>],
     id: &str,
 ) -> Result<Captured, String> {
     let definition = personas

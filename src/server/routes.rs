@@ -291,6 +291,9 @@ pub(crate) fn respond(
     if let Some(response) = crate::secrets_web::http(method, target, body) {
         return response;
     }
+    if let Some(response) = crate::github::web::http(state.integrations().secrets(), method, target, body) {
+        return response;
+    }
     if let Some(response) = crate::operator_integrations::http(state, method, target, body) {
         return response;
     }
@@ -329,6 +332,14 @@ pub(crate) fn respond(
         let dms = session_http::Dms::of(&query, header, lens);
         return Response::Built(read_reply(state, &session_http::DMS, dms));
     }
+    if method == "GET" && path == "/bots/factory" {
+        let search = query.get("q").cloned().unwrap_or_default();
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_PAGE, search));
+    }
+    if method == "GET" && path == "/bots/factory.json" {
+        let search = query.get("q").cloned().unwrap_or_default();
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_JSON, search));
+    }
     if method == "GET" && path == history_view::PATH {
         return Response::Built(read_reply(
             state,
@@ -358,6 +369,72 @@ pub(crate) fn respond(
     }
     if let Some(post) = posts::Post::of(method, path) {
         return Response::Built(posts::respond(state, post, body));
+    }
+    if method == "POST" && path == "/bots/history/prune" {
+        let f = fields(&String::from_utf8_lossy(body));
+        let delete_finished = f.get("delete_finished").is_some_and(|v| v == "1" || v == "true");
+        let mut reply = Vec::new();
+        match crate::cleanup::prune_store(
+            state,
+            &serde_json::json!({"delete_finished_chats": delete_finished, "dry_run": false}),
+        ) {
+            Ok(_) => {
+                let _ = control_http::respond(
+                    &mut reply,
+                    "303 See Other",
+                    "text/plain",
+                    b"",
+                    "Location: /bots/history\r\n",
+                    control_http::Policy::Page,
+                );
+            }
+            Err(message) => {
+                let _ = control_http::respond(
+                    &mut reply,
+                    "400 Bad Request",
+                    "text/plain",
+                    message.as_bytes(),
+                    "",
+                    control_http::Policy::Page,
+                );
+            }
+        }
+        return Response::Built(reply);
+    }
+    if method == "POST"
+        && let Some(id) = path.strip_prefix("/dm/").and_then(|rest| rest.strip_suffix("/delete"))
+        && chat::valid_id(id)
+    {
+        let f = fields(&String::from_utf8_lossy(body));
+        let location = if f.get("from").map(String::as_str) == Some("history") {
+            "/bots/history"
+        } else {
+            "/dms"
+        };
+        let mut reply = Vec::new();
+        match crate::cleanup::delete_store(state, &serde_json::json!({"id": id, "include_children": true})) {
+            Ok(_) => {
+                let _ = control_http::respond(
+                    &mut reply,
+                    "303 See Other",
+                    "text/plain",
+                    b"",
+                    &format!("Location: {location}\r\n"),
+                    control_http::Policy::Page,
+                );
+            }
+            Err(message) => {
+                let _ = control_http::respond(
+                    &mut reply,
+                    "400 Bad Request",
+                    "text/plain",
+                    message.as_bytes(),
+                    "",
+                    control_http::Policy::Page,
+                );
+            }
+        }
+        return Response::Built(reply);
     }
     if let Some(reply) =
         session_http::messages(state, method, path, header, query.get("lens").map(String::as_str), body)

@@ -381,14 +381,17 @@ pub(crate) fn knowledge(state: &mut State) {
             "---\ndescription: \"{description}\"\ntype: {kind}\n---\n\n## Why\n\nStanding direction recorded **{index}** turns ago; see `docs/`.\n\n{}\n\n- applies to every chat\n- revisit when the core changes\n",
             links.iter().map(|l| format!("[[{l}]]")).collect::<Vec<_>>().join(" · ")
         );
-        state.documents.push(crate::knowledge::Document {
-            id: format!("note-{index}"),
-            title: format!("{name}.md"),
-            body,
-            revision: 1 + index as u64 % 3,
-            saved_at: Some(1_795_000_000 + index as u64 * 3600),
-            folder: None,
-        });
+        state.documents.push(
+            crate::knowledge::Document {
+                id: format!("note-{index}"),
+                title: format!("{name}.md"),
+                body,
+                revision: 1 + index as u64 % 3,
+                saved_at: Some(1_795_000_000 + index as u64 * 3600),
+                folder: None,
+            }
+            .into(),
+        );
     }
     let chat = crate::chat::create(state);
     crate::knowledge_tools::local(

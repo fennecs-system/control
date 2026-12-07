@@ -4,8 +4,108 @@ use crate::{
     backend::Backend,
     runtime::RunStatus,
 };
+use std::time::SystemTime;
 
 const CAPPED: &str = "Held: codex account capped is running its limit of 1 at once.";
+
+#[test]
+fn refresh_reloads_changed_accounts_and_skips_unchanged_files() {
+    let directory = crate::test_support::scratch("accounts-refresh");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("accounts.json");
+    std::fs::write(
+        &path,
+        br#"{"accounts":[{"backend":"codex","name":"first","kind":"subscription"}]}"#,
+    )
+    .unwrap();
+    // Set explicit mtimes so this does not depend on filesystem clock resolution.
+    let set_time = |seconds| {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+            )
+            .unwrap();
+    };
+    set_time(100);
+    let state = crate::store::Store::new(State::default());
+    super::refresh_in(&state, &directory);
+    assert!(
+        state
+            .read(|s| s
+                .runtime
+                .accounts
+                .get(Backend::Codex, &AccountName::try_from("first").unwrap())
+                .is_some())
+            .unwrap()
+    );
+    let (first_time, first) = super::reload(None, &directory).unwrap();
+    assert!(
+        first
+            .unwrap()
+            .get(Backend::Codex, &AccountName::try_from("first").unwrap())
+            .is_some()
+    );
+    assert!(super::reload(first_time, &directory).is_none());
+    std::fs::write(
+        &path,
+        br#"{"accounts":[{"backend":"codex","name":"second","kind":"subscription"}]}"#,
+    )
+    .unwrap();
+    set_time(200);
+    super::refresh_in(&state, &directory);
+    assert!(
+        state
+            .read(|s| s
+                .runtime
+                .accounts
+                .get(Backend::Codex, &AccountName::try_from("second").unwrap())
+                .is_some())
+            .unwrap()
+    );
+    let (second_time, second) = super::reload(first_time, &directory).unwrap();
+    assert_ne!(first_time, second_time);
+    let second = second.unwrap();
+    assert!(
+        second
+            .get(Backend::Codex, &AccountName::try_from("second").unwrap())
+            .is_some()
+    );
+    assert!(
+        second
+            .get(Backend::Codex, &AccountName::try_from("first").unwrap())
+            .is_none()
+    );
+    assert!(super::reload(second_time, &directory).is_none());
+    std::fs::write(&path, b"invalid accounts").unwrap();
+    set_time(300);
+    super::refresh_in(&state, &directory);
+    state
+        .read(|s| {
+            assert!(
+                s.runtime
+                    .accounts
+                    .get(Backend::Codex, &AccountName::try_from("second").unwrap())
+                    .is_some()
+            );
+            assert!(s.runtime.notice.starts_with("accounts.json was not reloaded:"));
+            assert!(super::reload(s.runtime.accounts_read, &directory).is_none());
+        })
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let (deleted_time, deleted) = super::reload(second_time, &directory).unwrap();
+    assert_eq!(deleted_time, None);
+    assert!(
+        deleted
+            .unwrap()
+            .get(Backend::Codex, &AccountName::try_from("second").unwrap())
+            .is_none()
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
 const PROBING: &str = "Held: codex account probed reached its usage limit; one turn is checking whether it has lifted. Clear on the providers page or run `control accounts clear codex probed`.";
 
 /// One chat whose queued turns are held two ways: by a capped account that

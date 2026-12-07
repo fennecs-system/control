@@ -206,11 +206,12 @@ fn policy(grants: &Records, chat: &Chat) -> Policy {
     Policy(
         grants
             .granted(chat)
-            .map(|access| match access {
-                Access::Google { file, mode } => Allowed {
+            .filter_map(|access| match access {
+                Access::Google { file, mode } => Some(Allowed {
                     file: file.clone(),
                     mode: *mode,
-                },
+                }),
+                Access::LocalModel { .. } => None,
             })
             .collect(),
     )
@@ -263,6 +264,7 @@ pub(crate) fn ask(grants: &mut Records, chat: &Chat, access: Access, id: Request
                 Mode::ReadWrite => "read-write",
             },
         ),
+        _ => return control_mcp::failure("Unexpected grant kind for Google tool."),
     };
     match grants.ask(chat, access, id, control_grants::UnixSeconds(now)) {
         Ok(Asked::Requested(id) | Asked::AlreadyPending(id)) => control_mcp::data(&json!({

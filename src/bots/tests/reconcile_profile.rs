@@ -37,19 +37,22 @@ pub(super) fn large(chats: usize, runs: usize) -> (State, String, Vec<String>) {
     for index in 0..128 {
         state.collective.claim_seq += 1;
         let seq = state.collective.claim_seq;
-        state.collective.claims.push(crate::rooms::claims::Claim {
-            room: "general".into(),
-            key: format!("deliverable-{index}"),
-            owner: helpers[index % chats].clone(),
-            status: crate::rooms::claims::Status::Working,
-            blocked_on: None,
-            note: String::new(),
-            revision: seq,
-            incarnation: seq,
-            abandoned: false,
-            blocked_at: 0,
-            advanced_at: 0,
-        });
+        state.collective.claims.push(
+            crate::rooms::claims::Claim {
+                room: "general".into(),
+                key: format!("deliverable-{index}"),
+                owner: helpers[index % chats].clone(),
+                status: crate::rooms::claims::Status::Working,
+                blocked_on: None,
+                note: String::new(),
+                revision: seq,
+                incarnation: seq,
+                abandoned: false,
+                blocked_at: 0,
+                advanced_at: 0,
+            }
+            .into(),
+        );
     }
     command_at(&mut state, &helpers[0], "on", Now(0)).unwrap();
     (state, root, helpers)

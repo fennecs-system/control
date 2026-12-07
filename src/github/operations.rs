@@ -121,7 +121,7 @@ pub(super) fn execute(shared: &Store, caller: Caller<'_>, operation: Operation) 
     let api = WriteApi(ReadApi {
         shared,
         caller,
-        rest: Rest::new(&config)?,
+        rest: Rest::new(shared.integrations().secrets(), &config)?,
         config: &config,
     });
     // A successful remote write remains successful even if authority changes afterward.
@@ -236,6 +236,59 @@ pub(crate) fn mcp(shared: &Store, request: &Value) -> Value {
             .and_then(|input| execute(shared, Caller::Chat(&input.chat_id), input.operation))
     };
     control_mcp::reply(&id, crate::toolbox::result(result))
+}
+
+/// Typed input for the operator's direct `control.github.merge_pr` tool and
+/// `/github` merge form. Defaults to squash merge; requires exact head SHA.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MergeInput {
+    pub(crate) pull_request: u32,
+    pub(crate) expected_head_sha: String,
+    #[serde(default)]
+    pub(crate) method: control_context::github::MergeMethod,
+}
+
+/// Typed merge result so callers do not probe untyped JSON shapes.
+#[derive(Clone, Debug)]
+pub(crate) struct MergeOutcome {
+    pub(crate) already_merged: bool,
+    pub(crate) raw: Value,
+}
+
+/// Direct operator merge returning a typed `MergeOutcome`.
+pub(crate) fn operator_merge_typed(
+    secrets: &crate::node_secrets::NodeSecrets,
+    input: MergeInput,
+) -> io::Result<MergeOutcome> {
+    let operation = Operation::Merge {
+        pull_request: input.pull_request,
+        expected_head_sha: input.expected_head_sha,
+        method: input.method,
+    };
+    operation.validate().map_err(io::Error::other)?;
+    let _guard = MUTATION
+        .try_lock()
+        .map_err(|_| io::Error::other("A GitHub mutation is already running; inspect remote state before retrying"))?;
+    let config = configuration()?.ok_or_else(|| {
+        io::Error::other("Configure GitHub tools at /github or with control github configure before merging")
+    })?;
+    if !config.allow_merge {
+        return Err(io::Error::other(
+            "Merge is disabled in this node's GitHub binding; enable allow_merge at /github or with --allow-merge",
+        ));
+    }
+    let rest = Rest::new(secrets, &config)?;
+    let raw = mutate(&rest, &config.repository, &config.base, config.allow_merge, &operation)?;
+    let already_merged = raw["result"]["already_merged"] == true || raw["already_merged"] == true;
+    Ok(MergeOutcome { already_merged, raw })
+}
+
+/// Direct operator merge (from `/mcp`, CLI `control github merge`, or `/github`
+/// form) using the node's vault-backed GitHub binding. Reuses the exact same
+/// preflight, exact-SHA, base-branch, and non-draft guards as `control_github_write`.
+pub(crate) fn operator_merge(secrets: &crate::node_secrets::NodeSecrets, input: MergeInput) -> io::Result<Value> {
+    operator_merge_typed(secrets, input).map(|outcome| outcome.raw)
 }
 
 #[cfg(test)]

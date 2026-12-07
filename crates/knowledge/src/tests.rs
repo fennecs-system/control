@@ -71,6 +71,24 @@ fn index_resolves_links_backlinks_and_ghosts() {
 }
 
 #[test]
+fn index_preserves_first_duplicate_resolution_and_backlink_order() {
+    let index = Index::of(&[
+        entry(" B.md ", "[[b]]"),
+        entry("b", "[[B]] [[b.md]] [[missing]]"),
+        entry("", "[[b]] [[missing]]"),
+        entry("A", "[[missing]] [[b]]"),
+    ]);
+    assert_eq!(index.links(0), [Target::Entry(0)]);
+    assert_eq!(index.links(1), [Target::Entry(0), Target::Unresolved(name("missing"))]);
+    assert_eq!(index.backlinks(0).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(index.backlinks(1).count(), 0);
+    assert_eq!(index.backlinks(usize::MAX).count(), 0);
+    assert_eq!(index.linking_to(&name("missing")).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(index.find(&name("b")), Some(0));
+    assert!(Index::of(&[]).is_empty());
+}
+
+#[test]
 fn search_ranks_title_over_body_and_requires_every_word() {
     let entries = [
         entry("Notes.md", "the merge workflow is described elsewhere"),

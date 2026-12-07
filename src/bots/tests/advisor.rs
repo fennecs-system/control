@@ -320,19 +320,22 @@ fn facts_coalesce_into_one_reason_and_respect_the_advisor_budget() {
     let worker = spawned(&mut state, &root, "Builder");
     let tester = spawned(&mut state, &root, "Tester");
     state.collective.claim_seq += 1;
-    state.collective.claims.push(crate::rooms::claims::Claim {
-        room: "general".into(),
-        key: "build".into(),
-        owner: worker.clone(),
-        status: crate::rooms::claims::Status::Working,
-        blocked_on: None,
-        note: String::new(),
-        revision: 1,
-        incarnation: 1,
-        abandoned: false,
-        blocked_at: 0,
-        advanced_at: 0,
-    });
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: "general".into(),
+            key: "build".into(),
+            owner: worker.clone(),
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: String::new(),
+            revision: 1,
+            incarnation: 1,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 0,
+        }
+        .into(),
+    );
     let advisor = monitor(&mut state, &root);
     let mut definition = state
         .bots
@@ -1225,7 +1228,7 @@ fn the_room_plan_reports_the_advisor_bottlenecks() {
         }
         crate::rooms::claims::call(&mut state, &chat, "general", &args).unwrap();
     }
-    let all = state.collective.claims.iter().collect::<Vec<_>>();
+    let all = state.collective.claims.iter().map(|c| &**c).collect::<Vec<_>>();
     let plan = crate::rooms::plan::plan(&state, "general");
     for threshold in 1..=4 {
         let advisor = lifecycle::bottlenecks(&state, &all, threshold)

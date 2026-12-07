@@ -9,16 +9,21 @@ use serde_json::{Value, value::RawValue};
 
 /// A read-only tool call, its arguments checked before locking.
 pub(crate) enum ReadTool {
-    Chats,
+    Chats(Result<chat::ListOptions, &'static str>),
     /// The chat id argument, or why it is refused (likewise below).
     Chat(Result<String, &'static str>),
     /// Waiting questions' ages count from this reading of the clock.
     Requests(crate::design::UnixSeconds),
+    Gates(crate::design::UnixSeconds),
+    Models,
     Scores(Result<String, &'static str>),
     Services(Result<String, &'static str>, bool),
     Artifacts(Result<crate::artifacts::Call, &'static str>),
     /// A tool whose whole answer the view computes.
     Lookup(Lookup, String, Value),
+    HistorySearch(Value),
+    FactoryGraph(String),
+    FactoryPlan(Value),
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -33,17 +38,24 @@ impl ReadTool {
         let chat = || chat::chat_id(arguments).map(str::to_owned);
         let lookup = |family| Some(Self::Lookup(family, name.to_owned(), arguments.clone()));
         Some(match name {
-            "control.chats.list" => Self::Chats,
+            "control.chats.list" => Self::Chats(chat::ListOptions::parse(arguments)),
             "control.chat.read" => Self::Chat(chat()),
             "control.requests.list" => Self::Requests(crate::design::UnixSeconds::now()),
+            "control.gates.list" => Self::Gates(crate::design::UnixSeconds::now()),
+            "control.models.list" => Self::Models,
             "control.run.scores" => Self::Scores(chat()),
             "control.services.list" => Self::Services(chat(), arguments["team"] == true),
             "control.artifacts.list" | "control.artifact.read" => {
                 Self::Artifacts(crate::artifacts::Call::of(name == "control.artifacts.list", arguments))
             }
             "control.personas.list" | "control.persona.read" => return lookup(Lookup::Personas),
-            "control.lenses.list" | "control.lens.read" | "control.lenses.resolve" => return lookup(Lookup::Lenses),
+            "control.lenses.list" | "control.lens.read" | "control.lenses.resolve" => {
+                return lookup(Lookup::Lenses);
+            }
             "control.rooms.list" | "control.room.read" => return lookup(Lookup::Rooms),
+            "control.history.search" => Self::HistorySearch(arguments.clone()),
+            "control.factory.graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
+            "control.factory.apply" if arguments["dry_run"] == true => Self::FactoryPlan(arguments.clone()),
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -51,15 +63,25 @@ impl ReadTool {
     /// Copies what the call answers; refusals that need only state come here.
     pub(crate) fn view(self, state: &State) -> Result<Viewed, &'static str> {
         Ok(match self {
-            Self::Chats => Viewed::Chats(chat::Listing::of(state)),
+            Self::Chats(options) => {
+                let options = options?;
+                Viewed::Chats(chat::Listing::of_filtered(state, &options))
+            }
             Self::Chat(chat) => Viewed::Value(chat.and_then(|chat| chat::detail(state, &chat))?),
             Self::Requests(now) => Viewed::Requests(chat::Waiting::of(state, now)),
+            Self::Gates(now) => Viewed::Gates(crate::inference::Gates::of(state, now)),
+            Self::Models => Viewed::Value(crate::inference::models_summary(&state.runtime)),
             Self::Scores(chat) => Viewed::Checked(chat.and_then(|chat| crate::scores::view(state, &chat))?),
             Self::Services(chat, team) => Viewed::Services(
                 crate::services::operator::list(&state.services, &state.chats, &chat?, team)
                     .map_err(|_| "Chat not found.")?,
             ),
             Self::Artifacts(call) => Viewed::Artifacts(call?.view(state)?),
+            Self::HistorySearch(args) => Viewed::Value(crate::factory::history_search(state, &args)?),
+            Self::FactoryGraph(search) => {
+                Viewed::FactoryGraph(crate::factory::Graph::of(state, &search, crate::bots::now_ms()))
+            }
+            Self::FactoryPlan(args) => Viewed::Value(crate::factory::plan_only(state, &args)?),
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),
@@ -80,7 +102,9 @@ pub(crate) enum Viewed {
     /// As `Checked`, but a refused actor reads as a missing chat.
     Services(identity::Unchecked<Value>),
     Requests(chat::Waiting),
+    Gates(crate::inference::Gates),
     Artifacts(crate::artifacts::Listed),
+    FactoryGraph(crate::factory::Graph),
 }
 impl Viewed {
     /// The tool's data, after the checks and file reads that need no state.
@@ -92,7 +116,9 @@ impl Viewed {
             Self::Checked(value) => value.check(identity::authorize),
             Self::Services(value) => value.check(identity::authorize).map_err(|_| "Chat not found."),
             Self::Requests(waiting) => Ok(waiting.authorized()),
+            Self::Gates(gates) => Ok(gates.authorized()),
             Self::Artifacts(listed) => listed.answer(),
+            Self::FactoryGraph(graph) => Ok(serde_json::to_value(graph).expect("factory graph encodes")),
         }
     }
     /// The data encoded once, as `value(..).to_string()` writes it.
@@ -100,6 +126,7 @@ impl Viewed {
         // Plain data with string keys: encoding cannot fail.
         Ok(match self {
             Self::Chats(listing) => serde_json::value::to_raw_value(&listing),
+            Self::FactoryGraph(graph) => serde_json::value::to_raw_value(&graph),
             other => serde_json::value::to_raw_value(&other.value()?),
         }
         .expect("read tool data encodes"))

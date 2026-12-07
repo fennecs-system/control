@@ -40,6 +40,7 @@
             text = ''
               export CONTROL_INFERENCE_LINUX_SYSTEM=${linuxSystem}
               export CONTROL_LLAMA_SERVER=${if pkgs.stdenv.hostPlatform.isDarwin then "${pkgs.llama-cpp}" else ""}
+              inference_presets=${pkgs.lib.escapeShellArg (builtins.readFile ./hosting/inference-presets.tsv)}
               ${builtins.readFile ./hosting/inference.sh}
             '';
           };

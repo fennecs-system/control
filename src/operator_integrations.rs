@@ -13,6 +13,9 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({"name":"control.secrets", "description":"Manage the same node vault as control secrets and /secrets. list returns metadata only. add reads a private, owner-only local source file; never send its contents as arguments. init/recover/rekey use local paths. With no args, returns the private entry page. google-refresh-token is written only by Google sign-in.",
             "inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"}},"source":{"type":"string","description":"Owner-only local file containing the value for add; never the value itself."}},"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}}),
+        json!({"name":"control.github.merge_pr", "description":"Squash-merge (or merge/rebase) an open, non-draft PR in the operator-bound GitHub repository using its vault-backed token. Requires exact 40-character expected_head_sha and allow_merge enabled at /github or via control github configure.",
+            "inputSchema":{"type":"object","properties":{"pull_request":{"type":"integer","minimum":1,"maximum":u32::MAX},"expected_head_sha":{"type":"string","pattern":"^[0-9a-fA-F]{40}$"},"method":{"type":"string","enum":["squash","merge","rebase"],"default":"squash"}},"required":["pull_request","expected_head_sha"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
     ];
     definitions.extend(crate::google_tools::definitions().into_iter().map(|mut tool| {
         tool["inputSchema"]["properties"]["chat_id"] = json!({"type":"string","description":"Existing Control chat whose document grants apply. Missing access requests operator approval."});
@@ -25,7 +28,11 @@ pub(crate) fn definitions() -> Vec<Value> {
 pub(crate) fn known(name: &str) -> bool {
     matches!(
         name,
-        "control.google" | "control.secrets" | "control_google_doc" | "control_google_sheet"
+        "control.google"
+            | "control.secrets"
+            | "control.github.merge_pr"
+            | "control_google_doc"
+            | "control_google_sheet"
     )
 }
 
@@ -96,6 +103,15 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
             }
             let message = crate::secrets_cli::operator(&input.args, &bytes)?;
             Ok(json!({"message":message}))
+        }
+        "control.github.merge_pr" => {
+            let input: crate::github::operations::MergeInput =
+                serde_json::from_value(arguments.clone()).map_err(|_| {
+                    io::Error::other(
+                        "Expected pull_request, expected_head_sha and optional method (squash|merge|rebase).",
+                    )
+                })?;
+            crate::github::operations::operator_merge(secrets, input)
         }
         "control_google_doc" | "control_google_sheet" => document(shared, name, arguments),
         _ => Err(io::Error::other("Unknown integration tool.")),

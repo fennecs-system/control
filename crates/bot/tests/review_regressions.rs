@@ -28,6 +28,8 @@ fn definition() -> Definition {
         },
         restart: Restart::Permanent,
         defer_ms: None,
+        priority: Default::default(),
+        surface_threshold: 0,
     }
 }
 fn message(cursor: u64) -> E {

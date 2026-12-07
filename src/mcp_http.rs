@@ -78,6 +78,20 @@ pub(crate) fn handle(
     {
         return Some(crate::server::routes::read_reply(shared, &READ_TOOLS, call));
     }
+    if method == "POST"
+        && request.as_ref().is_some_and(|request| {
+            request["method"] == "tools/call"
+                && request["params"]["name"] == "control.chat.send"
+                && request["params"]["arguments"]["message"]
+                    .as_str()
+                    .is_some_and(|message| {
+                        control_context::commands::tail(message.trim(), control_context::commands::Kind::Model)
+                            .is_some()
+                    })
+        })
+    {
+        crate::providers::accounts::refresh(shared);
+    }
     Some(crate::server::routes::state_reply(shared, |stream, state, stage| {
         locked(stream, state, stage, method, version, request.as_ref())
     }))
@@ -101,6 +115,11 @@ fn unlocked(
         "control_github_write" => (Ok(crate::github::operations::mcp(shared, request)), Policy::Restricted),
         "control_github_read" => (Ok(crate::github::inspection::mcp(shared, request)), Policy::Restricted),
         "control_github_open_pr" => (Ok(crate::github::mcp_open_pr(shared, request)), Policy::Restricted),
+        "control.models.default" if acknowledged && version.is_none_or(control_mcp::supported) => {
+            let result = crate::inference::set_default_unlocked(shared, call.arguments)
+                .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
+            (Ok(control_mcp::reply(id, result)), Policy::Embedded)
+        }
         name if crate::operator_integrations::known(name) => {
             if !acknowledged || version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Restricted)
@@ -112,6 +131,22 @@ fn unlocked(
                     )),
                     Policy::Restricted,
                 )
+            }
+        }
+        "control.chat.delete" | "control.state.prune" if acknowledged => {
+            if version.is_some_and(|version| !control_mcp::supported(version)) {
+                (Err("Invalid MCP request."), Policy::Embedded)
+            } else {
+                let result = if call.name == "control.chat.delete" {
+                    crate::cleanup::delete_store(shared, call.arguments)
+                } else {
+                    crate::cleanup::prune_store(shared, call.arguments)
+                };
+                let body = match result {
+                    Ok(value) => control_mcp::data(&value),
+                    Err(message) => control_mcp::failure(message),
+                };
+                (Ok(control_mcp::reply(id, body)), Policy::Embedded)
             }
         }
         name if acknowledged && crate::packages::known(name) => {

@@ -428,7 +428,9 @@ impl Page {
             html.push_str(&endpoint_row(page, model));
         }
         // One form for every hosted backend, so the list does not grow with them.
-        html.push_str("</div><details class='model-add'><summary>+ New model</summary><form method='post' action='/providers'><input type='hidden' name='action' value='add'><h4>Hosted model</h4><div class='provider-fields'><label>Provider<select name='provider'>");
+        html.push_str("</div>");
+        html.push_str(&local_model_setup(&page.endpoints));
+        html.push_str("<details class='model-add'><summary>+ New model</summary><form method='post' action='/providers'><input type='hidden' name='action' value='add'><h4>Hosted model</h4><div class='provider-fields'><label>Provider<select name='provider'>");
         for backend in crate::backend::Backend::hosted() {
             html.push_str(&format!(
                 "<option value='{}'>{}</option>",
@@ -785,6 +787,41 @@ fn capabilities(model: &crate::model_calls::Endpoint) -> &'static str {
         "summaries · text generation"
     }
 }
+fn local_model_setup(endpoints: &[crate::model_calls::Endpoint]) -> String {
+    use std::fmt::Write;
+
+    let mut html = String::from(
+        "<details class='model-add'><summary>Install a local model</summary><p class='provider-description'>Run the command from the Control checkout on the machine running Control. It requires Nix and downloads the model separately. Once it is running, add the endpoint here. Use New model if you changed the alias, port, or context size.</p><div class='model-list'>",
+    );
+    for preset in crate::inference::presets() {
+        let size = preset.size_gb();
+        let id = crate::escape(&preset.id);
+        let name = crate::escape(&preset.name);
+        let url = preset.url(preset.port);
+        let revision = crate::escape(&preset.revision());
+        let _ = write!(
+            html,
+            "<section class='model-row model-preset'><div class='model-name'><strong>{name} · {size:.1} GB</strong><code class='model-provider'>nix run .#inference -- --preset {id}</code></div>"
+        );
+        let already_added = endpoints
+            .iter()
+            .any(|model| model.id == preset.id || (model.url == url && model.model == preset.id));
+        if already_added {
+            html.push_str("<span class='model-provider'>Added</span>");
+        } else {
+            let _ = write!(
+                html,
+                "<form method='post' action='/providers'><input type='hidden' name='action' value='text-add'><input type='hidden' name='id' value='{id}'><input type='hidden' name='model' value='{id}'><input type='hidden' name='url' value='{}'><input type='hidden' name='revision' value='{revision}'><input type='hidden' name='context_tokens' value='{}'><input type='hidden' name='output_tokens' value='1024'><input type='hidden' name='input_bytes' value='28000'><input type='hidden' name='output_bytes' value='8192'><input type='hidden' name='timeout_seconds' value='1800'><input type='hidden' name='tools' value='on'><button class='provider-secondary'>Add running endpoint</button></form>",
+                crate::escape(&url),
+                preset.context_tokens,
+            );
+        }
+        html.push_str("</section>");
+    }
+    html.push_str("</div></details>");
+    html
+}
+
 /// Fields shared by the add and edit forms, so both are parsed and validated alike.
 /// Editing keeps the name (chats and the compactor refer to it) and the adapter.
 fn text_fields(model: Option<&crate::model_calls::Endpoint>, local: bool) -> String {

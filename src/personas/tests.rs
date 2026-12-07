@@ -378,14 +378,17 @@ fn a_root_dm_selects_a_persona_and_each_message_captures_it() {
 #[test]
 fn soul_documents_become_the_first_instruction() {
     let (mut state, _, _) = active();
-    state.documents.push(crate::knowledge::Document {
-        id: "shop-soul".into(),
-        title: "SOUL.md".into(),
-        body: "I keep the shop stocked and honest.".into(),
-        revision: 4,
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "shop-soul".into(),
+            title: "SOUL.md".into(),
+            body: "I keep the shop stocked and honest.".into(),
+            revision: 4,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     let document = state.documents.last().cloned().unwrap();
     let saved = edit(&mut state, "worker", |d| d.soul = document.id.clone());
     let captured = capture(&state.personas, &state.documents, "worker").unwrap();

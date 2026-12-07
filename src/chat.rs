@@ -623,7 +623,6 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Model) {
         let State { chats, runtime, .. } = state;
-        crate::providers::accounts::refresh(runtime);
         let session = chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
         let reply = crate::providers::selection::command(session, runtime, option)?;
         session.messages.push(Message {
@@ -707,7 +706,7 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             .ok_or("Chat not found.")?;
         identity::authorize(&session.actor, Action::Task)?;
         // A request is decided from its own chat or anywhere in its team.
-        let reply = {
+        let (reply, approved) = {
             let lineage = Lineage::of(&state.chats);
             let team = lineage.team_root(id);
             crate::grants::command(
@@ -725,7 +724,11 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             reply: reply.into(),
         });
         session.revision = session.revision.saturating_add(1);
-        return Ok(Effects::none());
+        let effects = match approved {
+            crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
+            crate::grants::Approved::None => Effects::none(),
+        };
+        return Ok(effects);
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Listen) {
         let enabled = match option.trim() {
@@ -1257,6 +1260,61 @@ pub fn list(state: &State) -> Value {
 #[derive(serde::Serialize)]
 #[serde(transparent)]
 pub struct Listing(Vec<Listed>);
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StatusFilter {
+    Idle,
+    Queued,
+    Running,
+    Cancelling,
+    Waiting,
+    Completed,
+    Blocked,
+    Failed,
+    Interrupted,
+    Cancelled,
+    Continued,
+}
+impl StatusFilter {
+    fn matches(self, status: Option<&RunStatus>) -> bool {
+        matches!(
+            (self, status),
+            (Self::Idle, None)
+                | (Self::Queued, Some(RunStatus::Queued))
+                | (Self::Running, Some(RunStatus::Running))
+                | (Self::Cancelling, Some(RunStatus::Cancelling))
+                | (Self::Waiting, Some(RunStatus::Waiting))
+                | (Self::Completed, Some(RunStatus::Completed))
+                | (Self::Blocked, Some(RunStatus::Blocked))
+                | (Self::Failed, Some(RunStatus::Failed))
+                | (Self::Interrupted, Some(RunStatus::Interrupted))
+                | (Self::Cancelled, Some(RunStatus::Cancelled))
+                | (Self::Continued, Some(RunStatus::Continued))
+        )
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListOptions {
+    limit: Option<usize>,
+    #[serde(default)]
+    roots_only: bool,
+    status: Option<StatusFilter>,
+}
+impl ListOptions {
+    pub(crate) fn parse(arguments: &Value) -> Result<Self, &'static str> {
+        if arguments.is_null() {
+            return Ok(Self::default());
+        }
+        let options: Self = serde_json::from_value(arguments.clone()).map_err(|_| "Invalid chat list arguments.")?;
+        if options.limit.is_some_and(|limit| !(1..=200).contains(&limit)) {
+            return Err("limit must be between 1 and 200.");
+        }
+        Ok(options)
+    }
+}
 /// One row. Fields are in the order `serde_json::Map` sorts its keys, so the
 /// typed encoding is byte for byte the one the row had as a `Value`.
 #[derive(serde::Serialize)]
@@ -1285,16 +1343,25 @@ fn status_or_idle<S: serde::Serializer>(status: &Option<RunStatus>, out: S) -> R
     out.serialize_str(status.as_ref().map_or("idle", RunStatus::as_str))
 }
 impl Listing {
-    pub fn of(state: &State) -> Self {
+    pub(crate) fn of_filtered(state: &State, options: &ListOptions) -> Self {
         let decision_revision = crate::design::decision_revision(state);
         let port_revision = crate::ports::decision_revision(&state.ports);
         let bot_revision = crate::bots::decision_revision(state);
         let callsigns = crate::callsigns::all(&state.chats);
         let status = statuses(state);
         let held = held_chats(state);
+        let ordered = crate::conversations::ordered(&state.chats);
+        let limit = options.limit.unwrap_or(usize::MAX);
         Self(
-            crate::conversations::ordered(&state.chats)
+            ordered
                 .into_iter()
+                .filter(|entry| {
+                    (!options.roots_only || entry.parent.is_none())
+                        && options
+                            .status
+                            .is_none_or(|wanted| wanted.matches(status(entry.session)))
+                })
+                .take(limit)
                 .map(|entry| {
                     let s = entry.session;
                     Listed {
@@ -1319,6 +1386,10 @@ impl Listing {
                 })
                 .collect(),
         )
+    }
+    #[cfg(test)]
+    pub fn of(state: &State) -> Self {
+        Self::of_filtered(state, &ListOptions::default())
     }
 }
 /// Each chat's first queued run its account holds, in the hold's words.

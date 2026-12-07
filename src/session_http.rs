@@ -254,6 +254,11 @@ pub(crate) fn messages(
         .and_then(|route| route.strip_suffix("/messages"))
         .filter(|id| method == "POST" && chat::valid_id(id))?;
     let fields = crate::fields(&String::from_utf8_lossy(body));
+    if fields.get("message").is_some_and(|message| {
+        control_context::commands::tail(message.trim(), control_context::commands::Kind::Model).is_some()
+    }) {
+        crate::providers::accounts::refresh(store);
+    }
     let lens = |state: &State| crate::lens_ui::selected(&state.lens_library, header, requested_lens).to_owned();
     let committed = send_commit(
         store,
@@ -445,10 +450,16 @@ fn tool_change(
         )
         .map(|value| (value, Effects::none()))
         .map_err(Into::into)
+    } else if name == "control.models.default" {
+        crate::inference::set_default(&mut state.runtime, arguments, crate::providers::save_settings)
+            .map(|value| (value, Effects::none()))
+            .map_err(Into::into)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into)
+    } else if name == "control.factory.apply" {
+        crate::factory::apply(state, arguments, tx)
     } else {
         chat::tool_queued(state, name, arguments, tx)
     }
@@ -533,6 +544,10 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
         let result: Result<Value, std::borrow::Cow<'static, str>> = if let Some(read) = ReadTool::of(name, arguments) {
             // The steps `/mcp` takes around the lock, here under it.
             read.view(state).and_then(reads::Viewed::value).map_err(Into::into)
+        } else if name == "control.chat.delete" {
+            crate::cleanup::delete_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
+        } else if name == "control.state.prune" {
+            crate::cleanup::prune_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::knowledge_tools::known(name) {
             crate::knowledge_tools::local(state, name, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::tool_registry::checkpoint(name) {

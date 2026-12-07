@@ -31,6 +31,7 @@ pub fn after_handoff(name: &str) -> bool {
             | "control_agent_result"
             | "control_agent_spawn_status"
             | "control_github_read"
+            | "control_models_list"
     )
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,7 @@ macro_rules! policies {
 policies! {
     "control.google" => (Integration,false,Forward,true),
     "control.secrets" => (Integration,false,Forward,true),
+    "control.github.merge_pr" => (Integration,false,Hidden,true),
     "control_google_doc" => (Integration,false,Forward,true),
     "control_google_sheet" => (Integration,false,Forward,true),
     "control.chats.list" => (Chat,false,Read,true),
@@ -81,12 +83,20 @@ policies! {
     "control.personas.list" => (Chat,false,Read,true),
     "control.persona.read" => (Chat,false,Read,true),
     "control.chat.rename" => (Chat,true,Hidden,true),
+    "control.chat.delete" => (Chat,true,Hidden,true),
+    "control.state.prune" => (Chat,true,Hidden,true),
     "control.chat.read" => (Chat,false,Read,true),
     "control.requests.list" => (Chat,false,Hidden,true),
+    "control.gates.list" => (Chat,false,Read,true),
+    "control.models.list" => (Chat,false,Read,true),
+    "control.models.default" => (Chat,false,Hidden,true),
     "control.chat.ask" => (Chat,true,Hidden,true),
     "control.chat.withdraw" => (Chat,true,Hidden,true),
     "control.run.scores" => (Chat,false,Read,true),
     "control.intel.brief" => (Chat,false,Read,true),
+    "control.history.search" => (Chat,false,Read,true),
+    "control.factory.graph" => (Chat,false,Read,true),
+    "control.factory.apply" => (Chat,true,Hidden,true),
     "control.chat.send" => (Chat,true,Hidden,true),
     "control.services.list" => (Chat,false,Hidden,true),
     "control.services.stop" => (Chat,true,Hidden,true),

@@ -46,6 +46,19 @@ struct NoteProposal {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FlatNoteProposal {
+    name: String,
+    body: String,
+    description: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    folder: Option<String>,
+    reason: String,
+    base_revision: Option<u64>,
+    chat: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NoteFields {
     name: String,
     body: String,
@@ -214,7 +227,7 @@ pub fn definitions() -> Vec<Value> {
             "name": "control.knowledge.propose",
             "description": concat!(
                 "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) ",
-                "or a note (note: name, body in Markdown with [[name]] links, optional description and type; reason; ",
+                "or a note (nested note or flat name/body, Markdown with [[name]] links, optional description, type and folder; reason; ",
                 "base_revision to update an existing note, which must be current). Pending until the operator reviews ",
                 "it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted ",
                 "update of a note that changed meanwhile is refused. Local MCP callers may name their own local ",
@@ -227,6 +240,11 @@ pub fn definitions() -> Vec<Value> {
                     "evidence": {"type": "string", "minLength": 1, "maxLength": 1000},
                     "scope": {"type": "string", "minLength": 1, "maxLength": 300},
                     "validity": {"type": "string", "minLength": 1, "maxLength": 300},
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "body": {"type": "string", "maxLength": crate::knowledge::BODY_CHARS},
+                    "description": {"type": "string", "maxLength": 300},
+                    "type": {"type": "string", "enum": TYPES},
+                    "folder": {"type": "string", "maxLength": 240},
                     "note": {
                         "type": "object",
                         "properties": {
@@ -298,7 +316,10 @@ impl Record<'_> {
     }
 }
 /// The notes a caller reads: a run's captured documents, or else the current ones.
-fn notes<'a>(documents: &'a [crate::knowledge::Document], run: Option<&'a crate::runtime::Run>) -> Vec<Record<'a>> {
+fn notes<'a>(
+    documents: &'a [control_journal::snapshot::Part<crate::knowledge::Document>],
+    run: Option<&'a crate::runtime::Run>,
+) -> Vec<Record<'a>> {
     let captured = run
         .and_then(|run| run.context.as_ref())
         .into_iter()
@@ -424,7 +445,7 @@ fn proposal_json(index: usize, p: &Knowledge) -> Value {
     value
 }
 pub fn read(
-    documents: &[crate::knowledge::Document],
+    documents: &[control_journal::snapshot::Part<crate::knowledge::Document>],
     proposals: &[Knowledge],
     run: Option<&crate::runtime::Run>,
     name: &str,
@@ -621,11 +642,31 @@ enum Proposed {
     Note(NoteChange, String),
 }
 impl Proposed {
-    fn parse(documents: &[crate::knowledge::Document], args: &Value) -> Result<(Self, Option<String>), &'static str> {
-        if args.get("note").is_some() {
-            let input: NoteProposal = serde_json::from_value(args.clone()).map_err(
-                |_| "Expected note (name, body, optional description and type), reason and optional base_revision",
-            )?;
+    fn parse(
+        documents: &[control_journal::snapshot::Part<crate::knowledge::Document>],
+        args: &Value,
+    ) -> Result<(Self, Option<String>), &'static str> {
+        if args.get("note").is_some() || args.get("name").is_some() || args.get("body").is_some() {
+            let input: NoteProposal = if args.get("note").is_some() {
+                serde_json::from_value(args.clone())
+                    .map_err(|_| "Expected note, reason and optional base_revision/chat")?
+            } else {
+                let flat: FlatNoteProposal = serde_json::from_value(args.clone()).map_err(
+                    |_| "Expected name, body, reason and optional description/type/folder/base_revision/chat",
+                )?;
+                NoteProposal {
+                    note: NoteFields {
+                        name: flat.name,
+                        body: flat.body,
+                        description: flat.description,
+                        kind: flat.kind,
+                        folder: flat.folder,
+                    },
+                    reason: flat.reason,
+                    base_revision: flat.base_revision,
+                    chat: flat.chat,
+                }
+            };
             let reason = checked(input.reason, 1000).ok_or("Give a reason of 1–1000 characters")?;
             let kind = input
                 .note
@@ -675,7 +716,9 @@ impl Proposed {
                     .unwrap_or_default();
                 let claim = match &change.base {
                     Base::New => format!("New note {name}"),
-                    Base::Revision { revision, .. } => format!("Update note {name} (revision {revision})"),
+                    Base::Revision { revision, .. } => {
+                        format!("Update note {name} (revision {revision})")
+                    }
                 };
                 let scope = format!(
                     "{}{}",
@@ -969,9 +1012,9 @@ pub fn review_action(
     }
     // The replaced document, to restore if the checkpoint fails.
     let replaced = match write {
-        Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc))),
+        Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc.into()))),
         Some((None, doc)) => {
-            state.documents.push(doc);
+            state.documents.push(doc.into());
             None
         }
         None => None,

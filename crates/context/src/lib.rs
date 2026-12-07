@@ -114,7 +114,7 @@ impl Mcp {
     }
 }
 use roles::{ALL, JUDGE, LEAD, WORKERS};
-pub const TOOLS: [Tool; 38] = [
+pub const TOOLS: [Tool; 39] = [
     Tool {
         name: "tools.search",
         title: "Tool search",
@@ -287,16 +287,17 @@ pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "github.pull_request",
         title: "GitHub",
-        description: "Scoped PR inspection · improvement draft publication",
-        href: None,
-        aliases: "github git pull request draft publish review",
+        description: "Scoped PR inspection · vault-backed squash merge · improvement draft publication",
+        href: Some("/github"),
+        aliases: "github git pull request draft publish review merge squash ssh vault",
         mcp_names: &[
+            op("control.github.merge_pr"),
             w("control_github_open_pr", "draft PR"),
             w("control_github_read", "read PR, reviews, checks"),
             w("control_github_write", "comment, edit or merge"),
         ],
         execution: "Rust credential broker / GitHub API",
-        surface: "improve chat / MCP",
+        surface: "improve chat / operator MCP / /github",
         available: true,
     },
     Tool {
@@ -769,10 +770,15 @@ pub const TOOLS: [Tool; 38] = [
             op("control.personas.list"),
             op("control.persona.read"),
             op("control.chat.rename"),
+            op("control.chat.delete"),
+            op("control.state.prune"),
             op("control.chat.ask"),
             op("control.chat.withdraw"),
             op("control.services.list"),
             op("control.services.stop"),
+            op("control.history.search"),
+            op("control.factory.graph"),
+            op("control.factory.apply"),
             w("control_chat", "drive DMs in its own task (operator opt-in)"),
         ],
         execution: "local Rust / chat service",
@@ -796,6 +802,23 @@ pub const TOOLS: [Tool; 38] = [
         ],
         execution: "pure Rust / lens library",
         surface: "lens library / MCP",
+        available: true,
+    },
+    Tool {
+        name: "models.local",
+        title: "Local models",
+        description: "Inspect configured models & presets · request operator-gated local model deployment",
+        href: Some("/?view=models"),
+        aliases: "model local inference inkling qwen llama deploy preset gate",
+        mcp_names: &[
+            op("control.models.list"),
+            op("control.models.default"),
+            op("control.gates.list"),
+            w("control_models_list", "models").judge(),
+            w("control_model_deploy", "deploy model"),
+        ],
+        execution: "Rust gate / Nix llama.cpp launcher",
+        surface: "chat / Models / MCP",
         available: true,
     },
 ];

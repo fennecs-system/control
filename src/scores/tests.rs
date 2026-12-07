@@ -116,9 +116,9 @@ fn milestones_count_completed_turns_and_done_claims_across_the_team() {
     ]
     .into();
     *state.collective.claims = vec![
-        claim(&member, "done"),
-        claim(&root, "working"),
-        claim(&outsider, "done"),
+        claim(&member, "done").into(),
+        claim(&root, "working").into(),
+        claim(&outsider, "done").into(),
     ];
     assert_eq!(milestones(TeamProgress::of(&state), &root), 3);
     assert_eq!(
@@ -242,7 +242,7 @@ fn due_profile() {
                         .runs
                         .push(run(&format!("{member}-{index}"), &member, "completed"));
                 }
-                state.collective.claims.push(claim(&member, "done"));
+                state.collective.claims.push(claim(&member, "done").into());
             }
             state.scores.push(probe(&root, "score"));
         }

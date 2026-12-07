@@ -540,7 +540,9 @@ fn a_publication_reaches_github_only_once_its_intent_is_durable() {
     let config = Configuration {
         repository: "example/project".into(),
         source_root: "/fixture".into(),
-        token_file: "/fixture/token".into(),
+        token_file: Some("/fixture/token".into()),
+        token_secret: None,
+        ssh_secret: None,
         base: "main".into(),
         allow_merge: false,
     };
@@ -564,4 +566,57 @@ fn a_publication_reaches_github_only_once_its_intent_is_durable() {
         1,
         "others may have seen the intent, so it stays"
     );
+}
+
+#[test]
+fn configuration_credential_enforces_single_valid_source_and_rest_reads_vault() {
+    use control_secrets::{Expect, Paths, Secret, SecretName, Store as VaultStore, Tier, UnixSeconds};
+    let dir = std::env::temp_dir().join(format!("control-gh-vault-{}", crate::ids::stamp()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = Paths {
+        vault: dir.join("vault"),
+        key: dir.join("vault.key"),
+        anchor: dir.join("vault.anchor"),
+    };
+    let recovery = dir.join("recovery.key");
+    let vault = VaultStore::init(paths.clone(), &recovery, None, &mut control_secrets::system_rng()).unwrap();
+    let name = SecretName::try_from("github-api-token").unwrap();
+    let secret = Secret::read_from(b"ghp_fixture_token_value\n".as_slice()).unwrap();
+    vault
+        .put(
+            name,
+            Tier::Everyday,
+            &secret,
+            Expect::Absent,
+            UnixSeconds(1_000),
+            &mut control_secrets::system_rng(),
+        )
+        .unwrap();
+
+    let node_secrets = crate::node_secrets::NodeSecrets::at(Some(paths), Duration::from_secs(60));
+    let both = Configuration {
+        repository: "example/project".into(),
+        source_root: "/fixture".into(),
+        token_file: Some("/fixture/token".into()),
+        token_secret: Some("github-api-token".into()),
+        ssh_secret: None,
+        base: "main".into(),
+        allow_merge: true,
+    };
+    assert!(both.credential().is_err(), "ambiguous dual credential must fail");
+    let neither = Configuration {
+        token_file: None,
+        token_secret: None,
+        ..both.clone()
+    };
+    assert!(neither.credential().is_err(), "missing credential must fail");
+
+    let valid = Configuration {
+        token_file: None,
+        token_secret: Some("github-api-token".into()),
+        ..both
+    };
+    let rest = Rest::new(&node_secrets, &valid).expect("vault token builds Rest client");
+    assert!(rest.authorization.is_sensitive());
+    let _ = std::fs::remove_dir_all(&dir);
 }

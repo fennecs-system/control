@@ -44,7 +44,7 @@ impl From<io::Result<Value>> for Answer {
         }
     }
 }
-static ATTEMPT_TOOLS: [&dyn AttemptTools; 16] = [
+static ATTEMPT_TOOLS: [&dyn AttemptTools; 17] = [
     &crate::github::inspection::Tools,
     &crate::compaction::Tools,
     &crate::recovery::Tools,
@@ -61,6 +61,7 @@ static ATTEMPT_TOOLS: [&dyn AttemptTools; 16] = [
     &crate::scores::Tools,
     &crate::intel::Tools,
     &crate::mcp_chat::AgentTools,
+    &crate::inference::Tools,
 ];
 /// Every family, in registration order.
 pub fn attempt_families() -> &'static [&'static dyn AttemptTools] {
@@ -100,7 +101,11 @@ fn session_definitions() -> Vec<Value> {
             {
                 "name": "control.chats.list",
                 "description": "List local chats.",
-                "inputSchema": {"type": "object", "properties": {}}
+                "inputSchema": {"type": "object", "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                    "roots_only": {"type": "boolean"},
+                    "status": {"type": "string"}
+                }}
             },
             {
                 "name": "control.chat.create",
@@ -155,9 +160,46 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
+                "name": "control.chat.delete",
+                "description": concat!(
+                    "Delete a non-active chat (and its spawned subagent team by default), removing its runs ",
+                    "and reclaiming orphaned workspace/artifact/checkpoint files on disk. Preserves knowledge ",
+                    "notes/graph, lenses, personas, packages, settings, credentials, and Docker images."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "include_children": {"type": "boolean", "default": true}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
+            },
+            {
+                "name": "control.state.prune",
+                "description": concat!(
+                    "Reclaim orphaned run workspaces, artifacts, superseded project checkpoints, recovery snapshots, ",
+                    "watches, and history files from disk; optionally delete all finished non-active chats first. ",
+                    "Preserves active work, knowledge notes/graph, lenses, personas, packages, settings, and Docker images."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "delete_finished_chats": {"type": "boolean", "default": false},
+                        "dry_run": {"type": "boolean", "default": false}
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
+            },
+            {
                 "name": "control.lenses.list",
                 "description": "List current declarative lens definitions.",
-                "inputSchema": {"type": "object", "properties": {}}
+                "inputSchema": {"type": "object", "properties": {
+                    "summary_only": {"type": "boolean", "default": false}
+                }}
             },
             {
                 "name": "control.chat.persona",
@@ -259,6 +301,60 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
+                "name": "control.history.search",
+                "description": concat!(
+                    "Search raw recent chat turns, room posts and claims with multi-word AND matching, ",
+                    "phrase bonus and optional kind/scope/time filters. Read-only and zero-I/O."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "minLength": 1, "maxLength": 200},
+                        "kind": {"type": "string", "enum": ["chat", "room", "claim"]},
+                        "scope": {"type": "string"},
+                        "since_unix": {"type": "integer", "minimum": 0},
+                        "until_unix": {"type": "integer", "minimum": 0},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+                    },
+                    "required": ["query"]
+                }
+            },
+            {
+                "name": "control.factory.graph",
+                "description": concat!(
+                    "Project the live node as a factory topology: slot capacity and satisfaction (power), ",
+                    "bots and active workers (machines), directed message/room/port/spawn links (belts), ",
+                    "and real bottlenecks or pending approvals (signals)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "search": {"type": "string", "maxLength": 100}
+                    }
+                }
+            },
+            {
+                "name": "control.factory.apply",
+                "description": concat!(
+                    "Plan or idempotently apply a declarative factory blueprint of rooms and scheduled bots ",
+                    "(including opportunistic/immediate priority and surface_threshold). Pass dry_run=true to preview."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "dry_run": {"type": "boolean", "default": false},
+                        "blueprint": {
+                            "type": "object",
+                            "properties": {
+                                "rooms": {"type": "array", "items": {"type": "object"}},
+                                "bots": {"type": "array", "items": {"type": "object"}}
+                            }
+                        }
+                    },
+                    "required": ["blueprint"]
+                }
+            },
+            {
                 "name": "control.requests.list",
                 "description": concat!(
                     "List pending operator decisions across all chats: design questions, bot requests and port ",
@@ -355,6 +451,35 @@ fn session_definitions() -> Vec<Value> {
                     },
                     "required": ["id", "message"]
                 }
+            },
+            {
+                "name": "control.models.list",
+                "description": concat!(
+                    "List configured hosted models, registered local endpoints, the active default, ",
+                    "and pinned local model presets."
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+            },
+            {
+                "name": "control.models.default",
+                "description": "Select the default backend and model for new chats and spawned agents.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "backend": {"type": "string", "minLength": 1, "maxLength": 64},
+                        "model": {"type": "string", "minLength": 1, "maxLength": 100}
+                    },
+                    "required": ["backend", "model"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "control.gates.list",
+                "description": concat!(
+                    "List all pending operator approval gates across the node (grants, local model deployments, ",
+                    "design questions, ports, bots, and knowledge proposals)."
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
             }
         ]
     })["tools"]

@@ -1,5 +1,6 @@
 //! Virtual grouping plans. No directory on the host is created or mounted.
 use super::Document;
+use control_journal::snapshot::Part;
 use control_knowledge::{Folder, Kind, Note};
 use std::collections::BTreeSet;
 const INVALID: &str = "Use a relative folder path with 1–8 non-empty names, up to 240 characters, without dot segments, backslashes or control characters.";
@@ -31,11 +32,11 @@ pub fn remember(explicit: &[String], folder: Option<&str>) -> Vec<String> {
         .into_iter()
         .collect()
 }
-pub fn paths(documents: &[Document], explicit: &[String]) -> Vec<String> {
+pub fn paths(documents: &[Part<Document>], explicit: &[String]) -> Vec<String> {
     let mut paths: Vec<_> = explicit
         .iter()
         .map(String::as_str)
-        .chain(documents.iter().map(path))
+        .chain(documents.iter().map(|d| path(d)))
         .filter_map(Folder::of)
         .flat_map(|folder| folder.ancestors().map(str::to_owned).collect::<Vec<_>>())
         .collect::<BTreeSet<_>>()
@@ -75,7 +76,7 @@ pub struct Plan {
     document: Option<(usize, Document)>,
     pub path: String,
 }
-pub fn plan(documents: &[Document], explicit: &[String], edit: Edit, now: u64) -> Result<Plan, &'static str> {
+pub fn plan(documents: &[Part<Document>], explicit: &[String], edit: Edit, now: u64) -> Result<Plan, &'static str> {
     match edit {
         Edit::Create { path } => {
             let path = Folder::of(&path).ok_or(INVALID)?.as_str().to_owned();
@@ -102,7 +103,7 @@ pub fn plan(documents: &[Document], explicit: &[String], edit: Edit, now: u64) -
             if old.revision != revision {
                 return Err("This note changed. Reload it before moving it.");
             }
-            let mut document = old.clone();
+            let mut document = (**old).clone();
             document.folder = folder;
             document.revision = document.revision.saturating_add(1);
             document.saved_at = Some(now);
@@ -134,7 +135,7 @@ pub fn commit(
     *state.note_folders = plan.folders;
     let old_document = plan
         .document
-        .map(|(at, document)| (at, std::mem::replace(&mut state.documents[at], document)));
+        .map(|(at, document)| (at, std::mem::replace(&mut state.documents[at], document.into())));
     if save(state).is_err() {
         state.note_folders = old_folders;
         if let Some((at, document)) = old_document {

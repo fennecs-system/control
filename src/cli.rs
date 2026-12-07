@@ -50,24 +50,36 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     if args.get(1).is_some_and(|s| s == "secrets") {
         return crate::secrets_cli::command(&args[2..]);
     }
-    if args.get(1).is_some_and(|s| s == "google" || s == "tool") {
-        let command = args[1].as_str();
-        let (name, arguments) = if command == "tool" {
-            let name = args
-                .get(2)
-                .ok_or_else(|| std::io::Error::other("control tool NAME JSON"))?;
-            let arguments = serde_json::from_str(args.get(3).map(String::as_str).unwrap_or("{}"))
-                .map_err(|_| std::io::Error::other("Expected a JSON object."))?;
-            (name.as_str(), arguments)
-        } else {
-            control_client::integrations::request(command, &args[2..].join(" "))?
-        };
+    if args.get(1).is_some_and(|s| s == "tool") {
+        match ToolCommand::parse(&args[2..])? {
+            ToolCommand::Discover(discovery) => {
+                let tools = control_client::Hive::connect_configured()?.rpc("tools/list", serde_json::json!({}))?;
+                println!("{}", discovery.render(&tools)?);
+            }
+            ToolCommand::Call { name, arguments } => {
+                let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
+                );
+            }
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|s| s == "google") {
+        let (name, arguments) = control_client::integrations::request("google", &args[2..].join(" "))?;
         let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
         );
         return Ok(());
+    }
+    if args.get(1).is_some_and(|s| s == "prune") {
+        return crate::cleanup::cli_prune(&args[2..]);
+    }
+    if args.get(1).is_some_and(|s| s == "chat") {
+        return crate::cleanup::cli_chat(&args[2..]);
     }
     if args.get(1).is_some_and(|s| s == "doctor") {
         return doctor::run(&spawner);
@@ -95,19 +107,55 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
         return Ok(());
     }
+    if args.get(1).is_some_and(|s| s == "apply") {
+        let mut path: Option<&str> = None;
+        let mut dry_run = false;
+        for arg in &args[2..] {
+            if arg == "--dry-run" {
+                dry_run = true;
+            } else if !arg.starts_with('-') && path.is_none() {
+                path = Some(arg.as_str());
+            } else {
+                return Err(std::io::Error::other("Usage: control apply FILE [--dry-run]"));
+            }
+        }
+        let file = path.ok_or_else(|| std::io::Error::other("Usage: control apply FILE [--dry-run]"))?;
+        let meta = std::fs::metadata(file)?;
+        if meta.len() > 256 * 1024 {
+            return Err(std::io::Error::other("Blueprint file exceeds 256 KiB limit."));
+        }
+        let text = std::fs::read_to_string(file)?;
+        let blueprint: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| std::io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
+        let args = serde_json::json!({"dry_run": dry_run, "blueprint": blueprint});
+        let result = control_client::Hive::connect_configured()?.tool("control.factory.apply", args)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&result).map_err(std::io::Error::other)?
+        );
+        return Ok(());
+    }
     if args.get(1).is_some_and(|s| s == "--help" || s == "help") {
         println!(
-            "control [serve | tui | mcp | discord | doctor | config | open | browser | federation | package]\nserve: local web/MCP server on CONTROL_ADDR (default 127.0.0.1:8080)\ntui: Rust terminal client\nmcp [--root DIRECTORY]: local tools for an external harness\nmcp --chat: drive chats as the local operator from an external harness\ndiscord --enable: listen to this node's configured DMs\ndoctor: offline prerequisites; no model calls\nconfig init | path: initialize or locate personal configuration\nopen: sign in to the local website\nbrowser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\nfederation help: signed offline lens exchange\npackage import | revoke | list | show: admit and inspect reusable tool packages\n--check-worker: one authenticated sandbox test (uses model usage)\n--version [--json]: version, platform and optional build identification"
+            "control [serve | tui | mcp | discord | doctor | config | open | browser | federation | package]\nserve: local web/MCP server on CONTROL_ADDR (default 127.0.0.1:8080)\ntui: Rust terminal client\nmcp [--root DIRECTORY]: local tools for an external harness\nmcp --chat: drive chats as the local operator from an external harness\ndiscord --enable: listen to this node's configured DMs\ndoctor: offline prerequisites; no model calls\nconfig init | path: initialize or locate personal configuration\nopen: sign in to the local website\nbrowser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\nfederation help: signed offline lens exchange\npackage import | revoke | list | show: admit and inspect reusable tool packages
+apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n--check-worker: one authenticated sandbox test (uses model usage)\n--version [--json]: version, platform and optional build identification"
         );
         println!(
             "codex login --account NAME | check: container device login for a named Codex account, or the offline isolation check and each account's sign-in\nclaude login | check [--account NAME]: container login or offline tool isolation check\ngrok login | check [--account NAME]: the same for Grok Build\nantigravity login | check [--account NAME]: the same for the Antigravity CLI\naccounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\nconfig init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\nconfig path: show the node configuration directory\n--bind-discord LABEL ID: bind a configured principal locally"
         );
         println!("open --link: print a one-use local browser sign-in link");
         println!(
+            "tool NAME [JSON]: call a tool; tool --list [--json]: discover tools; tool --schema NAME: print a tool's JSON schema"
+        );
+        println!(
             "secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
         println!("github allow-checkout OWNER/REPO --secret NAME: bind private checkout to a vault entry");
+        println!(
+            "prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history (preserves knowledge & images)"
+        );
+        println!("chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its unused disk files");
         println!("{}", control_client::integrations::USAGE);
         return Ok(());
     }
@@ -146,7 +194,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                 }
                 println!("Private node configuration ready in {}", directory.display());
             }
-            _ => return Err(std::io::Error::other("Use control config init or control config path")),
+            _ => {
+                return Err(std::io::Error::other("Use control config init or control config path"));
+            }
         }
         return Ok(());
     }
@@ -184,3 +234,85 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
     server::serve(&spawner, &addr)
 }
+
+enum ToolCommand<'a> {
+    Discover(ToolDiscovery<'a>),
+    Call {
+        name: &'a str,
+        arguments: serde_json::Value,
+    },
+}
+impl<'a> ToolCommand<'a> {
+    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+        if args.first().is_some_and(|s| s.starts_with("--")) {
+            return ToolDiscovery::parse(args).map(Self::Discover);
+        }
+        match args {
+            [name] => Ok(Self::Call {
+                name,
+                arguments: serde_json::json!({}),
+            }),
+            [name, raw] => {
+                let arguments: serde_json::Value =
+                    serde_json::from_str(raw).map_err(|_| std::io::Error::other("Expected a JSON object."))?;
+                if !arguments.is_object() {
+                    return Err(std::io::Error::other("Expected a JSON object."));
+                }
+                Ok(Self::Call { name, arguments })
+            }
+            _ => Err(std::io::Error::other(
+                "control tool NAME [JSON] | --list [--json] | --schema NAME",
+            )),
+        }
+    }
+}
+
+enum ToolDiscovery<'a> {
+    List { json: bool },
+    Schema(&'a str),
+}
+impl<'a> ToolDiscovery<'a> {
+    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+        match args {
+            [list] if list == "--list" => Ok(Self::List { json: false }),
+            [list, json] if list == "--list" && json == "--json" => Ok(Self::List { json: true }),
+            [schema, name] if schema == "--schema" => Ok(Self::Schema(name)),
+            _ => Err(std::io::Error::other("control tool --list [--json] | --schema NAME")),
+        }
+    }
+    fn render(&self, result: &serde_json::Value) -> std::io::Result<String> {
+        let tools = result["tools"]
+            .as_array()
+            .ok_or_else(|| std::io::Error::other("Missing tools list."))?;
+        match self {
+            Self::List { json: true } => serde_json::to_string_pretty(tools).map_err(std::io::Error::other),
+            Self::List { json: false } => Ok(tools
+                .iter()
+                .map(|tool| {
+                    let name = tool["name"].as_str().unwrap_or_default();
+                    let description = tool["description"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("{name}\t{description}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")),
+            Self::Schema(name) => {
+                let tool = tools
+                    .iter()
+                    .find(|tool| tool["name"].as_str() == Some(*name))
+                    .ok_or_else(|| std::io::Error::other(format!("Unknown tool: {name}")))?;
+                let schema = tool
+                    .get("inputSchema")
+                    .ok_or_else(|| std::io::Error::other("Missing tool schema."))?;
+                serde_json::to_string_pretty(schema).map_err(std::io::Error::other)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

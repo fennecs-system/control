@@ -24,12 +24,19 @@ pub enum Navigation {
     /// `/persona NAME` selects a persona for the DM's future messages;
     /// `/persona none` clears it (`control.chat.persona`).
     Persona(String),
+    /// `/delete [ID]` deletes the active chat (or the named chat) and its
+    /// orphaned disk runs/artifacts (`control.chat.delete`).
+    Delete(Option<String>),
 }
 /// Client navigation commands, for help text and menus.
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/chats", "List recent DMs"),
     ("/resume ID", "Talk to a DM"),
     ("/new", "Start a DM"),
+    (
+        "/delete [ID]",
+        "Delete this DM (or ID) and reclaim its unused run files",
+    ),
     ("/genes", "List the genes /use can select"),
     ("/use GENE…", "Set this DM's DNA for future messages; /use none clears"),
     ("/personas", "List the personas /persona can select"),
@@ -53,6 +60,12 @@ pub fn navigation(text: &str) -> Option<Navigation> {
         "/new" => Some(Navigation::New),
         "/genes" | "/lenses" => Some(Navigation::Genes),
         "/personas" | "/persona" => Some(Navigation::Personas),
+        "/delete" => Some(Navigation::Delete(None)),
+        text if text.starts_with("/delete ") => {
+            let target = text["/delete ".len()..].trim();
+            (!target.is_empty() && !target.contains(char::is_whitespace))
+                .then(|| Navigation::Delete(Some(target.to_owned())))
+        }
         text if text.starts_with("/persona ") => Some(Navigation::Persona(text["/persona ".len()..].trim().to_owned())),
         text => text
             .strip_prefix("/resume ")
@@ -130,6 +143,14 @@ pub fn use_lenses(hive: &mut super::Hive, chat: &str, lenses: &[String]) -> std:
 /// whose `title` is the new name.
 pub fn rename(hive: &mut super::Hive, chat: &str, name: &str) -> std::io::Result<Value> {
     hive.tool("control.chat.rename", serde_json::json!({"id":chat,"name":name}))
+}
+
+/// Deletes `chat` (and its spawned team) via `control.chat.delete`.
+pub fn delete(hive: &mut super::Hive, chat: &str) -> std::io::Result<Value> {
+    hive.tool(
+        "control.chat.delete",
+        serde_json::json!({"id": chat, "include_children": true}),
+    )
 }
 
 /// One `control.chats.list` row.

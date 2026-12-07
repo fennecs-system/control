@@ -23,15 +23,62 @@ use std::{
 static PUBLICATION: Mutex<()> = Mutex::new(());
 pub(crate) mod inspection;
 pub(crate) mod operations;
+pub(crate) mod web;
+
+/// Default vault secret names offered in the `/github` setup UI.
+pub(crate) const DEFAULT_TOKEN_SECRET: &str = "github-api-token";
+pub(crate) const DEFAULT_SSH_SECRET: &str = "git-ssh-key";
+
+/// How the trusted GitHub adapter obtains its bearer token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialSource {
+    Vault(control_secrets::SecretName),
+    File(PathBuf),
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
     pub repository: String,
     pub source_root: PathBuf,
-    pub token_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_secret: Option<String>,
     pub base: String,
     #[serde(default)]
     pub allow_merge: bool,
+}
+
+impl Configuration {
+    /// Resolves the single active bearer-token source, rejecting ambiguous or missing configs.
+    pub fn credential(&self) -> io::Result<CredentialSource> {
+        match (&self.token_secret, &self.token_file) {
+            (Some(secret), None) => control_secrets::SecretName::try_from(secret.as_str())
+                .map(CredentialSource::Vault)
+                .map_err(|_| io::Error::other("Invalid GitHub token vault secret name")),
+            (None, Some(path)) => Ok(CredentialSource::File(path.clone())),
+            (Some(_), Some(_)) => Err(io::Error::other(
+                "Configure either token_secret (vault) or token_file, not both",
+            )),
+            (None, None) => Err(io::Error::other(
+                "GitHub binding requires a vault token_secret or private token_file",
+            )),
+        }
+    }
+
+    pub fn ssh_key_secret(&self) -> io::Result<Option<control_secrets::SecretName>> {
+        self.ssh_secret
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|name| {
+                control_secrets::SecretName::try_from(name)
+                    .map_err(|_| io::Error::other("Invalid Git SSH key vault secret name"))
+            })
+            .transpose()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Source {
@@ -122,32 +169,57 @@ fn configuration() -> io::Result<Option<Configuration>> {
     Ok(Some(value))
 }
 fn validate_configuration(value: &Configuration) -> io::Result<()> {
-    if !repository(&value.repository)
-        || !branch(&value.base)
-        || !value.source_root.is_absolute()
-        || !value.token_file.is_absolute()
-    {
+    if !repository(&value.repository) || !branch(&value.base) || !value.source_root.is_absolute() {
         return Err(io::Error::other(
-            "GitHub binding requires owner/repository, a valid base branch and absolute paths",
+            "GitHub binding requires owner/repository, a valid base branch and an absolute source root",
         ));
     }
     let root = crate::config::source_root()?;
-    let credential = value
-        .token_file
-        .canonicalize()
-        .map_err(|_| io::Error::other("GitHub credential reference is unavailable"))?;
-    if root != value.source_root
-        || credential.starts_with(&root)
-        || credential.starts_with(crate::config::state_directory().map_err(io::Error::other)?)
-    {
+    if root != value.source_root {
         return Err(io::Error::other(
-            "GitHub source must match the authorized improvement root; credentials must be outside source and state",
+            "GitHub source must match the authorized improvement root",
         ));
     }
+    let _ = value.ssh_key_secret()?;
+    match value.credential()? {
+        CredentialSource::Vault(_) => Ok(()),
+        CredentialSource::File(path) => {
+            if !path.is_absolute() {
+                return Err(io::Error::other("GitHub token_file must be an absolute path"));
+            }
+            let credential = path
+                .canonicalize()
+                .map_err(|_| io::Error::other("GitHub credential reference is unavailable"))?;
+            if credential.starts_with(&root)
+                || credential.starts_with(crate::config::state_directory().map_err(io::Error::other)?)
+            {
+                return Err(io::Error::other("GitHub credentials must be outside source and state"));
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn save_configuration(value: &Configuration) -> io::Result<()> {
+    validate_configuration(value)?;
+    if let CredentialSource::File(path) = value.credential()? {
+        // Metadata only during setup. Only the API adapter consumes the credential.
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::symlink_metadata(&path).map_err(|_| io::Error::other("Credential file is unavailable"))?;
+        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > 4096 {
+            return Err(io::Error::other(
+                "Credential must be a private regular file, at most 4 KiB",
+            ));
+        }
+    }
+    crate::config::write_private("github.json", &serde_json::to_vec_pretty(value)?)?;
+    refresh_availability();
     Ok(())
 }
+
 pub fn cli(args: &[String]) -> io::Result<()> {
     const CHECKOUT_USAGE: &str = "control github allow-checkout OWNER/REPO --secret NAME";
+    const MERGE_USAGE: &str = "control github merge PR_NUMBER --sha 40_HEX_SHA [--method squash|merge|rebase]";
     if args.first().map(String::as_str) == Some("allow-checkout") {
         if let [_, repository, flag, secret] = args
             && flag == "--secret"
@@ -156,34 +228,50 @@ pub fn cli(args: &[String]) -> io::Result<()> {
         }
         return Err(io::Error::other(CHECKOUT_USAGE));
     }
+    if args.first().map(String::as_str) == Some("merge") {
+        let option = |name: &str| args.windows(2).find(|p| p[0] == name).map(|p| p[1].clone());
+        let pull_request: u32 = args
+            .get(1)
+            .and_then(|s| s.parse().ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| io::Error::other(MERGE_USAGE))?;
+        let expected_head_sha = option("--sha").ok_or_else(|| io::Error::other(MERGE_USAGE))?;
+        let method = option("--method").unwrap_or_else(|| "squash".into());
+        let result = control_client::Hive::connect_configured()?.tool(
+            "control.github.merge_pr",
+            json!({
+                "pull_request": pull_request,
+                "expected_head_sha": expected_head_sha,
+                "method": method,
+            }),
+        )?;
+        println!("{}", serde_json::to_string_pretty(&result).map_err(io::Error::other)?);
+        return Ok(());
+    }
     if args.first().map(String::as_str) != Some("configure") {
         println!(
-            "control github configure --repository OWNER/REPO --token-file /private/path [--base main] [--allow-merge]\nBinds GitHub tools to the configured improvement source. Merge is disabled unless explicitly enabled. Credential contents are never displayed.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
+            "control github configure --repository OWNER/REPO (--token-secret NAME | --token-file /private/path) [--ssh-secret NAME] [--base main] [--allow-merge]\nBinds GitHub tools to the configured improvement source. Merge is disabled unless explicitly enabled. Credential contents are never displayed.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
         );
         return Ok(());
     }
     let option = |name: &str| args.windows(2).find(|p| p[0] == name).map(|p| p[1].clone());
+    let token_secret = option("--token-secret");
+    let token_file = option("--token-file").map(PathBuf::from);
+    if token_secret.is_none() && token_file.is_none() {
+        return Err(io::Error::other(
+            "Supply --token-secret NAME (recommended, stored in vault) or --token-file /private/path",
+        ));
+    }
     let value = Configuration {
         repository: option("--repository").ok_or_else(|| io::Error::other("Supply --repository OWNER/REPO"))?,
         source_root: crate::config::source_root()?,
-        token_file: PathBuf::from(
-            option("--token-file")
-                .ok_or_else(|| io::Error::other("Supply --token-file with an absolute private credential path"))?,
-        ),
+        token_file,
+        token_secret,
+        ssh_secret: option("--ssh-secret"),
         base: option("--base").unwrap_or_else(|| "main".into()),
         allow_merge: args.iter().any(|arg| arg == "--allow-merge"),
     };
-    validate_configuration(&value)?;
-    // Metadata only during setup. Only the API adapter consumes the credential.
-    use std::os::unix::fs::PermissionsExt;
-    let meta =
-        fs::symlink_metadata(&value.token_file).map_err(|_| io::Error::other("Credential file is unavailable"))?;
-    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > 4096 {
-        return Err(io::Error::other(
-            "Credential must be a private regular file, at most 4 KiB",
-        ));
-    }
-    crate::config::write_private("github.json", &serde_json::to_vec_pretty(&value)?)?;
+    save_configuration(&value)?;
     println!(
         "GitHub tools configured for {}. Merge permission: {}. No deployment permission was granted.",
         value.repository, value.allow_merge
@@ -479,23 +567,176 @@ fn git_blob(bytes: &[u8]) -> String {
 trait Api {
     fn request(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<Value>;
 }
+/// Reads an Everyday or unlocked Standard secret from the node vault, passing
+/// its `Secret` directly to `use_secret` without persisting plaintext.
+pub(crate) fn with_vault_secret<T>(
+    secrets: &crate::node_secrets::NodeSecrets,
+    name: &control_secrets::SecretName,
+    use_secret: impl FnOnce(&control_secrets::Secret) -> io::Result<T>,
+) -> io::Result<T> {
+    use control_secrets::{Tier, UnixSeconds, Unlock};
+    let store = secrets
+        .store()
+        .ok_or_else(|| io::Error::other("Secrets vault is unavailable. Open /secrets to initialize or recover it."))?;
+    let tier = store
+        .list()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .find(|(entry_name, _)| entry_name == name)
+        .map(|(_, entry)| entry.tier)
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "Vault secret '{}' was not found. Add it at /github or /secrets.",
+                name.as_str()
+            ))
+        })?;
+    let now = UnixSeconds(crate::config::unix_seconds());
+    match tier {
+        Tier::Everyday => {
+            let (outcome, _) = store
+                .with_secret(name, Unlock::Everyday, now, use_secret)
+                .map_err(io::Error::other)?;
+            outcome
+        }
+        Tier::Standard => {
+            let (outcome, _) = secrets
+                .with_standard(now, |store, session| {
+                    store.with_secret(name, Unlock::Standard(session), now, use_secret)
+                })
+                .map_err(|err| match err {
+                    control_secrets::Error::Locked => io::Error::other(
+                        "Secrets vault is locked for Standard secrets. Unlock it on /github or /secrets first.",
+                    ),
+                    other => io::Error::other(other),
+                })?;
+            outcome
+        }
+        Tier::Guarded => Err(io::Error::other(
+            "Guarded vault secrets require per-use hardware approval; store this credential in Everyday or Standard tier.",
+        )),
+    }
+}
+
+/// Validates that a vault-stored SSH key looks like a PEM/OpenSSH private key
+/// and never exceeds 64 KiB.
+pub(crate) fn validate_ssh_private_key(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return Err("SSH private key must be between 1 byte and 64 KiB.");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "SSH private key must be UTF-8 text.")?;
+    let trimmed = text.trim();
+    if trimmed.starts_with("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") && trimmed.contains("-----END ") {
+        Ok(())
+    } else {
+        Err("Expected a PEM/OpenSSH private key block (-----BEGIN ... PRIVATE KEY-----).")
+    }
+}
+
+/// Ephemeral `0600` key file inside a `0700` temp dir; overwritten with zeros
+/// and unlinked on `Drop` so vault SSH keys never linger on disk.
+pub(crate) struct EphemeralSshKey {
+    dir: PathBuf,
+    path: PathBuf,
+    len: usize,
+}
+
+impl EphemeralSshKey {
+    pub(crate) fn materialize(bytes: &[u8]) -> io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        validate_ssh_private_key(bytes).map_err(io::Error::other)?;
+        // Normalize browser `<textarea>` CRLF line endings so OpenSSH parses keys cleanly.
+        let mut normalized = zeroize::Zeroizing::new(Vec::with_capacity(bytes.len() + 1));
+        for &b in bytes {
+            if b != b'\r' {
+                normalized.push(b);
+            }
+        }
+        if !normalized.ends_with(b"\n") {
+            normalized.push(b'\n');
+        }
+        let len = normalized.len();
+        let mut nonce = [0u8; 16];
+        fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let parent = crate::config::state("ssh-ephemeral").unwrap_or_else(|_| std::env::temp_dir());
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&parent);
+        let dir = parent.join(format!("k-{suffix}"));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let path = dir.join("id");
+        // Construct the guard before writing so `Drop` always scrubs/unlinks on partial failure.
+        let guard = Self {
+            dir,
+            path: path.clone(),
+            len,
+        };
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)?;
+        file.write_all(&normalized)?;
+        file.sync_all()?;
+        Ok(guard)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for EphemeralSshKey {
+    fn drop(&mut self) {
+        if let Ok(mut file) = fs::OpenOptions::new().write(true).open(&self.path) {
+            let zeros = vec![0u8; self.len];
+            let _ = file.write_all(&zeros);
+            let _ = file.sync_all();
+        }
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+/// Runs a trusted host Git operation with a vault-stored SSH private key
+/// materialized only for the duration of `run` and zeroized on drop.
+/// Releases `NodeSecrets` lock and zeroizes the in-memory `Secret` BEFORE invoking `run`.
+#[allow(dead_code)]
+pub(crate) fn with_vault_ssh_key<T>(
+    secrets: &crate::node_secrets::NodeSecrets,
+    name: &control_secrets::SecretName,
+    run: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
+    let key = with_vault_secret(secrets, name, |secret| EphemeralSshKey::materialize(secret.expose()))?;
+    run(key.path())
+}
+
 struct Rest {
     repository: String,
     client: reqwest::blocking::Client,
     authorization: reqwest::header::HeaderValue,
 }
 impl Rest {
-    fn new(config: &Configuration) -> io::Result<Self> {
-        let bytes = read_private(&config.token_file, 4096)?;
-        let token = std::str::from_utf8(&bytes)
-            .map_err(|_| io::Error::other("Invalid GitHub credential"))?
-            .trim();
-        if token.is_empty() || token.contains(char::is_whitespace) {
-            return Err(io::Error::other("Invalid GitHub credential"));
-        }
-        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| io::Error::other("Invalid GitHub credential"))?;
-        authorization.set_sensitive(true);
+    fn new(secrets: &crate::node_secrets::NodeSecrets, config: &Configuration) -> io::Result<Self> {
+        let build = |raw: &[u8]| -> io::Result<reqwest::header::HeaderValue> {
+            let token = std::str::from_utf8(raw)
+                .map_err(|_| io::Error::other("Invalid GitHub credential"))?
+                .trim();
+            if token.is_empty() || token.contains(char::is_whitespace) {
+                return Err(io::Error::other("Invalid GitHub credential"));
+            }
+            let header = zeroize::Zeroizing::new(format!("Bearer {token}"));
+            let mut authorization = reqwest::header::HeaderValue::from_str(&header)
+                .map_err(|_| io::Error::other("Invalid GitHub credential"))?;
+            authorization.set_sensitive(true);
+            Ok(authorization)
+        };
+        let authorization = match config.credential()? {
+            CredentialSource::Vault(name) => with_vault_secret(secrets, &name, |secret| build(secret.expose()))?,
+            CredentialSource::File(path) => {
+                let bytes = zeroize::Zeroizing::new(read_private(&path, 4096)?);
+                build(&bytes)?
+            }
+        };
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -790,7 +1031,7 @@ pub fn open(shared: &Store, chat: &str, input: Input) -> io::Result<Value> {
         Prepared::Publication(publication) => *publication,
     };
     let api = Scoped {
-        rest: Rest::new(&config)?,
+        rest: Rest::new(shared.integrations().secrets(), &config)?,
         actor: &actor,
         configuration: &config,
     };

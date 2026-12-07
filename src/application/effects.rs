@@ -14,6 +14,7 @@ use control_journal::writer::Durable;
 pub(crate) struct Effects {
     wake: bool,
     spools: Vec<String>,
+    deployments: Vec<(String, crate::inference::DeploySpec)>,
 }
 
 /// Released effects, for the driver to perform.
@@ -23,6 +24,8 @@ pub(crate) struct Released {
     pub(crate) wake: bool,
     /// Watches whose spool files go.
     pub(crate) spools: Vec<String>,
+    /// Operator-approved local model deployments to start once durable.
+    pub(crate) deployments: Vec<(String, crate::inference::DeploySpec)>,
 }
 
 impl From<Queued> for Effects {
@@ -41,6 +44,7 @@ impl Effects {
         Self {
             wake: true,
             spools: Vec::new(),
+            deployments: Vec::new(),
         }
     }
     /// The spool files of `watches`, whose records the save deletes: they
@@ -49,6 +53,15 @@ impl Effects {
         Self {
             wake: false,
             spools: watches,
+            deployments: Vec::new(),
+        }
+    }
+    /// Starts an operator-approved local model deployment once the grant is durable.
+    pub(crate) fn deploy_local_model(chat: String, spec: crate::inference::DeploySpec) -> Self {
+        Self {
+            wake: false,
+            spools: Vec::new(),
+            deployments: vec![(chat, spec)],
         }
     }
     /// Both sets, for an operation that queued several things.
@@ -57,6 +70,7 @@ impl Effects {
         Self {
             wake: self.wake || other.wake,
             spools: self.spools.into_iter().chain(other.spools).collect(),
+            deployments: self.deployments.into_iter().chain(other.deployments).collect(),
         }
     }
     /// The effects, now that the save holding them is durable.
@@ -64,6 +78,7 @@ impl Effects {
         Released {
             wake: self.wake,
             spools: self.spools,
+            deployments: self.deployments,
         }
     }
     /// For a legacy caller that saves while still holding the state lock:
@@ -74,6 +89,7 @@ impl Effects {
         Released {
             wake: self.wake && held,
             spools: if held { self.spools } else { Vec::new() },
+            deployments: if held { self.deployments } else { Vec::new() },
         }
     }
     /// Never released: the change was undone, or is not durable yet and

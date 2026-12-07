@@ -169,7 +169,7 @@ fn kind(kind: &FlowKind) -> String {
 
 /// Every fact the windows hold. Senders and post times come from the turns
 /// that sent them, found by id.
-fn facts(state: &State, bots: &[Bot]) -> Vec<Fact> {
+pub(crate) fn facts(state: &State, bots: &[Bot]) -> Vec<Fact> {
     let runs = &state.runtime.runs;
     let at = |run: &crate::runtime::Run| run.created_ms().map(|ms| UnixSeconds(ms / 1000));
     let messages = state.agent_messages.iter().filter_map(|sent| {

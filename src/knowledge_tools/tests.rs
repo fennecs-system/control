@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn flat_and_nested_note_proposals_are_equivalent_and_strict() {
+    let flat = json!({"name":"New", "body":"text", "description":"Summary", "type":"project", "folder":"Work", "reason":"record it", "chat":"chat"});
+    let nested = json!({"note":{"name":"New", "body":"text", "description":"Summary", "type":"project", "folder":"Work"}, "reason":"record it", "chat":"chat"});
+    let (a, chat_a) = Proposed::parse(&[], &flat).unwrap();
+    let (b, chat_b) = Proposed::parse(&[], &nested).unwrap();
+    assert_eq!(chat_a, chat_b);
+    let (Proposed::Note(a, reason_a), Proposed::Note(b, reason_b)) = (a, b) else {
+        panic!("expected notes")
+    };
+    assert!(a == b);
+    assert_eq!(reason_a, reason_b);
+    for mut input in [flat, nested.clone()] {
+        input["unexpected"] = json!(true);
+        assert!(Proposed::parse(&[], &input).is_err());
+    }
+    let mut input = nested;
+    input["note"]["unexpected"] = json!(true);
+    assert!(Proposed::parse(&[], &input).is_err());
+}
 #[test]
 fn folder_management_is_operator_only_and_proposals_keep_the_requested_folder() {
     let (mut state, id) = fixture();
@@ -58,22 +79,28 @@ fn fixture() -> (State, String) {
         ..Default::default()
     });
     let id = run.id().as_str().to_owned();
-    state.documents.push(crate::knowledge::Document {
-        id: "selected".into(),
-        title: "Selected.md".into(),
-        revision: 3,
-        body: "New live body".into(),
-        saved_at: None,
-        folder: None,
-    });
-    state.documents.push(crate::knowledge::Document {
-        id: "unselected".into(),
-        title: "Unselected.md".into(),
-        revision: 1,
-        body: "Private draft".into(),
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "selected".into(),
+            title: "Selected.md".into(),
+            revision: 3,
+            body: "New live body".into(),
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "unselected".into(),
+            title: "Unselected.md".into(),
+            revision: 1,
+            body: "Private draft".into(),
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     (state, id)
 }
 fn input() -> Value {
@@ -365,14 +392,17 @@ fn multiword_search_is_order_independent_and_requires_every_term() {
 fn search_result_count_and_proposal_storage_are_bounded() {
     let (mut state, id) = fixture();
     for index in 0..30 {
-        state.documents.push(crate::knowledge::Document {
-            id: format!("test-{index}"),
-            title: "Match".into(),
-            body: "match".repeat(1000),
-            revision: 1,
-            saved_at: None,
-            folder: None,
-        });
+        state.documents.push(
+            crate::knowledge::Document {
+                id: format!("test-{index}"),
+                title: "Match".into(),
+                body: "match".repeat(1000),
+                revision: 1,
+                saved_at: None,
+                folder: None,
+            }
+            .into(),
+        );
     }
     let results = read(
         &state.documents,

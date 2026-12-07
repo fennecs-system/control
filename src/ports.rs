@@ -147,7 +147,7 @@ pub struct Port {
     generation: Generation,
     container: ContainerId,
     node: NodeId,
-    chat: String,
+    pub(crate) chat: String,
     actor: Actor,
     origin_run: String,
     origin_attempt: String,
@@ -1082,6 +1082,14 @@ pub(crate) fn pending_chats(ports: &[Port]) -> impl Iterator<Item = &str> {
         .iter()
         .filter(|port| port.status == Status::Pending)
         .map(|port| port.chat.as_str())
+}
+/// Every pending port request once across the node, as `(chat_id, summary)`.
+pub(crate) fn pending_all(ports: &[Port]) -> Vec<(String, Value)> {
+    ports
+        .iter()
+        .filter(|port| port.status == Status::Pending)
+        .map(|port| (port.chat.clone(), port.summary()))
+        .collect()
 }
 pub(crate) fn pending_json(state: &State, id: &str) -> Vec<Value> {
     pending_for_chat(state, id)

@@ -72,7 +72,7 @@ resuming it.
 ## Artifacts
 
 Published snapshots use immutable manifests with paths, sizes, content types and
-hashes verified on read and restore: at most 512 files, 2 MiB per file and 16 MiB
+hashes verified on read and restore: at most 4096 files, 2 MiB per file and 32 MiB
 per snapshot. Private, harness and generated files are excluded. These bounds do
 not limit live workspace writes. Previews escape HTML; diffs show observed
 changes, not permission to apply them. Files and chat output never become

@@ -23,23 +23,27 @@ pub fn wake() {
         let _ = sender.try_send(());
     }
 }
-struct Finished(std::sync::mpsc::SyncSender<()>);
+struct Finished {
+    done: Arc<std::sync::atomic::AtomicBool>,
+    wake: std::sync::mpsc::SyncSender<()>,
+}
 impl Drop for Finished {
     fn drop(&mut self) {
-        let _ = self.0.try_send(());
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+        let _ = self.wake.try_send(());
     }
 }
 struct RunningWorkers {
-    handles: Vec<spawn::Task<()>>,
+    handles: Vec<(spawn::Task<()>, Arc<std::sync::atomic::AtomicBool>)>,
     failed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl RunningWorkers {
     fn reap(&mut self) -> Result<bool, ()> {
         let mut progressed = false;
         for index in (0..self.handles.len()).rev() {
-            if self.handles[index].is_finished() {
+            if self.handles[index].0.is_finished() || self.handles[index].1.load(std::sync::atomic::Ordering::Acquire) {
                 progressed = true;
-                if self.handles.swap_remove(index).join().is_err() {
+                if self.handles.swap_remove(index).0.join().is_err() {
                     self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     crate::shutdown::request();
                     return Err(());
@@ -54,7 +58,7 @@ impl Drop for RunningWorkers {
         if std::thread::panicking() {
             crate::shutdown::request();
         }
-        for worker in self.handles.drain(..) {
+        for (worker, _) in self.handles.drain(..) {
             if worker.join().is_err() {
                 self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::shutdown::request();
@@ -152,7 +156,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         break;
                     }
                 }
-                if last_reconcile.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                if last_reconcile.is_none_or(|t| t.elapsed() >= RECONCILE_INTERVAL) {
                     last_reconcile = Some(Instant::now());
                     triggered = true;
                     let now = control_secrets::UnixSeconds(crate::config::unix_seconds());
@@ -165,6 +169,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                     }
                 }
                 if triggered {
+                    crate::providers::accounts::refresh(&state);
                     loop {
                         if crate::shutdown::requested() {
                             break 'supervisor;
@@ -172,19 +177,10 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         // The pass's saves are staged under the lock and waited
                         // for after it, before anything is launched.
                         let pass = state.staged(|s, stage| {
-                            crate::providers::accounts::refresh(&mut s.runtime);
                             // Reconcile before projecting: callbacks can admit new
                             // work even when there was no queued run on entry.
                             if crate::history::emit(s, |s| stage.save(s)).is_err() {
                                 s.runtime.notice = "Could not record deliveries; they will be retried.".into();
-                            }
-                            if workers.handles.len()
-                                >= s.runtime
-                                    .execution
-                                    .max_parallel_runs
-                                    .min(crate::scheduler::MAX_PARALLEL)
-                            {
-                                return Pass::Idle;
                             }
                             let reconciles: [Reconcile; 4] = [
                                 |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
@@ -192,10 +188,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                                 |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
                                 crate::bots::reconcile_staged,
                             ];
-                            for reconcile in reconciles {
-                                if let Err(message) = reconcile(s, stage) {
-                                    s.runtime.notice = message.into();
-                                }
+                            if reconcile_at_capacity(s, stage, workers.handles.len(), reconciles) {
+                                return Pass::Idle;
                             }
                             let managed_index = crate::scheduler::next_in(s)
                                 .filter(|&i| crate::turn_context::managed(s, &s.runtime.runs[i]));
@@ -290,11 +284,16 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         let shared = state.clone();
                         let finished = finished.clone();
                         let turns = runs.clone();
+                        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let worker_done = done.clone();
                         match runs.spawn(Kind::Job, Some(format!("control-run-{run}")), move || {
-                            let _finished = Finished(finished);
+                            let _finished = Finished {
+                                done: worker_done,
+                                wake: finished,
+                            };
                             execute(isolation, &turns, shared, task);
                         }) {
-                            Ok(worker) => workers.handles.push(worker),
+                            Ok(worker) => workers.handles.push((worker, done)),
                             Err(_) => {
                                 workers.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                                 let blocked = state.staged(|s, stage| {
@@ -316,7 +315,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         }
                     }
                 }
-                triggered = awakened.recv_timeout(Duration::from_millis(200)).is_ok();
+                let wait = dispatch_wait(last_reconcile, Instant::now());
+                triggered = awakened.recv_timeout(wait).is_ok();
             }
         })
         .expect("failed to spawn thread");
@@ -325,6 +325,17 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
         engine: watcher,
         dispatcher,
         failed,
+    }
+}
+/// How often periodic secret expiry, GitHub availability, and reconcilers run
+/// while the dispatcher is idle.
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
+/// Sleep until the next periodic reconcile instead of waking on a fixed
+/// sub-second poll; work admission, worker exit, and shutdown wake immediately.
+fn dispatch_wait(last_reconcile: Option<Instant>, now: Instant) -> Duration {
+    match last_reconcile {
+        None => Duration::ZERO,
+        Some(last) => RECONCILE_INTERVAL.saturating_sub(now.saturating_duration_since(last)),
     }
 }
 /// How often the engine is checked and its containers reconciled.
@@ -482,7 +493,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 |s| stage.save(s),
             );
             match committed {
-                Ok(()) => {
+                Ok(_) => {
                     if s.runtime.notice.starts_with(SAVE_NOTICE) {
                         s.runtime.notice.clear();
                     }
@@ -500,7 +511,17 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 eprintln!("Worker result not committed: state unavailable; inspect artifacts before restarting.");
                 return;
             }
-            Ok((Ok(()), _)) => break,
+            Ok((Ok(reclaim), saved)) => {
+                if saved.is_ok() {
+                    if reclaim.workspace {
+                        reclaim_attempt_workspace(&workspace_id);
+                    }
+                    if reclaim.superseded_checkpoint {
+                        reclaim_superseded_checkpoint(&state, &attempt);
+                    }
+                }
+                break;
+            }
             Ok((Err(()), _)) => {
                 if crate::shutdown::requested() {
                     eprintln!(
@@ -516,6 +537,51 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
     }
 }
 const SAVE_NOTICE: &str = "Could not save a run result:";
+/// Reclaim actions authorized by a durable `commit`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CommitReclaim {
+    workspace: bool,
+    superseded_checkpoint: bool,
+}
+/// Deletes disposable `runs/<workspace_id>/{workspace,baseline}` once `commit`
+/// confirms the attempt's authoritative outputs are durably stored elsewhere
+/// (or the attempt was read-only and not interrupted for inspection).
+fn reclaim_attempt_workspace(workspace_id: &str) {
+    let Ok(workspace) = runtime::workspace(workspace_id) else {
+        return;
+    };
+    let Some(run_dir) = workspace.parent() else {
+        return;
+    };
+    for sub in ["workspace", "baseline"] {
+        let path = run_dir.join(sub);
+        if path.exists() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+    // Remove the attempt wrapper directory if nothing else (e.g. mailboxes/logs) remains.
+    let _ = fs::remove_dir(run_dir);
+}
+/// Once a project turn advances `project.head`, deletes the superseded parent
+/// checkpoint if no chat head, active/queued run, or recovery candidate still
+/// references it. Keeps steady-state project storage O(1) across turns.
+fn reclaim_superseded_checkpoint(state: &Store, attempt: &crate::usage::Attempt) {
+    if attempt.project_checkpoint.is_none() {
+        return;
+    }
+    let Some(parent) = attempt.project_parent.as_deref() else {
+        return;
+    };
+    if attempt.project_checkpoint.as_deref() == Some(parent) {
+        return;
+    }
+    if state
+        .read(|s| !crate::cleanup::checkpoint_referenced(s, parent))
+        .unwrap_or(false)
+    {
+        crate::projects::remove_checkpoint(parent);
+    }
+}
 /// Apply one finished attempt to state and persist it. On a failed save the
 /// previous run and chat are restored, so the caller can safely retry.
 fn commit(
@@ -526,12 +592,12 @@ fn commit(
     mut outcome: Result<String, (control_agent::Status, String)>,
     stopping: bool,
     save: impl FnOnce(&mut State) -> std::io::Result<()>,
-) -> Result<(), ()> {
+) -> Result<CommitReclaim, ()> {
     let Some(run) = s.runtime.runs.get(id) else {
-        return Ok(());
+        return Ok(CommitReclaim::default());
     };
     if !crate::lifecycle::current(run, &attempt) {
-        return Ok(());
+        return Ok(CommitReclaim::default());
     }
     if stopping && !matches!(&outcome, Err((control_agent::Status::Interrupted, _))) {
         outcome = Err((control_agent::Status::Interrupted, "Control stopped during this attempt. Its workspace and diagnostics are retained; the previous published checkpoint is unchanged. Retry explicitly after restart.".into()));
@@ -697,6 +763,17 @@ fn commit(
             },
         ),
     };
+    let reclaim = CommitReclaim {
+        workspace: !stopping
+            && status != RunStatus::Interrupted
+            && (published_project.is_some()
+                || published.is_some()
+                || attempt.review_only
+                || attempt.recovery.as_ref().is_some_and(|r| r.captured)
+                || (status == RunStatus::Waiting
+                    && (attempt.project_checkpoint.is_some() || attempt.artifact.is_some()))),
+        superseded_checkpoint: !stopping && published_project.is_some(),
+    };
     let previous_status = std::mem::replace(&mut r.status, status.clone());
     let previous_result = std::mem::replace(&mut *r.result, result);
     // A turn cut off before its handoff leaves a host-written note so the
@@ -800,7 +877,7 @@ fn commit(
         }
         return Err(());
     }
-    Ok(())
+    Ok(reclaim)
 }
 #[cfg(test)]
 pub(crate) fn checkpoint_next(
@@ -818,6 +895,19 @@ pub(crate) fn checkpoint_next(
 }
 /// One reconcile of the dispatcher pass, saving through the pass's stage.
 type Reconcile = fn(&mut State, &mut Stage<'_>) -> Result<(), &'static str>;
+fn reconcile_at_capacity(state: &mut State, stage: &mut Stage<'_>, running: usize, reconciles: [Reconcile; 4]) -> bool {
+    for reconcile in reconciles {
+        if let Err(message) = reconcile(state, stage) {
+            state.runtime.notice = message.into();
+        }
+    }
+    running
+        >= state
+            .runtime
+            .execution
+            .max_parallel_runs
+            .min(crate::scheduler::MAX_PARALLEL)
+}
 /// What one dispatcher pass found under the lock.
 enum Pass {
     /// Every slot is taken, or the next run could not be prepared.
@@ -1341,14 +1431,27 @@ pub(crate) fn record_usage_for(state: &mut State, id: &str, generation: &str, us
 pub(crate) fn observe_workspace_diff(state: &Store, run: &str, generation: &str, workspace: &Path, status: &str) {
     // Judge /workspace may be scratch transport, not the read-only source.
     // Never present its scratch files as a patch to the reviewed project.
-    if state
-        .read(|s| s.runtime.runs.get(run).is_none_or(crate::delegation::is_judge))
-        .unwrap_or(true)
-    {
-        return;
-    }
+    let project_baseline = match state.read(|s| {
+        let run = s.runtime.runs.get(run)?;
+        if crate::delegation::is_judge(run) {
+            return None;
+        }
+        let attempt = run
+            .attempts
+            .last()
+            .filter(|a| a.workspace_id.as_deref() == Some(generation));
+        Some(attempt.and_then(|a| {
+            a.project
+                .is_some()
+                .then(|| crate::projects::source_dir(a).ok())
+                .flatten()
+        }))
+    }) {
+        Ok(Some(baseline)) => baseline,
+        _ => return,
+    };
     // File reads and diff computation never hold the control-plane state lock.
-    let Some(baseline) = workspace.parent().map(|p| p.join("baseline")) else {
+    let Some(baseline) = project_baseline.or_else(|| workspace.parent().map(|p| p.join("baseline"))) else {
         return;
     };
     let (Ok(before), Ok(after)) = (
@@ -1669,7 +1772,7 @@ fn prepare_attempt(
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
     if attempt.project.is_some() {
         project_operation(bridge, id, "project-prepare", "Preparing workspace", || {
-            crate::projects::prepare(attempt, baseline, workspace)
+            crate::projects::prepare(attempt, workspace)
         })
         .map_err(|error| blocked(&format!("Could not prepare project worktree: {error}")))?;
     } else if let Some(parent) = &attempt.parent_artifact {
