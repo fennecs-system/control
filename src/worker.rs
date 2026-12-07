@@ -503,7 +503,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 |s| stage.save(s),
             );
             match committed {
-                Ok(()) => {
+                Ok(_) => {
                     if s.runtime.notice.starts_with(SAVE_NOTICE) {
                         s.runtime.notice.clear();
                     }
@@ -521,7 +521,17 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 eprintln!("Worker result not committed: state unavailable; inspect artifacts before restarting.");
                 return;
             }
-            Ok((Ok(()), _)) => break,
+            Ok((Ok(reclaim), saved)) => {
+                if saved.is_ok() {
+                    if reclaim.workspace {
+                        reclaim_attempt_workspace(&workspace_id);
+                    }
+                    if reclaim.superseded_checkpoint {
+                        reclaim_superseded_checkpoint(&state, &attempt);
+                    }
+                }
+                break;
+            }
             Ok((Err(()), _)) => {
                 if crate::shutdown::requested() {
                     eprintln!(
@@ -537,6 +547,51 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
     }
 }
 const SAVE_NOTICE: &str = "Could not save a run result:";
+/// Reclaim actions authorized by a durable `commit`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CommitReclaim {
+    workspace: bool,
+    superseded_checkpoint: bool,
+}
+/// Deletes disposable `runs/<workspace_id>/{workspace,baseline}` once `commit`
+/// confirms the attempt's authoritative outputs are durably stored elsewhere
+/// (or the attempt was read-only and not interrupted for inspection).
+fn reclaim_attempt_workspace(workspace_id: &str) {
+    let Ok(workspace) = runtime::workspace(workspace_id) else {
+        return;
+    };
+    let Some(run_dir) = workspace.parent() else {
+        return;
+    };
+    for sub in ["workspace", "baseline"] {
+        let path = run_dir.join(sub);
+        if path.exists() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+    // Remove the attempt wrapper directory if nothing else (e.g. mailboxes/logs) remains.
+    let _ = fs::remove_dir(run_dir);
+}
+/// Once a project turn advances `project.head`, deletes the superseded parent
+/// checkpoint if no chat head, active/queued run, or recovery candidate still
+/// references it. Keeps steady-state project storage O(1) across turns.
+fn reclaim_superseded_checkpoint(state: &Store, attempt: &crate::usage::Attempt) {
+    if attempt.project_checkpoint.is_none() {
+        return;
+    }
+    let Some(parent) = attempt.project_parent.as_deref() else {
+        return;
+    };
+    if attempt.project_checkpoint.as_deref() == Some(parent) {
+        return;
+    }
+    if state
+        .read(|s| !crate::cleanup::checkpoint_referenced(s, parent))
+        .unwrap_or(false)
+    {
+        crate::projects::remove_checkpoint(parent);
+    }
+}
 /// Apply one finished attempt to state and persist it. On a failed save the
 /// previous run and chat are restored, so the caller can safely retry.
 fn commit(
@@ -547,12 +602,12 @@ fn commit(
     mut outcome: Result<String, (control_agent::Status, String)>,
     stopping: bool,
     save: impl FnOnce(&mut State) -> std::io::Result<()>,
-) -> Result<(), ()> {
+) -> Result<CommitReclaim, ()> {
     let Some(run) = s.runtime.runs.get(id) else {
-        return Ok(());
+        return Ok(CommitReclaim::default());
     };
     if !crate::lifecycle::current(run, &attempt) {
-        return Ok(());
+        return Ok(CommitReclaim::default());
     }
     if stopping && !matches!(&outcome, Err((control_agent::Status::Interrupted, _))) {
         outcome = Err((control_agent::Status::Interrupted, "Control stopped during this attempt. Its workspace and diagnostics are retained; the previous published checkpoint is unchanged. Retry explicitly after restart.".into()));
@@ -718,6 +773,17 @@ fn commit(
             },
         ),
     };
+    let reclaim = CommitReclaim {
+        workspace: !stopping
+            && status != RunStatus::Interrupted
+            && (published_project.is_some()
+                || published.is_some()
+                || attempt.review_only
+                || attempt.recovery.as_ref().is_some_and(|r| r.captured)
+                || (status == RunStatus::Waiting
+                    && (attempt.project_checkpoint.is_some() || attempt.artifact.is_some()))),
+        superseded_checkpoint: !stopping && published_project.is_some(),
+    };
     let previous_status = std::mem::replace(&mut r.status, status.clone());
     let previous_result = std::mem::replace(&mut *r.result, result);
     // A turn cut off before its handoff leaves a host-written note so the
@@ -821,7 +887,7 @@ fn commit(
         }
         return Err(());
     }
-    Ok(())
+    Ok(reclaim)
 }
 #[cfg(test)]
 pub(crate) fn checkpoint_next(
@@ -1362,14 +1428,27 @@ pub(crate) fn record_usage_for(state: &mut State, id: &str, generation: &str, us
 pub(crate) fn observe_workspace_diff(state: &Store, run: &str, generation: &str, workspace: &Path, status: &str) {
     // Judge /workspace may be scratch transport, not the read-only source.
     // Never present its scratch files as a patch to the reviewed project.
-    if state
-        .read(|s| s.runtime.runs.get(run).is_none_or(crate::delegation::is_judge))
-        .unwrap_or(true)
-    {
-        return;
-    }
+    let project_baseline = match state.read(|s| {
+        let run = s.runtime.runs.get(run)?;
+        if crate::delegation::is_judge(run) {
+            return None;
+        }
+        let attempt = run
+            .attempts
+            .last()
+            .filter(|a| a.workspace_id.as_deref() == Some(generation));
+        Some(attempt.and_then(|a| {
+            a.project
+                .is_some()
+                .then(|| crate::projects::source_dir(a).ok())
+                .flatten()
+        }))
+    }) {
+        Ok(Some(baseline)) => baseline,
+        _ => return,
+    };
     // File reads and diff computation never hold the control-plane state lock.
-    let Some(baseline) = workspace.parent().map(|p| p.join("baseline")) else {
+    let Some(baseline) = project_baseline.or_else(|| workspace.parent().map(|p| p.join("baseline"))) else {
         return;
     };
     let (Ok(before), Ok(after)) = (
@@ -1690,7 +1769,7 @@ fn prepare_attempt(
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
     if attempt.project.is_some() {
         project_operation(bridge, id, "project-prepare", "Preparing workspace", || {
-            crate::projects::prepare(attempt, baseline, workspace)
+            crate::projects::prepare(attempt, workspace)
         })
         .map_err(|error| blocked(&format!("Could not prepare project worktree: {error}")))?;
     } else if let Some(parent) = &attempt.parent_artifact {

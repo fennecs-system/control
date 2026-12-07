@@ -268,6 +268,35 @@ pub fn compact(state: &State) -> io::Result<()> {
     Ok(())
 }
 
+/// Resets the run archive after runs are deleted so removed runs cannot return
+/// from `history/runs/*.jsonl` on restart, compacts `state.json`, and deletes
+/// obsolete archive block files.
+pub fn compact_reset_archive(state: &mut State) -> io::Result<()> {
+    let directory = crate::config::state_directory().map_err(io::Error::other)?;
+    for run in state.runtime.runs.edit_where(|run| run.archived()) {
+        run.set_archived(false);
+    }
+    let empty: Part<archive::Archive> = Part::default();
+    let encoded = encode(state, &empty).map_err(io::Error::other)?;
+    legacy_result(persist(&directory, encoded, true))?;
+    archives()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(directory.clone(), empty);
+    settled()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&directory);
+    if let Ok(entries) = fs::read_dir(directory.join("history/runs")) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    changes().bump();
+    crate::live_updates::notify();
+    Ok(())
+}
+
 fn interrupt_active(state: &mut State) -> bool {
     let mut changed = false;
     for run in state.runtime.runs.edit_where(|run| run.status.occupies_slot()) {

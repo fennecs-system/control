@@ -543,6 +543,31 @@ impl App {
                     self.refresh(hive)?;
                     self.status = format!("Renamed to {}", self.detail["title"].as_str().unwrap_or(&name));
                 }
+                Navigation::Delete(target) => {
+                    let id = target.unwrap_or_else(|| self.active.clone());
+                    if id.is_empty() {
+                        return Err(failure("Select a DM or pass /delete ID."));
+                    }
+                    let result = chats::delete(hive, &id)?;
+                    let removed = result["deleted_chats"].as_u64().unwrap_or(1);
+                    if id == self.active {
+                        self.active.clear();
+                        self.detail = Value::Null;
+                        let list = hive.tool("control.chats.list", json!({}))?;
+                        if let Some(next) = list
+                            .as_array()
+                            .and_then(|rows| rows.first())
+                            .and_then(|row| row["id"].as_str())
+                        {
+                            self.active = next.to_owned();
+                            self.inspector = None;
+                            self.refresh(hive)?;
+                        }
+                    } else {
+                        self.refresh(hive)?;
+                    }
+                    self.status = format!("Deleted {id} ({removed} DM(s) removed)");
+                }
                 Navigation::List => self.open_chats(hive)?,
                 Navigation::Genes => {
                     let definitions = hive.tool("control.lenses.list", json!({}))?;

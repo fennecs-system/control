@@ -533,6 +533,10 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
         let result: Result<Value, std::borrow::Cow<'static, str>> = if let Some(read) = ReadTool::of(name, arguments) {
             // The steps `/mcp` takes around the lock, here under it.
             read.view(state).and_then(reads::Viewed::value).map_err(Into::into)
+        } else if name == "control.chat.delete" {
+            crate::cleanup::delete_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
+        } else if name == "control.state.prune" {
+            crate::cleanup::prune_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::knowledge_tools::known(name) {
             crate::knowledge_tools::local(state, name, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::tool_registry::checkpoint(name) {

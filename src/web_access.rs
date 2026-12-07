@@ -48,6 +48,9 @@ pub struct Grant {
     expires: u64,
 }
 impl Grant {
+    pub(crate) fn chat(&self) -> &str {
+        &self.chat
+    }
     fn permits(&self, chat: &str, actor: &Actor, url: &Url, time: u64) -> bool {
         self.chat == chat
             && &self.actor == actor

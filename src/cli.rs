@@ -69,6 +69,12 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         return Ok(());
     }
+    if args.get(1).is_some_and(|s| s == "prune") {
+        return crate::cleanup::cli_prune(&args[2..]);
+    }
+    if args.get(1).is_some_and(|s| s == "chat") {
+        return crate::cleanup::cli_chat(&args[2..]);
+    }
     if args.get(1).is_some_and(|s| s == "doctor") {
         return doctor::run(&spawner);
     }
@@ -108,6 +114,10 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
         println!("github allow-checkout OWNER/REPO --secret NAME: bind private checkout to a vault entry");
+        println!(
+            "prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history (preserves knowledge & images)"
+        );
+        println!("chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its unused disk files");
         println!("{}", control_client::integrations::USAGE);
         return Ok(());
     }

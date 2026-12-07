@@ -147,7 +147,7 @@ pub struct Port {
     generation: Generation,
     container: ContainerId,
     node: NodeId,
-    chat: String,
+    pub(crate) chat: String,
     actor: Actor,
     origin_run: String,
     origin_attempt: String,

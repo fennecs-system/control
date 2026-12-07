@@ -82,6 +82,8 @@ policies! {
     "control.personas.list" => (Chat,false,Read,true),
     "control.persona.read" => (Chat,false,Read,true),
     "control.chat.rename" => (Chat,true,Hidden,true),
+    "control.chat.delete" => (Chat,true,Hidden,true),
+    "control.state.prune" => (Chat,true,Hidden,true),
     "control.chat.read" => (Chat,false,Read,true),
     "control.requests.list" => (Chat,false,Hidden,true),
     "control.chat.ask" => (Chat,true,Hidden,true),

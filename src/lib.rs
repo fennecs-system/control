@@ -20,6 +20,7 @@ mod build_environment;
 mod callsigns;
 mod channel_settings;
 mod chat;
+mod cleanup;
 mod collective;
 mod command_jobs;
 mod conversation;
