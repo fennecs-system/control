@@ -71,21 +71,31 @@ pub fn heading(view: &str) -> String {
     }
     String::new()
 }
-/// Tabs between the live Bots page and its History sub-page.
-pub fn bots_tabs(history: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BotsTab {
+    Live,
+    Factory,
+    History,
+}
+/// Tabs between the live Bots page, the Factory floor and the History sub-page.
+pub fn bots_tabs_for(tab: BotsTab) -> String {
     let current = |selected| if selected { " aria-current='page'" } else { "" };
     format!(
-        "<nav class='tabs' aria-label='Bots'><a href='/?view=agents'{}>Live</a><a href='/bots/history'{}>History</a></nav>",
-        current(!history),
-        current(history)
+        "<nav class='tabs' aria-label='Bots'><a href='/?view=agents'{}>Live</a><a href='/bots/factory'{}>Factory</a><a href='/bots/history'{}>History</a></nav>",
+        current(tab == BotsTab::Live),
+        current(tab == BotsTab::Factory),
+        current(tab == BotsTab::History),
     )
 }
-/// The one toolbar row above the Bots and History pages: the tabs, then the
-/// page's search form, then `controls` (the tree's zoom slot, or empty).
+/// The one toolbar row above the Bots, Factory and History pages: the tabs, then
+/// the page's search form, then `controls` (the canvas zoom slot, or empty).
 pub fn bots_toolbar(history: bool, search: &str, controls: &str) -> String {
+    bots_toolbar_tab(if history { BotsTab::History } else { BotsTab::Live }, search, controls)
+}
+pub fn bots_toolbar_tab(tab: BotsTab, search: &str, controls: &str) -> String {
     format!(
         "<div class='bots-toolbar'>{}{search}{controls}</div>",
-        bots_tabs(history)
+        bots_tabs_for(tab)
     )
 }
 /// The DM picker: the newest ten threads and the active one's thread. All DMs

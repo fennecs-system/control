@@ -50,6 +50,7 @@ mod compaction;
 mod desktop_setup;
 mod doctor;
 mod engine;
+mod factory;
 mod federation;
 mod github;
 mod goal;

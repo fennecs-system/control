@@ -268,7 +268,7 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
         PAGE,
         "only the first page renders server-side"
     );
-    assert!(page.contains("<nav class='tabs' aria-label='Bots'><a href='/?view=agents' aria-current='page'>Live</a><a href='/bots/history'>History</a>"));
+    assert!(page.contains("<nav class='tabs' aria-label='Bots'><a href='/?view=agents' aria-current='page'>Live</a><a href='/bots/factory'>Factory</a><a href='/bots/history'>History</a>"));
     assert!(
         !page.contains("<span>History</span>"),
         "History is not a main navigation item"
@@ -833,7 +833,7 @@ fn one_toolbar_row_holds_the_tabs_search_and_zoom_slot() {
         .split("<div class='bots-toolbar'>")
         .nth(1)
         .expect("History has the toolbar");
-    assert!(toolbar.starts_with("<nav class='tabs' aria-label='Bots'><a href='/?view=agents'>Live</a><a href='/bots/history' aria-current='page'>History</a></nav><form class='history-filters'"));
+    assert!(toolbar.starts_with("<nav class='tabs' aria-label='Bots'><a href='/?view=agents'>Live</a><a href='/bots/factory'>Factory</a><a href='/bots/history' aria-current='page'>History</a></nav><form class='history-filters'"));
     assert!(!history.contains("data-canvas-controls"));
 }
 

@@ -7,6 +7,7 @@
 //! lenses read it directly. [`Journal`] is the pluggable seam: files today,
 //! sealed or compressed segments later, memory in tests.
 pub mod lens;
+pub mod search;
 pub mod snapshot;
 pub mod writer;
 

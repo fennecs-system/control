@@ -42,6 +42,129 @@ impl Info for Msg {
 type S = Supervisor<Msg>;
 type R = Reason<Msg>;
 
+#[test]
+fn priority_orders_wakes_and_preserves_bot_id_order_within_each_priority() {
+    let mut s = S::default();
+    for (name, priority) in [
+        ("z-immediate", Priority::Immediate),
+        ("a-background", Priority::Opportunistic),
+        ("b-normal", Priority::Normal),
+        ("a-normal", Priority::Normal),
+        ("a-immediate", Priority::Immediate),
+        ("z-background", Priority::Opportunistic),
+    ] {
+        define(&mut s, name, vec![room("general")], budget(0, 60_000, 10), 0);
+        s.bots.get_mut(&bot(name)).unwrap().definition.priority = priority;
+    }
+    assert!(Priority::Immediate > Priority::Normal);
+    assert!(Priority::Normal > Priority::Opportunistic);
+    let planned = s.step(message(None, 1), Now(1));
+    let names: Vec<_> = turns(&planned).iter().map(|(name, _, _)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "a-immediate",
+            "z-immediate",
+            "a-normal",
+            "b-normal",
+            "a-background",
+            "z-background"
+        ]
+    );
+}
+
+#[test]
+fn immediate_work_can_preempt_only_the_newest_outstanding_opportunistic_turn() {
+    let mut s = S::default();
+    assert_eq!(s.preemptible_turn(Priority::Immediate), None);
+    for name in ["a-old", "z-new", "normal", "immediate"] {
+        define(&mut s, name, vec![room("general")], budget(0, 60_000, 10), 0);
+    }
+    for name in ["a-old", "z-new"] {
+        s.bots.get_mut(&bot(name)).unwrap().definition.priority = Priority::Opportunistic;
+    }
+    s.bots.get_mut(&bot("immediate")).unwrap().definition.priority = Priority::Immediate;
+    assert_eq!(
+        s.preemptible_turn(Priority::Immediate),
+        None,
+        "idle bots are not candidates"
+    );
+    s.step(message(None, 1), Now(1));
+    let newest = s.bots[&bot("z-new")].turn.as_ref().unwrap().0;
+    let older = s.bots[&bot("a-old")].turn.as_ref().unwrap().0;
+    assert_eq!(s.preemptible_turn(Priority::Normal), None);
+    assert_eq!(s.preemptible_turn(Priority::Opportunistic), None);
+    assert_eq!(s.preemptible_turn(Priority::Immediate), Some((&bot("z-new"), &newest)));
+    s.step(done("z-new", newest), Now(2));
+    assert_eq!(s.preemptible_turn(Priority::Immediate), Some((&bot("a-old"), &older)));
+    s.step(done("a-old", older), Now(3));
+    assert_eq!(
+        s.preemptible_turn(Priority::Immediate),
+        None,
+        "normal and immediate turns remain"
+    );
+    // A later start wins even when its BotId sorts first.
+    let later = turns(&s.step(Event::Continue(bot("a-old")), Now(4)))[0].1;
+    s.step(Event::Continue(bot("z-new")), Now(5));
+    assert_eq!(s.preemptible_turn(Priority::Immediate).unwrap().0, &bot("z-new"));
+    s.step(done("a-old", later), Now(6));
+    let latest = turns(&s.step(Event::Continue(bot("a-old")), Now(7)))[0].1;
+    assert_eq!(s.preemptible_turn(Priority::Immediate), Some((&bot("a-old"), &latest)));
+}
+
+#[test]
+fn surface_threshold_gates_confidence_and_validates_the_percentage_range() {
+    let mut s = S::default();
+    assert!(!s.should_surface(&bot("missing"), 100));
+    define(&mut s, "agent", vec![room("general")], budget(0, 60_000, 10), 0);
+    assert!(s.should_surface(&bot("agent"), 0));
+    let mut definition = s.bots[&bot("agent")].definition.clone();
+    definition.surface_threshold = 75;
+    s.step(Event::Define(definition.clone()), Now(1));
+    assert!(!s.should_surface(&bot("agent"), 74));
+    assert!(s.should_surface(&bot("agent"), 75));
+    assert!(s.should_surface(&bot("agent"), 100));
+    definition.surface_threshold = 100;
+    assert!(definition.validate().is_ok());
+    definition.surface_threshold = 101;
+    assert!(definition.validate().is_err());
+    definition.surface_threshold = u8::MAX;
+    assert!(definition.validate().is_err());
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn legacy_definition_json_defaults_new_fields_and_keeps_default_serialization() {
+    let legacy = serde_json::json!({
+        "bot": "agent",
+        "chat": "chat-agent",
+        "sources": [{"Timer": {"every_ms": 100}}],
+        "budget": {"cooldown_ms": 0, "window_ms": 60000, "turns_per_window": 10},
+        "restart": "permanent"
+    });
+    let mut definition: Definition = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(definition.priority, Priority::Normal);
+    assert_eq!(definition.surface_threshold, 0);
+    assert_eq!(serde_json::to_value(&definition).unwrap(), legacy);
+    for (priority, name) in [
+        (Priority::Immediate, "immediate"),
+        (Priority::Normal, "normal"),
+        (Priority::Opportunistic, "opportunistic"),
+    ] {
+        assert_eq!(serde_json::to_value(priority).unwrap(), name);
+        assert_eq!(
+            serde_json::from_value::<Priority>(serde_json::json!(name)).unwrap(),
+            priority
+        );
+    }
+    definition.priority = Priority::Opportunistic;
+    definition.surface_threshold = 80;
+    let encoded = serde_json::to_value(&definition).unwrap();
+    assert_eq!(encoded["priority"], "opportunistic");
+    assert_eq!(encoded["surface_threshold"], 80);
+    assert_eq!(serde_json::from_value::<Definition>(encoded).unwrap(), definition);
+}
+
 fn bot(name: &str) -> BotId {
     BotId(name.into())
 }
@@ -60,6 +183,8 @@ fn define(s: &mut S, name: &str, sources: Vec<Source>, budget: Budget, now: u64)
         budget,
         restart: Restart::Permanent,
         defer_ms: None,
+        priority: Default::default(),
+        surface_threshold: 0,
     };
     assert!(s.step(Event::Define(definition), Now(now)).is_empty());
 }
@@ -346,6 +471,8 @@ fn runnable_continuations_coalesce_obey_budget_and_do_not_resurrect_temporary_bo
             budget: budget(0, 60_000, 10),
             restart: Restart::Temporary,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
         }),
         Now(0),
     );
@@ -415,6 +542,8 @@ fn temporary_bots_end_after_their_first_turn_and_redefinition_can_make_them_perm
         budget: budget(0, 60_000, 1),
         restart: Restart::Temporary,
         defer_ms: None,
+        priority: Default::default(),
+        surface_threshold: 0,
     };
     assert!(s.step(Event::Define(once.clone()), Now(0)).is_empty());
     let turn = turns(&s.step(message(None, 1), Now(1)))[0].1;
@@ -429,6 +558,8 @@ fn temporary_bots_end_after_their_first_turn_and_redefinition_can_make_them_perm
         Event::Define(Definition {
             restart: Restart::Permanent,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
             ..once
         }),
         Now(5),
@@ -466,6 +597,8 @@ fn explicit_rearm_keeps_exactly_one_next_callback_and_stop_still_wins() {
         budget: budget(0, 60_000, 1),
         restart: Restart::Temporary,
         defer_ms: None,
+        priority: Default::default(),
+        surface_threshold: 0,
     };
     s.step(Event::Define(once.clone()), Now(0));
     let first = turns(&s.step(message(None, 1), Now(1)))[0].1;
@@ -499,6 +632,8 @@ fn a_paused_temporary_callback_keeps_its_mailbox_until_explicit_resume() {
             budget: budget(0, 60_000, 1),
             restart: Restart::Temporary,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
         }),
         Now(0),
     );
@@ -764,6 +899,8 @@ fn pause_stop_and_validation_follow_the_command_contract() {
             budget: budget(0, 1, 1),
             restart: Restart::Permanent,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
         },
         Definition {
             bot: bot("x"),
@@ -772,6 +909,8 @@ fn pause_stop_and_validation_follow_the_command_contract() {
             budget: budget(0, 0, 1),
             restart: Restart::Permanent,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
         },
         Definition {
             bot: bot("x"),
@@ -780,6 +919,8 @@ fn pause_stop_and_validation_follow_the_command_contract() {
             budget: budget(0, 1, 1),
             restart: Restart::Permanent,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
         },
         Definition {
             bot: bot("x"),
@@ -788,6 +929,8 @@ fn pause_stop_and_validation_follow_the_command_contract() {
             budget: budget(0, 1, 257),
             restart: Restart::Permanent,
             defer_ms: None,
+            priority: Default::default(),
+            surface_threshold: 0,
         },
     ] {
         assert!(definition.validate().is_err());
@@ -871,6 +1014,8 @@ fn outstanding_turns_keep_their_destination_stops_clear_timers_and_cursor_zero_c
         budget: budget(0, 60_000, 10),
         restart: Restart::Permanent,
         defer_ms: None,
+        priority: Default::default(),
+        surface_threshold: 0,
     };
     assert!(s.step(Event::Define(moved), Now(2)).is_empty());
     assert_eq!(
@@ -975,6 +1120,8 @@ fn deferring(s: &mut S, defer_ms: Option<u64>) {
         budget: budget(0, 60_000, 10),
         restart: Restart::Permanent,
         defer_ms,
+        priority: Default::default(),
+        surface_threshold: 0,
     };
     assert!(s.step(Event::Define(definition), Now(0)).is_empty());
 }

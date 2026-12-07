@@ -19,6 +19,8 @@ pub(crate) enum ReadTool {
     Artifacts(Result<crate::artifacts::Call, &'static str>),
     /// A tool whose whole answer the view computes.
     Lookup(Lookup, String, Value),
+    HistorySearch(Value),
+    FactoryGraph(String),
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -44,6 +46,8 @@ impl ReadTool {
             "control.personas.list" | "control.persona.read" => return lookup(Lookup::Personas),
             "control.lenses.list" | "control.lens.read" | "control.lenses.resolve" => return lookup(Lookup::Lenses),
             "control.rooms.list" | "control.room.read" => return lookup(Lookup::Rooms),
+            "control.history.search" => Self::HistorySearch(arguments.clone()),
+            "control.factory.graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -60,6 +64,11 @@ impl ReadTool {
                     .map_err(|_| "Chat not found.")?,
             ),
             Self::Artifacts(call) => Viewed::Artifacts(call?.view(state)?),
+            Self::HistorySearch(args) => Viewed::Value(crate::factory::history_search(state, &args)?),
+            Self::FactoryGraph(search) => {
+                let graph = crate::factory::Graph::of(state, &search, crate::bots::now_ms());
+                Viewed::Value(serde_json::to_value(graph).expect("factory graph encodes"))
+            }
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),

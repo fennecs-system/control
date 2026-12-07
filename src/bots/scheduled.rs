@@ -1,6 +1,8 @@
 //! An operator's standing task in a dedicated DM. Timing, budgets and
 //! dispatch stay with the existing bot supervisor and its durable outbox.
-use super::{Event, MAX_INTERVAL_MINUTES, Now, bot, define, record, status};
+use super::{
+    Event, MAX_INTERVAL_MINUTES, Now, Priority, bot, define, record, set_priority, set_surface_threshold, status,
+};
 use crate::State;
 use crate::application::effects::Effects;
 use crate::application::runs::Tx;
@@ -27,9 +29,20 @@ pub(crate) struct Task {
     context: String,
     every_minutes: u64,
     genes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Priority::is_normal")]
+    priority: Priority,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    surface_threshold: u8,
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 impl Task {
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
     pub(super) fn prompt(&self) -> String {
         let context = if self.context.is_empty() {
             String::new()
@@ -51,7 +64,9 @@ pub(crate) fn schema(name: &str) -> Value {
             "objective":{"type":"string","minLength":1,"maxLength":TEXT_CHARS,"description":"What the agent should do on each occurrence."},
             "context":{"type":"string","maxLength":TEXT_CHARS,"description":"Standing context for every occurrence, such as a document link or report format."},
             "every_minutes":{"type":"integer","minimum":1,"maximum":MAX_INTERVAL_MINUTES},
-            "genes":{"type":"array","items":{"type":"string"},"maxItems":GENES}},
+            "genes":{"type":"array","items":{"type":"string"},"maxItems":GENES},
+            "priority":{"type":"string","enum":["opportunistic","normal","immediate"]},
+            "surface_threshold":{"type":"integer","minimum":0,"maximum":100}},
             "required":["key","title","objective","every_minutes"]})
     } else {
         json!({"type":"object","properties":{
@@ -104,6 +119,20 @@ pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err("Specify a list of at most 32 gene IDs."),
     };
+    let priority = match args.get("priority").and_then(Value::as_str) {
+        None | Some("normal") => Priority::Normal,
+        Some("opportunistic") => Priority::Opportunistic,
+        Some("immediate") => Priority::Immediate,
+        Some(_) => return Err("priority must be opportunistic, normal or immediate."),
+    };
+    let surface_threshold = match args.get("surface_threshold") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value
+            .as_u64()
+            .filter(|v| *v <= 100)
+            .map(|v| v as u8)
+            .ok_or("surface_threshold must be an integer from 0 to 100.")?,
+    };
     let task = Task {
         key: key.into(),
         title,
@@ -111,6 +140,8 @@ pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
         context: context.into(),
         every_minutes,
         genes,
+        priority,
+        surface_threshold,
     };
     if let Some((chat, previous)) = state
         .chats
@@ -127,6 +158,12 @@ pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
     crate::chat::rename(state, &id, &task.title)?;
     let now = Now(tx.unix_ms());
     define(state, &id, Some(every_minutes), false, true, now)?;
+    if priority != Priority::Normal {
+        set_priority(state, &id, priority)?;
+    }
+    if surface_threshold > 0 {
+        set_surface_threshold(state, &id, surface_threshold)?;
+    }
     let effects = state.bots.supervisor.step(Event::Continue(bot(&id)), now);
     record(state, effects);
     let result = summary(state, &id, &task);

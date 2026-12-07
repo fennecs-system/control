@@ -95,9 +95,34 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
         return Ok(());
     }
+    if args.get(1).is_some_and(|s| s == "apply") {
+        let mut path: Option<&str> = None;
+        let mut dry_run = false;
+        for arg in &args[2..] {
+            if arg == "--dry-run" {
+                dry_run = true;
+            } else if !arg.starts_with('-') && path.is_none() {
+                path = Some(arg.as_str());
+            } else {
+                return Err(std::io::Error::other("Usage: control apply FILE [--dry-run]"));
+            }
+        }
+        let file = path.ok_or_else(|| std::io::Error::other("Usage: control apply FILE [--dry-run]"))?;
+        let text = std::fs::read_to_string(file)?;
+        let blueprint: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| std::io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
+        let args = serde_json::json!({"dry_run": dry_run, "blueprint": blueprint});
+        let result = control_client::Hive::connect_configured()?.tool("control.factory.apply", args)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&result).map_err(std::io::Error::other)?
+        );
+        return Ok(());
+    }
     if args.get(1).is_some_and(|s| s == "--help" || s == "help") {
         println!(
-            "control [serve | tui | mcp | discord | doctor | config | open | browser | federation | package]\nserve: local web/MCP server on CONTROL_ADDR (default 127.0.0.1:8080)\ntui: Rust terminal client\nmcp [--root DIRECTORY]: local tools for an external harness\nmcp --chat: drive chats as the local operator from an external harness\ndiscord --enable: listen to this node's configured DMs\ndoctor: offline prerequisites; no model calls\nconfig init | path: initialize or locate personal configuration\nopen: sign in to the local website\nbrowser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\nfederation help: signed offline lens exchange\npackage import | revoke | list | show: admit and inspect reusable tool packages\n--check-worker: one authenticated sandbox test (uses model usage)\n--version [--json]: version, platform and optional build identification"
+            "control [serve | tui | mcp | discord | doctor | config | open | browser | federation | package]\nserve: local web/MCP server on CONTROL_ADDR (default 127.0.0.1:8080)\ntui: Rust terminal client\nmcp [--root DIRECTORY]: local tools for an external harness\nmcp --chat: drive chats as the local operator from an external harness\ndiscord --enable: listen to this node's configured DMs\ndoctor: offline prerequisites; no model calls\nconfig init | path: initialize or locate personal configuration\nopen: sign in to the local website\nbrowser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\nfederation help: signed offline lens exchange\npackage import | revoke | list | show: admit and inspect reusable tool packages
+apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n--check-worker: one authenticated sandbox test (uses model usage)\n--version [--json]: version, platform and optional build identification"
         );
         println!(
             "codex login --account NAME | check: container device login for a named Codex account, or the offline isolation check and each account's sign-in\nclaude login | check [--account NAME]: container login or offline tool isolation check\ngrok login | check [--account NAME]: the same for Grok Build\nantigravity login | check [--account NAME]: the same for the Antigravity CLI\naccounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\nconfig init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\nconfig path: show the node configuration directory\n--bind-discord LABEL ID: bind a configured principal locally"

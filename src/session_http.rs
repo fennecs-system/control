@@ -449,6 +449,8 @@ fn tool_change(
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into)
+    } else if name == "control.factory.apply" {
+        crate::factory::apply(state, arguments, tx)
     } else {
         chat::tool_queued(state, name, arguments, tx)
     }
