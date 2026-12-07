@@ -307,3 +307,96 @@ fn transport_encodes_the_typed_result_and_can_use_a_host_without_global_state() 
         .is_err()
     );
 }
+
+#[test]
+fn agent_message_commit_releases_lock_before_disk_wakes_only_on_durability_and_rolls_back_on_refusal() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let (state, origin, target, generation) = fixture(false);
+    let before = serde_json::to_vec(&state).unwrap();
+    let store = Store::new(state);
+    let attempt = AttemptRef {
+        run: &origin,
+        generation,
+        nonce: "offlock-req-1",
+    };
+
+    // Pre-release save refusal rolls back state cleanly without waking.
+    let woke = AtomicBool::new(false);
+    let err = execute_with(
+        &store,
+        &attempt,
+        call(&target),
+        |_| Ok(()),
+        refused,
+        || woke.store(true, Ordering::SeqCst),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("disk full"), "{err}");
+    assert!(!woke.load(Ordering::SeqCst), "refused commit must never wake");
+    store
+        .read(|state| {
+            assert_eq!(serde_json::to_vec(state).unwrap(), before);
+            assert!(state.agent_messages.is_empty());
+        })
+        .unwrap();
+
+    // Subsequent durable commit releases lock while blocked at the disk and wakes
+    // only after durability is confirmed.
+    let (entered, entered_rx) = mpsc::channel();
+    let (open, open_rx) = mpsc::channel();
+    let writer = Writer::new(
+        &crate::test_support::threads(),
+        Disk {
+            gate: Some((entered, open_rx)),
+            ..Disk::default()
+        },
+        quick,
+    );
+    std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            execute_with(
+                &store,
+                &attempt,
+                call(&target),
+                |_| Ok(()),
+                stage(&writer),
+                || woke.store(true, Ordering::SeqCst),
+            )
+        });
+        entered_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!woke.load(Ordering::SeqCst), "must not wake before disk durability");
+        assert!(
+            store.try_guard().is_some(),
+            "state lock must be released while waiting for disk"
+        );
+        let receipts = store.read(|s| s.agent_messages.len()).unwrap();
+        assert_eq!(receipts, 1);
+        open.send(()).unwrap();
+        let result = sender.join().unwrap().unwrap();
+        assert_eq!(result.chat_id, target);
+        assert!(result.queued);
+    });
+    assert!(woke.load(Ordering::SeqCst), "must wake once durable");
+
+    // Idempotent retry returns the existing receipt without submitting another write.
+    let retry_woke = AtomicBool::new(false);
+    let retry = execute_with(
+        &store,
+        &attempt,
+        call(&target),
+        |_| panic!("idempotent retry must not archive"),
+        |_, _| panic!("idempotent retry must not submit a save"),
+        || retry_woke.store(true, Ordering::SeqCst),
+    )
+    .unwrap();
+    assert_eq!(retry.chat_id, target);
+    assert!(!retry_woke.load(Ordering::SeqCst));
+}

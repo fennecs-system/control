@@ -259,7 +259,7 @@ impl Tx {
     }
     /// A fresh run id: the stamp names the transaction, the ledger position
     /// the run within it (`created_ms` reads the stamp back).
-    fn run_id(self, runs: &Runs) -> RunId {
+    pub(crate) fn run_id(self, runs: &Runs) -> RunId {
         format!("{:x}-{}", self.stamp, runs.len()).into()
     }
 }

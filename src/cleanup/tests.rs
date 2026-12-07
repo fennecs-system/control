@@ -226,3 +226,145 @@ fn delete_finished_chats_preserves_pending_imports_and_append_only_room_posts() 
         "append-only room posts must keep stable indices"
     );
 }
+
+#[test]
+fn delete_store_releases_lock_during_disk_commit_and_rolls_back_on_refusal() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    use std::sync::mpsc;
+
+    let mut state = State::default();
+    let victim = crate::chat::create(&mut state);
+    let keep = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &victim, "Finished turn", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    let before = serde_json::to_vec(&state).unwrap();
+    let store = crate::store::Store::new(state);
+
+    // Simulated save failure before release rolls back in-memory state cleanly.
+    let err = delete_store_with(&store, &json!({"id": victim, "include_children": true}), refused).unwrap_err();
+    assert_eq!(err, "Could not save chat deletion to disk.");
+    store
+        .read(|state| {
+            assert_eq!(serde_json::to_vec(state).unwrap(), before);
+            assert_eq!(state.chats.len(), 2);
+            assert_eq!(state.runtime.runs.len(), 1);
+        })
+        .unwrap();
+
+    // While disk durability is blocked at the writer gate, concurrent readers and
+    // lock probes succeed without waiting on disk I/O.
+    let (entered, entered_rx) = mpsc::channel();
+    let (open, open_rx) = mpsc::channel();
+    let writer = Writer::new(
+        &crate::test_support::threads(),
+        Disk {
+            gate: Some((entered, open_rx)),
+            ..Disk::default()
+        },
+        quick,
+    );
+    std::thread::scope(|scope| {
+        let deleting =
+            scope.spawn(|| delete_store_with(&store, &json!({"id": victim, "include_children": true}), stage(&writer)));
+        entered_rx.recv().unwrap();
+        assert!(
+            store.try_guard().is_some(),
+            "state lock must be released before waiting for disk durability"
+        );
+        let remaining_chats = store.read(|s| s.chats.len()).unwrap();
+        assert_eq!(remaining_chats, 1);
+        open.send(()).unwrap();
+        let value = deleting.join().unwrap().unwrap();
+        assert_eq!(value["deleted"], true);
+        assert_eq!(value["deleted_chats"], 1);
+        assert_eq!(value["deleted_runs"], 1);
+    });
+    store
+        .read(|state| {
+            assert_eq!(state.chats.len(), 1);
+            assert_eq!(state.chats[0].id, keep);
+            assert!(state.runtime.runs.is_empty());
+        })
+        .unwrap();
+}
+
+#[test]
+fn prune_store_releases_lock_during_disk_commit_rolls_back_on_refusal_and_skips_noop_save() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    use std::sync::mpsc;
+
+    let mut state = State::default();
+    let active = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &active, "Still running", "test").unwrap();
+    let done = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &done, "Already finished", "test").unwrap();
+    state.runtime.runs[1].status = RunStatus::Completed;
+    let before = serde_json::to_vec(&state).unwrap();
+    let store = crate::store::Store::new(state);
+
+    // Pre-release save refusal restores state completely.
+    let err = prune_store_with(
+        &store,
+        &json!({"delete_finished_chats": true, "dry_run": false}),
+        refused,
+    )
+    .unwrap_err();
+    assert_eq!(err, "Could not save pruned state to disk.");
+    store
+        .read(|state| {
+            assert_eq!(serde_json::to_vec(state).unwrap(), before);
+            assert_eq!(state.chats.len(), 2);
+            assert_eq!(state.runtime.runs.len(), 2);
+        })
+        .unwrap();
+
+    // Off-lock persistence: concurrent read & try_guard succeed while gated at disk.
+    let (entered, entered_rx) = mpsc::channel();
+    let (open, open_rx) = mpsc::channel();
+    let writer = Writer::new(
+        &crate::test_support::threads(),
+        Disk {
+            gate: Some((entered, open_rx)),
+            ..Disk::default()
+        },
+        quick,
+    );
+    std::thread::scope(|scope| {
+        let pruning = scope.spawn(|| {
+            prune_store_with(
+                &store,
+                &json!({"delete_finished_chats": true, "dry_run": false}),
+                stage(&writer),
+            )
+        });
+        entered_rx.recv().unwrap();
+        assert!(
+            store.try_guard().is_some(),
+            "state lock must be released before waiting for disk durability"
+        );
+        let chats_seen = store.read(|s| s.chats.len()).unwrap();
+        assert_eq!(chats_seen, 1);
+        open.send(()).unwrap();
+        let value = pruning.join().unwrap().unwrap();
+        assert_eq!(value["deleted_chats"], 1);
+        assert_eq!(value["deleted_runs"], 1);
+    });
+
+    // Second prune with nothing left to delete does not invoke submit at all.
+    let noop = prune_store_with(
+        &store,
+        &json!({"delete_finished_chats": true, "dry_run": false}),
+        |_, _| panic!("no-op prune must not submit a disk save"),
+    )
+    .unwrap();
+    assert_eq!(noop["deleted_chats"], 0);
+    assert_eq!(noop["deleted_runs"], 0);
+    store
+        .read(|state| {
+            assert_eq!(state.chats.len(), 1);
+            assert_eq!(state.chats[0].id, active);
+        })
+        .unwrap();
+}

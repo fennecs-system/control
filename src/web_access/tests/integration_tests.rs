@@ -117,3 +117,73 @@ fn live_worker_capture_returns_viewable_offline_artifact() {
         started.elapsed()
     );
 }
+
+#[test]
+fn browser_access_post_releases_lock_during_disk_commit_and_rolls_back_on_refusal() {
+    use crate::store::scripted::{Disk, quick, refused, stage};
+    use control_journal::writer::Writer;
+    use std::sync::mpsc;
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    let before = serde_json::to_vec(&state).unwrap();
+    let store = Store::new(state);
+    let body = format!("chat={chat}&origin=https%3A%2F%2Fexample.com&seconds=900");
+
+    // Simulated save refusal rolls back web_grants cleanly.
+    let reply = http_with(&store, "POST", "/tools/browser/access", body.as_bytes(), refused).unwrap();
+    let crate::server::routes::Response::Built(bytes) = reply else {
+        panic!("expected built HTTP response");
+    };
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("HTTP/1.1 400 Bad Request"), "{text}");
+    store
+        .read(|state| {
+            assert_eq!(serde_json::to_vec(state).unwrap(), before);
+            assert!(state.web_grants.is_empty());
+        })
+        .unwrap();
+
+    // Off-lock persistence: concurrent readers and lock probes succeed while gated at disk.
+    let (entered, entered_rx) = mpsc::channel();
+    let (open, open_rx) = mpsc::channel();
+    let writer = Writer::new(
+        &crate::test_support::threads(),
+        Disk {
+            gate: Some((entered, open_rx)),
+            ..Disk::default()
+        },
+        quick,
+    );
+    std::thread::scope(|scope| {
+        let posting =
+            scope.spawn(|| http_with(&store, "POST", "/tools/browser/access", body.as_bytes(), stage(&writer)));
+        entered_rx.recv().unwrap();
+        assert!(
+            store.try_guard().is_some(),
+            "state lock must be released before waiting for disk durability"
+        );
+        let grants = store.read(|s| s.web_grants.len()).unwrap();
+        assert_eq!(grants, 1);
+        open.send(()).unwrap();
+        let reply = posting.join().unwrap().unwrap();
+        let crate::server::routes::Response::Built(bytes) = reply else {
+            panic!("expected built HTTP response");
+        };
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+        assert!(text.contains("https://example.com"), "{text}");
+    });
+
+    // GET reads off the published snapshot without invoking submit.
+    let get_reply = http_with(&store, "GET", "/tools/browser/access", b"", |_, _| {
+        panic!("GET must not submit a save")
+    })
+    .unwrap();
+    let crate::server::routes::Response::Built(bytes) = get_reply else {
+        panic!("expected built HTTP response");
+    };
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+    assert!(text.contains("https://example.com"), "{text}");
+}

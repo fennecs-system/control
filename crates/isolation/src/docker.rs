@@ -61,13 +61,7 @@ impl Docker {
     /// The engine CLI with only engine connection settings from the
     /// environment; used for containers that run model or workspace code.
     pub fn scrubbed() -> Command {
-        let mut command = Self::cli();
-        command.env_clear().envs(
-            CONNECTION
-                .iter()
-                .filter_map(|name| Some((name, std::env::var_os(name)?))),
-        );
-        command
+        engine_cli::scrubbed(&CONNECTION)
     }
     /// The `run` arguments for an attached container removed when it exits.
     pub fn run_arguments(spec: &RunSpec) -> io::Result<Vec<String>> {

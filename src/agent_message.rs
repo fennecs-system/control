@@ -124,21 +124,75 @@ fn run(ops: &dyn MessageOps, attempt: &AttemptRef<'_>, args: &Value) -> io::Resu
 /// The blocking driver owns the lock, clock, policy/config reads, persistence
 /// and dispatcher. The operation underneath receives only borrowed domain data.
 fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: MessageCall) -> io::Result<MessageResult> {
-    // The wake waits with the reply until the checkpoint is durable.
-    shared
-        .staged(|state, stage| {
-            let (save, mut hold) = stage.split();
-            transact(
-                state,
-                attempt,
-                call,
-                |run| crate::history::archive_run(run).map(|_| ()),
-                save,
-                || hold(crate::application::effects::Effects::wake()),
-            )
-        })?
-        .wait()
-        .map_err(io::Error::from)?
+    execute_with(
+        shared,
+        attempt,
+        call,
+        |run| crate::history::archive_run(run).map(|_| ()),
+        crate::storage::submit,
+        crate::worker::wake,
+    )
+}
+
+/// `execute` with archive, stage, and wake hooks passed in so tests can script
+/// disk latency and refusal while checking off-lock durability and wake timing.
+fn execute_with(
+    shared: &Store,
+    attempt: &AttemptRef<'_>,
+    call: MessageCall,
+    archive: impl FnOnce(&mut crate::runtime::Run) -> io::Result<()>,
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    wake: impl FnOnce(),
+) -> io::Result<MessageResult> {
+    enum Refusal {
+        Existing(MessageResult),
+        Error(io::Error),
+    }
+    let committed = shared.commit_with(
+        |state, tx| {
+            let id = tx.run_id(&state.runtime.runs).as_str().to_owned();
+            let at_ms = tx.unix_ms();
+            let decision = prepare(state, attempt, call, id).map_err(Refusal::Error)?;
+            let mut delivery = match decision {
+                operation::Decision::Existing(result) => return Err(Refusal::Existing(result)),
+                operation::Decision::Deliver(delivery) => delivery,
+            };
+            delivery.sent_at(at_ms);
+            let mut flight = InFlight::new(state, *delivery);
+            if flight.next() == Some(operation::Effect::ArchiveEvidence) {
+                archive(flight.state.runtime.runs.last_mut().unwrap()).map_err(Refusal::Error)?;
+                flight.completed(operation::Effect::ArchiveEvidence);
+            }
+            debug_assert_eq!(flight.next(), Some(operation::Effect::Checkpoint));
+            let pending = flight.into_pending();
+            let answer = pending.result.clone();
+            Ok(crate::store::Applied {
+                answer,
+                effects: crate::application::effects::Effects::wake(),
+                undo: move |state: &mut State| {
+                    let runtime = &mut *state.runtime;
+                    pending.rollback(operation::Edit {
+                        runs: &mut runtime.runs,
+                        notice: &mut runtime.notice,
+                        chats: &mut state.chats,
+                        sent: &mut state.agent_messages,
+                    });
+                },
+            })
+        },
+        submit,
+        wake,
+    )?;
+    match committed {
+        crate::store::Commit::Saved(result) => Ok(result),
+        crate::store::Commit::Refused(Refusal::Existing(result), seen) => {
+            seen.wait();
+            Ok(result)
+        }
+        crate::store::Commit::Refused(Refusal::Error(error), _) => Err(error),
+        crate::store::Commit::NotSaved(error) => Err(error),
+        crate::store::Commit::NotYet(_, unsaved) => Err(io::Error::from(unsaved)),
+    }
 }
 #[cfg(test)]
 fn handle(
@@ -159,6 +213,7 @@ fn handle_with_archive(
 ) -> io::Result<Value> {
     serde_json::to_value(transact(state, attempt, call, archive, save, crate::worker::wake)?).map_err(io::Error::other)
 }
+#[cfg(test)]
 fn transact(
     state: &mut State,
     attempt: &AttemptRef<'_>,
@@ -225,6 +280,11 @@ impl<'a> InFlight<'a> {
             self.durable = true;
         }
     }
+    fn into_pending(mut self) -> operation::Pending {
+        self.durable = true;
+        self.pending.take().unwrap()
+    }
+    #[cfg(test)]
     fn result(mut self) -> MessageResult {
         assert!(self.next().is_none());
         self.pending.take().unwrap().result
@@ -246,6 +306,7 @@ impl Drop for InFlight<'_> {
     }
 }
 /// `stamp` is the driver-allocated message ID and send time (Unix ms).
+#[cfg(test)]
 fn transact_at(
     state: &mut State,
     attempt: &AttemptRef<'_>,
