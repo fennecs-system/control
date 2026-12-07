@@ -287,16 +287,17 @@ pub const TOOLS: [Tool; 38] = [
     Tool {
         name: "github.pull_request",
         title: "GitHub",
-        description: "Scoped PR inspection · improvement draft publication",
-        href: None,
-        aliases: "github git pull request draft publish review",
+        description: "Scoped PR inspection · vault-backed squash merge · improvement draft publication",
+        href: Some("/github"),
+        aliases: "github git pull request draft publish review merge squash ssh vault",
         mcp_names: &[
+            op("control.github.merge_pr"),
             w("control_github_open_pr", "draft PR"),
             w("control_github_read", "read PR, reviews, checks"),
             w("control_github_write", "comment, edit or merge"),
         ],
         execution: "Rust credential broker / GitHub API",
-        surface: "improve chat / MCP",
+        surface: "improve chat / operator MCP / /github",
         available: true,
     },
     Tool {

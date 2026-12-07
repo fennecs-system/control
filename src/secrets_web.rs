@@ -38,12 +38,18 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
             let mut value = zeroize::Zeroizing::new(fields.remove("value").unwrap_or_default());
             let result = args.and_then(|args| crate::secrets_cli::operator(&args, value.as_bytes()));
             value.zeroize();
-            if result.is_ok() && fields.get("return").is_some_and(|value| value == "google") {
+            if result.is_ok()
+                && let Some(location) = match fields.get("return").map(String::as_str) {
+                    Some("google") => Some("Location: /google\r\n"),
+                    Some("github") => Some("Location: /github\r\n"),
+                    _ => None,
+                }
+            {
                 return Some(Response::built(
                     "303 See Other",
                     "text/plain",
                     b"",
-                    "Location: /google\r\n",
+                    location,
                     Policy::Restricted,
                 ));
             }
@@ -107,7 +113,7 @@ fn page(note: &str) -> Response {
     let body = crate::pages::shell(
         "integrations",
         &format!(
-            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/google'>Google Docs &amp; Sheets</a></p><h2>Secrets vault</h2><p>Every Control interface uses this vault. Values are accepted here or at a hidden terminal prompt and are never displayed. Touch ID unlocks the vault; it does not create an entry.</p><p role='status'>{note}</p><pre>{metadata}</pre><h3>Add or replace a secret</h3><form method='post' action='/secrets'><input type='hidden' name='action' value='add'><label>Name<input name='name' required maxlength='64'></label>{tier}<label>Value<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing value</label><button class='primary'>Save secret</button></form><details><summary>Vault setup and recovery</summary><p>The recovery path is on the server. Move the recovery key off this machine after initialization. Rekey reseals all entries; recovery needs the offline recovery key.</p><form method='post' action='/secrets'><label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey existing vault</option><option value='recover'>Recover existing vault</option></select></label><label>Recovery key path (init / recover)<input name='recovery' placeholder='/absolute/path/recovery.key'></label><label><input type='checkbox' name='enclave' value='yes'> Require this Mac's Secure Enclave</label><button class='primary'>Apply vault action</button></form></details><details><summary>Change a secret’s access tier</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='retier'><label>Name<input name='name' required></label>{tier}<button>Change access tier</button></form></details><details><summary>Remove a secret</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='remove'><label>Name<input name='name' required></label><button>Remove secret</button></form><p>Use Disconnect on the Google page to forget a Google sign-in.</p></details>"
+            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/github'>Git &amp; GitHub</a> · <a href='/google'>Google Docs &amp; Sheets</a></p><h2>Secrets vault</h2><p>Every Control interface uses this vault. Values are accepted here or at a hidden terminal prompt and are never displayed. Touch ID unlocks the vault; it does not create an entry.</p><p role='status'>{note}</p><pre>{metadata}</pre><h3>Add or replace a secret</h3><form method='post' action='/secrets'><input type='hidden' name='action' value='add'><label>Name<input name='name' required maxlength='64'></label>{tier}<label>Value<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing value</label><button class='primary'>Save secret</button></form><details><summary>Vault setup and recovery</summary><p>The recovery path is on the server. Move the recovery key off this machine after initialization. Rekey reseals all entries; recovery needs the offline recovery key.</p><form method='post' action='/secrets'><label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey existing vault</option><option value='recover'>Recover existing vault</option></select></label><label>Recovery key path (init / recover)<input name='recovery' placeholder='/absolute/path/recovery.key'></label><label><input type='checkbox' name='enclave' value='yes'> Require this Mac's Secure Enclave</label><button class='primary'>Apply vault action</button></form></details><details><summary>Change a secret’s access tier</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='retier'><label>Name<input name='name' required></label>{tier}<button>Change access tier</button></form></details><details><summary>Remove a secret</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='remove'><label>Name<input name='name' required></label><button>Remove secret</button></form><p>Use Disconnect on the Google page to forget a Google sign-in.</p></details>"
         ),
     );
     Response::built(

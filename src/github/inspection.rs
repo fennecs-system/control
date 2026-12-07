@@ -167,7 +167,7 @@ fn execute(shared: &Store, caller: Caller<'_>, query: Query) -> io::Result<Value
     let api = ReadApi {
         shared,
         caller,
-        rest: Rest::new(&config)?,
+        rest: Rest::new(shared.integrations().secrets(), &config)?,
         config: &config,
     };
     let value = inspect(&api, &config.repository, &query)?;

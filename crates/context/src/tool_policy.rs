@@ -70,6 +70,7 @@ macro_rules! policies {
 policies! {
     "control.google" => (Integration,false,Forward,true),
     "control.secrets" => (Integration,false,Forward,true),
+    "control.github.merge_pr" => (Integration,false,Hidden,true),
     "control_google_doc" => (Integration,false,Forward,true),
     "control_google_sheet" => (Integration,false,Forward,true),
     "control.chats.list" => (Chat,false,Read,true),
