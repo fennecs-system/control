@@ -242,7 +242,7 @@ fn the_index_names_every_deferred_tool_once_and_no_core_tool() {
     // Family titles were about 300 bytes of a 1.9 KB index; names and phrases remain.
     let member = index(&facts(Audience::Member));
     assert!(
-        member.len() <= 1_700
+        member.len() <= 1_760
             && !member.contains("- Watches:")
             && member.contains("- watch_status (inspect watches); "),
         "{member}"

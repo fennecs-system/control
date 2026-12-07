@@ -14,6 +14,8 @@ pub(crate) enum ReadTool {
     Chat(Result<String, &'static str>),
     /// Waiting questions' ages count from this reading of the clock.
     Requests(crate::design::UnixSeconds),
+    Gates(crate::design::UnixSeconds),
+    Models,
     Scores(Result<String, &'static str>),
     Services(Result<String, &'static str>, bool),
     Artifacts(Result<crate::artifacts::Call, &'static str>),
@@ -36,6 +38,8 @@ impl ReadTool {
             "control.chats.list" => Self::Chats,
             "control.chat.read" => Self::Chat(chat()),
             "control.requests.list" => Self::Requests(crate::design::UnixSeconds::now()),
+            "control.gates.list" => Self::Gates(crate::design::UnixSeconds::now()),
+            "control.models.list" => Self::Models,
             "control.run.scores" => Self::Scores(chat()),
             "control.services.list" => Self::Services(chat(), arguments["team"] == true),
             "control.artifacts.list" | "control.artifact.read" => {
@@ -54,6 +58,8 @@ impl ReadTool {
             Self::Chats => Viewed::Chats(chat::Listing::of(state)),
             Self::Chat(chat) => Viewed::Value(chat.and_then(|chat| chat::detail(state, &chat))?),
             Self::Requests(now) => Viewed::Requests(chat::Waiting::of(state, now)),
+            Self::Gates(now) => Viewed::Value(crate::inference::gates_summary(state, now)),
+            Self::Models => Viewed::Value(crate::inference::models_summary(&state.runtime)),
             Self::Scores(chat) => Viewed::Checked(chat.and_then(|chat| crate::scores::view(state, &chat))?),
             Self::Services(chat, team) => Viewed::Services(
                 crate::services::operator::list(&state.services, &state.chats, &chat?, team)

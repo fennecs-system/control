@@ -793,17 +793,19 @@ fn local_model_setup(endpoints: &[crate::model_calls::Endpoint]) -> String {
     let mut html = String::from(
         "<details class='model-add'><summary>Install a local model</summary><p class='provider-description'>Run the command from the Control checkout on the machine running Control. It requires Nix and downloads the model separately. Once it is running, add the endpoint here. Use New model if you changed the alias, port, or context size.</p><div class='model-list'>",
     );
-    for line in include_str!("../hosting/inference-presets.tsv").lines() {
-        let fields: Vec<_> = line.split('\t').collect();
-        let [id, name, _, _, file, sha, bytes, context, port] = fields.as_slice() else {
-            continue;
-        };
-        let size = bytes.parse::<f64>().expect("model download size") / 1e9;
+    for preset in crate::inference::presets() {
+        let id = preset.id.as_str();
+        let name = preset.name.as_str();
+        let file = preset.file.as_str();
+        let sha = preset.sha256.as_str();
+        let context = preset.context_tokens;
+        let port = preset.port;
+        let size = preset.size_gb();
         let _ = write!(
             html,
             "<section class='model-row model-preset'><div class='model-name'><strong>{name} · {size:.1} GB</strong><code class='model-provider'>nix run .#inference -- --preset {id}</code></div>"
         );
-        if endpoints.iter().any(|model| model.id == *id) {
+        if endpoints.iter().any(|model| model.id == id) {
             html.push_str("<span class='model-provider'>Added</span>");
         } else {
             let _ = write!(

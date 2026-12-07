@@ -31,6 +31,7 @@ mod history;
 mod history_view;
 mod host_shell;
 mod ids;
+mod inference;
 mod observe;
 mod operator_integrations;
 mod pagination;
