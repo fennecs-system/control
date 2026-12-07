@@ -504,6 +504,7 @@ fn follow(shared: &Store, id: &str, cancel: &AtomicBool, slot: &Mutex<Option<Chi
                 match observed {
                     Ok(Some(true)) => {
                         crate::storage::changes().bump();
+                        crate::worker::wake();
                         any = true;
                     }
                     Ok(Some(false)) => {}

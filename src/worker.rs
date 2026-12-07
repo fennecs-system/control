@@ -23,23 +23,27 @@ pub fn wake() {
         let _ = sender.try_send(());
     }
 }
-struct Finished(std::sync::mpsc::SyncSender<()>);
+struct Finished {
+    done: Arc<std::sync::atomic::AtomicBool>,
+    wake: std::sync::mpsc::SyncSender<()>,
+}
 impl Drop for Finished {
     fn drop(&mut self) {
-        let _ = self.0.try_send(());
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+        let _ = self.wake.try_send(());
     }
 }
 struct RunningWorkers {
-    handles: Vec<spawn::Task<()>>,
+    handles: Vec<(spawn::Task<()>, Arc<std::sync::atomic::AtomicBool>)>,
     failed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl RunningWorkers {
     fn reap(&mut self) -> Result<bool, ()> {
         let mut progressed = false;
         for index in (0..self.handles.len()).rev() {
-            if self.handles[index].is_finished() {
+            if self.handles[index].0.is_finished() || self.handles[index].1.load(std::sync::atomic::Ordering::Acquire) {
                 progressed = true;
-                if self.handles.swap_remove(index).join().is_err() {
+                if self.handles.swap_remove(index).0.join().is_err() {
                     self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     crate::shutdown::request();
                     return Err(());
@@ -54,7 +58,7 @@ impl Drop for RunningWorkers {
         if std::thread::panicking() {
             crate::shutdown::request();
         }
-        for worker in self.handles.drain(..) {
+        for (worker, _) in self.handles.drain(..) {
             if worker.join().is_err() {
                 self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::shutdown::request();
@@ -290,11 +294,16 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         let shared = state.clone();
                         let finished = finished.clone();
                         let turns = runs.clone();
+                        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let worker_done = done.clone();
                         match runs.spawn(Kind::Job, Some(format!("control-run-{run}")), move || {
-                            let _finished = Finished(finished);
+                            let _finished = Finished {
+                                done: worker_done,
+                                wake: finished,
+                            };
                             execute(isolation, &turns, shared, task);
                         }) {
-                            Ok(worker) => workers.handles.push(worker),
+                            Ok(worker) => workers.handles.push((worker, done)),
                             Err(_) => {
                                 workers.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                                 let blocked = state.staged(|s, stage| {

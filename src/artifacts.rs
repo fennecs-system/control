@@ -564,10 +564,15 @@ pub(crate) fn read_in(root: &Path, manifest: &Manifest, path: &str) -> io::Resul
 pub(crate) fn read_start_in(root: &Path, manifest: &Manifest, path: &str, keep: u64) -> io::Result<(Vec<u8>, bool)> {
     let entry = manifest
         .files
-        .iter()
-        .find(|f| f.path == path)
+        .binary_search_by(|f| f.path.as_str().cmp(path))
+        .ok()
+        .map(|idx| &manifest.files[idx])
+        .or_else(|| manifest.files.iter().find(|f| f.path == path))
         .ok_or_else(|| io::Error::other("Artifact not in manifest"))?;
-    let mut file = safe_open(&root.join(&manifest.id).join("files"), path, FILE_BYTES)?.take(FILE_BYTES + 1);
+    read_entry_in(root, &manifest.id, entry, keep)
+}
+fn read_entry_in(root: &Path, id: &str, entry: &Entry, keep: u64) -> io::Result<(Vec<u8>, bool)> {
+    let mut file = safe_open(&root.join(id).join("files"), &entry.path, FILE_BYTES)?.take(FILE_BYTES + 1);
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut kept = Vec::with_capacity(keep.min(entry.bytes) as usize);
     let mut total = 0u64;
@@ -596,7 +601,7 @@ pub fn restore(id: &str, destinations: &[&Path]) -> io::Result<()> {
 fn restore_in(root: &Path, id: &str, destinations: &[&Path]) -> io::Result<()> {
     let manifest = manifest_in(root, id)?;
     manifest.files.iter().try_for_each(|entry| {
-        let bytes = read_in(root, &manifest, &entry.path)?;
+        let (bytes, _) = read_entry_in(root, &manifest.id, entry, FILE_BYTES)?;
         destinations
             .iter()
             .try_for_each(|destination| private_write(&destination.join(&entry.path), &bytes))
