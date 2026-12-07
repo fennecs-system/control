@@ -158,3 +158,132 @@ fn no_automatic_approval_covers_grants() {
     let bridge = include_str!("../mcp_chat.rs");
     assert!(bridge.contains("Slash commands are not sent through this bridge."));
 }
+
+#[test]
+fn grant_requests_project_into_unified_gate_and_enforce_authority() {
+    use control_core::gate::{DecisionKind, GateActor, GateError, GateId, GateKind, GateResource, GateStatus};
+
+    let mut state = State::default();
+    let asking = chat_of(&mut state);
+    let other = chat_of(&mut state);
+    ask(&mut state, &asking, doc(Mode::ReadWrite), "g-gate-1");
+
+    let registry = pending_gates(&state.grants, |chat| chat == asking);
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.pending_for_operator().len(), 1);
+    assert_eq!(registry.pending_by_kind(GateKind::Grant).len(), 1);
+    assert!(registry.pending_for_lead(&other).is_empty());
+
+    let gate = registry.get(&GateId::new("g-gate-1")).unwrap();
+    assert_eq!(gate.kind, GateKind::Grant);
+    assert_eq!(
+        gate.resource,
+        GateResource::Grant {
+            capability: "google_doc:read_write".to_owned(),
+            target: DOC.to_owned(),
+        }
+    );
+
+    // Worker cannot approve or deny its own grant request, but CAN withdraw it.
+    let requester = GateActor::Worker {
+        chat_id: asking.clone(),
+    };
+    let bystander = GateActor::Worker { chat_id: other.clone() };
+    let lead = GateActor::Lead { chat_id: other.clone() };
+
+    assert_eq!(
+        validate_decision(
+            &state.grants,
+            |chat| chat == asking,
+            "g-gate-1",
+            requester.clone(),
+            DecisionKind::Approve,
+            10,
+        ),
+        Err(GateError::Unauthorized {
+            actor: requester.clone(),
+            kind: GateKind::Grant,
+        })
+    );
+    assert_eq!(
+        validate_decision(
+            &state.grants,
+            |chat| chat == asking,
+            "g-gate-1",
+            requester.clone(),
+            DecisionKind::Deny,
+            10,
+        ),
+        Err(GateError::Unauthorized {
+            actor: requester.clone(),
+            kind: GateKind::Grant,
+        })
+    );
+    assert_eq!(
+        validate_decision(
+            &state.grants,
+            |chat| chat == asking,
+            "g-gate-1",
+            bystander.clone(),
+            DecisionKind::Withdraw,
+            10,
+        ),
+        Err(GateError::Unauthorized {
+            actor: bystander,
+            kind: GateKind::Grant,
+        })
+    );
+    let withdrawn = validate_decision(
+        &state.grants,
+        |chat| chat == asking,
+        "g-gate-1",
+        requester,
+        DecisionKind::Withdraw,
+        10,
+    )
+    .unwrap();
+    assert_eq!(withdrawn.status, GateStatus::Withdrawn);
+
+    // Lead cannot approve, deny, or withdraw a Grant gate.
+    for decision in [DecisionKind::Approve, DecisionKind::Deny, DecisionKind::Withdraw] {
+        assert_eq!(
+            validate_decision(
+                &state.grants,
+                |chat| chat == asking,
+                "g-gate-1",
+                lead.clone(),
+                decision,
+                10,
+            ),
+            Err(GateError::Unauthorized {
+                actor: lead.clone(),
+                kind: GateKind::Grant,
+            })
+        );
+    }
+
+    // Out-of-scope chat sees NotFound; Operator succeeds.
+    assert_eq!(
+        validate_decision(
+            &state.grants,
+            |chat| chat == other,
+            "g-gate-1",
+            GateActor::Operator,
+            DecisionKind::Approve,
+            10,
+        ),
+        Err(GateError::NotFound)
+    );
+    let approved = validate_decision(
+        &state.grants,
+        |chat| chat == asking,
+        "g-gate-1",
+        GateActor::Operator,
+        DecisionKind::Approve,
+        10,
+    )
+    .unwrap();
+    assert_eq!(approved.status, GateStatus::Approved);
+    assert_eq!(approved.history.len(), 1);
+    assert_eq!(approved.history[0].actor, GateActor::Operator);
+}

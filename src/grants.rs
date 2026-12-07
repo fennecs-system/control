@@ -1,9 +1,14 @@
 //! What agents may be granted, and the operator's decisions on it. The
 //! records and their rules live in `control-grants`; this names the
-//! subjects the core interprets and adapts the requests to the views every
-//! client reads (`pending_grants`) and the `/grant allow|deny ID` command.
+//! subjects the core interprets, validates pending/approve/deny/withdraw
+//! transitions through the unified `control_core::gate::Gate` state machine,
+//! and adapts the requests to the views every client reads (`pending_grants`)
+//! and the `/grant allow|deny ID` command.
+use control_core::gate::{
+    DecisionKind, Gate, GateActor, GateError, GateRegistry, GateResource, GateStatus, INITIAL_REVISION, Lineage,
+};
 use control_google::{FileId, Mode};
-use control_grants::{ByOperator, Chat, Decision, Grants, RequestId, Subject, UnixSeconds};
+use control_grants::{ByOperator, Chat, Decision, Grants, Request, RequestId, Status, Subject, UnixSeconds};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -86,22 +91,108 @@ impl Subject for Access {
     }
 }
 
+impl Access {
+    /// Projects this grant subject onto the unified typed [`GateResource::Grant`].
+    pub(crate) fn gate_resource(&self) -> GateResource {
+        match self {
+            Self::Google {
+                file: FileId::Document(id),
+                mode,
+            } => GateResource::Grant {
+                capability: format!("google_doc:{}", mode_slug(*mode)),
+                target: id.as_str().to_owned(),
+            },
+            Self::Google {
+                file: FileId::Spreadsheet(id),
+                mode,
+            } => GateResource::Grant {
+                capability: format!("google_sheet:{}", mode_slug(*mode)),
+                target: id.as_str().to_owned(),
+            },
+            Self::LocalModel(spec) => GateResource::Grant {
+                capability: "local_model:deploy".to_owned(),
+                target: format!("{}:{}:{}", spec.preset, spec.alias, spec.port),
+            },
+        }
+    }
+}
+
+fn mode_slug(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Read => "read",
+        Mode::ReadWrite => "read_write",
+    }
+}
+
 pub(crate) type Records = Grants<Access>;
+
+/// Projects a persisted grant request onto the unified [`Gate`] state machine.
+pub(crate) fn to_gate(request: &Request<Access>, root_chat_id: impl Into<String>) -> Gate {
+    let mut gate = Gate::open(
+        request.id.0.as_str(),
+        request.subject.gate_resource(),
+        Lineage::new(root_chat_id, request.chat.0.as_str(), None),
+        format!(
+            "{} · {} · {}",
+            request.subject.kind(),
+            request.subject.subject(),
+            request.subject.detail()
+        ),
+        request.asked.0,
+        None,
+    );
+    gate.status = match request.status {
+        Status::Pending => GateStatus::Pending,
+        Status::Approved => GateStatus::Approved,
+        Status::Denied => GateStatus::Denied,
+    };
+    gate
+}
+
+/// Builds a deterministic [`GateRegistry`] of pending grant requests for chats `in_scope`.
+pub(crate) fn pending_gates(grants: &Records, in_scope: impl Fn(&str) -> bool) -> GateRegistry {
+    let mut registry = GateRegistry::new();
+    for request in grants.waiting().filter(|request| in_scope(&request.chat.0)) {
+        registry.insert(to_gate(request, request.chat.0.as_str()));
+    }
+    registry
+}
+
+/// Validates a pending grant decision (`Approve`, `Deny`, or `Withdraw`) and
+/// actor authority through the unified [`Gate`] state machine.
+pub(crate) fn validate_decision(
+    grants: &Records,
+    in_scope: impl Fn(&str) -> bool,
+    id: &str,
+    actor: GateActor,
+    decision: DecisionKind,
+    now: u64,
+) -> Result<Gate, GateError> {
+    let request = grants
+        .waiting()
+        .find(|request| request.id.0 == id && in_scope(&request.chat.0))
+        .ok_or(GateError::NotFound)?;
+    let mut gate = to_gate(request, request.chat.0.as_str());
+    gate.decide(INITIAL_REVISION, actor, decision, now, None)?;
+    Ok(gate)
+}
 
 /// The pending requests of the chats `in_scope`, as every client reads them.
 pub(crate) fn pending_json(grants: &Records, in_scope: impl Fn(&str) -> bool) -> Vec<Value> {
-    grants
-        .waiting()
-        .filter(|request| in_scope(&request.chat.0))
-        .map(|request| {
-            json!({
-                "request_id": request.id.0,
-                "chat_id": request.chat.0,
+    let registry = pending_gates(grants, &in_scope);
+    registry
+        .pending_for_operator()
+        .into_iter()
+        .filter_map(|gate| {
+            let request = grants.waiting().find(|request| request.id.0 == gate.id.as_str())?;
+            Some(json!({
+                "request_id": gate.id.as_str(),
+                "chat_id": gate.lineage.requester_chat_id,
                 "kind": request.subject.kind(),
                 "subject": request.subject.subject(),
                 "detail": request.subject.detail(),
-                "asked": request.asked.0,
-            })
+                "asked": gate.created_at_unix,
+            }))
         })
         .collect()
 }
@@ -127,7 +218,18 @@ pub(crate) fn decide(
     allow: bool,
     now: u64,
 ) -> Result<(&'static str, Approved), &'static str> {
-    let decision = if allow { Decision::Allow } else { Decision::Deny };
+    let gate_decision = if allow {
+        DecisionKind::Approve
+    } else {
+        DecisionKind::Deny
+    };
+    let gate = validate_decision(grants, &in_scope, id, GateActor::Operator, gate_decision, now)
+        .map_err(|_| "No pending grant request with that ID in this conversation.")?;
+    let decision = match gate.status {
+        GateStatus::Approved => Decision::Allow,
+        GateStatus::Denied => Decision::Deny,
+        _ => return Err("No pending grant request with that ID in this conversation."),
+    };
     let request = grants
         .decide(
             ByOperator::person(),
