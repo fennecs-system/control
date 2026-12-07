@@ -31,6 +31,7 @@ pub(crate) enum ReadTool {
     KnowledgeGraph,
     RunsList(Value),
     LimitsRead,
+    UsageStats(Value),
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -70,6 +71,7 @@ impl ReadTool {
             "control.knowledge.graph" => Self::KnowledgeGraph,
             "control.runs.list" => Self::RunsList(arguments.clone()),
             "control.limits.read" => Self::LimitsRead,
+            "control.usage.stats" => Self::UsageStats(arguments.clone()),
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -103,6 +105,7 @@ impl ReadTool {
             Self::KnowledgeGraph => Viewed::Value(crate::operator_tools::knowledge_graph(state)),
             Self::RunsList(args) => Viewed::Value(crate::operator_tools::runs_list(state, &args)?),
             Self::LimitsRead => Viewed::Value(crate::operator_tools::limits_read(state)),
+            Self::UsageStats(args) => Viewed::Value(crate::operator_tools::usage_stats(state, &args)?),
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),

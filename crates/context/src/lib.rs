@@ -791,6 +791,7 @@ pub const TOOLS: [Tool; 39] = [
             op("control.run.retry"),
             op("control.limits.read"),
             op("control.limits.set"),
+            op("control.usage.stats"),
             w("control_chat", "drive DMs in its own task (operator opt-in)"),
         ],
         execution: "local Rust / chat service",

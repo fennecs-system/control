@@ -360,6 +360,184 @@ impl Page {
     }
 }
 
+#[derive(Default)]
+struct StatsBucket {
+    summary: Summary,
+    elapsed_ms: u64,
+    unrecorded: u64,
+}
+
+impl StatsBucket {
+    fn add(&mut self, attempt: &Attempt) {
+        self.summary.add(attempt);
+        self.elapsed_ms = self.elapsed_ms.saturating_add(attempt.elapsed_ms);
+        if attempt.tokens.is_none() && !attempt.running() && attempt.accounting != Accounting::NotLaunched {
+            self.unrecorded += 1;
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let input = self.summary.tokens.input_tokens;
+        let cached = self.summary.tokens.cached_input_tokens;
+        let output = self.summary.tokens.output_tokens;
+        serde_json::json!({
+            "attempts": self.summary.attempts,
+            "measured": self.summary.measured,
+            "unrecorded": self.unrecorded,
+            "running": self.summary.running,
+            "completed": self.summary.completed,
+            "failed": self.summary.failed,
+            "interrupted": self.summary.interrupted,
+            "partial": self.summary.partial,
+            "no_call": self.summary.no_call,
+            "input_tokens": input,
+            "cached_input_tokens": cached,
+            "output_tokens": output,
+            "total_tokens": input.saturating_add(output),
+            "elapsed_ms": self.elapsed_ms,
+        })
+    }
+}
+
+/// Pure lock-free token and timing aggregation per provider, model/account, and
+/// chat over an optional time window (`1h`, `24h`, `7d`, `30d`, `all`).
+pub(crate) fn stats_json(
+    state: &crate::State,
+    arguments: &serde_json::Value,
+    now_unix: u64,
+) -> Result<serde_json::Value, &'static str> {
+    let window = arguments["window"].as_str().unwrap_or("all");
+    let cutoff = match window {
+        "1h" => Some(now_unix.saturating_sub(3_600)),
+        "24h" => Some(now_unix.saturating_sub(86_400)),
+        "7d" => Some(now_unix.saturating_sub(7 * 86_400)),
+        "30d" => Some(now_unix.saturating_sub(30 * 86_400)),
+        "all" => None,
+        _ => return Err("Window must be one of: 1h, 24h, 7d, 30d, all."),
+    };
+    let chat_filter = match arguments["chat"].as_str().filter(|s| !s.is_empty()) {
+        Some(id) if crate::chat::valid_id(id) => Some(id),
+        Some(_) => return Err("Invalid chat ID."),
+        None => None,
+    };
+    let provider_filter = arguments["provider"].as_str().map(str::trim).filter(|s| !s.is_empty());
+
+    let mut totals = StatsBucket::default();
+    let mut by_provider: BTreeMap<&'static str, StatsBucket> = BTreeMap::new();
+    let mut by_model: BTreeMap<(&'static str, String, String), StatsBucket> = BTreeMap::new();
+    let mut by_chat: BTreeMap<String, StatsBucket> = BTreeMap::new();
+    let mut matched_runs: u64 = 0;
+
+    for run in state.runtime.runs.iter() {
+        if let Some(want_chat) = chat_filter
+            && run.chat_id.as_deref() != Some(want_chat)
+        {
+            continue;
+        }
+        let mut run_matched = false;
+        for attempt in &run.attempts {
+            if let Some(min_ts) = cutoff
+                && attempt.started_unix < min_ts
+            {
+                continue;
+            }
+            let backend_id = attempt.backend.id();
+            if let Some(want_provider) = provider_filter
+                && !backend_id.eq_ignore_ascii_case(want_provider)
+                && !attempt.provider.eq_ignore_ascii_case(want_provider)
+            {
+                continue;
+            }
+            run_matched = true;
+            totals.add(attempt);
+            by_provider.entry(backend_id).or_default().add(attempt);
+            let model_name = attempt
+                .reported_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or(&attempt.model)
+                .to_owned();
+            let account_name = attempt.account.as_str().to_owned();
+            by_model
+                .entry((backend_id, model_name, account_name))
+                .or_default()
+                .add(attempt);
+            if let Some(chat_id) = &run.chat_id {
+                by_chat.entry(chat_id.clone()).or_default().add(attempt);
+            }
+        }
+        if run_matched {
+            matched_runs += 1;
+        }
+    }
+
+    let providers_out: Vec<serde_json::Value> = by_provider
+        .into_iter()
+        .map(|(provider, bucket)| {
+            let mut obj = bucket.to_json();
+            obj["provider"] = serde_json::json!(provider);
+            obj
+        })
+        .collect();
+
+    let models_out: Vec<serde_json::Value> = by_model
+        .into_iter()
+        .map(|((provider, model, account), bucket)| {
+            let mut obj = bucket.to_json();
+            obj["provider"] = serde_json::json!(provider);
+            obj["model"] = serde_json::json!(model);
+            obj["account"] = serde_json::json!(account);
+            obj
+        })
+        .collect();
+
+    let titles: std::collections::HashMap<&str, String> = state
+        .chats
+        .iter()
+        .zip(crate::callsigns::all(&state.chats))
+        .map(|(chat, cs)| (chat.id.as_str(), crate::callsigns::label(chat, cs).into_owned()))
+        .collect();
+    let mut chat_rows: Vec<(String, StatsBucket)> = by_chat.into_iter().collect();
+    chat_rows.sort_by(|a, b| {
+        let ta =
+            a.1.summary
+                .tokens
+                .input_tokens
+                .saturating_add(a.1.summary.tokens.output_tokens);
+        let tb =
+            b.1.summary
+                .tokens
+                .input_tokens
+                .saturating_add(b.1.summary.tokens.output_tokens);
+        tb.cmp(&ta)
+            .then_with(|| b.1.summary.attempts.cmp(&a.1.summary.attempts))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let chats_out: Vec<serde_json::Value> = chat_rows
+        .into_iter()
+        .take(50)
+        .map(|(chat_id, bucket)| {
+            let mut obj = bucket.to_json();
+            obj["title"] = serde_json::json!(titles.get(chat_id.as_str()).cloned().unwrap_or_default());
+            obj["chat_id"] = serde_json::json!(chat_id);
+            obj
+        })
+        .collect();
+
+    let mut totals_json = totals.to_json();
+    totals_json["runs"] = serde_json::json!(matched_runs);
+
+    Ok(serde_json::json!({
+        "window": window,
+        "now_unix": now_unix,
+        "cutoff_unix": cutoff,
+        "totals": totals_json,
+        "by_provider": providers_out,
+        "by_model": models_out,
+        "by_chat": chats_out,
+    }))
+}
+
 pub(crate) use control_web::usage::day_label;
 #[cfg(test)]
 pub(crate) use control_web::usage::heatmap;

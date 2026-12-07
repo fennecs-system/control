@@ -198,3 +198,43 @@ fn auth_connect_stores_remote_credential_by_origin_without_touching_local_sessio
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn usage_and_knowledge_save_cli_parsers_map_to_canonical_mcp_tools() {
+    assert_eq!(
+        parse_usage_command(&words(&["--window", "24h", "--provider", "claude", "--chat", "c-1"])).unwrap(),
+        (
+            "control.usage.stats",
+            json!({"window": "24h", "provider": "claude", "chat": "c-1"})
+        )
+    );
+    assert!(parse_usage_command(&words(&["--unknown"])).is_err());
+
+    let (tool, args) = parse_knowledge_command(&words(&[
+        "save",
+        "battle-royale-notes",
+        "--type",
+        "project",
+        "--folder",
+        "evals",
+        "--description",
+        "Minecraft test",
+        "--base-revision",
+        "2",
+        "--body",
+        "Hello world",
+    ]))
+    .unwrap();
+    assert_eq!(tool, "control.knowledge.save");
+    assert_eq!(
+        args,
+        json!({
+            "name": "battle-royale-notes",
+            "type": "project",
+            "folder": "evals",
+            "description": "Minecraft test",
+            "base_revision": 2,
+            "body": "Hello world",
+        })
+    );
+}
