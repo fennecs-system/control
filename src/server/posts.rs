@@ -59,7 +59,9 @@ impl Post {
                 Effects::none()
             }
             Self::Room => {
-                let _ = state.collective.action("/room", f);
+                let channel = f.get("channel").map(String::as_str).unwrap_or("");
+                let message = f.get("message").map(String::as_str).unwrap_or("");
+                state.collective.post_room(channel, message);
                 Effects::none()
             }
             Self::Spawn => {

@@ -368,12 +368,12 @@ fn profile_encode_by_field() {
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
         match step % 3 {
-            0 => drop(state.collective.action("/room", &f)),
+            0 => drop(state.collective.post_room(&f["channel"], &f["message"])),
             1 => state.agents.push(format!("{} · Self-hosted", f["objective"]).into()),
             _ if state.lens_library.definitions.len() < 128 => {
                 state.lens_library.definitions.push(crate::lens_library::draft(&f))
             }
-            _ => drop(state.collective.action("/room", &f)),
+            _ => drop(state.collective.post_room(&f["channel"], &f["message"])),
         }
         let start = Instant::now();
         let next = black_box(encode(&state, &archived(&directory)).unwrap());

@@ -41,7 +41,7 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
             if result.is_ok()
                 && let Some(location) = match fields.get("return").map(String::as_str) {
                     Some("google") => Some("Location: /google\r\n"),
-                    Some("github") => Some("Location: /github\r\n"),
+                    Some("github") => Some("Location: /github?ok=secret_saved\r\n"),
                     _ => None,
                 }
             {

@@ -19,6 +19,7 @@ fn protocol_version(header: &str) -> Option<&str> {
         .map(|(_, value)| value.trim())
 }
 /// The response to a request for `/mcp`; `None` for any other path.
+#[cfg(test)]
 pub(crate) fn handle(
     shared: &Store,
     spawner: &control_effect::spawn::Spawner,
@@ -26,6 +27,22 @@ pub(crate) fn handle(
     path: &str,
     header: &str,
     body: &[u8],
+) -> Option<Vec<u8>> {
+    let mut effects = Vec::new();
+    let reply = handle_with_effects(shared, spawner, method, path, header, body, &mut effects);
+    spawner.run_all(effects);
+    reply
+}
+
+/// The response to a request for `/mcp`, returning any background work in `effects`.
+pub(crate) fn handle_with_effects(
+    shared: &Store,
+    spawner: &control_effect::spawn::Spawner,
+    method: &str,
+    path: &str,
+    header: &str,
+    body: &[u8],
+    effects: &mut Vec<control_effect::spawn::Start>,
 ) -> Option<Vec<u8>> {
     if path != "/mcp" {
         return None;
@@ -35,7 +52,7 @@ pub(crate) fn handle(
     let version = protocol_version(header);
     if method == "POST"
         && let Some(request) = &request
-        && let Some((reply, policy)) = unlocked(shared, spawner, version, request)
+        && let Some((reply, policy)) = unlocked(shared, spawner, version, request, effects)
     {
         let _ = match reply {
             Ok(reply) => control_http::respond(
@@ -107,11 +124,23 @@ fn unlocked(
     spawner: &control_effect::spawn::Spawner,
     version: Option<&str>,
     request: &Value,
+    effects: &mut Vec<control_effect::spawn::Start>,
 ) -> Option<(Reply, Policy)> {
     let call = control_mcp::call(request)?;
     let id = control_mcp::id(request);
     let acknowledged = control_mcp::is_v2(request) && !control_mcp::is_notification(request);
     Some(match call.name {
+        "control.gate.decide" if acknowledged => {
+            if version.is_some_and(|version| !control_mcp::supported(version)) {
+                (Err("Invalid MCP request."), Policy::Embedded)
+            } else {
+                let body = match crate::operator_tools::gate_decide_unlocked(shared, spawner, call.arguments, effects) {
+                    Ok(value) => control_mcp::data(&value),
+                    Err(message) => control_mcp::failure(&message),
+                };
+                (Ok(control_mcp::reply(id, body)), Policy::Embedded)
+            }
+        }
         "control_github_write" => (Ok(crate::github::operations::mcp(shared, request)), Policy::Restricted),
         "control_github_read" => (Ok(crate::github::inspection::mcp(shared, request)), Policy::Restricted),
         "control_github_open_pr" => (Ok(crate::github::mcp_open_pr(shared, request)), Policy::Restricted),

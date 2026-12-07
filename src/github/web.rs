@@ -9,17 +9,18 @@ use super::{
     Configuration, CredentialSource, DEFAULT_SSH_SECRET, DEFAULT_TOKEN_SECRET, configuration, save_configuration,
 };
 use crate::node_secrets::{NodeSecrets, Standing};
-use crate::pages::{escape, shell};
+use crate::pages::shell;
 use crate::server::routes::Response;
 use control_context::github::MergeMethod;
 use control_http::Policy;
 use control_secrets::{Tier, UnixSeconds};
+use control_web::github as view;
 use std::collections::HashMap;
 use std::io;
 
 const PAGE: &str = "/github";
-const CONFIGURE: &str = "/github/configure";
-const MERGE: &str = "/github/merge";
+const CONFIGURE: &str = view::CONFIGURE;
+const MERGE: &str = view::MERGE;
 const UNLOCK: &str = "/github/unlock";
 
 pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8]) -> Option<Response> {
@@ -30,32 +31,49 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
     let response = match (method, path) {
         ("GET", PAGE) => {
             let params = crate::fields(query);
+            let tab = view::Tab::parse(params.get("tab").map(String::as_str));
             let notice = match params.get("ok").map(String::as_str) {
                 Some("configured") => Some(Notice::Ok("Saved GitHub repository binding.".to_owned())),
+                Some("secret_saved") => Some(Notice::Ok("Saved credential to secrets vault.".to_owned())),
                 Some("unlocked") => Some(Notice::Ok("Standard vault tier unlocked.".to_owned())),
                 Some("merged") => Some(Notice::Ok("Pull request merged.".to_owned())),
                 Some("already_merged") => Some(Notice::Ok("Pull request was already merged.".to_owned())),
                 _ => None,
             };
-            render_page(secrets, "200 OK", notice)
+            render_page(secrets, tab, "200 OK", notice)
         }
         ("POST", CONFIGURE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
             match configure_from_form(&fields) {
                 Ok(()) => redirect("/github?ok=configured"),
-                Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+                Err(error) => render_page(
+                    secrets,
+                    view::Tab::Repository,
+                    "400 Bad Request",
+                    Some(Notice::Error(error.to_string())),
+                ),
             }
         }
         ("POST", UNLOCK) => match unlock(secrets) {
             Ok(()) => redirect("/github?ok=unlocked"),
-            Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+            Err(error) => render_page(
+                secrets,
+                view::Tab::Overview,
+                "400 Bad Request",
+                Some(Notice::Error(error.to_string())),
+            ),
         },
         ("POST", MERGE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
             match merge_from_form(secrets, &fields) {
-                Ok(outcome) if outcome.already_merged => redirect("/github?ok=already_merged"),
-                Ok(_) => redirect("/github?ok=merged"),
-                Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+                Ok(outcome) if outcome.already_merged => redirect("/github?tab=merge&ok=already_merged"),
+                Ok(_) => redirect("/github?tab=merge&ok=merged"),
+                Err(error) => render_page(
+                    secrets,
+                    view::Tab::Merge,
+                    "400 Bad Request",
+                    Some(Notice::Error(error.to_string())),
+                ),
             }
         }
         _ => Response::built(
@@ -167,6 +185,7 @@ fn merge_from_form(
 /// Pure view model copied out of vault metadata and `github.json`. Never holds
 /// secret bytes.
 pub(crate) struct GitView {
+    pub(crate) tab: view::Tab,
     pub(crate) vault_available: bool,
     pub(crate) standing: Standing,
     pub(crate) repository: String,
@@ -181,7 +200,7 @@ pub(crate) struct GitView {
 }
 
 impl GitView {
-    pub(crate) fn load(secrets: &NodeSecrets, notice: Option<Notice>) -> Self {
+    pub(crate) fn load(secrets: &NodeSecrets, tab: view::Tab, notice: Option<Notice>) -> Self {
         let now = UnixSeconds(crate::config::unix_seconds());
         let standing = secrets.standing(now);
         let config = configuration().ok().flatten();
@@ -216,6 +235,7 @@ impl GitView {
         };
         let ssh_lookup = ssh_secret.as_deref().unwrap_or(DEFAULT_SSH_SECRET);
         Self {
+            tab,
             vault_available,
             standing,
             repository,
@@ -231,149 +251,44 @@ impl GitView {
     }
 
     pub(crate) fn render(&self) -> String {
-        let note = match &self.notice {
-            None => String::new(),
-            Some(Notice::Ok(text)) => format!("<p class='save-confirmation' role='status'>{}</p>", escape(text)),
-            Some(Notice::Error(text)) => format!("<p class='save-error' role='alert'>{}</p>", escape(text)),
+        let standing = match self.standing {
+            Standing::Unavailable => view::VaultStanding::Unavailable,
+            Standing::PerUse => view::VaultStanding::PerUse,
+            Standing::Locked => view::VaultStanding::Locked,
+            Standing::Unlocked { seconds_left } => view::VaultStanding::Unlocked { seconds_left },
         };
-
-        let vault_status = match self.standing {
-            Standing::Unavailable => "<p>The secrets vault could not be opened. Open <a href='/secrets'>Secrets vault</a> to initialize or recover it before saving credentials.</p>".to_owned(),
-            Standing::PerUse => "<p class='muted'>Vault ready (no hardware factor; Standard secrets open per use).</p>".to_owned(),
-            Standing::Locked => "<p>Standard vault tier is locked. Unlock to use Standard-tier GitHub tokens or SSH keys.</p><form method='post' action='/github/unlock'><button>Unlock vault</button></form>".to_owned(),
-            Standing::Unlocked { seconds_left } => format!(
-                "<p class='muted'>Standard vault tier unlocked ({} min {} s remaining).</p>",
-                seconds_left / 60,
-                seconds_left % 60
-            ),
+        let map_tier = |tier: Option<Tier>| {
+            tier.map(|t| match t {
+                Tier::Everyday => view::SecretTier::Everyday,
+                Tier::Standard => view::SecretTier::Standard,
+                Tier::Guarded => view::SecretTier::Guarded,
+            })
         };
-
-        let tier_label = |tier: Option<Tier>| match tier {
-            Some(Tier::Everyday) => "stored in vault (everyday)",
-            Some(Tier::Standard) => "stored in vault (standard)",
-            Some(Tier::Guarded) => "stored in vault (guarded — move to everyday or standard for API use)",
-            None => "not stored in vault yet",
+        let notice = self.notice.as_ref().map(|n| match n {
+            Notice::Ok(text) => view::Notice::Ok(text.clone()),
+            Notice::Error(text) => view::Notice::Error(text.clone()),
+        });
+        let page = view::Page {
+            tab: self.tab,
+            vault_available: self.vault_available,
+            standing,
+            repository: self.repository.clone(),
+            base: self.base.clone(),
+            token_secret: self.token_secret.clone(),
+            token_file_legacy: self.token_file_legacy.clone(),
+            token_stored: map_tier(self.token_stored),
+            ssh_secret: self.ssh_secret.clone(),
+            ssh_stored: map_tier(self.ssh_stored),
+            default_ssh_secret: DEFAULT_SSH_SECRET,
+            allow_merge: self.allow_merge,
+            notice,
         };
-        let binding_summary = if self.repository.is_empty() {
-            "<p>No repository bound yet.</p>".to_owned()
-        } else {
-            let source = match &self.token_file_legacy {
-                Some(path) => format!("legacy file <code>{}</code>", escape(path)),
-                None => format!(
-                    "vault entry <code>{}</code> ({})",
-                    escape(&self.token_secret),
-                    tier_label(self.token_stored)
-                ),
-            };
-            let ssh_summary = match &self.ssh_secret {
-                Some(name) => format!(
-                    " · SSH key <code>{}</code> ({})",
-                    escape(name),
-                    tier_label(self.ssh_stored)
-                ),
-                None => String::new(),
-            };
-            format!(
-                "<p>Bound to <code>{}</code> (base <code>{}</code>) · API token: {source}{ssh_summary} · Merge: <strong>{}</strong>.</p>",
-                escape(&self.repository),
-                escape(&self.base),
-                if self.allow_merge { "enabled" } else { "disabled" }
-            )
-        };
-
-        let tier_select = "<label>Vault tier<select name='tier' required><option value='everyday'>Everyday · available while Control runs</option><option value='standard' selected>Standard · hardware unlock session</option></select></label>";
-
-        let token_open = if self.token_stored.is_none() && self.token_file_legacy.is_none() {
-            " open"
-        } else {
-            ""
-        };
-        let ssh_default_name = self.ssh_secret.as_deref().unwrap_or(DEFAULT_SSH_SECRET);
-        let vault_forms = if self.vault_available {
-            format!(
-                "<details{token_open}><summary>Store GitHub API token in vault</summary>\
-                 <p class='muted'>Stored encrypted in Control's vault and never displayed or mounted into worker containers.</p>\
-                 <form method='post' action='/secrets'>\
-                 <input type='hidden' name='action' value='add'>\
-                 <input type='hidden' name='return' value='github'>\
-                 <label>Secret name<input name='name' value='{}' required maxlength='64'></label>\
-                 {tier_select}\
-                 <label>GitHub personal access token<input type='password' name='value' required autocomplete='new-password'></label>\
-                 <label><input type='checkbox' name='replace' value='yes' checked> Replace existing secret</label>\
-                 <button class='primary'>Save API token to vault</button></form></details>\
-                 <details><summary>Store Git SSH private key in vault</summary>\
-                 <p class='muted'>Paste an OpenSSH/PEM private key. It is encrypted into the vault and zeroized from memory immediately.</p>\
-                 <form method='post' action='/secrets'>\
-                 <input type='hidden' name='action' value='add'>\
-                 <input type='hidden' name='return' value='github'>\
-                 <label>Secret name<input name='name' value='{}' required maxlength='64'></label>\
-                 {tier_select}\
-                 <label>SSH private key<textarea name='value' rows='6' required autocomplete='off' spellcheck='false' placeholder='-----BEGIN OPENSSH PRIVATE KEY-----'></textarea></label>\
-                 <label><input type='checkbox' name='replace' value='yes' checked> Replace existing secret</label>\
-                 <button class='primary'>Save SSH key to vault</button></form></details>",
-                escape(&self.token_secret),
-                escape(ssh_default_name),
-            )
-        } else {
-            String::new()
-        };
-
-        let merge_checked = if self.allow_merge { " checked" } else { "" };
-        let legacy_keep = match &self.token_file_legacy {
-            Some(path) => format!(
-                "<label><input type='checkbox' name='keep_legacy_token_file' value='yes' checked> Keep legacy token file (<code>{}</code>); uncheck to switch to vault secret</label>",
-                escape(path)
-            ),
-            None => String::new(),
-        };
-        let binding_form = format!(
-            "<details{open}><summary>Repository binding</summary>\
-             <form method='post' action='{CONFIGURE}'>\
-             <label>Repository (OWNER/REPO)<input name='repository' value='{}' placeholder='owner/repo' required maxlength='201'></label>\
-             <label>Base branch<input name='base' value='{}' placeholder='main' required maxlength='200'></label>\
-             <label>API token vault name<input name='token_secret' value='{}' required maxlength='64'></label>\
-             {legacy_keep}\
-             <label>SSH key vault name (optional)<input name='ssh_secret' value='{}' placeholder='{DEFAULT_SSH_SECRET}' maxlength='64'></label>\
-             <label><input type='checkbox' name='allow_merge' value='yes'{merge_checked}> Allow PR merges (exact head SHA required)</label>\
-             <button class='primary'>Save repository binding</button></form></details>",
-            escape(&self.repository),
-            escape(&self.base),
-            escape(&self.token_secret),
-            escape(self.ssh_secret.as_deref().unwrap_or("")),
-            open = if self.repository.is_empty() { " open" } else { "" },
-        );
-
-        let merge_section = if !self.repository.is_empty() && self.allow_merge {
-            format!(
-                "<details open><summary>Squash-merge pull request</summary>\
-                 <p class='muted'>Merges only an open, non-draft PR targeting <code>{}</code> whose current head matches the exact 40-character SHA.</p>\
-                 <form method='post' action='{MERGE}'>\
-                 <label>PR number<input type='number' name='pull_request' min='1' required></label>\
-                 <label>Expected head SHA (40 hex chars)<input name='expected_head_sha' required pattern='[0-9a-fA-F]{{40}}' maxlength='40' placeholder='0123456789abcdef…'></label>\
-                 <label>Method<select name='method'><option value='squash' selected>Squash and merge</option><option value='merge'>Create merge commit</option><option value='rebase'>Rebase and merge</option></select></label>\
-                 <button class='primary'>Merge pull request</button></form></details>",
-                escape(&self.base),
-            )
-        } else {
-            "<p class='muted'>Enable <strong>Allow PR merges</strong> in the repository binding above to squash-merge pull requests from Control.</p>".to_owned()
-        };
-
-        shell(
-            "integrations",
-            &format!(
-                "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p>\
-                 <h2>Git &amp; GitHub</h2>\
-                 {note}{binding_summary}{vault_status}{vault_forms}{binding_form}{merge_section}\
-                 <p class='muted'>CLI: <code>control github configure --repository OWNER/REPO --token-secret {} [--ssh-secret {}] --allow-merge</code> · <code>control github merge PR --sha SHA</code> · MCP: <code>control.github.merge_pr</code>.</p>",
-                escape(&self.token_secret),
-                escape(ssh_default_name),
-            ),
-        )
+        shell("integrations", &page.render_body())
     }
 }
 
-fn render_page(secrets: &NodeSecrets, status: &str, notice: Option<Notice>) -> Response {
-    let html = GitView::load(secrets, notice).render();
+fn render_page(secrets: &NodeSecrets, tab: view::Tab, status: &str, notice: Option<Notice>) -> Response {
+    let html = GitView::load(secrets, tab, notice).render();
     Response::built(
         status,
         "text/html; charset=utf-8",

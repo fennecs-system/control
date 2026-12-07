@@ -1,5 +1,6 @@
+use crate::identity::Actor;
 use crate::runtime::RunStatus;
-use crate::{escape, identity::Actor};
+use control_web::usage as view;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -263,136 +264,40 @@ fn actor_label(actor: &Actor) -> String {
     }
 }
 
-fn table(title: &str, groups: &BTreeMap<String, Summary>) -> String {
-    let mut html = format!(
-        "<details class='record'><summary>{title}</summary><div class='usage-scroll'><table class='usage-table'><thead><tr><th>Group</th><th>Input</th><th>Cached</th><th>Output</th><th>Measured</th></tr></thead><tbody>"
-    );
-    for (name, sum) in groups {
-        html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}/{}</td></tr>",
-            escape(name),
-            sum.tokens.input_tokens,
-            sum.tokens.cached_input_tokens,
-            sum.tokens.output_tokens,
-            sum.measured,
-            sum.attempts
-        ));
+fn to_view_summary(sum: &Summary) -> view::Summary {
+    view::Summary {
+        attempts: sum.attempts,
+        measured: sum.measured,
+        running: sum.running,
+        pending: sum.pending,
+        partial: sum.partial,
+        no_call: sum.no_call,
+        completed: sum.completed,
+        failed: sum.failed,
+        interrupted: sum.interrupted,
+        tokens: view::TokenCounts {
+            input_tokens: sum.tokens.input_tokens,
+            cached_input_tokens: sum.tokens.cached_input_tokens,
+            output_tokens: sum.tokens.output_tokens,
+        },
     }
-    html.push_str("</tbody></table></div></details>");
-    html
-}
-
-/// Reuse model summaries rather than scanning runs or cloning activity histories.
-fn outcomes(models: &BTreeMap<String, Summary>) -> String {
-    use std::fmt::Write;
-
-    let mut rows: Vec<_> = models.iter().collect();
-    rows.sort_unstable_by(|(a, x), (b, y)| y.attempts.cmp(&x.attempts).then_with(|| a.cmp(b)));
-    let mut html = String::from("<figure class='usage-outcomes'><figcaption>Attempt outcomes</figcaption>");
-    if rows.is_empty() {
-        html.push_str("<p class='muted'>No recorded attempts yet.</p></figure>");
-        return html;
-    }
-    for (name, sum) in rows.iter().take(6) {
-        let other = sum.attempts - sum.completed - sum.failed - sum.interrupted;
-        let label = format!(
-            "{}: {} completed, {} failed, {} interrupted, {} other attempts",
-            name, sum.completed, sum.failed, sum.interrupted, other
-        );
-        let _ = write!(
-            html,
-            "<div class='usage-outcome-row'><div><span>{}</span><span>{} attempts</span></div><svg viewBox='0 0 100 3' preserveAspectRatio='none' role='img' aria-label='{}'><title>{}</title>",
-            escape(name),
-            sum.attempts,
-            escape(&label),
-            escape(&label)
-        );
-        let mut offset = 0.0;
-        for (class, count) in [
-            ("completed", sum.completed),
-            ("failed", sum.failed),
-            ("interrupted", sum.interrupted),
-            ("other", other),
-        ] {
-            let width = count as f64 / sum.attempts as f64 * 100.0;
-            if count > 0 {
-                let _ = write!(
-                    html,
-                    "<rect x='{offset:.4}' y='0' width='{width:.4}' height='3' class='usage-outcome-{class}'/>"
-                );
-            }
-            offset += width;
-        }
-        html.push_str("</svg></div>");
-    }
-    html.push_str("<div class='usage-outcome-legend'><span class='usage-outcome-completed'>Completed</span><span class='usage-outcome-failed'>Failed</span><span class='usage-outcome-interrupted'>Interrupted</span><span class='usage-outcome-other'>Other / active</span></div><p class='muted'>Attempt status, not verified task success.</p>");
-    if rows.len() > 6 {
-        html.push_str("<p class='muted'>Six most-used models; all models below.</p>");
-    }
-    html.push_str("</figure>");
-    html
 }
 
 /// An attempt in progress, as the Usage page lists it.
-struct Running {
-    run: String,
-    provider: String,
-    model: String,
-    /// The model the provider reported serving, when it differs.
-    served: Option<String>,
-    tokens: Option<Tokens>,
-    /// Why no tokens are shown yet: no model call, or nothing reported.
-    unrecorded: bool,
-}
-impl Running {
-    fn of(run: &crate::runtime::Run) -> Option<Self> {
-        let attempt = run.attempts.last().filter(|a| a.running())?;
-        Some(Self {
-            run: run.id().as_str().to_owned(),
-            provider: attempt.provider.clone(),
-            model: attempt.model.clone(),
-            served: attempt.reported_model.clone().filter(|m| *m != attempt.model),
-            tokens: attempt.tokens,
-            unrecorded: attempt.accounting.is_unrecorded(),
-        })
-    }
-}
-/// Attempts in progress with the usage their providers reported so far
-/// (per model call for local endpoints and Claude; Codex only at turn end).
-fn running(attempts: &[Running]) -> String {
-    use std::fmt::Write;
-    let mut rows = String::new();
-    for attempt in attempts {
-        let cell = |n: Option<u64>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
-        let served = attempt
-            .served
-            .as_deref()
-            .map(|m| format!(" (served: {})", escape(m)))
-            .unwrap_or_default();
-        let _ = write!(
-            rows,
-            "<tr><td>{}</td><td>{} · {}{served}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            escape(&attempt.run),
-            escape(&attempt.provider),
-            escape(&attempt.model),
-            cell(attempt.tokens.map(|t| t.input_tokens)),
-            cell(attempt.tokens.map(|t| t.cached_input_tokens)),
-            cell(attempt.tokens.map(|t| t.output_tokens)),
-            if attempt.tokens.is_some() {
-                "so far"
-            } else if attempt.unrecorded {
-                "no model call yet"
-            } else {
-                "not reported yet"
-            }
-        );
-    }
-    if rows.is_empty() {
-        return rows;
-    }
-    format!(
-        "<details class='record' open><summary>Running now</summary><div class='usage-scroll'><table class='usage-table'><thead><tr><th>Run</th><th>Provider / model</th><th>Input</th><th>Cached</th><th>Output</th><th>Usage</th></tr></thead><tbody>{rows}</tbody></table></div><p class='muted'>Live totals reported so far: after every model call on local endpoints and Claude; Codex reports at the end of its turn.</p></details>"
-    )
+fn running_of(run: &crate::runtime::Run) -> Option<view::RunningAttempt> {
+    let attempt = run.attempts.last().filter(|a| a.running())?;
+    Some(view::RunningAttempt {
+        run: run.id().as_str().to_owned(),
+        provider: attempt.provider.clone(),
+        model: attempt.model.clone(),
+        served: attempt.reported_model.clone().filter(|m| *m != attempt.model),
+        tokens: attempt.tokens.map(|t| view::TokenCounts {
+            input_tokens: t.input_tokens,
+            cached_input_tokens: t.cached_input_tokens,
+            output_tokens: t.output_tokens,
+        }),
+        unrecorded: attempt.accounting.is_unrecorded(),
+    })
 }
 
 /// The Usage page: node totals (DMs, runs, genes) above model usage.
@@ -406,122 +311,63 @@ pub(crate) fn today() -> u64 {
         .map_or(0, |d| d.as_secs() / 86400)
 }
 /// What the Usage page shows: attempt totals summed while state is read, so
-/// the page renders after the state lock is released.
-pub(crate) struct Page {
-    chats: usize,
-    runs: usize,
-    genes: usize,
-    overall: Summary,
-    people: BTreeMap<String, Summary>,
-    models: BTreeMap<String, Summary>,
-    days: BTreeMap<String, Summary>,
-    /// Tokens per UTC day.
-    daily: BTreeMap<u64, u64>,
-    /// Finished runs from before attempts were tracked.
-    legacy: u64,
-    running: Vec<Running>,
-}
+/// `control_web::usage` renders it after the state lock is released.
+pub(crate) struct Page(view::Page);
 impl Page {
     pub(crate) fn of(state: &crate::State) -> Self {
         let runtime = &state.runtime;
-        let mut page = Self {
-            chats: state.chats.len(),
-            runs: runtime.runs.len(),
-            genes: state.lens_library.current().len(),
-            overall: Summary::default(),
-            people: BTreeMap::new(),
-            models: BTreeMap::new(),
-            days: BTreeMap::new(),
-            daily: BTreeMap::new(),
-            legacy: 0,
-            running: runtime.runs.iter().rev().filter_map(Running::of).collect(),
-        };
+        let mut overall = Summary::default();
+        let mut people: BTreeMap<String, Summary> = BTreeMap::new();
+        let mut models: BTreeMap<String, Summary> = BTreeMap::new();
+        let mut days: BTreeMap<String, Summary> = BTreeMap::new();
+        let mut daily: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut legacy = 0usize;
+        let running = runtime.runs.iter().rev().filter_map(running_of).collect();
         for run in runtime.runs.iter() {
             if run.attempts.is_empty() && !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
-                page.legacy += 1;
+                legacy += 1;
             }
             for attempt in &run.attempts {
-                page.overall.add(attempt);
-                page.people.entry(actor_label(&run.actor)).or_default().add(attempt);
-                page.models
+                overall.add(attempt);
+                people.entry(actor_label(&run.actor)).or_default().add(attempt);
+                models
                     .entry(format!("{} · {}", attempt.provider, attempt.model))
                     .or_default()
                     .add(attempt);
-                page.days
-                    .entry(day_label(attempt.started_unix))
-                    .or_default()
-                    .add(attempt);
+                days.entry(day_label(attempt.started_unix)).or_default().add(attempt);
                 if let Some(tokens) = attempt.tokens {
-                    *page.daily.entry(attempt.started_unix / 86400).or_default() +=
+                    *daily.entry(attempt.started_unix / 86400).or_default() +=
                         tokens.input_tokens + tokens.output_tokens;
                 }
             }
         }
-        page
+        Self(view::Page {
+            chats: state.chats.len(),
+            runs: runtime.runs.len(),
+            genes: state.lens_library.current().len(),
+            overall: to_view_summary(&overall),
+            people: people.iter().map(|(k, v)| (k.clone(), to_view_summary(v))).collect(),
+            models: models.iter().map(|(k, v)| (k.clone(), to_view_summary(v))).collect(),
+            days: days.iter().map(|(k, v)| (k.clone(), to_view_summary(v))).collect(),
+            daily,
+            running,
+            legacy,
+        })
     }
     /// The page, its activity grid ending on UTC day `today`.
     pub(crate) fn render(&self, today: u64) -> String {
-        let (overall, legacy) = (&self.overall, self.legacy);
-        let mut html = format!(
-            "<h2>Usage</h2><div class='metrics usage-summary' aria-label='Node summary'><div><b>{}</b><span>DMS</span></div><div><b>{}</b><span>RUNS</span></div><div><b>{}</b><span>GENES</span></div></div>",
-            self.chats, self.runs, self.genes
-        );
-        html.push_str(&heatmap(&self.daily, today));
-        html.push_str(&running(&self.running));
-        html.push_str(&outcomes(&self.models));
-        html.push_str(&format!("<details class='record'><summary>Token accounting</summary><div class='metrics'><div><b>{}</b><span>INPUT</span></div><div><b>{}</b><span>OUTPUT</span></div><div><b>{}/{}</b><span>MEASURED ATTEMPTS</span></div></div><p class='muted'>Cached input: {} · running (totals so far): {} · unknown attempts: {} · partial (stopped mid-turn, lower bound): {} · no model call: {} · older runs without tracking: {legacy}</p><p class='muted'>Cached tokens are part of input. Counts are provider-reported; subscription billing is not estimated.</p></details>", overall.tokens.input_tokens, overall.tokens.output_tokens, overall.measured, overall.attempts, overall.tokens.cached_input_tokens, overall.running, overall.attempts - overall.measured - overall.pending, overall.partial, overall.no_call));
-        html.push_str(&table("By person", &self.people));
-        html.push_str(&table("By provider / requested model", &self.models));
-        html.push_str(&table("By day (UTC)", &self.days));
-        html.push_str(
-            "<p class='muted'>Per-turn attempts and tokens are in <a href='/bots/history?expand=1'>History ↗</a>.</p>",
-        );
-        html
+        self.0.render(today)
     }
 }
 
-const WEEKS: u64 = 26;
-/// Tokens per UTC day over recent weeks as a contribution grid: one column per
-/// week starting Sunday, shaded in five purple levels relative to the busiest day.
-fn heatmap(daily: &BTreeMap<u64, u64>, today: u64) -> String {
-    // Unix day 0 was a Thursday; columns start on Sunday.
-    let start = today.saturating_sub((today + 4) % 7 + (WEEKS - 1) * 7);
-    let max = daily.range(start..=today).map(|(_, tokens)| *tokens).max().unwrap_or(0);
-    let cells = (start..=today)
-        .map(|day| {
-            let tokens = daily.get(&day).copied().unwrap_or(0);
-            let level = if tokens == 0 {
-                0
-            } else {
-                1 + (3 * tokens / max.max(1)).min(3)
-            };
-            format!(
-                "<span class='l{level}' title='{}: {tokens} tokens'></span>",
-                day_label(day * 86400)
-            )
-        })
-        .collect::<String>();
-    let legend = (0..5)
-        .map(|level| format!("<span class='l{level}'></span>"))
-        .collect::<String>();
-    format!(
-        "<section class='usage-graph'><div class='usage-heatmap' role='img' aria-label='Tokens per day over the last {WEEKS} weeks'>{cells}</div><p class='usage-legend muted'>Less {legend} More · tokens per day (UTC)</p></section>"
-    )
-}
-
-// Gregorian civil date from Unix days; display grouping is explicitly UTC.
-pub(crate) fn day_label(timestamp: u64) -> String {
-    let z = (timestamp / 86400).min(i64::MAX as u64 / 2) as i64 + 719468;
-    let era = z / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+pub(crate) use control_web::usage::day_label;
+#[cfg(test)]
+pub(crate) use control_web::usage::heatmap;
+#[cfg(test)]
+fn outcomes(models: &BTreeMap<String, Summary>) -> String {
+    let view_models: BTreeMap<String, view::Summary> =
+        models.iter().map(|(k, v)| (k.clone(), to_view_summary(v))).collect();
+    view::outcomes(&view_models)
 }
 
 #[cfg(test)]

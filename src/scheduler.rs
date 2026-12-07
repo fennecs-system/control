@@ -7,7 +7,7 @@ use std::io;
 pub use control_core::scheduling::MAX_PARALLEL;
 #[cfg(test)]
 pub use control_core::scheduling::MAX_PENDING;
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     pub max_parallel_runs: usize,
@@ -91,7 +91,7 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    fn validate(self) -> io::Result<Self> {
+    pub(crate) fn validate(self) -> io::Result<Self> {
         if !(1..=MAX_PARALLEL).contains(&self.max_parallel_runs) {
             return Err(io::Error::other("max_parallel_runs must be between 1 and 32"));
         }

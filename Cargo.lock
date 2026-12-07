@@ -209,10 +209,12 @@ dependencies = [
  "control-knowledge",
  "control-local",
  "control-mcp",
+ "control-protocol",
  "control-search",
  "control-secrets",
  "control-tui",
  "control-url-names",
+ "control-web",
  "libc",
  "reqwest",
  "ring",
@@ -289,10 +291,12 @@ dependencies = [
  "control-effect",
  "control-identity",
  "control-mcp",
+ "control-protocol",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -486,6 +490,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "control-protocol"
+version = "0.1.0"
+dependencies = [
+ "control-config",
+ "control-context",
+ "control-delivery",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "control-search"
 version = "0.1.0"
 dependencies = [
@@ -539,6 +554,21 @@ dependencies = [
 [[package]]
 name = "control-url-names"
 version = "0.1.0"
+
+[[package]]
+name = "control-web"
+version = "0.1.0"
+dependencies = [
+ "control-bot",
+ "control-client",
+ "control-context",
+ "control-effect",
+ "control-http",
+ "reqwest",
+ "rustls",
+ "serde",
+ "webpki-roots 1.0.12",
+]
 
 [[package]]
 name = "convert_case"

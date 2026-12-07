@@ -3,11 +3,11 @@
 pub(crate) mod routes;
 pub(crate) mod socket;
 
-use crate::{access, config, model_calls, ports, previews, projects, scores, services, shutdown, storage, worker};
+use crate::{access, model_calls, ports, previews, projects, scores, services, shutdown, storage, worker};
 use control_effect::spawn::{Kind, Spawner};
 use std::sync::Arc;
 
-pub(crate) fn serve(spawner: &Spawner, addr: &str) -> std::io::Result<()> {
+pub(crate) fn serve(spawner: &Spawner, addr: &str, policy: routes::Policy) -> std::io::Result<()> {
     let listener = socket::bind(addr)?;
     storage::initialize()?;
     let _state_lock = storage::lock()?;
@@ -35,11 +35,18 @@ pub(crate) fn serve(spawner: &Spawner, addr: &str) -> std::io::Result<()> {
     let ports = ports::supervise(state.clone(), spawner);
     let scores = scores::supervise(state.clone(), spawner);
     println!(
-        "control · {} · run control open in another terminal to sign in",
-        config::server_url()
+        "control · http://{addr}{} · run control open in another terminal to sign in",
+        if policy.headless {
+            " (headless API)"
+        } else if policy.allow_lan {
+            " (LAN)"
+        } else {
+            ""
+        }
     );
+    let policy = Arc::new(policy);
     let mut requests = socket::Requests::new(spawner.clone());
-    let listener_error = socket::accept(listener, &state, &access, &mut requests);
+    let listener_error = socket::accept_with(listener, &state, &access, &policy, &mut requests);
     let _ = accept_wake.join();
     eprintln!("Control is stopping; waiting for owned workers and saving state.");
     let stopped = workers.join();

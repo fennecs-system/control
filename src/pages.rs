@@ -7,67 +7,7 @@ use crate::{
 };
 use std::collections::HashMap;
 
-/// Minimal error page; the browser's Back button keeps the submitted form draft.
-pub(crate) fn error_page(message: &str, back: &str) -> String {
-    format!(
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><title>Control / Not saved</title><link rel='stylesheet' href='/style.css'></head><body><main><h1>Not saved</h1><p role='alert'>{}</p><p>Use the browser's Back button to recover your draft, or <a href='{}'>return</a>.</p></main></body></html>",
-        escape(message),
-        escape(back)
-    )
-}
-/// HTML-escapes `&`, `<`, `>`, `"` and `'` in one pass.
-pub(crate) fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    escape_into(&mut out, s);
-    out
-}
-/// [`escape`], appended to `out` without a temporary string.
-pub(crate) fn escape_into(out: &mut String, s: &str) {
-    // The escaped bytes are ASCII, so every split is on a character boundary.
-    let start = s.bytes().enumerate().fold(0, |start, (at, byte)| {
-        let entity = match byte {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' => "&quot;",
-            b'\'' => "&#39;",
-            _ => return start,
-        };
-        out.push_str(&s[start..at]);
-        out.push_str(entity);
-        at + 1
-    });
-    out.push_str(&s[start..]);
-}
-pub(crate) fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                if let Some(n) = std::str::from_utf8(&bytes[i + 1..i + 3])
-                    .ok()
-                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                {
-                    out.push(n);
-                    i += 2;
-                } else {
-                    out.push(bytes[i]);
-                }
-            }
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-pub(crate) fn fields(body: &str) -> HashMap<String, String> {
-    body.split('&')
-        .filter_map(|p| p.split_once('=').map(|(k, v)| (decode(k), decode(v))))
-        .collect()
-}
+pub(crate) use control_web::html::{error_page, escape, escape_into, fields};
 pub(crate) fn render(state: &State, view: &str, lens: &str, channel: &str) -> String {
     render_with_content(state, view, lens, channel, None)
 }
@@ -89,24 +29,50 @@ pub(crate) fn render_with_content(
             )
         })
     });
-    let content = supplied.or_else(|| if view == "monitor" { Some(usage::render(state)) } else if view == "agents" { Some(bots::page(state, &graveyard::Query::default())) } else { state.runtime.render(view,lens) }).or_else(|| state.collective.render(view, channel)).unwrap_or_else(|| match view {
-        "models" => providers::Page::of(&state.runtime).render(),
-        "providers" => providers::AccountPage::of(&state.runtime, providers::accounts::now()).render(),
-        "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
-        "session" => chat::render(state,channel).unwrap_or_else(escape),
-        "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
-        "editor" | "knowledge" => knowledge::Page::of(&state.documents,&state.collective,if view=="editor"{knowledge::Request::edit("scratchpad")}else{knowledge::Request::default()}).with_folders(&state.note_folders).render(),
-        "knowledge-page" => channel.to_owned(),
-        "rooms" => rooms::render(state,channel),
-        "lenses" => lens_library::render(lens_library::Sources::of(state),if lens=="none"{"engineering"}else{lens},None,None,false),
-        "lens-page" => channel.to_owned(),
-        "persona-page" => channel.to_owned(),
-        "personas" => personas::render(state, "lead", None, None),
-        "agents" => format!("<div class='section-heading'><div><span class='eyebrow'>EXECUTION / SIMULATED</span><h2>Agent sessions</h2></div></div><p class='muted'>Spawn a local demonstration session. Remote execution is not connected.</p>{}<form method='post' action='/spawn'><label>Session objective<input required name='objective' placeholder='Map the knowledge graph…' maxlength='300'></label><label>Provider<select name='provider'><option>Anthropic</option><option>OpenAI</option><option>Self-hosted</option></select></label><button class='primary'>＋ Spawn demo agent</button></form>", state.agents.iter().enumerate().map(|(i,a)| format!("<div class='session'><span class='dot'></span><div><strong>agent / {:03}</strong><p>{}</p></div><span class='tag'>simulated</span></div>", i+1, escape(a))).collect::<String>()),
-        "nodes" => NODES.into(),
-        // Unknown views (including the retired Overview) show the Usage page.
-        _ => usage::render(state),
-    });
+    let content = supplied
+        .or_else(|| {
+            if view == "monitor" {
+                Some(usage::render(state))
+            } else if view == "agents" {
+                Some(bots::page(state, &graveyard::Query::default()))
+            } else {
+                state.runtime.render(view, lens)
+            }
+        })
+        .or_else(|| state.collective.render(view, channel))
+        .unwrap_or_else(|| match view {
+            "models" => providers::Page::of(&state.runtime).render(),
+            "providers" => providers::AccountPage::of(&state.runtime, providers::accounts::now()).render(),
+            "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
+            "session" => chat::render(state, channel).unwrap_or_else(escape),
+            "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
+            "editor" | "knowledge" => knowledge::Page::of(
+                &state.documents,
+                &state.collective,
+                if view == "editor" {
+                    knowledge::Request::edit("scratchpad")
+                } else {
+                    knowledge::Request::default()
+                },
+            )
+            .with_folders(&state.note_folders)
+            .render(),
+            "knowledge-page" => channel.to_owned(),
+            "rooms" => rooms::render(state, channel),
+            "lenses" => lens_library::render(
+                lens_library::Sources::of(state),
+                if lens == "none" { "engineering" } else { lens },
+                None,
+                None,
+                false,
+            ),
+            "lens-page" => channel.to_owned(),
+            "persona-page" => channel.to_owned(),
+            "personas" => personas::render(state, "lead", None, None),
+            "nodes" => NODES.into(),
+            // Unknown views (including the retired Overview) show the Usage page.
+            _ => usage::render(state),
+        });
     shell(view, &content)
 }
 /// The page frame around content an internal route already rendered. It reads

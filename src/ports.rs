@@ -869,6 +869,89 @@ impl Open {
 pub fn http(stream: &mut impl Write, shared: &Store, spawner: &Spawner, method: &str, path: &str, body: &[u8]) -> bool {
     http_with_save(stream, shared, spawner, method, path, body, crate::storage::submit)
 }
+/// Typed operator port decision shared by the web form (`/tools/ports`) and
+/// the operator MCP tool (`control.gate.decide`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_operator(
+    shared: &Store,
+    spawner: &Spawner,
+    chat: Option<&str>,
+    id: &str,
+    allow: bool,
+    allow_loopback: bool,
+    seconds: i64,
+    mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> io::Result<()> {
+    if let Some(chat) = chat {
+        shared.read(|state| {
+            if !pending_for_chat(state, chat).iter().any(|port| port.id.as_str() == id) {
+                return Err(io::Error::other(
+                    "Port request is no longer pending in this conversation",
+                ));
+            }
+            Ok(())
+        })??;
+    }
+    if !allow {
+        shared
+            .staged_with(
+                |state, stage| -> io::Result<()> {
+                    let p = state
+                        .ports
+                        .iter_mut()
+                        .find(|p| p.id.as_str() == id)
+                        .ok_or_else(|| io::Error::other("Port not found"))?;
+                    let old = p.clone();
+                    if p.status == Status::Pending {
+                        p.decision = Some(decisions::Receipt::pending(false));
+                    }
+                    if p.status != Status::Stopped {
+                        p.status = Status::Stopping;
+                    }
+                    if let Err(e) = stage.save(state) {
+                        state
+                            .ports
+                            .iter_mut()
+                            .find(|p| p.id.as_str() == id)
+                            .unwrap()
+                            .clone_from(&old);
+                        return Err(e);
+                    }
+                    Ok(())
+                },
+                &mut submit,
+            )?
+            .wait()??;
+        return Ok(());
+    }
+    let (request, service, peer) = shared.read(|state| review(PortAuthority::of(state), id))??;
+    if request.node.as_str() != crate::config::node_id().map_err(io::Error::other)? {
+        return Err(io::Error::other("Port belongs to another node"));
+    }
+    // The image must speak this host's relay version, for any lifetime.
+    crate::services::relay_capable(crate::engine::isolation(), &service)?;
+    crate::services::port_binding(crate::engine::isolation(), &service, &request.container)?;
+    let pinned = match peer {
+        Some(peer) => Some(peer),
+        None => request
+            .target
+            .as_ref()
+            .map(|e| e.pin(spawner, allow_loopback))
+            .transpose()?,
+    };
+    shared
+        .staged_with(
+            |state, stage| {
+                approve(state, id, seconds, allow_loopback, pinned, now(), |state| {
+                    stage.save(state)
+                })
+            },
+            &mut submit,
+        )?
+        .wait()??;
+    Ok(())
+}
+
 /// `http`, staging each decision's save by `submit` (tests script the disk);
 /// the reply leaves once the decision is durable.
 pub(crate) fn http_with_save(
@@ -892,78 +975,26 @@ pub(crate) fn http_with_save(
     let result = (|| -> io::Result<String> {
         if method == "POST" {
             let id = fields.get("id").ok_or_else(|| io::Error::other("Missing port ID"))?;
-            if let Some(chat) = &return_chat {
-                shared.read(|state| {
-                    if !pending_for_chat(state, chat).iter().any(|port| port.id.as_str() == id) {
-                        return Err(io::Error::other(
-                            "Port request is no longer pending in this conversation",
-                        ));
-                    }
-                    Ok(())
-                })??;
-            }
-            if fields.contains_key("revoke") {
-                shared
-                    .staged_with(
-                        |state, stage| -> io::Result<()> {
-                            let p = state
-                                .ports
-                                .iter_mut()
-                                .find(|p| p.id.as_str() == id)
-                                .ok_or_else(|| io::Error::other("Port not found"))?;
-                            let old = p.clone();
-                            if p.status == Status::Pending {
-                                p.decision = Some(decisions::Receipt::pending(false));
-                            }
-                            if p.status != Status::Stopped {
-                                p.status = Status::Stopping;
-                            }
-                            if let Err(e) = stage.save(state) {
-                                state
-                                    .ports
-                                    .iter_mut()
-                                    .find(|p| p.id.as_str() == id)
-                                    .unwrap()
-                                    .clone_from(&old);
-                                return Err(e);
-                            }
-                            Ok(())
-                        },
-                        &mut submit,
-                    )?
-                    .wait()??;
-            } else {
-                let (request, service, peer) = shared.read(|state| review(PortAuthority::of(state), id))??;
-                if request.node.as_str() != crate::config::node_id().map_err(io::Error::other)? {
-                    return Err(io::Error::other("Port belongs to another node"));
-                }
-                // The image must speak this host's relay version, for any lifetime.
-                crate::services::relay_capable(crate::engine::isolation(), &service)?;
-                crate::services::port_binding(crate::engine::isolation(), &service, &request.container)?;
-                let allow_loopback = fields.get("loopback").is_some_and(|v| v == "yes");
-                let pinned = match peer {
-                    Some(peer) => Some(peer),
-                    None => request
-                        .target
-                        .as_ref()
-                        .map(|e| e.pin(spawner, allow_loopback))
-                        .transpose()?,
-                };
-                let seconds = fields
+            let allow = !fields.contains_key("revoke");
+            let allow_loopback = fields.get("loopback").is_some_and(|v| v == "yes");
+            let seconds = if allow {
+                fields
                     .get("seconds")
                     .and_then(|s| s.parse().ok())
-                    .ok_or_else(|| io::Error::other("Expected lease seconds"))?;
-                shared
-                    .staged_with(
-                        |state, stage| {
-                            approve(state, id, seconds, allow_loopback, pinned, now(), |state| {
-                                stage.save(state)
-                            })
-                        },
-                        &mut submit,
-                    )?
-                    .wait()??;
-            }
+                    .ok_or_else(|| io::Error::other("Expected lease seconds"))?
+            } else {
+                -1
+            };
+            decide_operator(
+                shared,
+                spawner,
+                return_chat.as_deref(),
+                id,
+                allow,
+                allow_loopback,
+                seconds,
+                &mut submit,
+            )?;
         } else if method != "GET" {
             return Err(io::Error::other("Use GET or POST"));
         }

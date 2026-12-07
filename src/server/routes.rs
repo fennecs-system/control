@@ -63,26 +63,98 @@ impl Response {
     }
 }
 
+/// Network admission and surface policy for `control serve`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Policy {
+    /// Permit private LAN / Tailscale CGNAT / `.local` Host and Origin headers.
+    pub(crate) allow_lan: bool,
+    /// Explicit additional allowed `Origin` values (e.g. `https://studio.ts.net`).
+    pub(crate) allowed_origins: Vec<String>,
+    /// Serve only API / machine endpoints (`/mcp`, `/events`, `/health`,
+    /// `/secrets/value`, `/unlock`, sealed artifact paths), refusing HTML UI routes.
+    pub(crate) headless: bool,
+}
+impl Policy {
+    #[cfg(test)]
+    pub(crate) fn loopback() -> Self {
+        Self::default()
+    }
+    pub(crate) fn allows_host(&self, host: &str) -> bool {
+        let local_host = ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+            host == *name
+                || host
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with(':') && rest[1..].parse::<u16>().is_ok())
+        });
+        if local_host {
+            return true;
+        }
+        let host_only = strip_port(host);
+        if self.allow_lan && control_client::address::is_private_lan_host(host_only) {
+            return true;
+        }
+        self.allowed_origins.iter().any(|origin| {
+            origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))
+                .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+        })
+    }
+    pub(crate) fn allows_origin(&self, host: &str, origin: &str, sealed: bool) -> bool {
+        if origin == format!("http://{host}") || (origin == "null" && sealed) {
+            return true;
+        }
+        if self.allow_lan && origin == format!("https://{host}") {
+            return true;
+        }
+        self.allowed_origins
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(origin))
+    }
+    pub(crate) fn allows_target(&self, method: &str, target: &str, access: &access::Access) -> bool {
+        if !self.headless {
+            return true;
+        }
+        let path = target.split_once('?').map_or(target, |(p, _)| p);
+        matches!(
+            path,
+            "/mcp" | "/events" | "/health" | "/health/build" | "/secrets/value"
+        ) || path.starts_with("/unlock/")
+            || access.sealed(method, target)
+    }
+}
+
+fn strip_port(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']').map_or(host, |(inner, _)| inner)
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, port)) if port.parse::<u16>().is_ok() => name,
+            _ => host,
+        }
+    }
+}
+
 /// Checks a request's head before its body is read: the loopback host and
 /// origin, operator access, and the body's declared length.
+#[cfg(test)]
 pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission {
+    admit_with(request, access, &Policy::loopback())
+}
+
+/// [`admit`] parameterized by [`Policy`] (loopback by default, or opt-in
+/// private LAN / TLS-proxy origins / headless API-only mode).
+pub(crate) fn admit_with(request: &Request<'_>, access: &access::Access, policy: &Policy) -> Admission {
     let Request { header, method, target } = *request;
-    // This service is local-only until an authenticated remote access layer exists.
     let host = host(header);
-    let local_host = ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
-        host == *name
-            || host
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(':') && rest[1..].parse::<u16>().is_ok())
-    });
     let origin = header
         .lines()
         .filter_map(|l| l.split_once(':'))
         .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
         .map(|(_, v)| v.trim());
     let mut answer = Vec::new();
-    let own = |v: &str| v == format!("http://{host}") || (v == "null" && access.sealed(method, target));
-    if !local_host || origin.is_some_and(|v| !own(v)) {
+    let sealed = access.sealed(method, target);
+    if !policy.allows_host(host) || origin.is_some_and(|v| !policy.allows_origin(host, v, sealed)) {
         let _ = control_http::respond(
             &mut answer,
             "403 Forbidden",
@@ -94,6 +166,17 @@ pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission
         return Admission::Answer(answer);
     }
     if access.gate(&mut answer, method, target, header) {
+        return Admission::Answer(answer);
+    }
+    if !policy.allows_target(method, target, access) {
+        let _ = control_http::respond(
+            &mut answer,
+            "404 Not Found",
+            "text/plain",
+            b"Control backend is running in headless API mode. Connect with `control tui`, `control mcp`, or CLI commands (omit `--headless` to use `control web`).\n",
+            "",
+            control_http::Policy::Page,
+        );
         return Admission::Answer(answer);
     }
     if method == "GET" && target == "/events" {
@@ -199,6 +282,13 @@ fn gated(state: &Store, reply: Vec<u8>) -> Vec<u8> {
     reply
 }
 
+fn gated_response(state: &Store, response: Response) -> Response {
+    match response {
+        Response::Built(reply) => Response::Built(gated(state, reply)),
+        other => other,
+    }
+}
+
 /// The `Host` a request names; [`admit`] answers only a loopback one.
 fn host(header: &str) -> &str {
     header
@@ -247,38 +337,38 @@ pub(crate) fn respond(
     if compaction::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
-    if providers::live_http(&mut gated_out, state, spawner, method, path) {
-        return Response::Built(out);
+    if let Some(response) = providers::live_http(state, spawner, method, path) {
+        return gated_response(state, response);
     }
     if ports::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
     }
-    if bots::http(&mut gated_out, state, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = bots::http(state, method, path, body) {
+        return gated_response(state, response);
     }
-    if channel_settings::http(&mut gated_out, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = channel_settings::http(method, path, body) {
+        return response;
     }
-    if permissions_page::http(&mut gated_out, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = permissions_page::http(method, path, body) {
+        return response;
     }
     if services::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
     }
-    if web_access::http(&mut gated_out, state, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = web_access::http(state, method, path, body) {
+        return gated_response(state, response);
     }
-    if let Some(reply) = mcp_http::handle(state, spawner, method, path, header, body) {
+    if let Some(reply) = mcp_http::handle_with_effects(state, spawner, method, path, header, body, effects) {
         return Response::Built(gated(state, reply));
     }
-    if github::http(&mut gated_out, state, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = github::http(state, method, path, body) {
+        return gated_response(state, response);
     }
     if projects::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
-    if tools_http::handle(&mut out, state.integrations(), spawner, method, target, body) {
-        return Response::Built(out);
+    if let Some(response) = tools_http::http(state.integrations(), spawner, method, target, body) {
+        return response;
     }
     if let Some(response) = crate::desktop_setup::http(method, path) {
         return response;
@@ -300,8 +390,8 @@ pub(crate) fn respond(
     if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body) {
         return response;
     }
-    if browser_ui::handle(&mut out, method, target, body) {
-        return Response::Built(out);
+    if let Some(response) = browser_ui::http(method, target, body) {
+        return response;
     }
     if method == "GET" && path.starts_with("/tool-window/") {
         return web_assets::serve(path);
@@ -503,9 +593,39 @@ pub(crate) fn respond(
         let mut policy = control_http::Policy::Page;
         let (status, mime, body, extra) = if method == "POST" {
             let f = fields(&String::from_utf8_lossy(body));
+            let field = |key: &str| f.get(key).map(String::as_str).unwrap_or("");
             let location = match path {
                 // POST /chat and /improve are handled by session_http.
-                "/propose" | "/review" | "/request" | "/decide" => state.collective.action(path, &f),
+                "/propose" => {
+                    state.collective.propose_claim(
+                        field("claim"),
+                        field("evidence"),
+                        field("scope"),
+                        field("validity"),
+                    );
+                    "/?view=knowledge"
+                }
+                "/review" => {
+                    let id = field("id").trim().parse::<usize>().ok();
+                    let decision = crate::collective::ProposalStatus::parse(field("decision").trim());
+                    state.collective.review_proposal(id, decision);
+                    "/?view=knowledge"
+                }
+                "/request" => {
+                    state.collective.request_access(
+                        field("capability"),
+                        field("resource"),
+                        field("purpose"),
+                        field("authority"),
+                    );
+                    "/?view=authority"
+                }
+                "/decide" => {
+                    let id = field("id").trim().parse::<usize>().ok();
+                    let decision = crate::collective::RequestStatus::parse(field("decision").trim());
+                    state.collective.decide_access(id, decision);
+                    "/?view=authority"
+                }
                 "/room-claim-release" => {
                     rooms::claims::operator_action(state, &f);
                     "/?view=rooms"

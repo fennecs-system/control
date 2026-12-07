@@ -21,7 +21,7 @@ const IO_EDGES: [&str; 6] = [
     "crates/isolation/",
 ];
 /// Modules that render HTML.
-const PAGES: [&str; 2] = ["src/pages.rs", "src/pages/"];
+const PAGES: [&str; 3] = ["src/pages.rs", "src/pages/", "crates/web/"];
 /// The module that owns provider names.
 const BACKEND: [&str; 2] = ["src/backend.rs", "src/backend/"];
 /// The HTTP edge, which may write replies to the socket.
@@ -164,7 +164,7 @@ pub const METRICS: [Metric; 16] = [
     },
     Metric {
         name: "markup_outside_pages",
-        what: "string literals holding HTML tags outside src/pages; return data and render in pages",
+        what: "string literals holding HTML tags outside src/pages and crates/web; return data and render in control-web/pages",
         count: |source| {
             if source.under(&PAGES) {
                 0

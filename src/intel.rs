@@ -56,7 +56,7 @@ use crate::config::unix_seconds as now;
 
 /// `YYYY-MM-DD` (UTC) for a unix time.
 pub fn date(unix: u64) -> String {
-    control_client::channel::utc_date(unix)
+    control_protocol::channel::utc_date(unix)
 }
 
 /// Every chat's top-level chat.

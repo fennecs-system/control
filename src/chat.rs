@@ -1707,7 +1707,7 @@ impl Requests {
         html.extend(self.questions.iter().map(|(question, chat)| {
             let age = question
                 .asked_at()
-                .map(|at| format!(" · open {}", control_client::operator::age(now.0.saturating_sub(at.0))))
+                .map(|at| format!(" · open {}", control_protocol::operator::age(now.0.saturating_sub(at.0))))
                 .unwrap_or_default();
             format!("<article class='assistant-message pending-decision' data-transcript-key='decision-{}'><p class='message-status'>Agent decision{age} · <a target='_top' href='/dm/{}'>View agent ↗</a></p>{}</article>",escape(question.id.as_str()),escape(chat),crate::design::render(question,&self.id,true))
         }));

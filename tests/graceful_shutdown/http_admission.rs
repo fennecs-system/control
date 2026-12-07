@@ -69,14 +69,16 @@ fn streams_and_slow_clients_share_bounded_admission_and_cancel_on_shutdown() {
         streams.push(stream);
     }
     assert!(healthy(addr), "live streams must leave ordinary request capacity");
+    // SSE streams are accounted separately from short-lived request handlers
+    // (`MAX_HANDLERS = 32`), so 16 open streams still leave all 32 request slots.
     let mut slow = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..32 {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream.set_write_timeout(Some(Duration::from_millis(100))).unwrap();
         stream.write_all(b"GET /health HTTP/1.1\r\nHost: local").unwrap();
         slow.push(stream);
     }
-    // The 33rd connection must be rejected without reading any request bytes.
+    // The 33rd short-lived request connection must be rejected without reading any request bytes.
     let excess = TcpStream::connect(addr).unwrap();
     excess.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut line = String::new();

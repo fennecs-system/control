@@ -1028,7 +1028,11 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
             .map(String::as_str)
     };
     let selected = resume_selection(&args)?;
-    let mut hive = Hive::connect(&control_client::ServerAddress::resolve(option("--server"))?)?;
+    let allow_lan = args.iter().any(|s| s == "--allow-lan");
+    let mut hive = Hive::connect(&control_client::ServerAddress::resolve_with_lan(
+        option("--server"),
+        allow_lan,
+    )?)?;
     let mut app = App {
         follow: true,
         active: selected.unwrap_or("").into(),

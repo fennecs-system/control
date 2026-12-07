@@ -92,7 +92,7 @@ fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
     assert_eq!(state.chats[0].room.as_deref(), Some("engineering/factory-ops"));
 
     // Factory graph reflects machine, room belt, priority, and surface threshold.
-    let graph = Graph::of(&state, "", crate::bots::now_ms());
+    let graph = graph_of(&state, "", crate::bots::now_ms());
     assert_eq!(graph.power.satisfaction_pct, 100);
     assert_eq!(graph.machines.len(), 1);
     assert_eq!(graph.machines[0].id, chat_id);
@@ -121,7 +121,7 @@ fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
     real["blueprint"]["bots"][0]["surface_threshold"] = json!(80);
     let (updated, _) = apply(&mut state, &real, legacy_tx()).expect("update");
     assert_eq!(updated["actions"][1]["action"], "update");
-    let graph2 = Graph::of(&state, "", crate::bots::now_ms());
+    let graph2 = graph_of(&state, "", crate::bots::now_ms());
     assert_eq!(graph2.machines[0].priority, Priority::Immediate);
     assert_eq!(graph2.machines[0].surface_threshold, 80);
 }
@@ -129,7 +129,7 @@ fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
 #[test]
 fn empty_factory_floor_renders_clear_guidance() {
     let state = State::default();
-    let graph = Graph::of(&state, "", 1_000);
+    let graph = graph_of(&state, "", 1_000);
     let html = svg::render_page(&graph, "");
     assert!(html.contains("No active bots or running workers"));
     assert!(!html.contains("data-canvas-controls='factory-floor'"));

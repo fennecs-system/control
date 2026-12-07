@@ -4,7 +4,6 @@
 use super::*;
 use crate::server::{routes::not_saved_yet, socket::handle};
 use std::{
-    collections::HashMap,
     io::{Read, Write},
     net::TcpStream,
     sync::Arc,
@@ -885,16 +884,12 @@ fn requests_fixture() -> State {
             asked_at: Some(crate::design::UnixSeconds(4_000_000_000)),
         };
     }
-    let proposal = [
-        ("claim", "Builds need <nix>"),
-        ("evidence", "The flake & lock"),
-        ("scope", "This node"),
-        ("validity", "When the flake changes"),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_owned(), value.to_owned()))
-    .collect();
-    state.collective.action("/propose", &proposal);
+    state.collective.propose_claim(
+        "Builds need <nix>",
+        "The flake & lock",
+        "This node",
+        "When the flake changes",
+    );
     let mut value = serde_json::to_value(&state).unwrap();
     value["chats"][0]["project"] = serde_json::json!({"request":"req-9","path":"/srv/<data>","grant":null,"head":null,"pending":true,"name":"data"});
     value["bots"]["approvals"] = serde_json::json!([{"id":"bot-1","chat":chat,"requester":chat,"origin":run,"every_minutes":5,"room":true,"decision":"Pending","acknowledged":false}]);
@@ -947,59 +942,24 @@ fn signed_in() {
 fn operator_fixture() -> State {
     signed_in();
     let mut state = fixture();
-    let form = |pairs: &[(&str, &str)]| {
-        pairs
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-            .collect::<HashMap<_, _>>()
-    };
-    for (path, fields) in [
-        (
-            "/room",
-            form(&[("channel", "engineering"), ("message", "Ship <it> & tell")]),
-        ),
-        ("/room", form(&[("channel", "general"), ("message", "Hello general")])),
-        (
-            "/propose",
-            form(&[
-                ("claim", "Pending <claim>"),
-                ("evidence", "Logs & traces"),
-                ("scope", "Node"),
-                ("validity", "Weekly"),
-            ]),
-        ),
-        (
-            "/propose",
-            form(&[
-                ("claim", "Accepted claim"),
-                ("evidence", "Tests"),
-                ("scope", "All"),
-                ("validity", "Never"),
-            ]),
-        ),
-        ("/review", form(&[("id", "1"), ("decision", "accepted")])),
-        (
-            "/request",
-            form(&[
-                ("capability", "network.read"),
-                ("resource", "example.org"),
-                ("purpose", "Docs <fetch>"),
-                ("authority", "human"),
-            ]),
-        ),
-        (
-            "/request",
-            form(&[
-                ("capability", "tool.access"),
-                ("resource", "jq"),
-                ("purpose", "Parse"),
-                ("authority", "judge"),
-            ]),
-        ),
-        ("/decide", form(&[("id", "1"), ("decision", "denied")])),
-    ] {
-        state.collective.action(path, &fields);
-    }
+    state.collective.post_room("engineering", "Ship <it> & tell");
+    state.collective.post_room("general", "Hello general");
+    state
+        .collective
+        .propose_claim("Pending <claim>", "Logs & traces", "Node", "Weekly");
+    state
+        .collective
+        .propose_claim("Accepted claim", "Tests", "All", "Never");
+    state
+        .collective
+        .review_proposal(Some(1), crate::collective::ProposalStatus::Accepted);
+    state
+        .collective
+        .request_access("network.read", "example.org", "Docs <fetch>", "human");
+    state.collective.request_access("tool.access", "jq", "Parse", "judge");
+    state
+        .collective
+        .decide_access(Some(1), crate::collective::RequestStatus::Denied);
     *state.note = "Notes link [[Plan]] & <more>".into();
     crate::knowledge::migrate(&mut state);
     state

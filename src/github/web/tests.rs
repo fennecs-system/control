@@ -1,8 +1,9 @@
 use super::*;
 
 #[test]
-fn git_view_never_renders_secrets_and_shows_vault_forms_when_available() {
-    let view = GitView {
+fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
+    let make = |tab| GitView {
+        tab,
         vault_available: true,
         standing: Standing::PerUse,
         repository: "fennecs-system/control".into(),
@@ -15,18 +16,39 @@ fn git_view_never_renders_secrets_and_shows_vault_forms_when_available() {
         allow_merge: true,
         notice: None,
     };
-    let html = view.render();
-    assert!(html.contains("fennecs-system/control"));
-    assert!(html.contains("action='/secrets'"));
-    assert!(html.contains("name='return' value='github'"));
-    assert!(html.contains("Store GitHub API token in vault"));
-    assert!(html.contains("Store Git SSH private key in vault"));
-    assert!(html.contains("action='/github/merge'"));
-    assert!(html.contains("<option value='squash' selected>"));
+
+    let overview = make(view::Tab::Overview).render();
+    assert!(overview.contains("fennecs-system/control"));
+    assert!(overview.contains("/github?tab=token"));
+    assert!(overview.contains("/github?tab=ssh"));
+    assert!(overview.contains("optional · not stored"));
+    assert!(!overview.contains("name='value'"), "overview must stay uncluttered");
+
+    let repo = make(view::Tab::Repository).render();
+    assert!(repo.contains("action='/github/configure'"));
+    assert!(repo.contains("required for PRs"));
+    assert!(repo.contains("optional · git SSH only"));
+
+    let token = make(view::Tab::Token).render();
+    assert!(token.contains("action='/secrets'"));
+    assert!(token.contains("name='return' value='github'"));
+    assert!(token.contains("Store GitHub API token in vault"));
+    assert!(!token.contains("Store Git SSH private key in vault"));
     assert!(
-        !html.contains("value='guarded'"),
+        !token.contains("value='guarded'"),
         "unusable Guarded tier must not be offered"
     );
+
+    let ssh = make(view::Tab::Ssh).render();
+    assert!(ssh.contains("action='/secrets'"));
+    assert!(ssh.contains("Store Git SSH private key in vault"));
+    assert!(ssh.contains("<span class='tag'>optional</span>"));
+    assert!(!ssh.contains("Store GitHub API token in vault"));
+    assert!(!ssh.contains("value='guarded'"));
+
+    let merge = make(view::Tab::Merge).render();
+    assert!(merge.contains("action='/github/merge'"));
+    assert!(merge.contains("<option value='squash' selected>"));
 }
 
 #[test]

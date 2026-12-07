@@ -608,40 +608,48 @@ fn change_access(
 }
 
 /// This route runs only behind the authenticated local-operator HTTP gate.
-pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
+pub(crate) fn http(shared: &Store, method: &str, path: &str, body: &[u8]) -> Option<crate::server::routes::Response> {
     if path != "/tools/browser/access" {
-        return false;
+        return None;
     }
     let result = (|| -> io::Result<String> {
         // The page leaves once the change it shows is durable.
-        shared.staged(|state, stage| {
-            if method == "POST" {
-                let fields = crate::fields(&String::from_utf8_lossy(body));
-                change_access(state, &fields, now(), |state| stage.save(state))?;
-            } else if method != "GET" {
-                return Err(io::Error::other("Use GET or POST"));
-            }
-            let chats = state
-                .chats
-                .iter()
-                .zip(crate::callsigns::all(&state.chats))
-                .map(|(c, callsign)| {
-                    format!(
-                        "<option value='{}'>{}</option>",
-                        crate::escape(&c.id),
-                        crate::escape(&crate::callsigns::label(c, callsign))
-                    )
-                })
-                .collect::<String>();
-            let grants=state.web_grants.iter().filter(|g|g.expires>now()).map(|g|format!("<li>{} · {} · {}s <form class='decision-form' method='post' action='/tools/browser/access'><input type='hidden' name='revoke' value='{}'><button>Revoke</button></form></li>",crate::escape(&g.origin.0),crate::escape(&g.chat),g.expires.saturating_sub(now()),crate::escape(&g.id))).collect::<String>();
-            Ok(crate::shell(
-                "browser",
-                &format!(
-                    "<h2>Web access</h2><form method='post' action='/tools/browser/access'><label>DM<select name='chat'>{chats}</select></label><label>Origin<input name='origin' type='url' placeholder='https://example.com' required></label><label>Seconds<input name='seconds' type='number' value='900' min='1' max='3600' required></label><button class='primary'>Allow origin</button></form><ul>{grants}</ul><a href='/tools/browser'>Browser</a>"
-                ),
-            ))
-        })?
-        .wait()?
+        let (chats, grants) = shared
+            .staged(|state, stage| {
+                let current = now();
+                if method == "POST" {
+                    let fields = crate::fields(&String::from_utf8_lossy(body));
+                    change_access(state, &fields, current, |state| stage.save(state))?;
+                } else if method != "GET" {
+                    return Err(io::Error::other("Use GET or POST"));
+                }
+                let chats = state
+                    .chats
+                    .iter()
+                    .zip(crate::callsigns::all(&state.chats))
+                    .map(|(c, callsign)| control_web::browser::ChatOption {
+                        id: c.id.clone(),
+                        label: crate::callsigns::label(c, callsign).into_owned(),
+                    })
+                    .collect::<Vec<_>>();
+                let grants = state
+                    .web_grants
+                    .iter()
+                    .filter(|g| g.expires > current)
+                    .map(|g| control_web::browser::WebGrantRow {
+                        id: g.id.clone(),
+                        origin: g.origin.0.clone(),
+                        chat: g.chat.clone(),
+                        remaining_seconds: g.expires.saturating_sub(current),
+                    })
+                    .collect::<Vec<_>>();
+                Ok((chats, grants))
+            })?
+            .wait()??;
+        Ok(crate::shell(
+            "browser",
+            &control_web::browser::web_access_page(&chats, &grants),
+        ))
     })();
     let (status, page) = match result {
         Ok(page) => ("200 OK", page),
@@ -650,15 +658,13 @@ pub fn http(stream: &mut impl std::io::Write, shared: &Store, method: &str, path
             crate::error_page(&error.to_string(), "/tools/browser/access"),
         ),
     };
-    let _ = control_http::respond(
-        stream,
+    Some(crate::server::routes::Response::built(
         status,
         "text/html; charset=utf-8",
         page.as_bytes(),
         "",
         control_http::Policy::Page,
-    );
-    true
+    ))
 }
 
 #[cfg(test)]

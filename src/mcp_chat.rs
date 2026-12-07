@@ -609,13 +609,13 @@ fn chat_requests(remote: &mut impl Remote, args: &Value, approvals: Approvals) -
         .flatten()
         .filter(|g| g["chat_id"] == root.as_str())
     {
-        for pending in control_client::operator::pending(group) {
+        for pending in control_protocol::operator::pending(group) {
             let kind = pending.kind.as_str();
             let chat = group["pending_folders"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|f| pending.kind == control_client::operator::Kind::Folder && f["request"] == pending.id)
+                .find(|f| pending.kind == control_protocol::operator::Kind::Folder && f["request"] == pending.id)
                 .and_then(|f| f["chat_id"].as_str())
                 .unwrap_or(&root);
             let body = if pending.body.is_empty() {
@@ -1022,8 +1022,11 @@ fn dispatch<R: Remote>(
 /// Serves the chat tools on stdio until EOF. The connection authenticates with
 /// the local operator credential, so only a process the operator starts on
 /// this host (with read access to that private file) can act as the operator.
-pub fn run() -> io::Result<()> {
-    let mut connect = || Hive::connect_configured();
+pub fn run_with(address: Option<control_client::ServerAddress>) -> io::Result<()> {
+    let mut connect = move || match &address {
+        Some(addr) => Hive::connect(addr),
+        None => Hive::connect_configured(),
+    };
     let mut connection = None;
     crate::mcp_stdio::serve(|request| dispatch(&mut connect, &mut connection, request))
 }

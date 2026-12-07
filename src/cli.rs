@@ -1,266 +1,762 @@
-//! The command line: each subcommand, or `serve`.
+//! The command line: structured global option parsing, thin MCP-backed
+//! operator subcommands (`status`, `gate`, `bots`, `rooms`, `knowledge`,
+//! `runs`, `limits`, `tool`, `apply`, `package`, `google`, `mcp`, `tui`), and
+//! local node administration (`serve`, `open`, `config`, `doctor`, `secrets`).
 use crate::{
     access, backend, config, doctor, federation, github, identity, logins, mcp_stdio, model_calls, packages, providers,
     server, storage, worker,
 };
+use control_client::{Hive, ServerAddress};
 use control_discord::bridge as discord_bridge;
+use serde_json::{Value, json};
+use std::io;
+
+/// Global flags accepted before the subcommand name.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GlobalFlags {
+    server: Option<String>,
+    allow_lan: bool,
+}
+impl GlobalFlags {
+    fn extract(args: &[String]) -> io::Result<(Self, &[String])> {
+        let mut flags = Self::default();
+        let mut rest = args.get(1..).unwrap_or(&[]);
+        while let Some(first) = rest.first().map(String::as_str) {
+            match first {
+                "--server" => {
+                    let value = rest
+                        .get(1)
+                        .ok_or_else(|| io::Error::other("Expected server origin after --server"))?;
+                    flags.server = Some(value.clone());
+                    rest = &rest[2..];
+                }
+                "--allow-lan" => {
+                    flags.allow_lan = true;
+                    rest = &rest[1..];
+                }
+                _ => break,
+            }
+        }
+        Ok((flags, rest))
+    }
+    fn address(&self) -> io::Result<Option<ServerAddress>> {
+        if self.server.is_none() && !self.allow_lan {
+            return Ok(None);
+        }
+        ServerAddress::resolve_with_lan(self.server.as_deref(), self.allow_lan).map(Some)
+    }
+    fn connect(&self) -> io::Result<Hive> {
+        match self.address()? {
+            Some(addr) => Hive::connect(&addr),
+            None => Hive::connect_configured(),
+        }
+    }
+}
+
+fn print_json(value: &Value) -> io::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value).map_err(io::Error::other)?);
+    Ok(())
+}
 
 /// Runs the command `args` names (`std::env::args`, program name first).
-pub fn run(args: &[String]) -> std::io::Result<()> {
+pub fn run(args: &[String]) -> io::Result<()> {
     crate::secrets_cli::disable_core_dumps();
     // The one execution model: every concurrent start below runs on it.
     let spawner = control_effect::spawn::Spawner::new(std::sync::Arc::new(control_effect::threads::Threads));
-    if args.get(1).is_some_and(|s| s == "accounts") {
-        return providers::accounts::command(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "models") {
-        return model_calls::command(&spawner, &args[2..]);
-    }
-    // `control codex|claude|grok|antigravity login|check [--account NAME]`.
-    let backend_command = [
-        (
-            backend::Backend::Codex,
-            control_codex::command as fn(control_agent::Command<'_>) -> std::io::Result<()>,
-        ),
-        (backend::Backend::Claude, control_claude::command),
-        (backend::Backend::Antigravity, control_antigravity::command),
-        (backend::Backend::Grok, control_grok::command),
-    ]
-    .into_iter()
-    .find(|(backend, _)| args.get(1).is_some_and(|s| s == backend.id()));
-    if let Some((backend, command)) = backend_command {
-        return logins::command(&spawner, backend, &args[2..], command);
-    }
-    if args.get(1).is_some_and(|s| s == "--version") {
-        if args.get(2).is_some_and(|s| s == "--json") {
-            println!(
-                "{}",
-                serde_json::to_string(&crate::build_info::current()).map_err(std::io::Error::other)?
-            );
-            return Ok(());
+    let (global, rest) = GlobalFlags::extract(args)?;
+    let command = rest.first().map(String::as_str);
+    let tail = rest.get(1..).unwrap_or(&[]);
+
+    if let Some(sub) = command {
+        let backend_command = [
+            (
+                backend::Backend::Codex,
+                control_codex::command as fn(control_agent::Command<'_>) -> io::Result<()>,
+            ),
+            (backend::Backend::Claude, control_claude::command),
+            (backend::Backend::Antigravity, control_antigravity::command),
+            (backend::Backend::Grok, control_grok::command),
+        ]
+        .into_iter()
+        .find(|(backend, _)| sub == backend.id());
+        if let Some((backend, handler)) = backend_command {
+            return logins::command(&spawner, backend, tail, handler);
         }
-        println!(
-            "control {} · {}-{}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::ARCH,
-            std::env::consts::OS
-        );
-        return Ok(());
     }
-    if args.get(1).is_some_and(|s| s == "secrets") {
-        return crate::secrets_cli::command(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "tool") {
-        match ToolCommand::parse(&args[2..])? {
-            ToolCommand::Discover(discovery) => {
-                let tools = control_client::Hive::connect_configured()?.rpc("tools/list", serde_json::json!({}))?;
-                println!("{}", discovery.render(&tools)?);
-            }
-            ToolCommand::Call { name, arguments } => {
-                let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
+
+    match command {
+        Some("accounts") => providers::accounts::command(tail),
+        Some("models") => model_calls::command(&spawner, tail),
+        Some("--version") => {
+            if tail.first().is_some_and(|s| s == "--json") {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
+                    serde_json::to_string(&crate::build_info::current()).map_err(io::Error::other)?
+                );
+            } else {
+                println!(
+                    "control {} · {}-{}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::ARCH,
+                    std::env::consts::OS
                 );
             }
+            Ok(())
         }
-        return Ok(());
-    }
-    if args.get(1).is_some_and(|s| s == "google") {
-        let (name, arguments) = control_client::integrations::request("google", &args[2..].join(" "))?;
-        let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
-        );
-        return Ok(());
-    }
-    if args.get(1).is_some_and(|s| s == "prune") {
-        return crate::cleanup::cli_prune(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "chat") {
-        return crate::cleanup::cli_chat(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "doctor") {
-        return doctor::run(&spawner);
-    }
-    if args.get(1).is_some_and(|s| s == "discord") {
-        discord_bridge::command(&spawner, &args[1..]);
-        return Ok(());
-    }
-    if args.get(1).is_some_and(|s| s == "federation") {
-        return federation::run(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "mcp") {
-        return mcp_stdio::run(&spawner, &args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "browser") {
-        return mcp_stdio::browser_cli(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "github") {
-        return github::cli(&args[2..]);
-    }
-    if args.get(1).is_some_and(|s| s == "package") {
-        // A client of the running server, so it lives with the other client entry points.
-        let (tool, arguments) = packages::cli_request(&args[2..])?;
-        let result = control_client::Hive::connect_configured()?.tool(tool, arguments)?;
-        println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
-        return Ok(());
-    }
-    if args.get(1).is_some_and(|s| s == "apply") {
-        let mut path: Option<&str> = None;
-        let mut dry_run = false;
-        for arg in &args[2..] {
-            if arg == "--dry-run" {
-                dry_run = true;
-            } else if !arg.starts_with('-') && path.is_none() {
-                path = Some(arg.as_str());
-            } else {
-                return Err(std::io::Error::other("Usage: control apply FILE [--dry-run]"));
+        Some("secrets") => crate::secrets_cli::command(tail),
+        Some("tool") => match ToolCommand::parse(tail)? {
+            ToolCommand::Discover(discovery) => {
+                let tools = global.connect()?.rpc("tools/list", json!({}))?;
+                println!("{}", discovery.render(&tools)?);
+                Ok(())
             }
+            ToolCommand::Call { name, arguments } => {
+                let value = global.connect()?.tool(name, arguments)?;
+                print_json(&value)
+            }
+        },
+        Some("status") => {
+            let mut hive = global.connect()?;
+            let status = json!({
+                "chats": hive.tool("control.chats.list", json!({"limit": 20}))?,
+                "bots": hive.tool("control.bots.list", json!({}))?,
+                "gates": hive.tool("control.gates.list", json!({}))?,
+                "runs": hive.tool("control.runs.list", json!({"limit": 10}))?,
+                "limits": hive.tool("control.limits.read", json!({}))?,
+                "accounts": hive.tool("control.accounts.list", json!({}))?,
+            });
+            print_json(&status)
         }
-        let file = path.ok_or_else(|| std::io::Error::other("Usage: control apply FILE [--dry-run]"))?;
-        let meta = std::fs::metadata(file)?;
-        if meta.len() > 256 * 1024 {
-            return Err(std::io::Error::other("Blueprint file exceeds 256 KiB limit."));
+        Some("gate") => {
+            let (tool, arguments) = parse_gate_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
         }
-        let text = std::fs::read_to_string(file)?;
-        let blueprint: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|err| std::io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
-        let args = serde_json::json!({"dry_run": dry_run, "blueprint": blueprint});
-        let result = control_client::Hive::connect_configured()?.tool("control.factory.apply", args)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&result).map_err(std::io::Error::other)?
-        );
-        return Ok(());
+        Some("bots") => {
+            let (tool, arguments) = parse_bots_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
+        Some("rooms") => {
+            let (tool, arguments) = parse_rooms_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
+        Some("knowledge") => {
+            let (tool, arguments) = parse_knowledge_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
+        Some("runs") => {
+            let (tool, arguments) = parse_runs_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
+        Some("limits") => {
+            let (tool, arguments) = parse_limits_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
+        Some("google") => {
+            let (name, arguments) = control_client::integrations::request("google", &tail.join(" "))?;
+            let value = global.connect()?.tool(name, arguments)?;
+            print_json(&value)
+        }
+        Some("prune") => crate::cleanup::cli_prune(tail),
+        Some("chat") => crate::cleanup::cli_chat(tail),
+        Some("doctor") => doctor::run(&spawner),
+        Some("discord") => {
+            discord_bridge::command(&spawner, rest);
+            Ok(())
+        }
+        Some("federation") => federation::run(tail),
+        Some("mcp") => {
+            let addr = global.address()?;
+            mcp_stdio::run(&spawner, tail, addr.as_ref())
+        }
+        Some("browser") => mcp_stdio::browser_cli(tail),
+        Some("github") => github::cli(tail),
+        Some("package") => {
+            let (tool, arguments) = packages::cli_request(tail)?;
+            let result = global.connect()?.tool(tool, arguments)?;
+            print_json(&result)
+        }
+        Some("apply") => {
+            let (file, dry_run) = parse_apply_command(tail)?;
+            let meta = std::fs::metadata(file)?;
+            if meta.len() > 256 * 1024 {
+                return Err(io::Error::other("Blueprint file exceeds 256 KiB limit."));
+            }
+            let text = std::fs::read_to_string(file)?;
+            let blueprint: Value = serde_json::from_str(&text)
+                .map_err(|err| io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
+            let result = global.connect()?.tool(
+                "control.factory.apply",
+                json!({"dry_run": dry_run, "blueprint": blueprint}),
+            )?;
+            print_json(&result)
+        }
+        Some("--help" | "help") => {
+            print_help();
+            Ok(())
+        }
+        Some("tui") => {
+            #[cfg(feature = "tui")]
+            return control_tui::terminal::run(&spawner);
+            #[cfg(not(feature = "tui"))]
+            Err(io::Error::other(
+                "This server build excludes the terminal UI; use a Control build with the tui feature.",
+            ))
+        }
+        Some("web") => {
+            let (listen, remote_flag, allow_lan) = parse_web_command(tail)?;
+            let remote = ServerAddress::resolve_with_lan(
+                remote_flag.or(global.server.as_deref()),
+                allow_lan || global.allow_lan,
+            )?;
+            let cfg = control_web::proxy::Config::load(listen, remote)?;
+            control_web::proxy::serve(&spawner, cfg)
+        }
+        Some("auth") => run_auth(tail, global.allow_lan),
+        Some("config") => run_config(tail),
+        Some("--check-worker") => {
+            storage::initialize()?;
+            worker::check(&spawner)
+        }
+        Some("--discord-channel") => Err(io::Error::other(
+            "Server-channel access is disabled. Control is DM-only.",
+        )),
+        Some("open") => access::command(tail),
+        Some("--bind-discord") => {
+            let result = (|| -> Result<(), &'static str> {
+                let mut policy = identity::Policy::load()?;
+                policy.bind(
+                    tail.first().ok_or("Missing principal label")?,
+                    tail.get(1).ok_or("Missing Discord ID")?.parse()?,
+                )?;
+                policy.save()
+            })();
+            result.map_err(io::Error::other)
+        }
+        None | Some("serve") => {
+            let (addr, policy) = parse_serve_command(tail, global.allow_lan)?;
+            server::serve(&spawner, &addr, policy)
+        }
+        Some(_) => Err(io::Error::other("Unknown command. Use control --help.")),
     }
-    if args.get(1).is_some_and(|s| s == "--help" || s == "help") {
-        println!(
-            "control [serve | tui | mcp | discord | doctor | config | open | browser | federation | package]\nserve: local web/MCP server on CONTROL_ADDR (default 127.0.0.1:8080)\ntui: Rust terminal client\nmcp [--root DIRECTORY]: local tools for an external harness\nmcp --chat: drive chats as the local operator from an external harness\ndiscord --enable: listen to this node's configured DMs\ndoctor: offline prerequisites; no model calls\nconfig init | path: initialize or locate personal configuration\nopen: sign in to the local website\nbrowser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\nfederation help: signed offline lens exchange\npackage import | revoke | list | show: admit and inspect reusable tool packages
-apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n--check-worker: one authenticated sandbox test (uses model usage)\n--version [--json]: version, platform and optional build identification"
-        );
-        println!(
-            "codex login --account NAME | check: container device login for a named Codex account, or the offline isolation check and each account's sign-in\nclaude login | check [--account NAME]: container login or offline tool isolation check\ngrok login | check [--account NAME]: the same for Grok Build\nantigravity login | check [--account NAME]: the same for the Antigravity CLI\naccounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\nconfig init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\nconfig path: show the node configuration directory\n--bind-discord LABEL ID: bind a configured principal locally"
-        );
-        println!("open --link: print a one-use local browser sign-in link");
-        println!(
-            "tool NAME [JSON]: call a tool; tool --list [--json]: discover tools; tool --schema NAME: print a tool's JSON schema"
-        );
-        println!(
-            "secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
-        );
-        println!("github configure: bind improvement PR publication to a repository and private credential reference");
-        println!("github allow-checkout OWNER/REPO --secret NAME: bind private checkout to a vault entry");
-        println!(
-            "prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history (preserves knowledge & images)"
-        );
-        println!("chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its unused disk files");
-        println!("{}", control_client::integrations::USAGE);
-        return Ok(());
-    }
-    let addr = config::server_addr();
-    let socket: std::net::SocketAddr = addr.parse().map_err(|_| {
-        std::io::Error::other(format!(
-            "CONTROL_ADDR must be a loopback IP:port, such as 127.0.0.1:8080; got {addr:?}"
-        ))
-    })?;
-    if !socket.ip().is_loopback() {
-        return Err(std::io::Error::other(
-            "Control currently requires a loopback bind address.",
-        ));
-    }
-    if args.get(1).is_some_and(|s| s == "tui") {
-        #[cfg(feature = "tui")]
-        return control_tui::terminal::run(&spawner);
-        #[cfg(not(feature = "tui"))]
-        return Err(std::io::Error::other(
-            "This server build excludes the terminal UI; use a Control build with the tui feature.",
-        ));
-    }
-    if args.get(1).is_some_and(|s| s == "config") {
-        let directory = config::directory().map_err(std::io::Error::other)?;
-        match args.get(2).map(String::as_str) {
-            Some("path") => println!("{}", directory.display()),
-            Some("init") => {
-                let (provider, source_root) = providers::initialization_options(&args[3..])?;
-                config::initialize(include_bytes!("../assets/discord-access.example.json"))?;
-                storage::initialize()?;
-                if let Some(source_root) = source_root {
-                    config::initialize_source_root(&source_root)?;
-                }
-                if let Some(provider) = provider {
-                    providers::initialize(provider)?;
-                }
-                println!("Private node configuration ready in {}", directory.display());
+}
+
+fn parse_serve_command(args: &[String], global_allow_lan: bool) -> io::Result<(String, server::routes::Policy)> {
+    let mut addr = config::server_addr();
+    let mut allow_lan = global_allow_lan || ServerAddress::lan_env_enabled();
+    let mut headless = false;
+    let mut allowed_origins: Vec<String> = std::env::var("CONTROL_ALLOWED_ORIGINS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--listen" => {
+                addr = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected IP:port after --listen"))?
+                    .clone();
+                i += 2;
+            }
+            "--allow-lan" => {
+                allow_lan = true;
+                i += 1;
+            }
+            "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--allowed-origin" => {
+                let origin = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected origin URL after --allowed-origin"))?;
+                allowed_origins.push(origin.clone());
+                i += 2;
             }
             _ => {
-                return Err(std::io::Error::other("Use control config init or control config path"));
+                return Err(io::Error::other(
+                    "Usage: control serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]",
+                ));
             }
         }
-        return Ok(());
     }
-    if args
-        .get(1)
-        .is_some_and(|s| s != "serve" && s != "open" && !s.starts_with("--"))
-    {
-        return Err(std::io::Error::other("Unknown command. Use control --help."));
+    let socket: std::net::SocketAddr = addr.parse().map_err(|_| {
+        io::Error::other(format!(
+            "CONTROL_ADDR / --listen must be an IP:port, such as 127.0.0.1:8080; got {addr:?}"
+        ))
+    })?;
+    let ip = socket.ip();
+    let valid_bind = if allow_lan {
+        ip.is_loopback() || ip.is_unspecified() || control_client::address::is_private_lan_ip(ip)
+    } else {
+        ip.is_loopback()
+    };
+    if !valid_bind {
+        return Err(io::Error::other(if allow_lan {
+            "Refusing to bind plain HTTP to a public IP address. Bind to loopback, a private LAN IP, or 0.0.0.0 on a private network."
+        } else {
+            "Control requires a loopback bind address by default. Pass --allow-lan (or CONTROL_ALLOW_LAN=1) to serve on a private local network."
+        }));
     }
-    if args.get(1).is_some_and(|s| s == "--check-worker") {
-        storage::initialize()?;
-        return worker::check(&spawner);
+    Ok((
+        addr,
+        server::routes::Policy {
+            allow_lan,
+            allowed_origins,
+            headless,
+        },
+    ))
+}
+
+fn parse_web_command(args: &[String]) -> io::Result<(&str, Option<&str>, bool)> {
+    let mut listen = "127.0.0.1:8081";
+    let mut server: Option<&str> = None;
+    let mut allow_lan = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--listen" => {
+                listen = args
+                    .get(i + 1)
+                    .map(String::as_str)
+                    .ok_or_else(|| io::Error::other("Expected IP:port after --listen"))?;
+                i += 2;
+            }
+            "--server" => {
+                server = Some(
+                    args.get(i + 1)
+                        .map(String::as_str)
+                        .ok_or_else(|| io::Error::other("Expected server origin after --server"))?,
+                );
+                i += 2;
+            }
+            "--allow-lan" => {
+                allow_lan = true;
+                i += 1;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Usage: control web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]",
+                ));
+            }
+        }
     }
-    if args.get(1).is_some_and(|a| a == "--discord-channel") {
-        return Err(std::io::Error::other(
-            "Server-channel access is disabled. Control is DM-only.",
+    Ok((listen, server, allow_lan))
+}
+
+fn connect_auth_in(
+    config_dir: &std::path::Path,
+    origin: &str,
+    allow_lan: bool,
+    token: &str,
+) -> io::Result<ServerAddress> {
+    let parsed = ServerAddress::parse_with_lan(origin, allow_lan).map_err(io::Error::other)?;
+    let token = token.trim();
+    if !control_client::credentials::valid_token(token) {
+        return Err(io::Error::other(
+            "Expected a 64-character hex operator session token on stdin.",
         ));
     }
-    if args.get(1).is_some_and(|s| s == "open") {
-        return access::command(&args[2..]);
+    control_client::credentials::save_in(config_dir, &parsed, token)?;
+    config::write_in(
+        config_dir,
+        control_client::address::CONFIG_FILE,
+        parsed.to_string().as_bytes(),
+    )
+    .map_err(io::Error::other)?;
+    Ok(parsed)
+}
+
+fn run_auth(args: &[String], global_allow_lan: bool) -> io::Result<()> {
+    match args.first().map(String::as_str) {
+        Some("connect") => {
+            let origin = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control auth connect ORIGIN [--allow-lan]"))?;
+            let allow_lan = global_allow_lan || args.iter().any(|a| a == "--allow-lan");
+            let mut token = String::new();
+            std::io::stdin().read_line(&mut token)?;
+            let dir = config::directory().map_err(io::Error::other)?;
+            let parsed = connect_auth_in(&dir, origin, allow_lan, &token)?;
+            println!("Configured remote Control backend: {parsed}");
+            Ok(())
+        }
+        _ => Err(io::Error::other(
+            "Usage: control auth connect ORIGIN [--allow-lan] < operator-session",
+        )),
     }
-    if args.get(1).is_some_and(|s| s == "--bind-discord") {
-        let result = (|| -> Result<(), &'static str> {
-            let mut policy = identity::Policy::load()?;
-            policy.bind(
-                args.get(2).ok_or("Missing principal label")?,
-                args.get(3).ok_or("Missing Discord ID")?.parse()?,
-            )?;
-            policy.save()
-        })();
-        return result.map_err(std::io::Error::other);
+}
+
+fn run_config(tail: &[String]) -> io::Result<()> {
+    let directory = config::directory().map_err(io::Error::other)?;
+    match tail.first().map(String::as_str) {
+        Some("path") => println!("{}", directory.display()),
+        Some("init") => {
+            let (provider, source_root) = providers::initialization_options(tail.get(1..).unwrap_or(&[]))?;
+            config::initialize(include_bytes!("../assets/discord-access.example.json"))?;
+            storage::initialize()?;
+            if let Some(source_root) = source_root {
+                config::initialize_source_root(&source_root)?;
+            }
+            if let Some(provider) = provider {
+                providers::initialize(provider)?;
+            }
+            println!("Private node configuration ready in {}", directory.display());
+        }
+        _ => return Err(io::Error::other("Use control config init or control config path")),
     }
-    if args.get(1).is_some_and(|s| s != "serve") {
-        return Err(std::io::Error::other("Unknown command. Use control --help."));
+    Ok(())
+}
+
+fn parse_apply_command(args: &[String]) -> io::Result<(&str, bool)> {
+    let mut path: Option<&str> = None;
+    let mut dry_run = false;
+    for arg in args {
+        if arg == "--dry-run" {
+            dry_run = true;
+        } else if !arg.starts_with('-') && path.is_none() {
+            path = Some(arg.as_str());
+        } else {
+            return Err(io::Error::other("Usage: control apply FILE [--dry-run]"));
+        }
     }
-    server::serve(&spawner, &addr)
+    let file = path.ok_or_else(|| io::Error::other("Usage: control apply FILE [--dry-run]"))?;
+    Ok((file, dry_run))
+}
+
+fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => Ok(("control.gates.list", json!({}))),
+        Some("decide") => {
+            let kind = args
+                .get(1)
+                .ok_or_else(|| {
+                    io::Error::other(
+                        "Usage: control gate decide <port|folder|knowledge|bot|grant|question> <request> [decision] [--chat ID] [--loopback] [--answer TEXT]",
+                    )
+                })?;
+            let request = args
+                .get(2)
+                .ok_or_else(|| io::Error::other("Missing request ID for control gate decide"))?;
+            let mut body = serde_json::Map::new();
+            body.insert("kind".into(), json!(kind));
+            body.insert("request".into(), json!(request));
+            let mut i = 3;
+            if let Some(next) = args.get(i)
+                && !next.starts_with('-')
+            {
+                body.insert("decision".into(), json!(next));
+                i += 1;
+            }
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--chat" => {
+                        let value = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other("Expected chat ID after --chat"))?;
+                        body.insert("chat".into(), json!(value));
+                        i += 2;
+                    }
+                    "--loopback" => {
+                        body.insert("loopback".into(), json!(true));
+                        i += 1;
+                    }
+                    "--answer" => {
+                        let value = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other("Expected text after --answer"))?;
+                        body.insert("answer".into(), json!(value));
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other("Unknown option for control gate decide")),
+                }
+            }
+            Ok(("control.gate.decide", Value::Object(body)))
+        }
+        _ => Err(io::Error::other("Usage: control gate list | decide ...")),
+    }
+}
+
+fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => Ok(("control.bots.list", json!({}))),
+        Some(action @ ("pause" | "resume" | "stop")) => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control bots pause|resume|stop CHAT_ID"))?;
+            Ok(("control.bot.manage", json!({"id": id, "action": action})))
+        }
+        Some(action @ ("priority" | "threshold")) => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control bots priority|threshold CHAT_ID VALUE"))?;
+            let value = args
+                .get(2)
+                .ok_or_else(|| io::Error::other("Usage: control bots priority|threshold CHAT_ID VALUE"))?;
+            Ok((
+                "control.bot.manage",
+                json!({"id": id, "action": action, "value": value}),
+            ))
+        }
+        _ => Err(io::Error::other(
+            "Usage: control bots list | pause|resume|stop ID | priority|threshold ID VALUE",
+        )),
+    }
+}
+
+fn parse_rooms_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => Ok(("control.rooms.list", json!({}))),
+        Some("read") => {
+            let room = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control rooms read ROOM"))?;
+            Ok(("control.room.read", json!({"room": room})))
+        }
+        Some("post") => {
+            let room = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control rooms post ROOM MESSAGE"))?;
+            let message = args.get(2..).unwrap_or(&[]).join(" ");
+            if message.trim().is_empty() {
+                return Err(io::Error::other("Usage: control rooms post ROOM MESSAGE"));
+            }
+            Ok(("control.room.post", json!({"room": room, "message": message})))
+        }
+        Some("claims") => {
+            let room = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control rooms claims ROOM"))?;
+            Ok(("control.room.claims", json!({"room": room})))
+        }
+        Some("plan") => {
+            let room = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control rooms plan ROOM"))?;
+            Ok(("control.room.plan", json!({"room": room})))
+        }
+        Some("release") => {
+            let room = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control rooms release ROOM KEY REVISION"))?;
+            let key = args
+                .get(2)
+                .ok_or_else(|| io::Error::other("Usage: control rooms release ROOM KEY REVISION"))?;
+            let revision: u64 = args
+                .get(3)
+                .ok_or_else(|| io::Error::other("Usage: control rooms release ROOM KEY REVISION"))?
+                .parse()
+                .map_err(|_| io::Error::other("Revision must be a positive integer"))?;
+            Ok((
+                "control.room.claim.release",
+                json!({"room": room, "key": key, "revision": revision}),
+            ))
+        }
+        _ => Err(io::Error::other(
+            "Usage: control rooms list | read ROOM | post ROOM MESSAGE | claims ROOM | plan ROOM | release ROOM KEY REV",
+        )),
+    }
+}
+
+fn parse_knowledge_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => Ok(("control.knowledge.list", json!({}))),
+        Some("graph") => Ok(("control.knowledge.graph", json!({}))),
+        Some("search") => {
+            let query = args.get(1..).unwrap_or(&[]).join(" ");
+            if query.trim().is_empty() {
+                return Err(io::Error::other("Usage: control knowledge search QUERY"));
+            }
+            Ok(("control.knowledge.search", json!({"query": query})))
+        }
+        Some("read") => {
+            let name = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control knowledge read NAME"))?;
+            Ok(("control.knowledge.read", json!({"name": name})))
+        }
+        _ => Err(io::Error::other(
+            "Usage: control knowledge list | graph | search QUERY | read NAME",
+        )),
+    }
+}
+
+fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let mut body = serde_json::Map::new();
+            let mut i = if args.first().is_some_and(|s| s == "list") {
+                1
+            } else {
+                0
+            };
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--chat" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other("Expected chat ID"))?;
+                        body.insert("chat".into(), json!(v));
+                        i += 2;
+                    }
+                    "--status" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other("Expected status"))?;
+                        body.insert("status".into(), json!(v));
+                        i += 2;
+                    }
+                    "--limit" => {
+                        let v: u64 = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other("Expected limit"))?
+                            .parse()
+                            .map_err(|_| io::Error::other("Limit must be an integer"))?;
+                        body.insert("limit".into(), json!(v));
+                        i += 2;
+                    }
+                    _ => {
+                        return Err(io::Error::other(
+                            "Usage: control runs list [--chat ID] [--status S] [--limit N]",
+                        ));
+                    }
+                }
+            }
+            Ok(("control.runs.list", Value::Object(body)))
+        }
+        Some("cancel") => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control runs cancel CHAT_ID [all|RUN_ID]"))?;
+            let mut body = json!({"id": id});
+            if let Some(scope) = args.get(2) {
+                body["scope"] = json!(scope);
+            }
+            Ok(("control.run.cancel", body))
+        }
+        Some("retry") => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control runs retry RUN_ID"))?;
+            Ok(("control.run.retry", json!({"id": id})))
+        }
+        _ => Err(io::Error::other(
+            "Usage: control runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID",
+        )),
+    }
+}
+
+fn parse_limits_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    match args.first().map(String::as_str) {
+        None | Some("read" | "show") => Ok(("control.limits.read", json!({}))),
+        Some("set") => {
+            let mut body = serde_json::Map::new();
+            let mut i = 1;
+            while i < args.len() {
+                let key = match args[i].as_str() {
+                    "--max-parallel" => "max_parallel_runs",
+                    "--max-agents" => "max_agents_per_root",
+                    "--max-intents" => "max_pending_agent_intents",
+                    "--max-advisors" => "max_advisors_per_root",
+                    "--steps" => "local_agent_steps",
+                    "--notices" => "operator_notices_per_hour",
+                    _ => {
+                        return Err(io::Error::other(
+                            "Usage: control limits set [--max-parallel N] [--max-agents N] [--max-advisors N] [--steps N] [--notices N]",
+                        ));
+                    }
+                };
+                let v: u64 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected integer value"))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Limit value must be a non-negative integer"))?;
+                body.insert(key.into(), json!(v));
+                i += 2;
+            }
+            if body.is_empty() {
+                return Err(io::Error::other("Provide at least one limit flag to set."));
+            }
+            Ok(("control.limits.set", Value::Object(body)))
+        }
+        _ => Err(io::Error::other("Usage: control limits [show | set ...]")),
+    }
+}
+
+fn print_help() {
+    println!(
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
+serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
+web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
+auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
+tui [--server ORIGIN] [--allow-lan]: Rust terminal client\n\
+mcp [--scope read|chat|operator] [--root DIRECTORY] [--server ORIGIN]: stdio MCP bridge (--chat aliases --scope chat)\n\
+status: JSON snapshot of chats, bots, gates, runs, limits and accounts\n\
+gate list | decide KIND REQUEST [DECISION] [--chat ID] [--loopback] [--answer TEXT]: inspect or decide operator gates\n\
+bots list | pause|resume|stop ID | priority|threshold ID VALUE: inspect or manage bots\n\
+rooms list | read ROOM | post ROOM MSG | claims ROOM | plan ROOM | release ROOM KEY REV: inspect and coordinate rooms\n\
+knowledge list | graph | search QUERY | read NAME: inspect knowledge notes and JSON graph\n\
+runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID: inspect and control runs\n\
+limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\n\
+tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\
+apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
+discord --enable: listen to this node's configured DMs\n\
+doctor: offline prerequisites; no model calls\n\
+config init | path: initialize or locate personal configuration\n\
+open [--link | --desktop-setup]: sign in to the local website\n\
+browser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\n\
+federation help: signed offline lens exchange\n\
+package import | revoke | list | show: admit and inspect reusable tool packages\n\
+--check-worker: one authenticated sandbox test (uses model usage)\n\
+--version [--json]: version, platform and optional build identification"
+    );
+    println!(
+        "codex login --account NAME | check: container device login for a named Codex account, or the offline isolation check and each account's sign-in\n\
+claude login | check [--account NAME]: container login or offline tool isolation check\n\
+grok login | check [--account NAME]: the same for Grok Build\n\
+antigravity login | check [--account NAME]: the same for the Antigravity CLI\n\
+accounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\n\
+config init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\n\
+--bind-discord LABEL ID: bind a configured principal locally\n\
+secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault\n\
+github configure | allow-checkout OWNER/REPO --secret NAME: bind GitHub publication or private checkout\n\
+prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history\n\
+chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its unused disk files"
+    );
+    println!("{}", control_client::integrations::USAGE);
 }
 
 enum ToolCommand<'a> {
     Discover(ToolDiscovery<'a>),
-    Call {
-        name: &'a str,
-        arguments: serde_json::Value,
-    },
+    Call { name: &'a str, arguments: Value },
 }
 impl<'a> ToolCommand<'a> {
-    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+    fn parse(args: &'a [String]) -> io::Result<Self> {
         if args.first().is_some_and(|s| s.starts_with("--")) {
             return ToolDiscovery::parse(args).map(Self::Discover);
         }
         match args {
             [name] => Ok(Self::Call {
                 name,
-                arguments: serde_json::json!({}),
+                arguments: json!({}),
             }),
             [name, raw] => {
-                let arguments: serde_json::Value =
-                    serde_json::from_str(raw).map_err(|_| std::io::Error::other("Expected a JSON object."))?;
+                let arguments: Value =
+                    serde_json::from_str(raw).map_err(|_| io::Error::other("Expected a JSON object."))?;
                 if !arguments.is_object() {
-                    return Err(std::io::Error::other("Expected a JSON object."));
+                    return Err(io::Error::other("Expected a JSON object."));
                 }
                 Ok(Self::Call { name, arguments })
             }
-            _ => Err(std::io::Error::other(
+            _ => Err(io::Error::other(
                 "control tool NAME [JSON] | --list [--json] | --schema NAME",
             )),
         }
@@ -272,20 +768,20 @@ enum ToolDiscovery<'a> {
     Schema(&'a str),
 }
 impl<'a> ToolDiscovery<'a> {
-    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+    fn parse(args: &'a [String]) -> io::Result<Self> {
         match args {
             [list] if list == "--list" => Ok(Self::List { json: false }),
             [list, json] if list == "--list" && json == "--json" => Ok(Self::List { json: true }),
             [schema, name] if schema == "--schema" => Ok(Self::Schema(name)),
-            _ => Err(std::io::Error::other("control tool --list [--json] | --schema NAME")),
+            _ => Err(io::Error::other("control tool --list [--json] | --schema NAME")),
         }
     }
-    fn render(&self, result: &serde_json::Value) -> std::io::Result<String> {
+    fn render(&self, result: &Value) -> io::Result<String> {
         let tools = result["tools"]
             .as_array()
-            .ok_or_else(|| std::io::Error::other("Missing tools list."))?;
+            .ok_or_else(|| io::Error::other("Missing tools list."))?;
         match self {
-            Self::List { json: true } => serde_json::to_string_pretty(tools).map_err(std::io::Error::other),
+            Self::List { json: true } => serde_json::to_string_pretty(tools).map_err(io::Error::other),
             Self::List { json: false } => Ok(tools
                 .iter()
                 .map(|tool| {
@@ -304,11 +800,11 @@ impl<'a> ToolDiscovery<'a> {
                 let tool = tools
                     .iter()
                     .find(|tool| tool["name"].as_str() == Some(*name))
-                    .ok_or_else(|| std::io::Error::other(format!("Unknown tool: {name}")))?;
+                    .ok_or_else(|| io::Error::other(format!("Unknown tool: {name}")))?;
                 let schema = tool
                     .get("inputSchema")
-                    .ok_or_else(|| std::io::Error::other("Missing tool schema."))?;
-                serde_json::to_string_pretty(schema).map_err(std::io::Error::other)
+                    .ok_or_else(|| io::Error::other("Missing tool schema."))?;
+                serde_json::to_string_pretty(schema).map_err(io::Error::other)
             }
         }
     }

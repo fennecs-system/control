@@ -1,14 +1,15 @@
-//! Cancellable, coalesced loopback update hints, independent of terminal code.
-use super::Hive;
+//! Cancellable, coalesced live-update hints over loopback TCP, private LAN TCP,
+//! or verified TLS (`rustls` + `webpki-roots`), independent of terminal code.
+use super::{Hive, ServerAddress};
 use control_effect::{
     spawn::{Kind, Spawner, Task},
     sync::{CancelToken, Changes, Newer},
 };
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Shutdown, SocketAddr, TcpStream},
+    net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -24,19 +25,14 @@ pub struct Updates {
 }
 impl Hive {
     /// `spawner` starts the stream's reader, a service until the updates drop.
+    /// Works identically over loopback, private LAN HTTP, and verified HTTPS.
     pub fn updates(&self, spawner: &Spawner) -> io::Result<Updates> {
-        // The stream is raw HTTP over TCP so Drop can shut its socket down;
-        // a TLS stream needs a cancellable TLS transport, which this crate
-        // does not have yet.
-        let address = self.address.loopback().ok_or_else(|| {
-            io::Error::other(
-                "Live updates need a loopback server address; the event stream does not support https yet.",
-            )
-        })?;
+        let host_header = self.address.host_header();
         let request = format!(
-            "GET /events HTTP/1.1\r\nHost: {address}\r\nCookie: {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
+            "GET /events HTTP/1.1\r\nHost: {host_header}\r\nCookie: {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
             self.operator_cookie.to_str().map_err(io::Error::other)?
         );
+        let address = self.address.clone();
         let changed = Changes::new();
         let connected = Arc::new(AtomicBool::new(false));
         let cancel = CancelToken::new();
@@ -44,7 +40,7 @@ impl Hive {
         let (signal, online, stop, connection) = (changed.clone(), connected.clone(), cancel.clone(), socket.clone());
         let thread = spawner.spawn(Kind::Service, Some("control-updates".into()), move || {
             while !stop.is_cancelled() {
-                let _ = receive(address, &request, &connection, &stop, &online, &signal);
+                let _ = receive_address(&address, &request, &connection, &stop, &online, &signal);
                 online.store(false, Ordering::Release);
                 connection.lock().unwrap_or_else(|e| e.into_inner()).take();
                 stop.wait(Some(Instant::now() + Duration::from_secs(1)));
@@ -95,15 +91,55 @@ impl Drop for Updates {
         }
     }
 }
-fn receive(
-    address: SocketAddr,
+
+fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .expect("safe TLS versions")
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+            Arc::new(config)
+        })
+        .clone()
+}
+
+fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let mut last_error = None;
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "No address resolved")))
+}
+
+fn connect_tcp(address: &ServerAddress) -> io::Result<TcpStream> {
+    match address {
+        ServerAddress::Loopback(socket) => TcpStream::connect_timeout(socket, Duration::from_secs(1)),
+        ServerAddress::Lan { host, port } | ServerAddress::Tls { host, port } => match host {
+            super::address::Host::Ip(ip) => {
+                TcpStream::connect_timeout(&SocketAddr::new(*ip, *port), Duration::from_secs(3))
+            }
+            super::address::Host::Name(name) => dial(name, *port, Duration::from_secs(3)),
+        },
+    }
+}
+
+fn receive_address(
+    address: &ServerAddress,
     request: &str,
     connection: &Mutex<Option<TcpStream>>,
     stop: &CancelToken,
     online: &AtomicBool,
     changed: &Changes,
 ) -> io::Result<()> {
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
+    let stream = connect_tcp(address)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -113,7 +149,35 @@ fn receive(
     if stop.is_cancelled() {
         return Ok(());
     }
+    match address {
+        ServerAddress::Loopback(_) | ServerAddress::Lan { .. } => {
+            read_sse(stream, request, stop, online, changed, |s, timeout| {
+                s.set_read_timeout(Some(timeout))
+            })
+        }
+        ServerAddress::Tls { host, .. } => {
+            let server_name = rustls::pki_types::ServerName::try_from(host.server_name())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid TLS server name"))?;
+            let tls = rustls::ClientConnection::new(tls_config(), server_name)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            let tls_stream = rustls::StreamOwned::new(tls, stream);
+            read_sse(tls_stream, request, stop, online, changed, |s, timeout| {
+                s.get_ref().set_read_timeout(Some(timeout))
+            })
+        }
+    }
+}
+
+fn read_sse<S: Read + Write>(
+    mut stream: S,
+    request: &str,
+    stop: &CancelToken,
+    online: &AtomicBool,
+    changed: &Changes,
+    set_timeout: impl Fn(&S, Duration) -> io::Result<()>,
+) -> io::Result<()> {
     stream.write_all(request.as_bytes())?;
+    stream.flush()?;
     let mut reader = BufReader::new(stream);
     let mut header = String::new();
     loop {
@@ -136,7 +200,7 @@ fn receive(
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    reader.get_ref().set_read_timeout(Some(Duration::from_secs(20)))?;
+    set_timeout(reader.get_ref(), Duration::from_secs(20))?;
     online.store(true, Ordering::Release);
     while !stop.is_cancelled() {
         let mut line = String::new();
@@ -151,6 +215,25 @@ fn receive(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn receive(
+    address: SocketAddr,
+    request: &str,
+    connection: &Mutex<Option<TcpStream>>,
+    stop: &CancelToken,
+    online: &AtomicBool,
+    changed: &Changes,
+) -> io::Result<()> {
+    receive_address(
+        &ServerAddress::Loopback(address),
+        request,
+        connection,
+        stop,
+        online,
+        changed,
+    )
 }
 
 #[cfg(test)]

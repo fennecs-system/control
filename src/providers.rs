@@ -641,17 +641,16 @@ fn endpoint_row(page: &Page, model: &crate::model_calls::Endpoint) -> String {
 /// Nothing polls when no page is open. `/providers/accounts` gives
 /// `control accounts list` and `control BACKEND check` each cooling account's note.
 /// `spawner` reads the endpoints' statistics in parallel.
-pub fn live_http(
-    stream: &mut impl std::io::Write,
+pub(crate) fn live_http(
     state: &crate::store::Store,
     spawner: &control_effect::spawn::Spawner,
     method: &str,
     path: &str,
-) -> bool {
+) -> Option<crate::server::routes::Response> {
     let accounts = match path {
         "/providers/live" => false,
         "/providers/accounts" => true,
-        _ => return false,
+        _ => return None,
     };
     let view = state.read(|state| match method {
         "GET" if accounts => Some(Ok(
@@ -668,17 +667,15 @@ pub fn live_http(
         Err(_) if method == "GET" => Err("State unavailable"),
         Ok(None) | Err(_) => Err("Use GET"),
     };
-    let _ = match body {
-        Ok(body) => control_http::respond(
-            stream,
+    let response = match body {
+        Ok(body) => crate::server::routes::Response::built(
             "200 OK",
             "application/json",
             body.as_bytes(),
             "",
             control_http::Policy::Page,
         ),
-        Err(message) => control_http::respond(
-            stream,
+        Err(message) => crate::server::routes::Response::built(
             "400 Bad Request",
             "text/plain",
             message.as_bytes(),
@@ -686,7 +683,7 @@ pub fn live_http(
             control_http::Policy::Page,
         ),
     };
-    true
+    Some(response)
 }
 
 /// Entries naming the same adapter, endpoint and model ID are one model.

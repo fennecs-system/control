@@ -1019,7 +1019,20 @@ pub fn review_action(
         }
         None => None,
     };
-    state.collective.action(path, fields);
+    let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or("");
+    match path {
+        "/propose" => {
+            state
+                .collective
+                .propose_claim(field("claim"), field("evidence"), field("scope"), field("validity"));
+        }
+        "/review" => {
+            state
+                .collective
+                .review_proposal(reviewed, ProposalStatus::parse(field("decision").trim()));
+        }
+        _ => {}
+    }
     if save(state).is_err() {
         state.collective.proposals.truncate(count);
         state.note_folders = old_folders;

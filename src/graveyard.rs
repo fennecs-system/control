@@ -4,13 +4,14 @@
 //! only one page of rows is formatted. `GET /bots/graveyard` returns the next
 //! page as an HTML fragment the client appends on Load more; without the
 //! client the same cursor is a link.
+use crate::State;
 use crate::runtime::RunStatus;
-use crate::{State, escape};
+use control_web::graveyard as view;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Rows rendered per page, server-side and per Load more.
-pub const PAGE: usize = 100;
+pub const PAGE: usize = view::PAGE;
 /// Longest accepted search text, in characters.
 pub const QUERY_CHARS: usize = 100;
 
@@ -172,28 +173,8 @@ fn page<'g, 'a>(graves: &'g [Grave<'a>], after: Option<usize>) -> (&'g [Grave<'a
     (rows, next)
 }
 
-fn link(base: &str, query: &[(&str, &str)]) -> String {
-    let mut url = reqwest::Url::parse("http://localhost").unwrap().join(base).unwrap();
-    {
-        let mut pairs = url.query_pairs_mut();
-        for (key, value) in query.iter().filter(|(_, value)| !value.is_empty()) {
-            pairs.append_pair(key, value);
-        }
-    }
-    match url.query() {
-        Some(query) if !query.is_empty() => format!("{}?{query}", url.path()),
-        _ => url.path().to_owned(),
-    }
-}
-
 pub(crate) fn when(seconds: u64) -> String {
-    let day = seconds % 86_400;
-    format!(
-        "{} {:02}:{:02} UTC",
-        crate::usage::day_label(seconds),
-        day / 3600,
-        day % 3600 / 60
-    )
+    view::when(seconds)
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -209,72 +190,15 @@ fn clip(text: &str, limit: usize) -> String {
     }
 }
 
-const REVIVE: &str = "Open its DM. Typing there revives it: your message starts a new turn with its full history (/bot on keeps it running).";
-
-/// One headstone: the shared abstract diamond, the name linking to its DM, why it
-/// stopped, the day it stopped and a revive link. The objective, kind and
-/// exact stop time are tooltips, so every stone keeps the same height.
-fn row(stone: &Stone) -> String {
-    let id = escape(&stone.id);
-    let name = escape(&stone.name);
-    let objective = &stone.objective;
-    let kind = if stone.bot { "bot" } else { "agent" };
-    let about = if objective.is_empty() {
-        format!("{name} ({kind}) · no objective recorded")
-    } else {
-        format!("{name} ({kind}) · {}", escape(objective))
-    };
-    let date = stone.stopped.map_or_else(
-        || "<span class='grave-when'>never ran</span>".to_owned(),
-        |seconds| {
-            format!(
-                "<time class='grave-when' datetime='{seconds}' title='{}'>{}</time>",
-                when(seconds),
-                crate::usage::day_label(seconds)
-            )
-        },
-    );
-    let reason = stone.reason.label();
-    format!(
-        "<li class='grave' data-reason='{reason}'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#{MARKER}'/></svg><a class='grave-name' href='/dm/{id}' title='{about}'>{name}</a><span class='grave-reason'>{reason}</span>{date}<a class='grave-revive' href='/dm/{id}' title='{REVIVE}'>revive ↗</a></li>"
-    )
-}
-
 /// The page's stones followed by the next-page slot, if any: the fragment the
-/// Load more click swaps in for the previous slot. Stones reference the marker
-/// symbol [`render`] defined, and the CSS stagger depends only on a stone's
-/// position in the list, so appended pages continue the layout.
+/// Load more click swaps in for the previous slot.
 #[cfg(test)]
 pub fn rows(graves: &[Grave<'_>], query: &Query) -> String {
     Stones::of(graves, query).render()
 }
 /// One page of headstones and what follows it, copied out of state so the
-/// rows can be rendered after the state lock is released.
-pub struct Stones {
-    rows: Vec<Stone>,
-    next: Next,
-    search: String,
-}
-/// What ends a page of headstones.
-enum Next {
-    /// The last dead chat is on this page.
-    End,
-    /// A Load more slot: the last row's chat and how many rows follow it.
-    More { cursor: String, remaining: usize },
-    /// The load-more cursor is no longer in the graveyard, so appending from
-    /// the newest row would repeat stones: offer a reload instead.
-    Changed,
-}
-/// What one headstone shows.
-struct Stone {
-    id: String,
-    name: String,
-    /// The objective as the tooltip shows it.
-    objective: String,
-    bot: bool,
-    reason: Reason,
-    stopped: Option<u64>,
-}
+/// rows can be rendered by `control_web::graveyard` after the state lock is released.
+pub struct Stones(view::Stones);
 impl Stones {
     /// The page `query` selects for a full Bots page: a stale cursor shows the
     /// newest rows.
@@ -289,64 +213,38 @@ impl Stones {
         match Start::of(graves, query.older.as_deref()) {
             Start::Newest => Self::after(graves, None, &query.search),
             Start::After(index) => Self::after(graves, Some(index), &query.search),
-            Start::Gone => Self {
+            Start::Gone => Self(view::Stones {
                 rows: Vec::new(),
-                next: Next::Changed,
+                next: view::Next::Changed,
                 search: query.search.clone(),
-            },
+            }),
         }
     }
     fn after(graves: &[Grave<'_>], after: Option<usize>, search: &str) -> Self {
         let (rows, next) = page(graves, after);
-        Self {
+        Self(view::Stones {
             rows: rows
                 .iter()
-                .map(|grave| Stone {
+                .map(|grave| view::Stone {
                     id: grave.chat.id.clone(),
                     name: grave.name.clone().into_owned(),
                     objective: clip(&grave.chat.title, 120),
                     bot: grave.bot,
-                    reason: grave.reason,
+                    reason: grave.reason.label(),
                     stopped: grave.stopped,
                 })
                 .collect(),
-            next: next.map_or(Next::End, |(id, remaining)| Next::More {
+            next: next.map_or(view::Next::End, |(id, remaining)| view::Next::More {
                 cursor: id.to_owned(),
                 remaining,
             }),
             search: search.to_owned(),
-        }
+        })
     }
     pub fn render(&self) -> String {
-        let mut html = String::with_capacity(self.rows.len() * 420 + 200);
-        for stone in &self.rows {
-            html.push_str(&row(stone));
-        }
-        let search = self.search.as_str();
-        match &self.next {
-            Next::End => {}
-            Next::More { cursor, remaining } => {
-                let fetch = link("/bots/graveyard", &[("older", cursor), ("q", search)]);
-                let page = link("/", &[("view", "agents"), ("older", cursor), ("q", search)]);
-                html.push_str(&format!(
-                    "<li class='graveyard-more' data-more='{}'><a href='{}#graveyard' title='{remaining} older'>Load {} more ↓</a></li>",
-                    escape(&fetch),
-                    escape(&page),
-                    PAGE.min(*remaining)
-                ));
-            }
-            Next::Changed => html.push_str(&format!(
-                "<li class='graveyard-more'><a href='{}#graveyard'>The graveyard changed · reload ↻</a></li>",
-                escape(&link("/", &[("view", "agents"), ("q", search)]))
-            )),
-        }
-        html
+        self.0.render()
     }
 }
-
-/// One shared abstract marker, also reused by dynamically loaded rows.
-const MARKER: &str = "grave-hexagon";
-const MARKER_SYMBOL: &str = "<svg class='svg-defs' aria-hidden='true' focusable='false'><symbol id='grave-hexagon' viewBox='0 0 64 64'><path d='M32 8L52.785 20L52.785 44L32 56L11.215 44L11.215 20Z' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='miter'/></symbol></svg>";
 
 /// The graveyard: the ground beneath the live task trees on the Bots page,
 /// with the dead bots' headstones (the page selected by `query`, whose search
@@ -356,47 +254,17 @@ pub fn render(state: &State, query: &Query) -> String {
     Yard::of(state, query).render()
 }
 /// What the graveyard shows: how many dead chats match, and one page of them.
-pub struct Yard {
-    total: usize,
-    stones: Stones,
-}
+pub struct Yard(view::Yard);
 impl Yard {
     pub fn of(state: &State, query: &Query) -> Self {
         let graves = dead(state, &query.search);
-        Self {
+        Self(view::Yard {
             total: graves.len(),
-            stones: Stones::of(&graves, query),
-        }
+            stones: Stones::of(&graves, query).0,
+        })
     }
     pub fn render(&self) -> String {
-        let (total, search) = (self.total, &self.stones.search);
-        let found = if search.is_empty() {
-            format!(
-                "{total} dead {} · newest first",
-                if total == 1 { "bot" } else { "bots" }
-            )
-        } else {
-            format!(
-                "{total} dead {} for “{}”",
-                if total == 1 { "match" } else { "matches" },
-                escape(search)
-            )
-        };
-        let list = if total == 0 {
-            format!(
-                "<p class='graveyard-empty'>{}</p>",
-                if search.is_empty() {
-                    "No dead bots. Stopped bots and finished agents rest here."
-                } else {
-                    "No dead bots match that search."
-                }
-            )
-        } else {
-            format!("<ol class='graveyard-grid'>{}</ol>", self.stones.render())
-        };
-        format!(
-            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Graveyard</h2><span>{found}. <span title='{REVIVE}'>Typing in a dead bot's DM revives it.</span></span><a href='/bots/history'>Full history ↗</a></div>{list}</section>"
-        )
+        self.0.render()
     }
 }
 
@@ -411,6 +279,9 @@ pub(crate) const NEXT_PAGE: crate::Read<Query, Stones> = crate::Read {
         policy: control_http::Policy::Embedded,
     },
 };
+
+#[cfg(test)]
+use view::{MARKER_SYMBOL, REVIVE};
 
 #[cfg(test)]
 mod tests;
