@@ -16,19 +16,22 @@ fn history_search_matches_room_posts_claims_and_filters_by_kind() {
         }
         .into(),
     );
-    state.collective.claims.push(crate::rooms::claims::Claim {
-        room: "engineering".into(),
-        key: "elixir-cleanup".into(),
-        owner: "chat-1".into(),
-        status: crate::rooms::claims::Status::Working,
-        blocked_on: None,
-        note: "Pruning old Elixir workspace checkpoints".into(),
-        revision: 7,
-        incarnation: 1,
-        abandoned: false,
-        blocked_at: 0,
-        advanced_at: 0,
-    });
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: "engineering".into(),
+            key: "elixir-cleanup".into(),
+            owner: "chat-1".into(),
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: "Pruning old Elixir workspace checkpoints".into(),
+            revision: 7,
+            incarnation: 1,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 0,
+        }
+        .into(),
+    );
 
     let all = history_search(&state, &json!({"query": "Elixir"})).expect("search succeeds");
     assert_eq!(all["count"], 2);

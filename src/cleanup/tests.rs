@@ -24,14 +24,17 @@ fn elixir_and_heavy_build_directories_are_excluded_from_project_imports() {
 #[test]
 fn delete_chat_removes_team_and_runs_while_preserving_knowledge_and_refusing_active() {
     let mut state = State::default();
-    state.documents.push(crate::knowledge::Document {
-        id: "keep-note".into(),
-        title: "Architecture.md".into(),
-        body: "Keep the knowledge graph intact.".into(),
-        revision: 1,
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "keep-note".into(),
+            title: "Architecture.md".into(),
+            body: "Keep the knowledge graph intact.".into(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     let root = crate::chat::create(&mut state);
     let child = crate::chat::create(&mut state);
     state.chats.iter_mut().find(|c| c.id == child).unwrap().parent_chat = Some(root.clone());
@@ -59,14 +62,17 @@ fn delete_chat_removes_team_and_runs_while_preserving_knowledge_and_refusing_act
 #[test]
 fn delete_finished_chats_keeps_active_teams_and_knowledge_intact() {
     let mut state = State::default();
-    state.documents.push(crate::knowledge::Document {
-        id: "graph-1".into(),
-        title: "Graph.md".into(),
-        body: "[[Other]]".into(),
-        revision: 2,
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "graph-1".into(),
+            title: "Graph.md".into(),
+            body: "[[Other]]".into(),
+            revision: 2,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     let active = crate::chat::create(&mut state);
     crate::chat::send(&mut state, &active, "Still working", "test").unwrap();
     let done = crate::chat::create(&mut state);
