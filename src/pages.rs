@@ -42,7 +42,6 @@ pub(crate) fn render_with_content(
         "lens-page" => channel.to_owned(),
         "persona-page" => channel.to_owned(),
         "personas" => personas::render(state, "lead", None, None),
-        "agents" => format!("<div class='section-heading'><div><span class='eyebrow'>EXECUTION / SIMULATED</span><h2>Agent sessions</h2></div></div><p class='muted'>Spawn a local demonstration session. Remote execution is not connected.</p>{}<form method='post' action='/spawn'><label>Session objective<input required name='objective' placeholder='Map the knowledge graph…' maxlength='300'></label><label>Provider<select name='provider'><option>Anthropic</option><option>OpenAI</option><option>Self-hosted</option></select></label><button class='primary'>＋ Spawn demo agent</button></form>", state.agents.iter().enumerate().map(|(i,a)| format!("<div class='session'><span class='dot'></span><div><strong>agent / {:03}</strong><p>{}</p></div><span class='tag'>simulated</span></div>", i+1, escape(a))).collect::<String>()),
         "nodes" => NODES.into(),
         // Unknown views (including the retired Overview) show the Usage page.
         _ => usage::render(state),

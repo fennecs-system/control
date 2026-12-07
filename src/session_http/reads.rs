@@ -93,7 +93,7 @@ impl ReadTool {
             Self::Artifacts(call) => Viewed::Artifacts(call?.view(state)?),
             Self::HistorySearch(args) => Viewed::Value(crate::factory::history_search(state, &args)?),
             Self::FactoryGraph(search) => {
-                Viewed::FactoryGraph(crate::factory::Graph::of(state, &search, crate::bots::now_ms()))
+                Viewed::FactoryGraph(crate::factory::graph_of(state, &search, crate::bots::now_ms()))
             }
             Self::FactoryPlan(args) => Viewed::Value(crate::factory::plan_only(state, &args)?),
             Self::AccountsList => Viewed::Value(crate::operator_tools::accounts_list(state)),

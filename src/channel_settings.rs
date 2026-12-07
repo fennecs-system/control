@@ -1,46 +1,52 @@
 //! The web controls for messaging channels: operator forwarding (off by
 //! default) and the command prefix, saved to the generic `channels.json`
 //! that every channel adapter reads on each poll.
+//! HTML rendering lives in `control_web::browser::channels_panel`.
+use crate::server::routes::Response;
 use control_protocol::channel;
-use std::io::Write;
 
 /// Each adapter's forwarding toggle and prefix, for the Connections page.
 pub(crate) fn panel() -> String {
-    channel::ADAPTERS.iter().map(|(name, title)| {
-        let settings = channel::settings(name);
-        let prefix = crate::escape(&settings.prefix);
-        format!("<form class='decision-form channel-settings' method='post' action='/tools/channels'><input type='hidden' name='channel' value='{name}'><label><input type='checkbox' name='enabled' value='yes'{}> Forward operator requests to {} (architects only)</label><label>Command prefix <input name='prefix' value='{prefix}' size='3' maxlength='3' required pattern='[!-/:-@\\[-`{{-~]{{1,3}}'></label><button>Save</button><p class='muted'>Commands and steering work for architects with forwarding on or off. Type {prefix}help in a DM to see them.</p></form>",
-            if settings.enabled { " checked" } else { "" }, crate::escape(title))
-    }).collect()
+    let loaded: Vec<_> = channel::ADAPTERS
+        .iter()
+        .map(|(name, title)| (*name, *title, channel::settings(name)))
+        .collect();
+    let rows: Vec<_> = loaded
+        .iter()
+        .map(|(name, title, settings)| control_web::browser::ChannelRow {
+            name,
+            title,
+            enabled: settings.enabled,
+            prefix: &settings.prefix,
+        })
+        .collect();
+    control_web::browser::channels_panel(&rows)
 }
 
 /// `POST /tools/channels` from the Connections page.
-pub fn http(stream: &mut impl Write, method: &str, path: &str, body: &[u8]) -> bool {
+pub(crate) fn http(method: &str, path: &str, body: &[u8]) -> Option<Response> {
     if path != "/tools/channels" {
-        return false;
+        return None;
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
     let result = update(method, &fields, channel::save_settings);
     let back = "/?view=integrations";
-    let _ = match result {
-        Ok(()) => control_http::respond(
-            stream,
+    Some(match result {
+        Ok(()) => Response::built(
             "303 See Other",
             "text/plain",
             b"",
             &format!("Location: {back}\r\n"),
             control_http::Policy::Page,
         ),
-        Err(error) => control_http::respond(
-            stream,
+        Err(error) => Response::built(
             "400 Bad Request",
             "text/html; charset=utf-8",
             crate::error_page(error, back).as_bytes(),
             "",
             control_http::Policy::Page,
         ),
-    };
-    true
+    })
 }
 fn update(
     method: &str,

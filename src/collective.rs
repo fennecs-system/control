@@ -1,5 +1,5 @@
-use crate::escape;
 use control_journal::snapshot::Part;
+use control_web::collective as view;
 use std::collections::HashMap;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -88,17 +88,6 @@ struct Request {
 
 fn value(f: &HashMap<String, String>, key: &str) -> String {
     f.get(key).map(|s| s.trim().to_owned()).unwrap_or_default()
-}
-fn input(name: &str, label: &str, limit: usize) -> String {
-    format!("<label>{label}<input name='{name}' required maxlength='{limit}'></label>")
-}
-fn heading(kicker: &str, title: &str, description: &str) -> String {
-    let kicker = if kicker.eq_ignore_ascii_case(title) {
-        String::new()
-    } else {
-        format!("<span class='eyebrow'>{kicker}</span>")
-    };
-    format!("{kicker}<h2>{title}</h2><p class='muted'>{description}</p>")
 }
 impl Collective {
     pub fn action(&mut self, path: &str, f: &HashMap<String, String>) -> &'static str {
@@ -220,128 +209,58 @@ impl Collective {
         self.page(view).map(|page| page.render())
     }
     /// The Knowledge review or Access requests page, copied out of state so
-    /// it renders after the state lock is released.
-    fn page(&self, view: &str) -> Option<Page> {
-        match view {
+    /// it renders in `control_web::collective` after the state lock is released.
+    fn page(&self, view_name: &str) -> Option<Page> {
+        match view_name {
             "knowledge-review" => Some(self.review()),
             "authority" => Some(self.access()),
             _ => None,
         }
     }
     pub(crate) fn review(&self) -> Page {
-        self.with(Kind::Review(
-            self.proposals
-                .iter()
-                .map(|p| Entry {
-                    claim: p.claim.clone(),
-                    evidence: p.evidence.clone(),
-                    scope: p.scope.clone(),
-                    validity: p.validity.clone(),
-                    status: p.status.clone(),
-                    source: p.source.as_ref().map(|s| (s.chat.clone(), s.run.clone())),
-                    note: p.note.as_ref().map(|n| n.body.clone()),
-                })
-                .collect(),
-        ))
+        Page(view::Page {
+            kind: view::Kind::Review(
+                self.proposals
+                    .iter()
+                    .map(|p| view::ReviewEntry {
+                        claim: p.claim.clone(),
+                        evidence: p.evidence.clone(),
+                        scope: p.scope.clone(),
+                        validity: p.validity.clone(),
+                        status: p.status.as_str().to_owned(),
+                        pending: p.status == ProposalStatus::Pending,
+                        source: p.source.as_ref().map(|s| (s.chat.clone(), s.run.clone())),
+                        note_preview_html: p.note.as_ref().map(|n| crate::knowledge_tools::note_preview(&n.body)),
+                    })
+                    .collect(),
+            ),
+            notice: (*self.notice).clone(),
+        })
     }
     pub(crate) fn access(&self) -> Page {
-        self.with(Kind::Access((*self.requests).clone()))
-    }
-    fn with(&self, kind: Kind) -> Page {
-        Page {
-            kind,
+        Page(view::Page {
+            kind: view::Kind::Access(
+                self.requests
+                    .iter()
+                    .map(|r| view::AccessEntry {
+                        capability: r.capability.clone(),
+                        resource: r.resource.clone(),
+                        purpose: r.purpose.clone(),
+                        authority: r.authority.clone(),
+                        status: r.status.as_str().to_owned(),
+                        pending: r.status == RequestStatus::Pending,
+                    })
+                    .collect(),
+            ),
             notice: (*self.notice).clone(),
-        }
+        })
     }
 }
-/// A Collective page as [`Collective::page`] copies it.
-pub(crate) struct Page {
-    kind: Kind,
-    notice: String,
-}
-enum Kind {
-    Review(Vec<Entry>),
-    Access(Vec<Request>),
-}
-/// A knowledge proposal as the review page shows it.
-struct Entry {
-    claim: String,
-    evidence: String,
-    scope: String,
-    validity: String,
-    status: ProposalStatus,
-    /// The proposing chat and run, when an agent proposed it.
-    source: Option<(String, Option<String>)>,
-    /// The proposed note's body, for a note proposal.
-    note: Option<String>,
-}
+/// A Collective page projection rendered by `control_web::collective`.
+pub(crate) struct Page(view::Page);
 impl Page {
     pub(crate) fn render(&self) -> String {
-        let mut html = match &self.kind {
-            Kind::Review(proposals) => {
-                let mut h = heading(
-                    "KNOWLEDGE",
-                    "Review knowledge",
-                    "Check the evidence before accepting a claim.",
-                );
-                if proposals.is_empty() {
-                    h.push_str("<div class='empty'>No entries to review.</div>");
-                }
-                for (id, p) in proposals.iter().enumerate() {
-                    h.push_str(&format!("<article class='record' id='proposal-{id}'><span class='tag'>{}</span><h3>{}</h3><dl><dt>{}</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>", escape(p.status.as_str()), escape(&p.claim), if p.note.is_some() { "Reason" } else { "Evidence" }, escape(&p.evidence), escape(&p.scope), escape(&p.validity)));
-                    if let Some(body) = &p.note {
-                        h.push_str(&crate::knowledge_tools::note_preview(body));
-                    }
-                    if let Some((chat, run)) = &p.source {
-                        h.push_str(&format!(
-                            "<p class='muted'>From <a href='/dm/{}'>chat</a> · run {}</p>",
-                            escape(chat),
-                            escape(run.as_deref().unwrap_or("local operator"))
-                        ));
-                    }
-                    if p.status == ProposalStatus::Pending {
-                        h.push_str(&format!("<form method='post' action='/review' class='actions'><input type='hidden' name='id' value='{id}'><button class='primary' name='decision' value='accepted'>Accept entry</button><button name='decision' value='rejected'>Reject</button></form>"));
-                    }
-                    h.push_str("</article>");
-                }
-                h.push_str("<h3 class='form-title'>New entry</h3><form method='post' action='/propose'>");
-                h.push_str(&input("claim", "Claim · up to 280 characters", 280));
-                h.push_str(&input("evidence", "Evidence or source", 1000));
-                h.push_str(&input("scope", "Scope", 300));
-                h.push_str(&input("validity", "Recheck when", 300));
-                h.push_str("<button class='primary'>Submit for review ↗</button></form>");
-                h
-            }
-            Kind::Access(requests) => {
-                let mut h = heading(
-                    "ACCESS",
-                    "Access requests",
-                    "Preview only: decisions are recorded but do not grant access or run tools.",
-                );
-                if requests.is_empty() {
-                    h.push_str("<div class='empty'>No pending requests.</div>");
-                }
-                for (id, r) in requests.iter().enumerate() {
-                    h.push_str(&format!("<article class='record'><span class='tag'>{}</span><h3>{}</h3><dl><dt>Resource</dt><dd>{}</dd><dt>Purpose</dt><dd>{}</dd><dt>Route</dt><dd>{} {}</dd></dl>", escape(r.status.as_str()), escape(&r.capability), escape(&r.resource), escape(&r.purpose), escape(&r.authority), if r.authority == "judge" { "· manual review" } else { "· local operator" }));
-                    if r.status == RequestStatus::Pending {
-                        h.push_str(&format!("<form method='post' action='/decide' class='actions'><input type='hidden' name='id' value='{id}'><button class='primary' name='decision' value='approved'>Record approval</button><button name='decision' value='denied'>Deny</button></form>"));
-                    }
-                    h.push_str("</article>");
-                }
-                h.push_str("<h3 class='form-title'>New request</h3><form method='post' action='/request'><label>Capability<select name='capability'><option>network.read</option><option>environment.package</option><option>tool.access</option></select></label>");
-                h.push_str(&input("resource", "Domain, package, or tool", 300));
-                h.push_str(&input("purpose", "Why is it needed?", 500));
-                h.push_str("<label>Reviewer<select name='authority'><option value='human'>Human operator</option><option value='judge'>Judge · not connected</option></select></label><button class='primary'>Submit request ↗</button></form>");
-                h
-            }
-        };
-        if !self.notice.is_empty() {
-            html = format!(
-                "<div class='callout' role='status'>{}</div>{html}",
-                escape(&self.notice)
-            );
-        }
-        html
+        self.0.render()
     }
 }
 

@@ -2,7 +2,8 @@
 //! graph projection (`control.factory.graph` and `GET /bots/factory.json`),
 //! declarative factory blueprints (`control.factory.apply` and `control apply`),
 //! and the pan/zoom Factorio-style floor page (`GET /bots/factory`).
-pub(crate) mod svg;
+pub(crate) use control_web::factory as svg;
+pub(crate) use control_web::factory::{Belt, Graph, Machine, Power, Signal};
 
 use crate::State;
 use crate::application::{effects::Effects, runs::Tx};
@@ -179,66 +180,8 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
     }))
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Power {
-    pub(crate) slots_in_use: usize,
-    pub(crate) slots_capacity: usize,
-    pub(crate) queued_runs: usize,
-    pub(crate) satisfaction_pct: u8,
-    pub(crate) local_endpoints: usize,
-    pub(crate) cooling_accounts: usize,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Machine {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) kind: String,
-    pub(crate) status: String,
-    pub(crate) priority: Priority,
-    pub(crate) surface_threshold: u8,
-    pub(crate) pending_events: usize,
-    pub(crate) room: Option<String>,
-    pub(crate) tokens: u64,
-    pub(crate) turns: u64,
-    pub(crate) budget_used: u32,
-    pub(crate) budget_cap: u32,
-    pub(crate) active_run: bool,
-    pub(crate) stalled: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Belt {
-    pub(crate) from: String,
-    pub(crate) from_label: String,
-    pub(crate) from_kind: String,
-    pub(crate) to: String,
-    pub(crate) to_label: String,
-    pub(crate) to_kind: String,
-    pub(crate) kind: String,
-    pub(crate) count: u64,
-    pub(crate) backpressure: usize,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Signal {
-    pub(crate) severity: &'static str,
-    pub(crate) kind: &'static str,
-    pub(crate) target: String,
-    pub(crate) message: String,
-    pub(crate) href: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Graph {
-    pub(crate) power: Power,
-    pub(crate) machines: Vec<Machine>,
-    pub(crate) belts: Vec<Belt>,
-    pub(crate) signals: Vec<Signal>,
-}
-
-impl Graph {
-    pub(crate) fn of(state: &State, search: &str, now_ms: u64) -> Self {
+/// Builds the live Factory Floor graph projection from `state`.
+pub(crate) fn graph_of(state: &State, search: &str, now_ms: u64) -> Graph {
         let now = Now(now_ms);
         let slots_capacity = state.runtime.execution.max_parallel_runs.max(1);
         let mut slots_in_use = 0usize;
@@ -560,7 +503,6 @@ impl Graph {
             belts: belt_map.into_values().collect(),
             signals,
         }
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -866,7 +808,7 @@ pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, E
 }
 
 pub(crate) const FACTORY_JSON: crate::Read<String, Graph> = crate::Read {
-    view: |state, search| Graph::of(state, &search, crate::bots::now_ms()),
+    view: |state, search| graph_of(state, &search, crate::bots::now_ms()),
     render: |graph| crate::Reply {
         status: "200 OK",
         mime: "application/json",
@@ -883,7 +825,7 @@ pub(crate) struct FactoryView {
 
 pub(crate) const FACTORY_PAGE: crate::Read<String, FactoryView> = crate::Read {
     view: |state, search| FactoryView {
-        graph: Graph::of(state, &search, crate::bots::now_ms()),
+        graph: graph_of(state, &search, crate::bots::now_ms()),
         search,
     },
     render: |view| crate::Reply {

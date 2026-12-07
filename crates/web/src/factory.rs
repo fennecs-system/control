@@ -1,11 +1,69 @@
-//! Factorio-style technical schematic renderer for the Factory Floor
-//! (`GET /bots/factory`). Pure server-rendered SVG + Control's existing
-//! Rust/WASM `data-canvas` pan/zoom/pinch controls — zero authored JS, zero
-//! decorative chrome, every element backed by live `factory::Graph` data.
-use super::{Belt, Graph, Machine};
-use crate::escape;
+//! Factorio-style technical schematic data types and pure SVG/HTML renderer
+//! for the Factory Floor (`GET /bots/factory`). Zero `State` dependency, zero
+//! authored JS, backed strictly by typed `Graph` projections.
+use crate::html::escape;
+use crate::navigation::{BotsTab, bots_toolbar_tab};
 use control_bot::Priority;
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Power {
+    pub slots_in_use: usize,
+    pub slots_capacity: usize,
+    pub queued_runs: usize,
+    pub satisfaction_pct: u8,
+    pub local_endpoints: usize,
+    pub cooling_accounts: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    pub priority: Priority,
+    pub surface_threshold: u8,
+    pub pending_events: usize,
+    pub room: Option<String>,
+    pub tokens: u64,
+    pub turns: u64,
+    pub budget_used: u32,
+    pub budget_cap: u32,
+    pub active_run: bool,
+    pub stalled: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Belt {
+    pub from: String,
+    pub from_label: String,
+    pub from_kind: String,
+    pub to: String,
+    pub to_label: String,
+    pub to_kind: String,
+    pub kind: String,
+    pub count: u64,
+    pub backpressure: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Signal {
+    pub severity: &'static str,
+    pub kind: &'static str,
+    pub target: String,
+    pub message: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Graph {
+    pub power: Power,
+    pub machines: Vec<Machine>,
+    pub belts: Vec<Belt>,
+    pub signals: Vec<Signal>,
+}
 
 const NODE_W: f64 = 204.0;
 const NODE_H: f64 = 68.0;
@@ -14,9 +72,25 @@ const ROW_GAP: f64 = 28.0;
 const PAD_X: f64 = 36.0;
 const PAD_Y: f64 = 32.0;
 
-pub(crate) const ZOOM_SLOT: &str = "<div class='canvas-controls' data-canvas-controls='factory-floor' role='group' aria-label='Factory zoom' hidden></div>";
+pub const ZOOM_SLOT: &str = "<div class='canvas-controls' data-canvas-controls='factory-floor' role='group' aria-label='Factory zoom' hidden></div>";
 
-pub(crate) fn render_page(graph: &Graph, search: &str) -> String {
+fn compact_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn valid_chat_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn render_page(graph: &Graph, search: &str) -> String {
     let clear = if search.is_empty() {
         ""
     } else {
@@ -63,7 +137,7 @@ pub(crate) fn render_page(graph: &Graph, search: &str) -> String {
 
     format!(
         "<div class='section-heading'><h2>Bots</h2></div>{}{power_bar}{floor}{signals}",
-        crate::navigation::bots_toolbar_tab(crate::navigation::BotsTab::Factory, &search_form, zoom),
+        bots_toolbar_tab(BotsTab::Factory, &search_form, zoom),
     )
 }
 
@@ -101,10 +175,7 @@ struct Placed {
     y: f64,
 }
 
-pub(crate) fn render_svg(graph: &Graph) -> String {
-    // Column 0: Rooms (inputs / buses)
-    // Column 1: Machines (bots & active workers)
-    // Column 2: External / Operator sinks
+pub fn render_svg(graph: &Graph) -> String {
     let mut rooms: BTreeMap<String, String> = BTreeMap::new();
     let mut externals: BTreeMap<String, (String, &'static str)> = BTreeMap::new();
 
@@ -244,12 +315,7 @@ fn place_machine(id: String, m: &Machine, x: f64, y: f64) -> Placed {
     };
     let budget_ratio = (m.budget_cap > 0).then(|| (f64::from(m.budget_used) / f64::from(m.budget_cap)).min(1.0));
     let sub = if m.tokens > 0 {
-        format!(
-            "{} · {} tok · {}t",
-            m.status,
-            crate::history_view::compact(m.tokens),
-            m.turns
-        )
+        format!("{} · {} tok · {}t", m.status, compact_tokens(m.tokens), m.turns)
     } else if m.pending_events > 0 {
         format!("{} · {} pending", m.status, m.pending_events)
     } else {
@@ -259,7 +325,7 @@ fn place_machine(id: String, m: &Machine, x: f64, y: f64) -> Placed {
         id,
         label: m.name.clone(),
         sub,
-        href: crate::chat::valid_id(&m.id).then(|| format!("/dm/{}", m.id)),
+        href: valid_chat_id(&m.id).then(|| format!("/dm/{}", m.id)),
         kind: "machine",
         status: if m.stalled { "stalled".into() } else { m.status.clone() },
         priority_tag,
@@ -271,7 +337,6 @@ fn place_machine(id: String, m: &Machine, x: f64, y: f64) -> Placed {
 
 fn render_belt(from: &Placed, to: &Placed, belt: &Belt) -> String {
     let (x1, y1, x2, y2) = if (from.x - to.x).abs() < 1.0 {
-        // Same column (e.g. bot -> bot): route gently on the right side.
         (
             from.x + NODE_W,
             from.y + NODE_H * 0.5,

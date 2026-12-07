@@ -1,6 +1,7 @@
+use crate::server::routes::Response;
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
 };
 
 fn valid_name(name: &str) -> bool {
@@ -32,36 +33,36 @@ fn artifact(name: &str) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn respond(stream: &mut impl Write, status: &str, mime: &str, body: &[u8], extra: &str) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{extra}Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(body);
-}
-pub fn handle(stream: &mut impl Write, method: &str, target: &str, body: &[u8]) -> bool {
+pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !path.starts_with("/tools/browser") {
-        return false;
+        return None;
     }
     if method == "GET" {
         if let Some(name) = path.strip_prefix("/tools/browser/artifacts/") {
-            match artifact(name) {
-                Ok(bytes) => respond(stream, "200 OK", "image/png", &bytes, ""),
-                Err(_) => respond(stream, "404 Not Found", "text/plain", b"Capture not found.", ""),
-            }
-            return true;
+            return Some(match artifact(name) {
+                Ok(bytes) => Response::built("200 OK", "image/png", &bytes, "", control_http::Policy::Page),
+                Err(_) => Response::built(
+                    "404 Not Found",
+                    "text/plain",
+                    b"Capture not found.",
+                    "",
+                    control_http::Policy::Page,
+                ),
+            });
         }
         if path == "/tools/browser" {
             let query = crate::fields(query);
-            let preview = query.get("capture").filter(|s| valid_name(s)).map(|s| format!("<a href='/tools/browser/artifacts/{s}'><img class='browser-capture' src='/tools/browser/artifacts/{s}' alt='Browser capture'></a>")).unwrap_or_default();
-            let content = format!(
-                "<h2>Browser</h2><p><a href='/tools/browser/access'>Web access</a></p><p class='muted'>Offline HTML preview · Firefox</p><form method='post' action='/tools/browser/capture'><label>HTML file<input name='input' required placeholder='path/to/preview.html' maxlength='1000'></label><div class='browser-viewport'><label>Width<input name='width' type='number' min='240' max='2560' value='1280' required></label><label>Height<input name='height' type='number' min='240' max='2560' value='800' required></label></div><button class='primary'>Capture</button></form>{preview}"
-            );
+            let capture = query.get("capture").map(String::as_str).filter(|s| valid_name(s));
+            let content = control_web::browser::capture_page(capture);
             let page = crate::shell("browser", &content);
-            respond(stream, "200 OK", "text/html; charset=utf-8", page.as_bytes(), "");
-            return true;
+            return Some(Response::built(
+                "200 OK",
+                "text/html; charset=utf-8",
+                page.as_bytes(),
+                "",
+                control_http::Policy::Page,
+            ));
         }
     }
     if path == "/tools/browser/capture" && method == "POST" {
@@ -77,17 +78,33 @@ pub fn handle(stream: &mut impl Write, method: &str, target: &str, body: &[u8]) 
             };
             crate::mcp_stdio::render_preview(&input, dimension("width")?, dimension("height")?)
         })();
-        match result {
+        return Some(match result {
             Ok(capture) => {
                 let name = capture.path.file_name().unwrap().to_string_lossy();
-                respond(stream, "303 See Other", "text/plain", b"", &format!("Location: /tools/browser?capture={name}\r\n"));
+                Response::built(
+                    "303 See Other",
+                    "text/plain",
+                    b"",
+                    &format!("Location: /tools/browser?capture={name}\r\n"),
+                    control_http::Policy::Page,
+                )
             }
-            Err(_) => respond(stream, "400 Bad Request", "text/plain", b"Capture failed. Select an HTML file inside the Control workspace; check the pinned image, container engine, viewport, and artifact quota.", ""),
-        }
-    } else {
-        respond(stream, "404 Not Found", "text/plain", b"Not found.", "");
+            Err(_) => Response::built(
+                "400 Bad Request",
+                "text/plain",
+                b"Capture failed. Select an HTML file inside the Control workspace; check the pinned image, container engine, viewport, and artifact quota.",
+                "",
+                control_http::Policy::Page,
+            ),
+        });
     }
-    true
+    Some(Response::built(
+        "404 Not Found",
+        "text/plain",
+        b"Not found.",
+        "",
+        control_http::Policy::Page,
+    ))
 }
 
 #[cfg(test)]

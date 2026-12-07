@@ -338,11 +338,11 @@ pub(crate) fn respond(
     if bots::http(&mut gated_out, state, method, path, body) {
         return Response::Built(out);
     }
-    if channel_settings::http(&mut gated_out, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = channel_settings::http(method, path, body) {
+        return response;
     }
-    if permissions_page::http(&mut gated_out, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = permissions_page::http(method, path, body) {
+        return response;
     }
     if services::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
@@ -359,8 +359,8 @@ pub(crate) fn respond(
     if projects::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
-    if tools_http::handle(&mut out, state.integrations(), spawner, method, target, body) {
-        return Response::Built(out);
+    if let Some(response) = tools_http::http(state.integrations(), spawner, method, target, body) {
+        return response;
     }
     if let Some(response) = crate::desktop_setup::http(method, path) {
         return response;
@@ -382,8 +382,8 @@ pub(crate) fn respond(
     if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body) {
         return response;
     }
-    if browser_ui::handle(&mut out, method, target, body) {
-        return Response::Built(out);
+    if let Some(response) = browser_ui::http(method, target, body) {
+        return response;
     }
     if method == "GET" && path.starts_with("/tool-window/") {
         return web_assets::serve(path);

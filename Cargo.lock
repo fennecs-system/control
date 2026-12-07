@@ -559,11 +559,14 @@ version = "0.1.0"
 name = "control-web"
 version = "0.1.0"
 dependencies = [
+ "control-bot",
  "control-client",
+ "control-context",
  "control-effect",
  "control-http",
  "reqwest",
  "rustls",
+ "serde",
  "webpki-roots 1.0.12",
 ]
 

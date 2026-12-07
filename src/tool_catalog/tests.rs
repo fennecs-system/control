@@ -1,4 +1,5 @@
 use super::*;
+use crate::escape;
 fn heading(entry: &control_context::Tool) -> String {
     match entry.href {
         Some(href) => format!("<h3><a href='{}'>{} ↗</a></h3>", escape(href), escape(entry.title)),
