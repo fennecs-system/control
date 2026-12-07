@@ -1,7 +1,7 @@
 //! An operator's standing task in a dedicated DM. Timing, budgets and
 //! dispatch stay with the existing bot supervisor and its durable outbox.
 use super::{
-    Event, MAX_INTERVAL_MINUTES, Now, Priority, bot, define, record, set_priority, set_surface_threshold, status,
+    Event, MAX_INTERVAL_MINUTES, Now, Priority, bot, define, record, set_priority_at, set_surface_threshold_at, status,
 };
 use crate::State;
 use crate::application::effects::Effects;
@@ -159,10 +159,10 @@ pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
     let now = Now(tx.unix_ms());
     define(state, &id, Some(every_minutes), false, true, now)?;
     if priority != Priority::Normal {
-        set_priority(state, &id, priority)?;
+        set_priority_at(state, &id, priority, now)?;
     }
     if surface_threshold > 0 {
-        set_surface_threshold(state, &id, surface_threshold)?;
+        set_surface_threshold_at(state, &id, surface_threshold, now)?;
     }
     let effects = state.bots.supervisor.step(Event::Continue(bot(&id)), now);
     record(state, effects);

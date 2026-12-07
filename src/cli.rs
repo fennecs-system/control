@@ -108,6 +108,10 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             }
         }
         let file = path.ok_or_else(|| std::io::Error::other("Usage: control apply FILE [--dry-run]"))?;
+        let meta = std::fs::metadata(file)?;
+        if meta.len() > 256 * 1024 {
+            return Err(std::io::Error::other("Blueprint file exceeds 256 KiB limit."));
+        }
         let text = std::fs::read_to_string(file)?;
         let blueprint: serde_json::Value = serde_json::from_str(&text)
             .map_err(|err| std::io::Error::other(format!("Invalid blueprint JSON: {err}")))?;

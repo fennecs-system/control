@@ -53,8 +53,10 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
     let want_chat = query.kind.is_none_or(|k| k == SourceKind::Chat);
     let want_room = query.kind.is_none_or(|k| k == SourceKind::Room);
     let want_claim = query.kind.is_none_or(|k| k == SourceKind::Claim);
+    let want_activity = query.kind.is_none_or(|k| k == SourceKind::Activity);
+    let scope_filter = query.scope.clone();
 
-    if want_chat {
+    if want_chat || want_activity {
         let runs = &state.runtime.runs;
         let start = runs.len().saturating_sub(MAX_SEARCH_RUNS);
         if let Some(recent) = runs.range(start..) {
@@ -62,31 +64,55 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
                 let Some(chat_id) = run.chat_id.as_deref() else {
                     return;
                 };
-                if query.scope.as_deref().is_some_and(|scope| scope != chat_id) {
+                if scope_filter.as_deref().is_some_and(|scope| scope != chat_id) {
                     return;
                 }
                 let title = chat_names.get(chat_id).cloned().unwrap_or_else(|| chat_id.to_owned());
-                let body = if run.result.is_empty() {
-                    run.objective.to_string()
-                } else {
-                    format!("{}\n{}", run.objective, run.result)
-                };
                 let unix = run.created_ms().map_or(0, |ms| ms / 1000);
-                owned.push((
-                    SourceKind::Chat,
-                    run.id().as_str().to_owned(),
-                    chat_id.to_owned(),
-                    title,
-                    body,
-                    unix,
-                ));
+                if want_chat {
+                    let body = if run.result.is_empty() {
+                        run.objective.to_string()
+                    } else {
+                        format!("{}\n{}", run.objective, run.result)
+                    };
+                    owned.push((
+                        SourceKind::Chat,
+                        run.id().as_str().to_owned(),
+                        chat_id.to_owned(),
+                        title.clone(),
+                        body,
+                        unix,
+                    ));
+                }
+                if want_activity {
+                    for (attempt_idx, attempt) in run.attempts.iter().enumerate() {
+                        for (act_idx, act) in attempt.activity.iter().enumerate() {
+                            if act.text.is_empty() && act.output.is_empty() {
+                                continue;
+                            }
+                            let body = if act.output.is_empty() {
+                                act.text.clone()
+                            } else {
+                                format!("{}\n{}", act.text, act.output)
+                            };
+                            owned.push((
+                                SourceKind::Activity,
+                                format!("{}-{}-{}", run.id(), attempt_idx + 1, act_idx + 1),
+                                chat_id.to_owned(),
+                                format!("{title} · {}", act.kind),
+                                body,
+                                unix,
+                            ));
+                        }
+                    }
+                }
             });
         }
     }
 
     if want_room {
         for (idx, post) in state.collective.posts.iter().enumerate().rev().take(MAX_SEARCH_POSTS) {
-            if query.scope.as_deref().is_some_and(|scope| scope != post.room) {
+            if scope_filter.as_deref().is_some_and(|scope| scope != post.room) {
                 continue;
             }
             let unix = post
@@ -94,7 +120,7 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
                 .as_deref()
                 .and_then(|run_id| state.runtime.runs.get(run_id))
                 .and_then(|run| run.created_ms())
-                .map_or(idx as u64, |ms| ms / 1000);
+                .map_or(0, |ms| ms / 1000);
             owned.push((
                 SourceKind::Room,
                 format!("post-{}", idx + 1),
@@ -108,8 +134,7 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
 
     if want_claim {
         for claim in state.collective.claims.iter() {
-            if query
-                .scope
+            if scope_filter
                 .as_deref()
                 .is_some_and(|scope| scope != claim.room && scope != claim.owner)
             {
@@ -127,11 +152,13 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
                 claim.room.clone(),
                 title,
                 body,
-                claim.revision,
+                0,
             ));
         }
     }
 
+    // Scope filtering (including claim room-or-owner matching) already ran above.
+    query.scope = None;
     let records: Vec<Record<'_>> = owned
         .iter()
         .map(|(kind, id, scope, title, body, unix)| Record {
@@ -516,16 +543,13 @@ impl Graph {
                 });
             }
         }
-        let pending_grants = crate::grants::pending_json(&state.grants, |_| true);
-        if !pending_grants.is_empty() {
+        let pending_grants = state.grants.waiting().count();
+        if pending_grants > 0 {
             signals.push(Signal {
                 severity: "info",
                 kind: "pending_grants",
                 target: "authority".into(),
-                message: format!(
-                    "{} capability grant request(s) waiting for operator approval.",
-                    pending_grants.len()
-                ),
+                message: format!("{pending_grants} capability grant request(s) waiting for operator approval."),
                 href: "/?view=authority".into(),
             });
         }
@@ -605,8 +629,29 @@ pub(crate) fn validate_blueprint(blueprint: &Blueprint) -> Result<(), &'static s
     }
     let mut bot_keys = HashSet::new();
     for bot in &blueprint.bots {
-        if bot.key.is_empty() || bot.key.len() > 128 || !bot_keys.insert(bot.key.as_str()) {
-            return Err("Blueprint bot keys must be unique and 1–128 characters.");
+        if bot.key.is_empty()
+            || bot.key.len() > 128
+            || !bot
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            || !bot_keys.insert(bot.key.as_str())
+        {
+            return Err("Blueprint bot keys must be unique and 1–128 letters, digits, underscores, dots or hyphens.");
+        }
+        crate::callsigns::validate(&bot.title)?;
+        let obj = bot.objective.trim();
+        if obj.is_empty() || obj.chars().take(4001).count() > 4000 {
+            return Err("Blueprint bot objective must be 1–4000 characters.");
+        }
+        if bot.context.trim().chars().take(4001).count() > 4000 {
+            return Err("Blueprint bot context exceeds 4000 characters.");
+        }
+        if !(1..=1440).contains(&bot.every_minutes) {
+            return Err("Blueprint bot every_minutes must be between 1 and 1440.");
+        }
+        if bot.genes.len() > 32 || bot.genes.iter().any(|g| g.is_empty() || g.len() > 128) {
+            return Err("Blueprint bot genes must list at most 32 valid gene IDs.");
         }
         if bot.surface_threshold > 100 {
             return Err("Blueprint bot surface_threshold must be 0–100.");
@@ -678,6 +723,16 @@ pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan 
     Plan { dry_run, actions }
 }
 
+/// Read-only dry-run plan for `control.factory.apply` (runs without write lock or save).
+pub(crate) fn plan_only(state: &State, args: &Value) -> Result<Value, &'static str> {
+    identity::authorize(&Actor::LocalOperator, Action::Task)?;
+    let raw = args.get("blueprint").unwrap_or(args);
+    let blueprint: Blueprint = serde_json::from_value(raw.clone()).map_err(|_| "Invalid factory blueprint.")?;
+    validate_blueprint(&blueprint)?;
+    let computed = plan(state, &blueprint, true);
+    Ok(serde_json::to_value(&computed).expect("plan encodes"))
+}
+
 pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, Effects), Cow<'static, str>> {
     identity::authorize(&Actor::LocalOperator, Action::Task)?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
@@ -691,62 +746,114 @@ pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, E
         return Ok((serde_json::to_value(&computed).expect("plan encodes"), Effects::none()));
     }
 
-    let mut effects = Effects::none();
-    let existing_rooms: HashSet<String> = crate::rooms::names(state).into_iter().collect();
-    for room in &blueprint.rooms {
-        if !existing_rooms.contains(&room.name) {
-            let text = room
-                .notice
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Room initialized by factory blueprint.");
-            crate::rooms::tool(state, "control.room.post", &json!({"room": room.name, "message": text}))?;
-        }
-    }
+    let now = Now(tx.unix_ms());
+    // Snapshot existing chats' rooms so a mid-apply failure cannot leave an
+    // existing chat with a partially mutated room binding.
+    let saved_rooms: Vec<(String, Option<String>)> = blueprint
+        .bots
+        .iter()
+        .filter_map(|bot| {
+            state
+                .chats
+                .iter()
+                .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key))
+                .map(|c| (c.id.clone(), c.room.clone()))
+        })
+        .collect();
+    let requested_before = state.bots.requested_len();
 
-    for bot in &blueprint.bots {
-        let existing_id = state
-            .chats
-            .iter()
-            .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key))
-            .map(|c| c.id.clone());
-        let chat_id = match existing_id {
-            Some(id) => id,
-            None => {
-                let (created, bot_effects) = crate::bots::scheduled::create(
-                    state,
-                    &json!({
-                        "key": bot.key,
-                        "title": bot.title,
-                        "objective": bot.objective,
-                        "context": bot.context,
-                        "every_minutes": bot.every_minutes,
-                        "genes": bot.genes,
-                        "priority": bot.priority,
-                        "surface_threshold": bot.surface_threshold,
-                    }),
-                    tx,
-                )?;
-                effects = effects.and(bot_effects);
-                created["id"]
-                    .as_str()
-                    .ok_or("Created bot lacked a chat id.")?
-                    .to_owned()
-            }
-        };
-        if crate::bots::defined(state, &chat_id) {
-            crate::bots::set_priority(state, &chat_id, bot.priority)?;
-            crate::bots::set_surface_threshold(state, &chat_id, bot.surface_threshold)?;
-        }
-        if let Some(room) = bot.room.as_deref() {
-            if let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) {
-                session.room = Some(room.to_owned());
-            }
-            if crate::bots::defined(state, &chat_id) {
-                crate::bots::link_room(state, &chat_id, room)?;
+    let result: Result<Effects, Cow<'static, str>> = (|| {
+        let mut effects = Effects::none();
+        let existing_rooms: HashSet<String> = crate::rooms::names(state).into_iter().collect();
+        for room in &blueprint.rooms {
+            if !existing_rooms.contains(&room.name) {
+                let text = room
+                    .notice
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Room initialized by factory blueprint.");
+                crate::rooms::tool(state, "control.room.post", &json!({"room": room.name, "message": text}))?;
+                effects = effects.and(Effects::wake());
             }
         }
-    }
+
+        for bot in &blueprint.bots {
+            let existing_id = state
+                .chats
+                .iter()
+                .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key))
+                .map(|c| c.id.clone());
+            let chat_id = match existing_id {
+                Some(id) => id,
+                None => {
+                    let (created, bot_effects) = crate::bots::scheduled::create(
+                        state,
+                        &json!({
+                            "key": bot.key,
+                            "title": bot.title,
+                            "objective": bot.objective,
+                            "context": bot.context,
+                            "every_minutes": bot.every_minutes,
+                            "genes": bot.genes,
+                            "priority": bot.priority,
+                            "surface_threshold": bot.surface_threshold,
+                        }),
+                        tx,
+                    )?;
+                    effects = effects.and(bot_effects);
+                    created["id"]
+                        .as_str()
+                        .ok_or("Created bot lacked a chat id.")?
+                        .to_owned()
+                }
+            };
+            let existing_def = state
+                .bots
+                .supervisor()
+                .definitions()
+                .find(|d| d.chat.0 == chat_id)
+                .cloned();
+            if let Some(def) = existing_def {
+                if def.priority != bot.priority {
+                    crate::bots::set_priority_at(state, &chat_id, bot.priority, now)?;
+                }
+                if def.surface_threshold != bot.surface_threshold {
+                    crate::bots::set_surface_threshold_at(state, &chat_id, bot.surface_threshold, now)?;
+                }
+            }
+            if let Some(room) = bot.room.as_deref() {
+                let room_changed = state
+                    .chats
+                    .iter()
+                    .find(|c| c.id == chat_id)
+                    .is_some_and(|c| c.room.as_deref() != Some(room));
+                if room_changed {
+                    if let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) {
+                        session.room = Some(room.to_owned());
+                    }
+                    if crate::bots::defined(state, &chat_id) {
+                        crate::bots::link_room(state, &chat_id, room)?;
+                    }
+                }
+            }
+        }
+        if state.bots.requested_len() > requested_before {
+            effects = effects.and(Effects::wake());
+        }
+        Ok(effects)
+    })();
+
+    let effects = match result {
+        Ok(effects) => effects,
+        Err(err) => {
+            for (id, room) in saved_rooms {
+                if let Some(session) = state.chats.iter_mut().find(|c| c.id == id) {
+                    session.room = room;
+                }
+            }
+            return Err(err);
+        }
+    };
 
     Ok((
         json!({

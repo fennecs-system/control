@@ -176,7 +176,7 @@ pub(crate) fn render_svg(graph: &Graph) -> String {
         });
     }
 
-    let max_x = nodes.iter().map(|n| n.x + NODE_W).fold(320.0_f64, f64::max) + PAD_X;
+    let mut max_x = nodes.iter().map(|n| n.x + NODE_W).fold(320.0_f64, f64::max) + PAD_X;
     let max_y = nodes.iter().map(|n| n.y + NODE_H).fold(180.0_f64, f64::max) + PAD_Y;
 
     let mut edges_svg = String::new();
@@ -186,6 +186,9 @@ pub(crate) fn render_svg(graph: &Graph) -> String {
         };
         if from_i == to_i {
             continue;
+        }
+        if (nodes[from_i].x - nodes[to_i].x).abs() < 1.0 {
+            max_x = max_x.max(nodes[from_i].x + NODE_W + 64.0 + PAD_X);
         }
         edges_svg.push_str(&render_belt(&nodes[from_i], &nodes[to_i], belt));
     }
@@ -321,7 +324,7 @@ fn render_belt(from: &Placed, to: &Placed, belt: &Belt) -> String {
 }
 
 fn render_node(node: &Placed) -> String {
-    let title = truncate(&node.label, 22);
+    let title = truncate(&node.label, if node.priority_tag.is_some() { 16 } else { 22 });
     let sub = truncate(&node.sub, 28);
     let x = node.x;
     let y = node.y;

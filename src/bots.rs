@@ -303,6 +303,9 @@ impl Bots {
     pub(crate) fn supervisor(&self) -> &Supervisor {
         &self.supervisor
     }
+    pub(crate) fn requested_len(&self) -> usize {
+        self.requests.len()
+    }
     pub(crate) fn retains_watch(&self, id: &str) -> bool {
         self.supervisor.retains(&watch(id))
     }
@@ -817,6 +820,8 @@ fn command_at(state: &mut State, chat: &str, option: &str, now: Now) -> Result<&
             set_surface_threshold_at(state, chat, threshold, now)?;
             Ok("Bot surface threshold updated.")
         }
+        ["priority", ..] if defined(state, chat) => Err("Use /bot priority opportunistic, normal or immediate."),
+        ["threshold", ..] if defined(state, chat) => Err("Use /bot threshold N, with N from 0 to 100."),
         ["priority" | "threshold", ..] => Err("This chat has no bot. Start one with /bot on."),
         ["allow", id] => decide(state, id, true, Some(chat), now),
         ["deny", id] => decide(state, id, false, Some(chat), now),
@@ -911,6 +916,16 @@ fn define(
     if state.bots.supervisor.definitions().next().is_none() {
         state.bots.room_cursor = state.collective.posts.len();
     }
+    let (priority, surface_threshold) = if fresh {
+        (Priority::Normal, 0)
+    } else {
+        state
+            .bots
+            .supervisor
+            .definitions()
+            .find(|d| d.chat.0 == chat)
+            .map_or((Priority::Normal, 0), |d| (d.priority, d.surface_threshold))
+    };
     let definition = Definition {
         bot: bot(chat),
         chat: ChatId(chat.into()),
@@ -922,8 +937,8 @@ fn define(
         },
         restart: Restart::Permanent,
         defer_ms: Some(digest_ms(state)),
-        priority: Priority::Normal,
-        surface_threshold: 0,
+        priority,
+        surface_threshold,
     };
     definition.validate()?;
     let effects = state.bots.supervisor.step(Event::Define(definition), now);
@@ -1060,10 +1075,7 @@ pub(crate) fn link_room(state: &mut State, chat: &str, name: &str) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn set_priority(state: &mut State, chat: &str, priority: Priority) -> Result<(), &'static str> {
-    set_priority_at(state, chat, priority, Now(now_ms()))
-}
-fn set_priority_at(state: &mut State, chat: &str, priority: Priority, now: Now) -> Result<(), &'static str> {
+pub(crate) fn set_priority_at(state: &mut State, chat: &str, priority: Priority, now: Now) -> Result<(), &'static str> {
     let definition = state
         .bots
         .supervisor
@@ -1078,10 +1090,7 @@ fn set_priority_at(state: &mut State, chat: &str, priority: Priority, now: Now) 
     Ok(())
 }
 
-pub(crate) fn set_surface_threshold(state: &mut State, chat: &str, surface_threshold: u8) -> Result<(), &'static str> {
-    set_surface_threshold_at(state, chat, surface_threshold, Now(now_ms()))
-}
-fn set_surface_threshold_at(
+pub(crate) fn set_surface_threshold_at(
     state: &mut State,
     chat: &str,
     surface_threshold: u8,

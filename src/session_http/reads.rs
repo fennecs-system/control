@@ -21,6 +21,7 @@ pub(crate) enum ReadTool {
     Lookup(Lookup, String, Value),
     HistorySearch(Value),
     FactoryGraph(String),
+    FactoryPlan(Value),
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -48,6 +49,7 @@ impl ReadTool {
             "control.rooms.list" | "control.room.read" => return lookup(Lookup::Rooms),
             "control.history.search" => Self::HistorySearch(arguments.clone()),
             "control.factory.graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
+            "control.factory.apply" if arguments["dry_run"] == true => Self::FactoryPlan(arguments.clone()),
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -66,9 +68,9 @@ impl ReadTool {
             Self::Artifacts(call) => Viewed::Artifacts(call?.view(state)?),
             Self::HistorySearch(args) => Viewed::Value(crate::factory::history_search(state, &args)?),
             Self::FactoryGraph(search) => {
-                let graph = crate::factory::Graph::of(state, &search, crate::bots::now_ms());
-                Viewed::Value(serde_json::to_value(graph).expect("factory graph encodes"))
+                Viewed::FactoryGraph(crate::factory::Graph::of(state, &search, crate::bots::now_ms()))
             }
+            Self::FactoryPlan(args) => Viewed::Value(crate::factory::plan_only(state, &args)?),
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),
@@ -90,6 +92,7 @@ pub(crate) enum Viewed {
     Services(identity::Unchecked<Value>),
     Requests(chat::Waiting),
     Artifacts(crate::artifacts::Listed),
+    FactoryGraph(crate::factory::Graph),
 }
 impl Viewed {
     /// The tool's data, after the checks and file reads that need no state.
@@ -102,6 +105,7 @@ impl Viewed {
             Self::Services(value) => value.check(identity::authorize).map_err(|_| "Chat not found."),
             Self::Requests(waiting) => Ok(waiting.authorized()),
             Self::Artifacts(listed) => listed.answer(),
+            Self::FactoryGraph(graph) => Ok(serde_json::to_value(graph).expect("factory graph encodes")),
         }
     }
     /// The data encoded once, as `value(..).to_string()` writes it.
@@ -109,6 +113,7 @@ impl Viewed {
         // Plain data with string keys: encoding cannot fail.
         Ok(match self {
             Self::Chats(listing) => serde_json::value::to_raw_value(&listing),
+            Self::FactoryGraph(graph) => serde_json::value::to_raw_value(&graph),
             other => serde_json::value::to_raw_value(&other.value()?),
         }
         .expect("read tool data encodes"))
