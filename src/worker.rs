@@ -500,7 +500,13 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 eprintln!("Worker result not committed: state unavailable; inspect artifacts before restarting.");
                 return;
             }
-            Ok((Ok(()), _)) => break,
+            Ok((Ok(()), saved)) => {
+                if saved.is_ok() {
+                    reclaim_attempt_workspace(&attempt, &workspace_id);
+                    reclaim_superseded_checkpoint(&state, &attempt);
+                }
+                break;
+            }
             Ok((Err(()), _)) => {
                 if crate::shutdown::requested() {
                     eprintln!(
@@ -516,6 +522,53 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
     }
 }
 const SAVE_NOTICE: &str = "Could not save a run result:";
+/// Deletes disposable `runs/<workspace_id>/{workspace,baseline}` once an
+/// attempt's authoritative outputs (checkpoint, artifact, or recovery) are
+/// durably stored elsewhere, or the attempt was read-only. If neither
+/// publication nor recovery succeeded, retains the workspace for inspection.
+fn reclaim_attempt_workspace(attempt: &crate::usage::Attempt, workspace_id: &str) {
+    let safely_stored = attempt.review_only
+        || attempt.project_checkpoint.is_some()
+        || attempt.artifact.is_some()
+        || attempt.recovery.as_ref().is_some_and(|r| r.captured);
+    if !safely_stored {
+        return;
+    }
+    let Ok(workspace) = runtime::workspace(workspace_id) else {
+        return;
+    };
+    let Some(run_dir) = workspace.parent() else {
+        return;
+    };
+    for sub in ["workspace", "baseline"] {
+        let path = run_dir.join(sub);
+        if path.exists() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+    // Remove the attempt wrapper directory if nothing else (e.g. mailboxes/logs) remains.
+    let _ = fs::remove_dir(run_dir);
+}
+/// Once a project turn advances `project.head`, deletes the superseded parent
+/// checkpoint if no chat head, active/queued run, or recovery candidate still
+/// references it. Keeps steady-state project storage O(1) across turns.
+fn reclaim_superseded_checkpoint(state: &Store, attempt: &crate::usage::Attempt) {
+    if attempt.project_checkpoint.is_none() {
+        return;
+    }
+    let Some(parent) = attempt.project_parent.as_deref() else {
+        return;
+    };
+    if attempt.project_checkpoint.as_deref() == Some(parent) {
+        return;
+    }
+    if state
+        .read(|s| !crate::cleanup::checkpoint_referenced(s, parent))
+        .unwrap_or(false)
+    {
+        crate::projects::remove_checkpoint(parent);
+    }
+}
 /// Apply one finished attempt to state and persist it. On a failed save the
 /// previous run and chat are restored, so the caller can safely retry.
 fn commit(
@@ -1341,14 +1394,27 @@ pub(crate) fn record_usage_for(state: &mut State, id: &str, generation: &str, us
 pub(crate) fn observe_workspace_diff(state: &Store, run: &str, generation: &str, workspace: &Path, status: &str) {
     // Judge /workspace may be scratch transport, not the read-only source.
     // Never present its scratch files as a patch to the reviewed project.
-    if state
-        .read(|s| s.runtime.runs.get(run).is_none_or(crate::delegation::is_judge))
-        .unwrap_or(true)
-    {
-        return;
-    }
+    let project_baseline = match state.read(|s| {
+        let run = s.runtime.runs.get(run)?;
+        if crate::delegation::is_judge(run) {
+            return None;
+        }
+        let attempt = run
+            .attempts
+            .last()
+            .filter(|a| a.workspace_id.as_deref() == Some(generation));
+        Some(attempt.and_then(|a| {
+            a.project
+                .is_some()
+                .then(|| crate::projects::source_dir(a).ok())
+                .flatten()
+        }))
+    }) {
+        Ok(Some(baseline)) => baseline,
+        _ => return,
+    };
     // File reads and diff computation never hold the control-plane state lock.
-    let Some(baseline) = workspace.parent().map(|p| p.join("baseline")) else {
+    let Some(baseline) = project_baseline.or_else(|| workspace.parent().map(|p| p.join("baseline"))) else {
         return;
     };
     let (Ok(before), Ok(after)) = (
@@ -1669,7 +1735,7 @@ fn prepare_attempt(
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
     if attempt.project.is_some() {
         project_operation(bridge, id, "project-prepare", "Preparing workspace", || {
-            crate::projects::prepare(attempt, baseline, workspace)
+            crate::projects::prepare(attempt, workspace)
         })
         .map_err(|error| blocked(&format!("Could not prepare project worktree: {error}")))?;
     } else if let Some(parent) = &attempt.parent_artifact {

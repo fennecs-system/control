@@ -155,6 +155,39 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
+                "name": "control.chat.delete",
+                "description": concat!(
+                    "Delete a non-active chat (and its spawned subagent team by default), removing its runs ",
+                    "and reclaiming orphaned workspace/artifact/checkpoint files on disk. Preserves knowledge ",
+                    "notes/graph, lenses, personas, packages, settings, credentials, and Docker images."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "include_children": {"type": "boolean", "default": true}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "control.state.prune",
+                "description": concat!(
+                    "Reclaim orphaned run workspaces, artifacts, superseded project checkpoints, recovery snapshots, ",
+                    "watches, and history files from disk; optionally delete all finished non-active chats first. ",
+                    "Preserves active work, knowledge notes/graph, lenses, personas, packages, settings, and Docker images."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "delete_finished_chats": {"type": "boolean", "default": false},
+                        "dry_run": {"type": "boolean", "default": false}
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "control.lenses.list",
                 "description": "List current declarative lens definitions.",
                 "inputSchema": {"type": "object", "properties": {}}

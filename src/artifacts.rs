@@ -291,7 +291,10 @@ fn private_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Generated or environment directories that are never published (as in `runtime::snapshot`).
 /// Kept out of `excluded` so older manifests that contain them remain valid.
 fn skipped_directory(name: &str) -> bool {
-    matches!(name, "dist" | "pkg" | ".venv" | "__pycache__")
+    matches!(
+        name,
+        "dist" | "pkg" | ".venv" | "__pycache__" | "_build" | "deps" | ".elixir_ls" | ".next" | "dist-newstyle"
+    )
 }
 const OMITTED_LIMIT: usize = 128;
 fn omit(manifest: &mut Manifest, path: String, reason: &str) {

@@ -198,13 +198,7 @@ fn profile_large_project_turn_copies() {
             ..Default::default()
         };
         let started = Instant::now();
-        prepare_in(
-            &root,
-            &attempt,
-            &directory.join("baseline"),
-            &directory.join("workspace"),
-        )
-        .unwrap();
+        prepare_in(&root, &attempt, &directory.join("workspace")).unwrap();
         let prepared = started.elapsed();
         let started = Instant::now();
         publish_with(
@@ -341,13 +335,7 @@ fn checkpoints_keep_large_files_and_git_separate_from_bounded_previews() {
     assert_eq!(attempt.project_checkpoint.as_deref(), Some("generation-1"));
     assert!(attempt.artifact.is_none());
     attempt.project_parent = attempt.project_checkpoint.clone();
-    prepare_in(
-        &root,
-        &attempt,
-        &fixture.0.join("baseline"),
-        &fixture.0.join("restored"),
-    )
-    .unwrap();
+    prepare_in(&root, &attempt, &fixture.0.join("restored")).unwrap();
     assert_eq!(
         fs::metadata(fixture.0.join("restored/large.bin")).unwrap().len(),
         3 * 1024 * 1024
@@ -398,7 +386,7 @@ fn large_project_publishes_only_selected_files_and_restores_the_full_project() {
     );
     attempt.project_parent = attempt.project_checkpoint.clone();
     let restored = fixture.0.join("restored");
-    prepare_in(&root, &attempt, &fixture.0.join("baseline"), &restored).unwrap();
+    prepare_in(&root, &attempt, &restored).unwrap();
     assert_eq!(fs::read(restored.join("source-512")).unwrap(), b"source");
     assert!(restored.join("outputs/index.html").is_file());
 }
@@ -498,21 +486,28 @@ fn plain_folder_first_turn_and_next_checkpoint_create_fresh_run_directories() {
         ..Default::default()
     };
     let first = fixture.0.join("runs/first");
-    prepare_in(&root, &attempt, &first.join("baseline"), &first.join("workspace")).unwrap();
+    prepare_in(&root, &attempt, &first.join("workspace")).unwrap();
+    assert!(
+        !first.join("baseline").exists(),
+        "immutable seed is not duplicated into baseline"
+    );
     assert_eq!(
         fs::read_to_string(first.join("workspace/code.txt")).unwrap(),
         "original"
     );
     command(&first.join("workspace"), &["status", "--porcelain"]);
     fs::write(first.join("workspace/code.txt"), "edited").unwrap();
-    assert_eq!(fs::read_to_string(first.join("baseline/code.txt")).unwrap(), "original");
+    assert_eq!(
+        fs::read_to_string(source_dir_in(&root, &attempt).unwrap().join("code.txt")).unwrap(),
+        "original"
+    );
     publish_with(&root, &mut attempt, &first.join("workspace"), "first", |_, _| {
         Ok("fixture-artifact".into())
     })
     .unwrap();
     attempt.project_parent = attempt.project_checkpoint.clone();
     let second = fixture.0.join("runs/second");
-    prepare_in(&root, &attempt, &second.join("baseline"), &second.join("workspace")).unwrap();
+    prepare_in(&root, &attempt, &second.join("workspace")).unwrap();
     assert_eq!(fs::read_to_string(second.join("workspace/code.txt")).unwrap(), "edited");
     command(&second.join("workspace"), &["status", "--porcelain"]);
     assert_eq!(fs::read_to_string(source.join("code.txt")).unwrap(), "original");
@@ -691,7 +686,7 @@ fn live_folder_approval_errors_and_multiple_named_worktrees() {
         ..Default::default()
     };
     let first_run = state_dir.join("runs/first");
-    prepare(&attempt, &first_run.join("baseline"), &first_run.join("workspace")).unwrap();
+    prepare(&attempt, &first_run.join("workspace")).unwrap();
     assert_eq!(
         fs::read_to_string(first_run.join("workspace/api/code.txt")).unwrap(),
         "first"
@@ -729,7 +724,7 @@ fn live_folder_approval_errors_and_multiple_named_worktrees() {
         ..Default::default()
     };
     let second_run = state_dir.join("runs/second");
-    prepare(&attempt, &second_run.join("baseline"), &second_run.join("workspace")).unwrap();
+    prepare(&attempt, &second_run.join("workspace")).unwrap();
     assert_eq!(
         fs::read_to_string(second_run.join("workspace/api/code.txt")).unwrap(),
         "edited first"

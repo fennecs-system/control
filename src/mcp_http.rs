@@ -114,6 +114,22 @@ fn unlocked(
                 )
             }
         }
+        "control.chat.delete" | "control.state.prune" if acknowledged => {
+            if version.is_some_and(|version| !control_mcp::supported(version)) {
+                (Err("Invalid MCP request."), Policy::Embedded)
+            } else {
+                let result = if call.name == "control.chat.delete" {
+                    crate::cleanup::delete_store(shared, call.arguments)
+                } else {
+                    crate::cleanup::prune_store(shared, call.arguments)
+                };
+                let body = match result {
+                    Ok(value) => control_mcp::data(&value),
+                    Err(message) => control_mcp::failure(message),
+                };
+                (Ok(control_mcp::reply(id, body)), Policy::Embedded)
+            }
+        }
         name if acknowledged && crate::packages::known(name) => {
             let result = crate::packages::operator(shared, name, call.arguments);
             (

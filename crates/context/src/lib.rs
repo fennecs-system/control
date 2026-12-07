@@ -769,6 +769,8 @@ pub const TOOLS: [Tool; 38] = [
             op("control.personas.list"),
             op("control.persona.read"),
             op("control.chat.rename"),
+            op("control.chat.delete"),
+            op("control.state.prune"),
             op("control.chat.ask"),
             op("control.chat.withdraw"),
             op("control.services.list"),

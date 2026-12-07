@@ -738,6 +738,16 @@ fn skip(name: &str, metadata: bool) -> bool {
                 | "dist"
                 | ".venv"
                 | "result"
+                | "_build"
+                | "deps"
+                | ".elixir_ls"
+                | ".next"
+                | ".nuxt"
+                | ".turbo"
+                | "dist-newstyle"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
         )
         || name.starts_with(".env.")
 }
@@ -771,6 +781,8 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
             return Err(io::Error::other("Project directory depth exceeds 64"));
         }
         fs::DirBuilder::new().mode(0o700).create(destination)?;
+        #[cfg(target_os = "macos")]
+        let destination_fd = fs::File::open(destination)?;
         let mut names = crate::artifacts::directory_names(source, None)?;
         names.sort();
         for name in names {
@@ -807,7 +819,6 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                 {
                     use std::os::fd::AsRawFd;
                     use std::os::unix::ffi::OsStrExt;
-                    let destination_fd = fs::File::open(destination)?;
                     let name = std::ffi::CString::new(name.as_bytes())
                         .map_err(|_| io::Error::other("Invalid project filename"))?;
                     // APFS copy-on-write keeps project turns cheap without sharing
@@ -835,11 +846,22 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                     .create_new(true)
                     .mode(0o600 | (info.permissions().mode() & 0o111))
                     .open(target)?;
-                let copied = io::copy(&mut (&mut input).take(info.len() + 1), &mut output)?;
-                if copied != info.len() {
-                    return Err(io::Error::other(
-                        "Project files changed while being copied; retry after saving the folder",
-                    ));
+                #[cfg(target_os = "linux")]
+                let cloned = {
+                    use std::os::fd::AsRawFd;
+                    // FICLONE: instant CoW reflink on btrfs/XFS/bcachefs; falls back to copy on ext4.
+                    const FICLONE: libc::c_ulong = 0x4004_9409;
+                    unsafe { libc::ioctl(output.as_raw_fd(), FICLONE, input.as_raw_fd()) == 0 }
+                };
+                #[cfg(not(target_os = "linux"))]
+                let cloned = false;
+                if !cloned {
+                    let copied = io::copy(&mut (&mut input).take(info.len() + 1), &mut output)?;
+                    if copied != info.len() {
+                        return Err(io::Error::other(
+                            "Project files changed while being copied; retry after saving the folder",
+                        ));
+                    }
                 }
                 if durability == Durability::Checkpoint {
                     crate::artifacts::fsync_file(&output)?;
@@ -978,31 +1000,50 @@ fn init_repository(destination: &Path, message: &str) -> io::Result<()> {
     ])
 }
 
-pub fn prepare(attempt: &crate::usage::Attempt, baseline: &Path, workspace: &Path) -> io::Result<()> {
-    prepare_in(&root()?, attempt, baseline, workspace)
+/// The immutable source tree (`checkpoints/<parent>` or `grants/<grant>/seed`)
+/// an attempt starts from. Live diffs read this directly instead of duplicating
+/// the entire project into a second `runs/<attempt>/baseline` tree.
+pub(crate) fn source_dir(attempt: &crate::usage::Attempt) -> io::Result<PathBuf> {
+    source_dir_in(&root()?, attempt)
 }
-fn prepare_in(root: &Path, attempt: &crate::usage::Attempt, baseline: &Path, workspace: &Path) -> io::Result<()> {
+fn source_dir_in(root: &Path, attempt: &crate::usage::Attempt) -> io::Result<PathBuf> {
     let grant = attempt
         .project
         .as_deref()
         .filter(|id| crate::chat::valid_id(id))
         .ok_or_else(|| io::Error::other("Missing project grant"))?;
-    let source = match &attempt.project_parent {
-        Some(id) if crate::chat::valid_id(id) => root.join("checkpoints").join(id),
-        Some(_) => return Err(io::Error::other("Invalid project checkpoint")),
-        None => root.join("grants").join(grant).join("seed"),
-    };
-    for destination in [baseline, workspace] {
-        fs::create_dir_all(
-            destination
-                .parent()
-                .ok_or_else(|| io::Error::other("Missing project workspace parent"))?,
-        )?;
+    match &attempt.project_parent {
+        Some(id) if crate::chat::valid_id(id) => Ok(root.join("checkpoints").join(id)),
+        Some(_) => Err(io::Error::other("Invalid project checkpoint")),
+        None => Ok(root.join("grants").join(grant).join("seed")),
     }
-    // The captured source is already durable. These isolated working copies are
-    // disposable; only published checkpoints need per-file persistence barriers.
-    copy_tree_with(&source, baseline, true, Durability::WorkingCopy)?;
+}
+pub fn prepare(attempt: &crate::usage::Attempt, workspace: &Path) -> io::Result<()> {
+    prepare_in(&root()?, attempt, workspace)
+}
+fn prepare_in(root: &Path, attempt: &crate::usage::Attempt, workspace: &Path) -> io::Result<()> {
+    let source = source_dir_in(root, attempt)?;
+    fs::create_dir_all(
+        workspace
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing project workspace parent"))?,
+    )?;
+    // The captured source is already durable and immutable, so only the writable
+    // attempt workspace needs a CoW working copy.
     copy_tree_with(&source, workspace, true, Durability::WorkingCopy)
+}
+/// Removes an unreferenced project checkpoint directory after callers verify no
+/// live chat head, active/queued run, or recovery candidate still points to it.
+pub(crate) fn remove_checkpoint(id: &str) {
+    if !crate::chat::valid_id(id) {
+        return;
+    }
+    if let Ok(root) = root() {
+        let path = root.join("checkpoints").join(id);
+        if path.exists() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 fn compose(root: &Path, project: &Project, directory: &Path) -> io::Result<()> {
     for (name, _) in project.folders() {

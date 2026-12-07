@@ -847,6 +847,19 @@ impl Channel {
                     Self::link(&chat)
                 ))
             }
+            Navigation::Delete(id) => {
+                let chat = id.or(target).ok_or("Select a DM with /chats or pass /delete ID.")?;
+                let result = chats::delete(hive, &chat).map_err(fail)?;
+                if self.ledger.active(to).map(|a| a.chat.as_str()) == Some(chat.as_str()) {
+                    self.ledger.select(to, None);
+                }
+                Ok(format!(
+                    "Deleted DM {} ({} DM(s), {} run(s) removed).",
+                    chat,
+                    result["deleted_chats"].as_u64().unwrap_or(1),
+                    result["deleted_runs"].as_u64().unwrap_or(0)
+                ))
+            }
             Navigation::List => {
                 let list = hive.tool("control.chats.list", json!({})).map_err(fail)?;
                 Ok(chat_list(to, &list))

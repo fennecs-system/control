@@ -1,0 +1,172 @@
+use super::*;
+use crate::runtime::RunStatus;
+
+#[test]
+fn elixir_and_heavy_build_directories_are_excluded_from_project_imports() {
+    for dir in [
+        "_build",
+        "deps",
+        ".elixir_ls",
+        "target",
+        "node_modules",
+        ".next",
+        "dist-newstyle",
+    ] {
+        assert!(
+            crate::projects::excluded_name(dir),
+            "{dir} must be excluded from project copies"
+        );
+    }
+    assert!(!crate::projects::excluded_name("lib"));
+    assert!(!crate::projects::excluded_name("mix.exs"));
+}
+
+#[test]
+fn delete_chat_removes_team_and_runs_while_preserving_knowledge_and_refusing_active() {
+    let mut state = State::default();
+    state.documents.push(crate::knowledge::Document {
+        id: "keep-note".into(),
+        title: "Architecture.md".into(),
+        body: "Keep the knowledge graph intact.".into(),
+        revision: 1,
+        saved_at: None,
+        folder: None,
+    });
+    let root = crate::chat::create(&mut state);
+    let child = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|c| c.id == child).unwrap().parent_chat = Some(root.clone());
+    let keep = crate::chat::create(&mut state);
+
+    crate::chat::send(&mut state, &root, "Active turn", "test").unwrap();
+    assert!(
+        delete_chat(&mut state, &root, true).is_err(),
+        "must refuse deleting a chat with a queued/running turn"
+    );
+
+    // Finish the turn so deletion is permitted.
+    state.runtime.runs[0].status = RunStatus::Completed;
+    let summary = delete_chat(&mut state, &root, true).unwrap();
+    assert_eq!(summary.deleted_chats, 2);
+    assert_eq!(summary.deleted_runs, 1);
+    assert_eq!(state.chats.len(), 1);
+    assert_eq!(state.chats[0].id, keep);
+    assert_eq!(state.runtime.runs.len(), 0);
+    // Knowledge graph is completely untouched.
+    assert_eq!(state.documents.len(), 1);
+    assert_eq!(state.documents[0].id, "keep-note");
+}
+
+#[test]
+fn delete_finished_chats_keeps_active_teams_and_knowledge_intact() {
+    let mut state = State::default();
+    state.documents.push(crate::knowledge::Document {
+        id: "graph-1".into(),
+        title: "Graph.md".into(),
+        body: "[[Other]]".into(),
+        revision: 2,
+        saved_at: None,
+        folder: None,
+    });
+    let active = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &active, "Still working", "test").unwrap();
+    let done = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &done, "Old finished work", "test").unwrap();
+    state.runtime.runs[1].status = RunStatus::Completed;
+
+    let summary = delete_finished_chats(&mut state);
+    assert_eq!(summary.deleted_chats, 1);
+    assert_eq!(summary.deleted_runs, 1);
+    assert_eq!(state.chats.len(), 1);
+    assert_eq!(state.chats[0].id, active);
+    assert_eq!(state.documents.len(), 1);
+}
+
+#[test]
+fn prune_disk_removes_unreferenced_runs_artifacts_and_checkpoints_without_touching_state_or_secrets() {
+    let root = crate::test_support::scratch("control-cleanup-disk");
+    for sub in [
+        "runs/stale-run/workspace",
+        "runs/active-run/workspace",
+        "artifacts/stale-art",
+        "artifacts/kept-art",
+        "projects/checkpoints/old-cp",
+        "projects/checkpoints/head-cp",
+        "projects/grants/old-grant",
+        "projects/grants/live-grant",
+        "recovery/stale-rec",
+        "watches/stale-watch",
+        "history/runs",
+        "context-traces",
+        "summaries",
+    ] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    fs::write(root.join("runs/stale-run/workspace/big.bin"), vec![1u8; 4096]).unwrap();
+    fs::write(root.join("runs/active-run/workspace/live.txt"), b"keep").unwrap();
+    fs::write(root.join("artifacts/stale-art/manifest.json"), b"{}").unwrap();
+    fs::write(root.join("artifacts/kept-art/manifest.json"), b"{}").unwrap();
+    fs::write(root.join("projects/checkpoints/old-cp/code.ex"), b"old").unwrap();
+    fs::write(root.join("projects/checkpoints/head-cp/code.ex"), b"head").unwrap();
+    fs::write(root.join("projects/grants/old-grant/seed.txt"), b"old").unwrap();
+    fs::write(root.join("projects/grants/live-grant/seed.txt"), b"live").unwrap();
+    fs::write(root.join("recovery/stale-rec/candidate.json"), b"{}").unwrap();
+    fs::write(root.join("watches/stale-watch/spool.log"), b"log").unwrap();
+    fs::write(root.join("history/c-dead.jsonl"), b"dead").unwrap();
+    fs::write(root.join("history/runs/000000000000-06.jsonl"), b"archive").unwrap();
+    fs::write(root.join("state.json"), b"{\"documents\":[]}").unwrap();
+    fs::write(root.join("secrets.key"), b"key").unwrap();
+    fs::write(root.join("node-id"), b"node").unwrap();
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    state.chats[0].project = Some(crate::projects::Project {
+        path: "/tmp/elixir-app".into(),
+        grant: Some("live-grant".into()),
+        head: Some("head-cp".into()),
+        ..Default::default()
+    });
+    crate::chat::send(&mut state, &chat, "Active", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    state.runtime.runs[0].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("active-run".into()),
+        artifact: Some("kept-art".into()),
+        project: Some("live-grant".into()),
+        project_parent: Some("head-cp".into()),
+        ..Default::default()
+    });
+
+    // Dry run reports without deleting anything.
+    let dry = prune_disk_in(&root, &state, true);
+    assert!(dry.dry_run);
+    assert_eq!(dry.run_dirs_removed, 1);
+    assert_eq!(dry.artifacts_removed, 1);
+    assert_eq!(dry.checkpoints_removed, 1);
+    assert_eq!(dry.grants_removed, 1);
+    assert_eq!(dry.recovery_removed, 1);
+    assert_eq!(dry.watches_removed, 1);
+    assert_eq!(dry.history_removed, 1);
+    assert!(root.join("runs/stale-run").exists());
+
+    // Live run deletes only unreferenced objects and keeps live + protected files.
+    let live = prune_disk_in(&root, &state, false);
+    assert!(!live.dry_run);
+    assert_eq!(live.run_dirs_removed, 1);
+    assert_eq!(live.checkpoints_removed, 1);
+    assert!(live.bytes_reclaimed >= 4096);
+    assert!(!root.join("runs/stale-run").exists());
+    assert!(root.join("runs/active-run/workspace/live.txt").exists());
+    assert!(!root.join("artifacts/stale-art").exists());
+    assert!(root.join("artifacts/kept-art/manifest.json").exists());
+    assert!(!root.join("projects/checkpoints/old-cp").exists());
+    assert!(root.join("projects/checkpoints/head-cp/code.ex").exists());
+    assert!(!root.join("projects/grants/old-grant").exists());
+    assert!(root.join("projects/grants/live-grant/seed.txt").exists());
+    assert!(!root.join("history/c-dead.jsonl").exists());
+    // Protected files & archive directory remain untouched.
+    assert!(root.join("history/runs/000000000000-06.jsonl").exists());
+    assert!(root.join("state.json").exists());
+    assert!(root.join("secrets.key").exists());
+    assert!(root.join("node-id").exists());
+
+    fs::remove_dir_all(root).unwrap();
+}
