@@ -31,32 +31,49 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
     let response = match (method, path) {
         ("GET", PAGE) => {
             let params = crate::fields(query);
+            let tab = view::Tab::parse(params.get("tab").map(String::as_str));
             let notice = match params.get("ok").map(String::as_str) {
                 Some("configured") => Some(Notice::Ok("Saved GitHub repository binding.".to_owned())),
+                Some("secret_saved") => Some(Notice::Ok("Saved credential to secrets vault.".to_owned())),
                 Some("unlocked") => Some(Notice::Ok("Standard vault tier unlocked.".to_owned())),
                 Some("merged") => Some(Notice::Ok("Pull request merged.".to_owned())),
                 Some("already_merged") => Some(Notice::Ok("Pull request was already merged.".to_owned())),
                 _ => None,
             };
-            render_page(secrets, "200 OK", notice)
+            render_page(secrets, tab, "200 OK", notice)
         }
         ("POST", CONFIGURE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
             match configure_from_form(&fields) {
                 Ok(()) => redirect("/github?ok=configured"),
-                Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+                Err(error) => render_page(
+                    secrets,
+                    view::Tab::Repository,
+                    "400 Bad Request",
+                    Some(Notice::Error(error.to_string())),
+                ),
             }
         }
         ("POST", UNLOCK) => match unlock(secrets) {
             Ok(()) => redirect("/github?ok=unlocked"),
-            Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+            Err(error) => render_page(
+                secrets,
+                view::Tab::Overview,
+                "400 Bad Request",
+                Some(Notice::Error(error.to_string())),
+            ),
         },
         ("POST", MERGE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
             match merge_from_form(secrets, &fields) {
-                Ok(outcome) if outcome.already_merged => redirect("/github?ok=already_merged"),
-                Ok(_) => redirect("/github?ok=merged"),
-                Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+                Ok(outcome) if outcome.already_merged => redirect("/github?tab=merge&ok=already_merged"),
+                Ok(_) => redirect("/github?tab=merge&ok=merged"),
+                Err(error) => render_page(
+                    secrets,
+                    view::Tab::Merge,
+                    "400 Bad Request",
+                    Some(Notice::Error(error.to_string())),
+                ),
             }
         }
         _ => Response::built(
@@ -168,6 +185,7 @@ fn merge_from_form(
 /// Pure view model copied out of vault metadata and `github.json`. Never holds
 /// secret bytes.
 pub(crate) struct GitView {
+    pub(crate) tab: view::Tab,
     pub(crate) vault_available: bool,
     pub(crate) standing: Standing,
     pub(crate) repository: String,
@@ -182,7 +200,7 @@ pub(crate) struct GitView {
 }
 
 impl GitView {
-    pub(crate) fn load(secrets: &NodeSecrets, notice: Option<Notice>) -> Self {
+    pub(crate) fn load(secrets: &NodeSecrets, tab: view::Tab, notice: Option<Notice>) -> Self {
         let now = UnixSeconds(crate::config::unix_seconds());
         let standing = secrets.standing(now);
         let config = configuration().ok().flatten();
@@ -217,6 +235,7 @@ impl GitView {
         };
         let ssh_lookup = ssh_secret.as_deref().unwrap_or(DEFAULT_SSH_SECRET);
         Self {
+            tab,
             vault_available,
             standing,
             repository,
@@ -250,6 +269,7 @@ impl GitView {
             Notice::Error(text) => view::Notice::Error(text.clone()),
         });
         let page = view::Page {
+            tab: self.tab,
             vault_available: self.vault_available,
             standing,
             repository: self.repository.clone(),
@@ -267,8 +287,8 @@ impl GitView {
     }
 }
 
-fn render_page(secrets: &NodeSecrets, status: &str, notice: Option<Notice>) -> Response {
-    let html = GitView::load(secrets, notice).render();
+fn render_page(secrets: &NodeSecrets, tab: view::Tab, status: &str, notice: Option<Notice>) -> Response {
+    let html = GitView::load(secrets, tab, notice).render();
     Response::built(
         status,
         "text/html; charset=utf-8",
