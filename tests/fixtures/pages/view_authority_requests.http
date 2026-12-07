@@ -1,6 +1,6 @@
 HTTP/1.1 200 OK
 Content-Type: text/html; charset=utf-8
-Content-Length: 11907
+Content-Length: 11945
 Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
@@ -34,12 +34,12 @@ Evidence: The flake &amp; lock
 Scope: This node
 Recheck when: When the flake changes</p><p class='muted'><a href='/dm/c-100-0'>Zulu ↗</a></p></article></section><details class='authority-requests legacy-access'><summary>Recorded access requests · preview</summary><span class='eyebrow'>ACCESS</span><h2>Access requests</h2><p class='muted'>Preview only: decisions are recorded but do not grant access or run tools.</p><div class='empty'>No pending requests.</div><h3 class='form-title'>New request</h3><form method='post' action='/request'><label>Capability<select name='capability'><option>network.read</option><option>environment.package</option><option>tool.access</option></select></label><label>Domain, package, or tool<input name='resource' required maxlength='300'></label><label>Why is it needed?<input name='purpose' required maxlength='500'></label><label>Reviewer<select name='authority'><option value='human'>Human operator</option><option value='judge'>Judge · not connected</option></select></label><button class='primary'>Submit request ↗</button></form></details></div><div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
 </div>
-<aside class="workspace-menu" id="workspace-menu" popover>
+<div class="workspace-menu" id="workspace-menu" role="dialog" aria-label="Workspace menu" popover>
   <div class="workspace-menu-bar">
     <button type="button" class="panel-toggle" popovertarget="workspace-menu" popovertargetaction="hide" aria-label="Close workspace menu" title="Close workspace menu" autofocus><span class="panel-icon" aria-hidden="true"></span></button>
     <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">⌘</span>CONTROL</a>
   </div>
   <nav class="workspace-navigation" aria-label="Workspace"><a href='/dms'><span aria-hidden='true'>⌁</span><span>DMs</span></a><a href='/?view=agents'><span aria-hidden='true'>⬡</span><span>Bots</span></a><a href='/knowledge'><span aria-hidden='true'>▤</span><span>Knowledge</span></a><a href='/?view=rooms'><span aria-hidden='true'>#</span><span>Rooms</span></a><a href='/?view=tools'><span aria-hidden='true'>⊞</span><span>Tools</span></a><a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a><a href='/personas'><span aria-hidden='true'>◇</span><span>Personas</span></a><a href='/?view=monitor'><span aria-hidden='true'>▥</span><span>Usage</span></a><a href='/?view=manage' aria-current='location'><span aria-hidden='true'>⚙</span><span>Manage</span></a></nav>
 <aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'><a href='/?view=nodes'>Nodes</a><a href='/?view=authority' aria-current='page'>Permissions</a><a href='/?view=models'>Models</a><a href='/?view=providers'>Providers</a><a href='/?view=discord-access'>Discord access</a><a href='/?view=integrations'>Integrations</a></nav></aside>
-</aside>
+</div>
 </body></html>

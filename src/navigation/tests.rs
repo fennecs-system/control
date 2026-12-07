@@ -39,7 +39,9 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
         let html = crate::render(&state, view, "research", "");
         assert!(html.contains("href='/?view=manage' aria-current='location'"));
         assert!(html.contains("class=\"body-grid with-section-nav\""));
-        let (shell, mobile_menu) = html.split_once("id=\"workspace-menu\" popover").unwrap();
+        let (shell, mobile_menu) = html
+            .split_once("id=\"workspace-menu\" role=\"dialog\" aria-label=\"Workspace menu\" popover")
+            .unwrap();
         for layout in [shell, mobile_menu] {
             assert_eq!(layout.matches("aria-label='Manage'").count(), 1);
             assert!(layout.contains(&format!("href='/?view={view}' aria-current='page'>{label}</a>")));
