@@ -157,6 +157,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
             let value = global.connect()?.tool(tool, arguments)?;
             print_json(&value)
         }
+        Some("usage") => {
+            let (tool, arguments) = parse_usage_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
         Some("google") => {
             let (name, arguments) = control_client::integrations::request("google", &tail.join(" "))?;
             let value = global.connect()?.tool(name, arguments)?;
@@ -587,10 +592,111 @@ fn parse_knowledge_command(args: &[String]) -> io::Result<(&'static str, Value)>
                 .ok_or_else(|| io::Error::other("Usage: control knowledge read NAME"))?;
             Ok(("control.knowledge.read", json!({"name": name})))
         }
+        Some("save") => parse_knowledge_save(args.get(1..).unwrap_or(&[])),
         _ => Err(io::Error::other(
-            "Usage: control knowledge list | graph | search QUERY | read NAME",
+            "Usage: control knowledge list | graph | search QUERY | read NAME | save NAME [--type T] [--folder F] [--description D] [--base-revision N] [--body TEXT]",
         )),
     }
+}
+
+fn parse_knowledge_save(args: &[String]) -> io::Result<(&'static str, Value)> {
+    let mut body = parse_knowledge_save_args(args)?;
+    if !body.contains_key("body") {
+        use std::io::Read as _;
+        let mut stdin_text = String::new();
+        std::io::stdin().read_to_string(&mut stdin_text)?;
+        if stdin_text.is_empty() {
+            return Err(io::Error::other("Provide note text via --body TEXT or standard input."));
+        }
+        body.insert("body".into(), json!(stdin_text));
+    }
+    Ok(("control.knowledge.save", Value::Object(body)))
+}
+
+fn parse_knowledge_save_args(args: &[String]) -> io::Result<serde_json::Map<String, Value>> {
+    let name = args.first().ok_or_else(|| {
+        io::Error::other(
+            "Usage: control knowledge save NAME [--type T] [--folder F] [--description D] [--base-revision N] [--body TEXT]",
+        )
+    })?;
+    let mut map = serde_json::Map::new();
+    map.insert("name".into(), json!(name));
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--type" => {
+                let v = args.get(i + 1).ok_or_else(|| io::Error::other("Expected type"))?;
+                map.insert("type".into(), json!(v));
+                i += 2;
+            }
+            "--folder" => {
+                let v = args.get(i + 1).ok_or_else(|| io::Error::other("Expected folder"))?;
+                map.insert("folder".into(), json!(v));
+                i += 2;
+            }
+            "--description" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected description"))?;
+                map.insert("description".into(), json!(v));
+                i += 2;
+            }
+            "--body" => {
+                let v = args.get(i + 1).ok_or_else(|| io::Error::other("Expected body"))?;
+                map.insert("body".into(), json!(v));
+                i += 2;
+            }
+            "--base-revision" => {
+                let v: u64 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected base revision"))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Base revision must be a positive integer"))?;
+                map.insert("base_revision".into(), json!(v));
+                i += 2;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Usage: control knowledge save NAME [--type T] [--folder F] [--description D] [--base-revision N] [--body TEXT]",
+                ));
+            }
+        }
+    }
+    Ok(map)
+}
+
+fn parse_usage_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    let mut map = serde_json::Map::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--window" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected window (1h|24h|7d|30d|all)"))?;
+                map.insert("window".into(), json!(v));
+                i += 2;
+            }
+            "--chat" => {
+                let v = args.get(i + 1).ok_or_else(|| io::Error::other("Expected chat ID"))?;
+                map.insert("chat".into(), json!(v));
+                i += 2;
+            }
+            "--provider" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected provider name"))?;
+                map.insert("provider".into(), json!(v));
+                i += 2;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Usage: control usage [--window 1h|24h|7d|30d|all] [--chat ID] [--provider NAME]",
+                ));
+            }
+        }
+    }
+    Ok(("control.usage.stats", Value::Object(map)))
 }
 
 fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -693,17 +799,18 @@ fn parse_limits_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn print_help() {
     println!(
-        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
 serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
 web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
 auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
 tui [--server ORIGIN] [--allow-lan]: Rust terminal client\n\
 mcp [--scope read|chat|operator] [--root DIRECTORY] [--server ORIGIN]: stdio MCP bridge (--chat aliases --scope chat)\n\
 status: JSON snapshot of chats, bots, gates, runs, limits and accounts\n\
+usage [--window 1h|24h|7d|30d|all] [--chat ID] [--provider NAME]: token and attempt telemetry by provider, model, account and chat\n\
 gate list | decide KIND REQUEST [DECISION] [--chat ID] [--loopback] [--answer TEXT]: inspect or decide operator gates\n\
 bots list | pause|resume|stop ID | priority|threshold ID VALUE: inspect or manage bots\n\
 rooms list | read ROOM | post ROOM MSG | claims ROOM | plan ROOM | release ROOM KEY REV: inspect and coordinate rooms\n\
-knowledge list | graph | search QUERY | read NAME: inspect knowledge notes and JSON graph\n\
+knowledge list | graph | search QUERY | read NAME | save NAME [--body TEXT]: inspect and save knowledge notes and JSON graph\n\
 runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID: inspect and control runs\n\
 limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\n\
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\

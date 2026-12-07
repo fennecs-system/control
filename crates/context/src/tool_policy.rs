@@ -147,6 +147,7 @@ policies! {
     "control.run.retry" => (Chat,true,Hidden,true),
     "control.limits.read" => (Chat,false,Read,true),
     "control.limits.set" => (Chat,true,Hidden,true),
+    "control.usage.stats" => (Chat,false,Read,true),
 }
 pub fn lookup(name: &str) -> Option<&'static Policy> {
     POLICIES.iter().find(|p| p.name == name)

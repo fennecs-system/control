@@ -204,6 +204,20 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
+        json!({
+            "name": "control.usage.stats",
+            "description": "Aggregate token usage, attempt outcomes, and elapsed time by provider, model, account, and chat over a time window (1h, 24h, 7d, 30d, or all).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": {"type": "string", "enum": ["1h", "24h", "7d", "30d", "all"], "default": "all"},
+                    "chat": {"type": "string", "maxLength": 128},
+                    "provider": {"type": "string", "maxLength": 64}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
     ]
 }
 
@@ -372,6 +386,10 @@ pub(crate) fn runs_list(state: &State, arguments: &Value) -> Result<Value, &'sta
 
 pub(crate) fn limits_read(state: &State) -> Value {
     serde_json::to_value(&state.runtime.execution).expect("execution limits serialize")
+}
+
+pub(crate) fn usage_stats(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    crate::usage::stats_json(state, arguments, crate::config::unix_seconds())
 }
 
 // ---------------------------------------------------------------------------

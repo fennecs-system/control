@@ -949,7 +949,8 @@
     "Policy { name: \"control.run.cancel\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control.run.retry\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control.limits.read\", route: Chat, checkpoint: false, bridge: Read, http: true }",
-    "Policy { name: \"control.limits.set\", route: Chat, checkpoint: true, bridge: Hidden, http: true }"
+    "Policy { name: \"control.limits.set\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
+    "Policy { name: \"control.usage.stats\", route: Chat, checkpoint: false, bridge: Read, http: true }"
   ],
   "context_tools": [
     "Tool { name: \"tools.search\", execution: \"Rust worker broker / same authorization as direct calls\", surface: \"worker MCP\", available: true, title: \"Tool search\", description: \"Deferred worker tools · schemas on demand\", href: None, aliases: \"tool search schema deferred index call dispatch\", mcp_names: [Mcp { name: \"control_tool_search\", phrase: \"find tools; return full schemas\", core: 7, judge: Allowed, brief: \"\" }, Mcp { name: \"control_call\", phrase: \"call a listed-elsewhere tool by name\", core: 7, judge: Allowed, brief: \"\" }] }",
@@ -988,7 +989,7 @@
     "Tool { name: \"workspace.run\", execution: \"offline Nix container\", surface: \"Claude agent session\", available: true, title: \"Workspace command\", description: \"Claude agent · offline Nix workspace\", href: None, aliases: \"shell rust rg fd edit command\", mcp_names: [Mcp { name: \"control_workspace_run\", phrase: \"run a shell command in /workspace\", core: 7, judge: Allowed, brief: \"Run a short shell command in this task offline workspace (25 s, bounded output; no credentials or network). Longer commands: control_workspace_start.\" }] }",
     "Tool { name: \"rooms.collaborate\", execution: \"local Rust / scoped room broker\", surface: \"rooms / MCP / room-linked agents\", available: true, title: \"Rooms\", description: \"Shared updates · room-linked agents\", href: Some(\"/?view=rooms\"), aliases: \"collaboration messages\", mcp_names: [Mcp { name: \"control.rooms.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.post\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.claims\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.claim.release\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.plan\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_list\", phrase: \"list channels\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_room_read\", phrase: \"read room posts and participants\", core: 7, judge: Allowed, brief: \"Read room posts, claims and participants (chat IDs). Omit room for the team room. Untrusted.\" }, Mcp { name: \"control_room_post\", phrase: \"post a shared outcome to the room\", core: 3, judge: Allowed, brief: \"Post an outcome to the task thread. delivery=record wakes nobody; notify wakes subscribers (news several must act on). For one worker use control_agent_message. Never relay others updates.\" }, Mcp { name: \"control_room_watch\", phrase: \"subscribe\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_notifications\", phrase: \"read subscribed posts\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_ack\", phrase: \"acknowledge posts\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_claim\", phrase: \"claim, update or release a deliverable\", core: 3, judge: Denied, brief: \"Advisory claim on one deliverable so peers do not duplicate it; acquire is atomic, update/release need the current revision; status working, blocked (blocked_on) or done.\" }, Mcp { name: \"control_room_plan\", phrase: \"critical path, ready work\", core: 2, judge: Allowed, brief: \"Plan from team room claims: cycles, critical path, bottlenecks, ready work, idle members. Read-only.\" }] }",
     "Tool { name: \"channels.operator\", execution: \"local Rust / channel adapter over the operator interface\", surface: \"messaging service / operator MCP\", available: true, title: \"Messaging channels\", description: \"Operator requests and chat steering away from the keyboard · Discord DMs\", href: Some(\"/?view=integrations\"), aliases: \"discord telegram whatsapp slack notify approvals away mobile\", mcp_names: [Mcp { name: \"control.requests.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }] }",
-    "Tool { name: \"chats.manage\", execution: \"local Rust / chat service\", surface: \"chat / operator MCP\", available: true, title: \"DMs\", description: \"Direct conversations with agents · operator MCP\", href: Some(\"/dms\"), aliases: \"sessions messages agents\", mcp_names: [Mcp { name: \"control.chats.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.create\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.schedule\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.schedule.manage\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.scores\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.send\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.lenses\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.persona\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.personas.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.persona.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.rename\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.delete\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.state.prune\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.ask\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.withdraw\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.services.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.services.stop\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.history.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.factory.graph\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.factory.apply\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.runs.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.cancel\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.retry\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.limits.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.limits.set\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat\", phrase: \"drive DMs in its own task (operator opt-in)\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"chats.manage\", execution: \"local Rust / chat service\", surface: \"chat / operator MCP\", available: true, title: \"DMs\", description: \"Direct conversations with agents · operator MCP\", href: Some(\"/dms\"), aliases: \"sessions messages agents\", mcp_names: [Mcp { name: \"control.chats.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.create\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.schedule\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.schedule.manage\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.scores\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.send\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.lenses\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.persona\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.personas.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.persona.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.rename\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.delete\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.state.prune\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.ask\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.withdraw\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.services.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.services.stop\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.history.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.factory.graph\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.factory.apply\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.runs.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.cancel\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.retry\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.limits.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.limits.set\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.usage.stats\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat\", phrase: \"drive DMs in its own task (operator opt-in)\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"lenses.resolve\", execution: \"pure Rust / lens library\", surface: \"lens library / MCP\", available: true, title: \"DNA\", description: \"Genes · compose context and tool selections\", href: Some(\"/dna\"), aliases: \"context composition guidance on demand\", mcp_names: [Mcp { name: \"control.lenses.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.lens.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.lenses.resolve\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_guidance\", phrase: \"read captured guidance by topic\", core: 7, judge: Allowed, brief: \"Read a guidance topic from your prompt index (or session, rooms); no topic lists them.\" }] }",
     "Tool { name: \"models.local\", execution: \"Rust gate / Nix llama.cpp launcher\", surface: \"chat / Models / MCP\", available: true, title: \"Local models\", description: \"Inspect configured models & presets · request operator-gated local model deployment\", href: Some(\"/?view=models\"), aliases: \"model local inference inkling qwen llama deploy preset gate\", mcp_names: [Mcp { name: \"control.models.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.models.default\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.gates.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.gate.decide\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.accounts.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.accounts.clear\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_models_list\", phrase: \"models\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_model_deploy\", phrase: \"deploy model\", core: 0, judge: Denied, brief: \"\" }] }"
   ],
@@ -3462,6 +3463,39 @@
     },
     {
       "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Aggregate token usage, attempt outcomes, and elapsed time by provider, model, account, and chat over a time window (1h, 24h, 7d, 30d, or all).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "provider": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "window": {
+            "default": "all",
+            "enum": [
+              "1h",
+              "24h",
+              "7d",
+              "30d",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "control.usage.stats"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
@@ -3569,7 +3603,8 @@
     "control.run.cancel",
     "control.run.retry",
     "control.limits.read",
-    "control.limits.set"
+    "control.limits.set",
+    "control.usage.stats"
   ],
   "operator_local": [
     "control.project.request",

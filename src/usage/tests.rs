@@ -320,3 +320,84 @@ fn attempt_statuses_save_as_the_strings_older_builds_wrote() {
         assert!(text.contains(&format!(",\"status\":\"{saved}\",")), "{text}");
     }
 }
+
+#[test]
+fn stats_json_groups_by_provider_model_account_and_chat_with_time_windows() {
+    let mut state = crate::State::default();
+    let claude_chat = crate::chat::create(&mut state);
+    let codex_chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &claude_chat, "Claude castle", "test").unwrap();
+    crate::chat::send(&mut state, &codex_chat, "Codex castle", "test").unwrap();
+
+    let now = 1_800_000_000u64;
+    // Recent Claude attempt (within 1h).
+    let mut a1 = Attempt::new();
+    a1.backend = crate::backend::Backend::Claude;
+    a1.provider = "Anthropic / Claude".into();
+    a1.model = "sonnet".into();
+    a1.reported_model = Some("claude-sonnet-4-5".into());
+    a1.started_unix = now - 600;
+    a1.elapsed_ms = 4_200;
+    a1.status = AttemptStatus::Completed;
+    a1.tokens = Some(Tokens {
+        input_tokens: 1_200,
+        cached_input_tokens: 800,
+        output_tokens: 300,
+    });
+    a1.accounting = Accounting::Reported;
+    state.runtime.runs[0].attempts.push(a1);
+
+    // Older Codex attempt (3 days ago: inside 7d, outside 24h) + one unrecorded failure.
+    let mut a2 = Attempt::new();
+    a2.backend = crate::backend::Backend::Codex;
+    a2.provider = "OpenAI / Codex".into();
+    a2.model = "gpt-5".into();
+    a2.started_unix = now - 3 * 86_400;
+    a2.elapsed_ms = 9_000;
+    a2.status = AttemptStatus::Completed;
+    a2.tokens = Some(Tokens {
+        input_tokens: 4_000,
+        cached_input_tokens: 1_000,
+        output_tokens: 500,
+    });
+    a2.accounting = Accounting::Reported;
+    let mut a3 = Attempt::new();
+    a3.backend = crate::backend::Backend::Codex;
+    a3.provider = "OpenAI / Codex".into();
+    a3.model = "gpt-5".into();
+    a3.started_unix = now - 120;
+    a3.elapsed_ms = 1_500;
+    a3.status = AttemptStatus::Failed;
+    a3.tokens = None;
+    a3.accounting = Accounting::Unrecorded;
+    state.runtime.runs[1].attempts.push(a2);
+    state.runtime.runs[1].attempts.push(a3);
+
+    // Invalid window / chat rejected.
+    assert!(stats_json(&state, &serde_json::json!({"window": "5m"}), now).is_err());
+    assert!(stats_json(&state, &serde_json::json!({"chat": "../bad"}), now).is_err());
+
+    // All-time totals include both providers and keep unrecorded distinct from measured.
+    let all = stats_json(&state, &serde_json::json!({"window": "all"}), now).unwrap();
+    assert_eq!(all["totals"]["runs"], 2);
+    assert_eq!(all["totals"]["attempts"], 3);
+    assert_eq!(all["totals"]["measured"], 2);
+    assert_eq!(all["totals"]["unrecorded"], 1);
+    assert_eq!(all["totals"]["input_tokens"], 5_200);
+    assert_eq!(all["totals"]["output_tokens"], 800);
+    assert_eq!(all["totals"]["total_tokens"], 6_000);
+    assert_eq!(all["by_provider"].as_array().unwrap().len(), 2);
+    assert_eq!(all["by_model"][0]["model"], "claude-sonnet-4-5");
+    assert_eq!(all["by_chat"][0]["chat_id"], codex_chat);
+
+    // 24h window excludes the 3-day-old Codex attempt.
+    let day = stats_json(&state, &serde_json::json!({"window": "24h"}), now).unwrap();
+    assert_eq!(day["totals"]["attempts"], 2);
+    assert_eq!(day["totals"]["input_tokens"], 1_200);
+    assert_eq!(day["totals"]["unrecorded"], 1);
+
+    // Provider filter narrows to Claude only.
+    let claude_only = stats_json(&state, &serde_json::json!({"window": "all", "provider": "claude"}), now).unwrap();
+    assert_eq!(claude_only["totals"]["attempts"], 1);
+    assert_eq!(claude_only["by_provider"][0]["provider"], "claude");
+}
