@@ -83,18 +83,35 @@ prepare() {
 }
 
 lock="$CONTROL_STATE_DIR/.launcher-lock"
+lock_owned() {
+    [[ -f "$lock/pid" && "$(cat "$lock/pid" 2>/dev/null || :)" == "$$" ]]
+}
 acquire_lock() {
     if mkdir "$lock" 2>/dev/null; then
         printf '%s\n' "$$" > "$lock/pid"
         return 0
     fi
     local owner=''
+    if [[ ! -f "$lock/pid" ]]; then
+        # Brief grace window in case a concurrent launcher just created $lock.
+        sleep 0.2
+    fi
     if [[ -f "$lock/pid" ]]; then
         owner=$(cat "$lock/pid" 2>/dev/null || :)
     fi
-    if [[ ! "$owner" =~ ^[0-9]+$ ]] || ! kill -0 "$owner" 2>/dev/null; then
-        rm -f -- "$lock/pid" "$lock/status"
-        rmdir "$lock" 2>/dev/null || :
+    local alive=false
+    if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+        local cmd
+        cmd=$(ps -p "$owner" -o command= 2>/dev/null || :)
+        if [[ "$cmd" == *launch-control* || "$cmd" == *macos-launch* ]]; then
+            alive=true
+        fi
+    fi
+    if ! "$alive"; then
+        local stale="$lock.stale.$$"
+        if mv "$lock" "$stale" 2>/dev/null; then
+            rm -rf -- "$stale"
+        fi
         if mkdir "$lock" 2>/dev/null; then
             printf '%s\n' "$$" > "$lock/pid"
             return 0
@@ -117,9 +134,11 @@ write_status() {
 }
 cleanup() {
     if "$installing"; then write_status failed; fi
-    if [[ -e "$lock/status" ]]; then rm -f -- "$lock/status"; fi
-    if [[ -e "$lock/pid" ]]; then rm -f -- "$lock/pid"; fi
-    rmdir "$lock" 2>/dev/null || :
+    if lock_owned; then
+        if [[ -e "$lock/status" ]]; then rm -f -- "$lock/status"; fi
+        if [[ -e "$lock/pid" ]]; then rm -f -- "$lock/pid"; fi
+        rmdir "$lock" 2>/dev/null || :
+    fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT

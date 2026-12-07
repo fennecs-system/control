@@ -21,18 +21,24 @@ usage() {
     'Each model'\''s record is inference/NAME.json in the Control configuration directory; its backend' \
     'is reused when --backend is omitted. --status and --stop without --alias cover every model.'
 }
+need_arg() {
+  if [ "$#" -lt 2 ]; then
+    printf '%s\n' "Option $1 requires a value; use --help." >&2
+    exit 2
+  fi
+}
 while [ "$#" -ne 0 ]; do
   case "$1" in
-    --model) model=$2; shift ;;
-    --preset) preset=$2; shift ;;
+    --model) need_arg "$@"; model=$2; shift ;;
+    --preset) need_arg "$@"; preset=$2; shift ;;
     --list-presets) action=list ;;
-    --backend) backend=$2; shift ;;
-    --acceleration) acceleration=$2; shift ;;
-    --alias) alias=$2; alias_set=true; shift ;;
-    --ctx-size) ctx=$2; shift ;;
-    --port) port=$2; shift ;;
-    --parallel) parallel=$2; shift ;;
-    --sha256) sha=$2; shift ;;
+    --backend) need_arg "$@"; backend=$2; shift ;;
+    --acceleration) need_arg "$@"; acceleration=$2; shift ;;
+    --alias) need_arg "$@"; alias=$2; alias_set=true; shift ;;
+    --ctx-size) need_arg "$@"; ctx=$2; shift ;;
+    --port) need_arg "$@"; port=$2; shift ;;
+    --parallel) need_arg "$@"; parallel=$2; shift ;;
+    --sha256) need_arg "$@"; sha=$2; shift ;;
     --status) action=status ;;
     --dry-run) dry=true ;;
     --stop) action=stop ;;
@@ -175,16 +181,22 @@ verify_model() {
 }
 if [[ -n "$preset" ]] && ! "$dry"; then
   if [[ ! -e "$model" && ! -L "$model" ]]; then
-    mkdir -p -- "$(dirname "$model")"
+    model_dir=$(dirname "$model")
+    mkdir -p -- "$model_dir"
+    chmod 755 -- "$model_dir" 2>/dev/null || :
     stage=$(mktemp "$model.part.XXXXXXXX")
     trap 'rm -f -- "$stage"' EXIT
+    trap 'rm -f -- "$stage"; exit 130' INT
+    trap 'rm -f -- "$stage"; exit 143' TERM
     printf 'Downloading %s (%s bytes) to %s\n' "$model_name" "$bytes" "$model"
     curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 \
       "https://huggingface.co/$repo/resolve/$commit/$filename" --output "$stage"
     verify_model "$stage"
+    # Public weights must be world-readable so the unprivileged container UID (65534) can read them.
+    chmod 644 -- "$stage"
     if ! ln -T -- "$stage" "$model"; then verify_model "$model"; fi
     rm -f -- "$stage"
-    trap - EXIT
+    trap - EXIT INT TERM
   else
     verify_model "$model"
   fi

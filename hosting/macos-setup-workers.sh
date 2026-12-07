@@ -116,7 +116,7 @@ for i in "${!images[@]}"; do
     write_image_pin "$config_dir/${images[i]}-image-id" "${ids[i]}"
 done
 while IFS= read -r old_volume; do
-    if [[ -n "$old_volume" && "$old_volume" != "$store_volume" ]]; then
+    if [[ "$old_volume" =~ ^control-nix-arm64-[0-9a-f]{64}$ && "$old_volume" != "$store_volume" ]]; then
         docker volume rm "$old_volume" >/dev/null 2>&1 || :
     fi
 done < <(docker volume ls -q --filter name=^control-nix-arm64- 2>/dev/null || :)
