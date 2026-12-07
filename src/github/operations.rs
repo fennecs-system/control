@@ -249,10 +249,18 @@ pub(crate) struct MergeInput {
     pub(crate) method: control_context::github::MergeMethod,
 }
 
-/// Direct operator merge (from `/mcp`, CLI `control github merge`, or `/github`
-/// form) using the node's vault-backed GitHub binding. Reuses the exact same
-/// preflight, exact-SHA, base-branch, and non-draft guards as `control_github_write`.
-pub(crate) fn operator_merge(secrets: &crate::node_secrets::NodeSecrets, input: MergeInput) -> io::Result<Value> {
+/// Typed merge result so callers do not probe untyped JSON shapes.
+#[derive(Clone, Debug)]
+pub(crate) struct MergeOutcome {
+    pub(crate) already_merged: bool,
+    pub(crate) raw: Value,
+}
+
+/// Direct operator merge returning a typed `MergeOutcome`.
+pub(crate) fn operator_merge_typed(
+    secrets: &crate::node_secrets::NodeSecrets,
+    input: MergeInput,
+) -> io::Result<MergeOutcome> {
     let operation = Operation::Merge {
         pull_request: input.pull_request,
         expected_head_sha: input.expected_head_sha,
@@ -271,7 +279,16 @@ pub(crate) fn operator_merge(secrets: &crate::node_secrets::NodeSecrets, input: 
         ));
     }
     let rest = Rest::new(secrets, &config)?;
-    mutate(&rest, &config.repository, &config.base, config.allow_merge, &operation)
+    let raw = mutate(&rest, &config.repository, &config.base, config.allow_merge, &operation)?;
+    let already_merged = raw["result"]["already_merged"] == true || raw["already_merged"] == true;
+    Ok(MergeOutcome { already_merged, raw })
+}
+
+/// Direct operator merge (from `/mcp`, CLI `control github merge`, or `/github`
+/// form) using the node's vault-backed GitHub binding. Reuses the exact same
+/// preflight, exact-SHA, base-branch, and non-draft guards as `control_github_write`.
+pub(crate) fn operator_merge(secrets: &crate::node_secrets::NodeSecrets, input: MergeInput) -> io::Result<Value> {
+    operator_merge_typed(secrets, input).map(|outcome| outcome.raw)
 }
 
 #[cfg(test)]

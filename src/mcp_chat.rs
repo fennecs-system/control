@@ -970,13 +970,19 @@ struct Chats<'a, R, C> {
 impl<R: Remote, C: FnMut() -> io::Result<R>> control_mcp::Tools for Chats<'_, R, C> {
     fn list(&mut self) -> Vec<Value> {
         let mut tools = definitions(false, crate::permissions::read().mcp_approvals);
-        tools.extend(crate::operator_integrations::definitions());
+        tools.extend(
+            crate::operator_integrations::definitions()
+                .into_iter()
+                .filter(|tool| tool["name"].as_str().is_some_and(crate::tool_registry::bridge_forward)),
+        );
         tools
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
         let result = match self.connection.take().map_or_else(&mut *self.connect, Ok) {
             Ok(mut remote) => {
-                let result = if crate::operator_integrations::known(call.name) {
+                let result = if crate::operator_integrations::known(call.name)
+                    && crate::tool_registry::bridge_forward(call.name)
+                {
                     remote
                         .tool(call.name, call.arguments.clone())
                         .and_then(|value| serde_json::to_string(&value).map_err(io::Error::other))

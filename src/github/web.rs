@@ -23,42 +23,40 @@ const MERGE: &str = "/github/merge";
 const UNLOCK: &str = "/github/unlock";
 
 pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8]) -> Option<Response> {
-    let path = target.split_once('?').map_or(target, |(p, _)| p);
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !matches!(path, PAGE | CONFIGURE | MERGE | UNLOCK) {
         return None;
     }
     let response = match (method, path) {
-        ("GET", PAGE) => render_page(secrets, ""),
+        ("GET", PAGE) => {
+            let params = crate::fields(query);
+            let notice = match params.get("ok").map(String::as_str) {
+                Some("configured") => Some(Notice::Ok("Saved GitHub repository binding.".to_owned())),
+                Some("unlocked") => Some(Notice::Ok("Standard vault tier unlocked.".to_owned())),
+                Some("merged") => Some(Notice::Ok("Pull request merged.".to_owned())),
+                Some("already_merged") => Some(Notice::Ok("Pull request was already merged.".to_owned())),
+                _ => None,
+            };
+            render_page(secrets, "200 OK", notice)
+        }
         ("POST", CONFIGURE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
-            let note = match configure_from_form(&fields) {
-                Ok(message) => message,
-                Err(error) => error.to_string(),
-            };
-            render_page(secrets, &note)
+            match configure_from_form(&fields) {
+                Ok(()) => redirect("/github?ok=configured"),
+                Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+            }
         }
-        ("POST", UNLOCK) => {
-            let note = match unlock(secrets) {
-                Ok(()) => "Standard vault tier unlocked.".to_owned(),
-                Err(error) => error.to_string(),
-            };
-            render_page(secrets, &note)
-        }
+        ("POST", UNLOCK) => match unlock(secrets) {
+            Ok(()) => redirect("/github?ok=unlocked"),
+            Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+        },
         ("POST", MERGE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
-            let note = match merge_from_form(secrets, &fields) {
-                Ok(value) => {
-                    let pr = value["pull_request"].as_u64().unwrap_or(0);
-                    if value["result"]["already_merged"] == true || value["already_merged"] == true {
-                        format!("PR #{pr} was already merged.")
-                    } else {
-                        let sha = value["result"]["merge_sha"].as_str().unwrap_or("confirmed");
-                        format!("Merged PR #{pr} ({sha}).")
-                    }
-                }
-                Err(error) => error.to_string(),
-            };
-            render_page(secrets, &note)
+            match merge_from_form(secrets, &fields) {
+                Ok(outcome) if outcome.already_merged => redirect("/github?ok=already_merged"),
+                Ok(_) => redirect("/github?ok=merged"),
+                Err(error) => render_page(secrets, "400 Bad Request", Some(Notice::Error(error.to_string()))),
+            }
         }
         _ => Response::built(
             "405 Method Not Allowed",
@@ -71,6 +69,22 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
     Some(response)
 }
 
+fn redirect(location: &str) -> Response {
+    Response::built(
+        "303 See Other",
+        "text/plain",
+        b"",
+        &format!("Location: {location}\r\n"),
+        Policy::Restricted,
+    )
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Notice {
+    Ok(String),
+    Error(String),
+}
+
 fn unlock(secrets: &NodeSecrets) -> io::Result<()> {
     crate::secrets_cli::with_factor(|factor| {
         secrets
@@ -79,16 +93,32 @@ fn unlock(secrets: &NodeSecrets) -> io::Result<()> {
     })
 }
 
-fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<String> {
+fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
     let field = |name: &str| fields.get(name).map(|v| v.trim()).unwrap_or("");
     let repository = field("repository");
     let base = match field("base") {
         "" => "main",
         other => other,
     };
-    let token_secret = match field("token_secret") {
-        "" => DEFAULT_TOKEN_SECRET,
-        other => other,
+    let existing = configuration().ok().flatten();
+    let use_legacy_file = field("keep_legacy_token_file") == "yes";
+    let (token_file, token_secret) = if use_legacy_file {
+        let file = existing.as_ref().and_then(|c| c.token_file.clone());
+        if file.is_some() {
+            (file, None)
+        } else {
+            let name = match field("token_secret") {
+                "" => DEFAULT_TOKEN_SECRET,
+                other => other,
+            };
+            (None, Some(name.to_owned()))
+        }
+    } else {
+        let name = match field("token_secret") {
+            "" => DEFAULT_TOKEN_SECRET,
+            other => other,
+        };
+        (None, Some(name.to_owned()))
     };
     let ssh_secret = match field("ssh_secret") {
         "" => None,
@@ -98,23 +128,19 @@ fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<String> {
     let config = Configuration {
         repository: repository.to_owned(),
         source_root: crate::config::source_root()?,
-        token_file: None,
-        token_secret: Some(token_secret.to_owned()),
+        token_file,
+        token_secret,
         ssh_secret,
         base: base.to_owned(),
         allow_merge,
     };
-    save_configuration(&config)?;
-    Ok(format!(
-        "Saved GitHub binding for {} (base {}, token secret '{}', merge {}).",
-        config.repository,
-        config.base,
-        token_secret,
-        if config.allow_merge { "enabled" } else { "disabled" }
-    ))
+    save_configuration(&config)
 }
 
-fn merge_from_form(secrets: &NodeSecrets, fields: &HashMap<String, String>) -> io::Result<serde_json::Value> {
+fn merge_from_form(
+    secrets: &NodeSecrets,
+    fields: &HashMap<String, String>,
+) -> io::Result<super::operations::MergeOutcome> {
     let field = |name: &str| fields.get(name).map(|v| v.trim()).unwrap_or("");
     let pull_request: u32 = field("pull_request")
         .parse()
@@ -128,7 +154,7 @@ fn merge_from_form(secrets: &NodeSecrets, fields: &HashMap<String, String>) -> i
         "rebase" => MergeMethod::Rebase,
         _ => return Err(io::Error::other("Choose squash, merge or rebase.")),
     };
-    super::operations::operator_merge(
+    super::operations::operator_merge_typed(
         secrets,
         super::operations::MergeInput {
             pull_request,
@@ -148,14 +174,14 @@ pub(crate) struct GitView {
     pub(crate) token_secret: String,
     pub(crate) token_file_legacy: Option<String>,
     pub(crate) token_stored: Option<Tier>,
-    pub(crate) ssh_secret: String,
+    pub(crate) ssh_secret: Option<String>,
     pub(crate) ssh_stored: Option<Tier>,
     pub(crate) allow_merge: bool,
-    pub(crate) note: String,
+    pub(crate) notice: Option<Notice>,
 }
 
 impl GitView {
-    pub(crate) fn load(secrets: &NodeSecrets, note: &str) -> Self {
+    pub(crate) fn load(secrets: &NodeSecrets, notice: Option<Notice>) -> Self {
         let now = UnixSeconds(crate::config::unix_seconds());
         let standing = secrets.standing(now);
         let config = configuration().ok().flatten();
@@ -168,15 +194,14 @@ impl GitView {
                     }
                     Err(_) => (DEFAULT_TOKEN_SECRET.to_owned(), None),
                 };
-                let ssh = cfg.ssh_secret.unwrap_or_else(|| DEFAULT_SSH_SECRET.to_owned());
-                (cfg.repository, cfg.base, secret, file, ssh, cfg.allow_merge)
+                (cfg.repository, cfg.base, secret, file, cfg.ssh_secret, cfg.allow_merge)
             }
             None => (
                 String::new(),
                 "main".to_owned(),
                 DEFAULT_TOKEN_SECRET.to_owned(),
                 None,
-                DEFAULT_SSH_SECRET.to_owned(),
+                None,
                 false,
             ),
         };
@@ -189,6 +214,7 @@ impl GitView {
                     .map(|(_, entry)| entry.tier)
             })
         };
+        let ssh_lookup = ssh_secret.as_deref().unwrap_or(DEFAULT_SSH_SECRET);
         Self {
             vault_available,
             standing,
@@ -197,18 +223,18 @@ impl GitView {
             token_secret: token_secret.clone(),
             token_file_legacy,
             token_stored: find_tier(&token_secret),
-            ssh_secret: ssh_secret.clone(),
-            ssh_stored: find_tier(&ssh_secret),
+            ssh_stored: find_tier(ssh_lookup),
+            ssh_secret,
             allow_merge,
-            note: note.to_owned(),
+            notice,
         }
     }
 
     pub(crate) fn render(&self) -> String {
-        let note = if self.note.is_empty() {
-            String::new()
-        } else {
-            format!("<p class='save-confirmation' role='status'>{}</p>", escape(&self.note))
+        let note = match &self.notice {
+            None => String::new(),
+            Some(Notice::Ok(text)) => format!("<p class='save-confirmation' role='status'>{}</p>", escape(text)),
+            Some(Notice::Error(text)) => format!("<p class='save-error' role='alert'>{}</p>", escape(text)),
         };
 
         let vault_status = match self.standing {
@@ -239,21 +265,33 @@ impl GitView {
                     tier_label(self.token_stored)
                 ),
             };
+            let ssh_summary = match &self.ssh_secret {
+                Some(name) => format!(
+                    " · SSH key <code>{}</code> ({})",
+                    escape(name),
+                    tier_label(self.ssh_stored)
+                ),
+                None => String::new(),
+            };
             format!(
-                "<p>Bound to <code>{}</code> (base <code>{}</code>) · API token: {source} · SSH key <code>{}</code>: {} · Merge: <strong>{}</strong>.</p>",
+                "<p>Bound to <code>{}</code> (base <code>{}</code>) · API token: {source}{ssh_summary} · Merge: <strong>{}</strong>.</p>",
                 escape(&self.repository),
                 escape(&self.base),
-                escape(&self.ssh_secret),
-                tier_label(self.ssh_stored),
                 if self.allow_merge { "enabled" } else { "disabled" }
             )
         };
 
-        let tier_select = "<label>Vault tier<select name='tier' required><option value='everyday'>Everyday · available while Control runs</option><option value='standard' selected>Standard · hardware unlock session</option><option value='guarded'>Guarded · hardware approval per use</option></select></label>";
+        let tier_select = "<label>Vault tier<select name='tier' required><option value='everyday'>Everyday · available while Control runs</option><option value='standard' selected>Standard · hardware unlock session</option></select></label>";
 
+        let token_open = if self.token_stored.is_none() && self.token_file_legacy.is_none() {
+            " open"
+        } else {
+            ""
+        };
+        let ssh_default_name = self.ssh_secret.as_deref().unwrap_or(DEFAULT_SSH_SECRET);
         let vault_forms = if self.vault_available {
             format!(
-                "<details open><summary>Store GitHub API token in vault</summary>\
+                "<details{token_open}><summary>Store GitHub API token in vault</summary>\
                  <p class='muted'>Stored encrypted in Control's vault and never displayed or mounted into worker containers.</p>\
                  <form method='post' action='/secrets'>\
                  <input type='hidden' name='action' value='add'>\
@@ -274,26 +312,34 @@ impl GitView {
                  <label><input type='checkbox' name='replace' value='yes' checked> Replace existing secret</label>\
                  <button class='primary'>Save SSH key to vault</button></form></details>",
                 escape(&self.token_secret),
-                escape(&self.ssh_secret),
+                escape(ssh_default_name),
             )
         } else {
             String::new()
         };
 
         let merge_checked = if self.allow_merge { " checked" } else { "" };
+        let legacy_keep = match &self.token_file_legacy {
+            Some(path) => format!(
+                "<label><input type='checkbox' name='keep_legacy_token_file' value='yes' checked> Keep legacy token file (<code>{}</code>); uncheck to switch to vault secret</label>",
+                escape(path)
+            ),
+            None => String::new(),
+        };
         let binding_form = format!(
             "<details{open}><summary>Repository binding</summary>\
              <form method='post' action='{CONFIGURE}'>\
              <label>Repository (OWNER/REPO)<input name='repository' value='{}' placeholder='owner/repo' required maxlength='201'></label>\
              <label>Base branch<input name='base' value='{}' placeholder='main' required maxlength='200'></label>\
              <label>API token vault name<input name='token_secret' value='{}' required maxlength='64'></label>\
-             <label>SSH key vault name (optional)<input name='ssh_secret' value='{}' maxlength='64'></label>\
+             {legacy_keep}\
+             <label>SSH key vault name (optional)<input name='ssh_secret' value='{}' placeholder='{DEFAULT_SSH_SECRET}' maxlength='64'></label>\
              <label><input type='checkbox' name='allow_merge' value='yes'{merge_checked}> Allow PR merges (exact head SHA required)</label>\
              <button class='primary'>Save repository binding</button></form></details>",
             escape(&self.repository),
             escape(&self.base),
             escape(&self.token_secret),
-            escape(&self.ssh_secret),
+            escape(self.ssh_secret.as_deref().unwrap_or("")),
             open = if self.repository.is_empty() { " open" } else { "" },
         );
 
@@ -320,16 +366,16 @@ impl GitView {
                  {note}{binding_summary}{vault_status}{vault_forms}{binding_form}{merge_section}\
                  <p class='muted'>CLI: <code>control github configure --repository OWNER/REPO --token-secret {} [--ssh-secret {}] --allow-merge</code> · <code>control github merge PR --sha SHA</code> · MCP: <code>control.github.merge_pr</code>.</p>",
                 escape(&self.token_secret),
-                escape(&self.ssh_secret),
+                escape(ssh_default_name),
             ),
         )
     }
 }
 
-fn render_page(secrets: &NodeSecrets, note: &str) -> Response {
-    let html = GitView::load(secrets, note).render();
+fn render_page(secrets: &NodeSecrets, status: &str, notice: Option<Notice>) -> Response {
+    let html = GitView::load(secrets, notice).render();
     Response::built(
-        "200 OK",
+        status,
         "text/html; charset=utf-8",
         html.as_bytes(),
         "",
@@ -351,10 +397,10 @@ mod tests {
             token_secret: DEFAULT_TOKEN_SECRET.into(),
             token_file_legacy: None,
             token_stored: Some(Tier::Standard),
-            ssh_secret: DEFAULT_SSH_SECRET.into(),
+            ssh_secret: Some(DEFAULT_SSH_SECRET.into()),
             ssh_stored: None,
             allow_merge: true,
-            note: String::new(),
+            notice: None,
         };
         let html = view.render();
         assert!(html.contains("fennecs-system/control"));
@@ -364,16 +410,23 @@ mod tests {
         assert!(html.contains("Store Git SSH private key in vault"));
         assert!(html.contains("action='/github/merge'"));
         assert!(html.contains("<option value='squash' selected>"));
+        assert!(
+            !html.contains("value='guarded'"),
+            "unusable Guarded tier must not be offered"
+        );
     }
 
     #[test]
-    fn ssh_key_materialization_validates_and_scrubs_on_drop() {
+    fn ssh_key_materialization_validates_normalizes_crlf_and_scrubs_on_drop() {
         assert!(super::super::validate_ssh_private_key(b"not-a-key").is_err());
-        let sample = b"-----BEGIN OPENSSH PRIVATE KEY-----\ntest-material\n-----END OPENSSH PRIVATE KEY-----\n";
+        let sample = b"-----BEGIN OPENSSH PRIVATE KEY-----\r\ntest-material\r\n-----END OPENSSH PRIVATE KEY-----";
         let path = {
             let key = super::super::EphemeralSshKey::materialize(sample).expect("materialize");
             let p = key.path().to_path_buf();
             assert!(p.exists());
+            let written = std::fs::read(&p).unwrap();
+            assert!(!written.contains(&b'\r'), "CRLF must be normalized for OpenSSH");
+            assert!(written.ends_with(b"\n"));
             p
         };
         assert!(!path.exists(), "ephemeral SSH key must be scrubbed and deleted on drop");

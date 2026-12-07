@@ -372,10 +372,11 @@ fn json_rpc_lists_tools_and_reports_unavailable_control_as_a_tool_error() {
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     );
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(
-        tools.len(),
-        TOOLS.len() - 2 + crate::operator_integrations::definitions().len()
-    );
+    let forwarded_integrations = crate::operator_integrations::definitions()
+        .into_iter()
+        .filter(|tool| tool["name"].as_str().is_some_and(crate::tool_registry::bridge_forward))
+        .count();
+    assert_eq!(tools.len(), TOOLS.len() - 2 + forwarded_integrations);
     assert!(
         !tools
             .iter()
@@ -951,7 +952,11 @@ fn chat_bridge_envelopes_are_pinned() {
         &json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}),
     );
     let mut expected = definitions(false, crate::permissions::read().mcp_approvals);
-    expected.extend(crate::operator_integrations::definitions());
+    expected.extend(
+        crate::operator_integrations::definitions()
+            .into_iter()
+            .filter(|tool| tool["name"].as_str().is_some_and(crate::tool_registry::bridge_forward)),
+    );
     assert_eq!(listed, json!({"jsonrpc":"2.0","id":9,"result":{"tools":expected}}));
     let ok = dispatch(
         &mut connect,

@@ -212,7 +212,9 @@ pub(crate) fn save_configuration(value: &Configuration) -> io::Result<()> {
             ));
         }
     }
-    crate::config::write_private("github.json", &serde_json::to_vec_pretty(value)?)
+    crate::config::write_private("github.json", &serde_json::to_vec_pretty(value)?)?;
+    refresh_availability();
+    Ok(())
 }
 
 pub fn cli(args: &[String]) -> io::Result<()> {
@@ -616,8 +618,11 @@ pub(crate) fn with_vault_secret<T>(
 }
 
 /// Validates that a vault-stored SSH key looks like a PEM/OpenSSH private key
-/// and never exceeds the vault's bounded size.
+/// and never exceeds 64 KiB.
 pub(crate) fn validate_ssh_private_key(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return Err("SSH private key must be between 1 byte and 64 KiB.");
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| "SSH private key must be UTF-8 text.")?;
     let trimmed = text.trim();
     if trimmed.starts_with("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") && trimmed.contains("-----END ") {
@@ -639,22 +644,40 @@ impl EphemeralSshKey {
     pub(crate) fn materialize(bytes: &[u8]) -> io::Result<Self> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         validate_ssh_private_key(bytes).map_err(io::Error::other)?;
-        let dir = std::env::temp_dir().join(format!("control-ssh-{}", crate::ids::stamp()));
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join("id");
-        let mut normalized = zeroize::Zeroizing::new(bytes.to_vec());
+        // Normalize browser `<textarea>` CRLF line endings so OpenSSH parses keys cleanly.
+        let mut normalized = zeroize::Zeroizing::new(Vec::with_capacity(bytes.len() + 1));
+        for &b in bytes {
+            if b != b'\r' {
+                normalized.push(b);
+            }
+        }
         if !normalized.ends_with(b"\n") {
             normalized.push(b'\n');
         }
         let len = normalized.len();
+        let mut nonce = [0u8; 16];
+        fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let parent = crate::config::state("ssh-ephemeral").unwrap_or_else(|_| std::env::temp_dir());
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&parent);
+        let dir = parent.join(format!("k-{suffix}"));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let path = dir.join("id");
+        // Construct the guard before writing so `Drop` always scrubs/unlinks on partial failure.
+        let guard = Self {
+            dir,
+            path: path.clone(),
+            len,
+        };
         let mut file = fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&path)?;
         file.write_all(&normalized)?;
         file.sync_all()?;
-        Ok(Self { dir, path, len })
+        Ok(guard)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -676,16 +699,15 @@ impl Drop for EphemeralSshKey {
 
 /// Runs a trusted host Git operation with a vault-stored SSH private key
 /// materialized only for the duration of `run` and zeroized on drop.
+/// Releases `NodeSecrets` lock and zeroizes the in-memory `Secret` BEFORE invoking `run`.
 #[allow(dead_code)]
 pub(crate) fn with_vault_ssh_key<T>(
     secrets: &crate::node_secrets::NodeSecrets,
     name: &control_secrets::SecretName,
     run: impl FnOnce(&Path) -> io::Result<T>,
 ) -> io::Result<T> {
-    with_vault_secret(secrets, name, |secret| {
-        let key = EphemeralSshKey::materialize(secret.expose())?;
-        run(key.path())
-    })
+    let key = with_vault_secret(secrets, name, |secret| EphemeralSshKey::materialize(secret.expose()))?;
+    run(key.path())
 }
 
 struct Rest {

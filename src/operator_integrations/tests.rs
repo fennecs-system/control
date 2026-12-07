@@ -21,11 +21,11 @@ fn every_operator_surface_discovers_setup_and_documents_without_worker_vault_acc
         assert!(crate::tool_registry::bridge_forward(name));
     }
     let workers = crate::tool_registry::worker_definitions(true);
-    assert!(
-        !workers
-            .iter()
-            .any(|tool| tool["name"] == "control.google" || tool["name"] == "control.secrets")
-    );
+    assert!(!workers.iter().any(|tool| matches!(
+        tool["name"].as_str(),
+        Some("control.google" | "control.secrets" | "control.github.merge_pr")
+    )));
+    assert!(!crate::tool_registry::bridge_forward("control.github.merge_pr"));
     let doc = definitions()
         .into_iter()
         .find(|tool| tool["name"] == "control_google_doc")
