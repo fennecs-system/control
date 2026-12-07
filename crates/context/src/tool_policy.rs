@@ -132,6 +132,21 @@ policies! {
     "control.package.read" => (Package,false,Read,true),
     "control.package.import" => (Package,true,Hidden,true),
     "control.package.revoke" => (Package,true,Hidden,true),
+    "control.gate.decide" => (Chat,true,Hidden,true),
+    "control.accounts.list" => (Chat,false,Read,true),
+    "control.accounts.clear" => (Chat,false,Hidden,true),
+    "control.bots.list" => (Chat,false,Read,true),
+    "control.bot.manage" => (Chat,true,Hidden,true),
+    "control.room.claims" => (Room,false,Read,true),
+    "control.room.claim.release" => (Room,true,Hidden,true),
+    "control.room.plan" => (Room,false,Read,true),
+    "control.knowledge.graph" => (Knowledge,false,Read,true),
+    "control.knowledge.save" => (Knowledge,true,Hidden,true),
+    "control.runs.list" => (Chat,false,Read,true),
+    "control.run.cancel" => (Chat,true,Hidden,true),
+    "control.run.retry" => (Chat,true,Hidden,true),
+    "control.limits.read" => (Chat,false,Read,true),
+    "control.limits.set" => (Chat,true,Hidden,true),
 }
 pub fn lookup(name: &str) -> Option<&'static Policy> {
     POLICIES.iter().find(|p| p.name == name)

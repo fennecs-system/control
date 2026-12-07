@@ -215,42 +215,35 @@ fn terminal_folder_approval_uses_displayed_identity_and_retains_errors_without_a
             reader.read_line(&mut line).unwrap();
             let path = line.split_whitespace().nth(1).unwrap().to_owned();
             let mut length = 0;
-            let mut origin = String::new();
             loop {
                 line.clear();
                 reader.read_line(&mut line).unwrap();
                 if line == "\r\n" {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse::<usize>().unwrap();
-                    }
-                    if name.eq_ignore_ascii_case("origin") {
-                        origin = value.trim().to_owned();
-                    }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse::<usize>().unwrap();
                 }
             }
             let mut bytes = vec![0; length];
             reader.read_exact(&mut bytes).unwrap();
             if index == 0 || index == 2 {
-                assert_eq!(path, "/dm/c-fixture/project");
-                assert_eq!(origin, format!("http://{addr}"));
-                let fields: std::collections::HashMap<_, _> =
-                    Url::parse(&format!("http://fixture/?{}", String::from_utf8(bytes).unwrap()))
-                        .unwrap()
-                        .query_pairs()
-                        .into_owned()
-                        .collect();
-                assert_eq!(fields.len(), 2);
-                assert_eq!(fields["request"], "p-fixture");
-                assert_eq!(fields["approve"], "yes");
+                assert_eq!(path, "/mcp");
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["params"]["name"], "control.gate.decide");
+                assert_eq!(
+                    request["params"]["arguments"],
+                    json!({"kind":"folder","chat":"c-fixture","request":"p-fixture","decision":"approve"})
+                );
+                let response = json!({"jsonrpc":"2.0","id":request["id"],"result":{"isError":false,"structuredContent":{"data":{"ok":true}}}});
                 control_http::respond(
                     &mut stream,
-                    "303 See Other",
-                    "text/plain",
-                    b"",
-                    "Location: /dm/c-fixture\r\n",
+                    "200 OK",
+                    "application/json",
+                    response.to_string().as_bytes(),
+                    "",
                     control_http::Policy::Embedded,
                 )
                 .unwrap();
@@ -352,22 +345,14 @@ fn terminal_dismissal_names_the_displayed_request() {
             let mut bytes = vec![0; length];
             reader.read_exact(&mut bytes).unwrap();
             let response = if index == 0 {
-                assert_eq!(path, "/dm/c-fixture/project");
-                let fields: std::collections::HashMap<_, _> =
-                    Url::parse(&format!("http://fixture/?{}", String::from_utf8(bytes).unwrap()))
-                        .unwrap()
-                        .query_pairs()
-                        .into_owned()
-                        .collect();
+                assert_eq!(path, "/mcp");
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["params"]["name"], "control.gate.decide");
                 assert_eq!(
-                    (
-                        fields["dismiss"].as_str(),
-                        fields["request"].as_str(),
-                        fields["response"].as_str()
-                    ),
-                    ("yes", "p-fixture", "json")
+                    request["params"]["arguments"],
+                    json!({"kind":"folder","chat":"c-fixture","request":"p-fixture","decision":"dismiss"})
                 );
-                json!({"ok":true,"message":"Folder request dismissed."})
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"isError":false,"structuredContent":{"data":{"ok":true,"message":"Folder request dismissed."}}}})
             } else {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
@@ -515,39 +500,29 @@ fn terminal_port_decisions_require_explicit_loopback_and_use_operator_http() {
             reader.read_line(&mut line).unwrap();
             let path = line.split_whitespace().nth(1).unwrap().to_owned();
             let mut length = 0;
-            let mut origin = String::new();
             loop {
                 line.clear();
                 reader.read_line(&mut line).unwrap();
                 if line == "\r\n" {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse::<usize>().unwrap();
-                    }
-                    if name.eq_ignore_ascii_case("origin") {
-                        origin = value.trim().to_owned();
-                    }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse::<usize>().unwrap();
                 }
             }
             let mut bytes = vec![0; length];
             reader.read_exact(&mut bytes).unwrap();
             let value = if index == 0 {
-                assert_eq!(path, "/tools/ports");
-                assert_eq!(origin, format!("http://{addr}"));
-                let fields: std::collections::HashMap<_, _> =
-                    Url::parse(&format!("http://fixture/?{}", String::from_utf8(bytes).unwrap()))
-                        .unwrap()
-                        .query_pairs()
-                        .into_owned()
-                        .collect();
-                assert_eq!(fields["id"], "port-fixture");
-                assert_eq!(fields["revoke"], "yes");
-                assert_eq!(fields["seconds"], "-1");
-                assert_eq!(fields["return_chat"], "c-fixture");
-                assert!(!fields.contains_key("loopback"));
-                json!({"ok":true})
+                assert_eq!(path, "/mcp");
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["params"]["name"], "control.gate.decide");
+                assert_eq!(
+                    request["params"]["arguments"],
+                    json!({"kind":"port","chat":"c-fixture","request":"port-fixture","decision":"deny","loopback":false,"seconds":-1})
+                );
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"isError":false,"structuredContent":{"data":{"ok":true}}}})
             } else {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();

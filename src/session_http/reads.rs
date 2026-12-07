@@ -24,6 +24,13 @@ pub(crate) enum ReadTool {
     HistorySearch(Value),
     FactoryGraph(String),
     FactoryPlan(Value),
+    AccountsList,
+    BotsList,
+    RoomClaims(Value),
+    RoomPlan(Value),
+    KnowledgeGraph,
+    RunsList(Value),
+    LimitsRead,
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -56,6 +63,13 @@ impl ReadTool {
             "control.history.search" => Self::HistorySearch(arguments.clone()),
             "control.factory.graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
             "control.factory.apply" if arguments["dry_run"] == true => Self::FactoryPlan(arguments.clone()),
+            "control.accounts.list" => Self::AccountsList,
+            "control.bots.list" => Self::BotsList,
+            "control.room.claims" => Self::RoomClaims(arguments.clone()),
+            "control.room.plan" => Self::RoomPlan(arguments.clone()),
+            "control.knowledge.graph" => Self::KnowledgeGraph,
+            "control.runs.list" => Self::RunsList(arguments.clone()),
+            "control.limits.read" => Self::LimitsRead,
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -82,6 +96,13 @@ impl ReadTool {
                 Viewed::FactoryGraph(crate::factory::Graph::of(state, &search, crate::bots::now_ms()))
             }
             Self::FactoryPlan(args) => Viewed::Value(crate::factory::plan_only(state, &args)?),
+            Self::AccountsList => Viewed::Value(crate::operator_tools::accounts_list(state)),
+            Self::BotsList => Viewed::Value(crate::operator_tools::bots_list(state)),
+            Self::RoomClaims(args) => Viewed::Value(crate::operator_tools::room_claims(state, &args)?),
+            Self::RoomPlan(args) => Viewed::Value(crate::operator_tools::room_plan(state, &args)?),
+            Self::KnowledgeGraph => Viewed::Value(crate::operator_tools::knowledge_graph(state)),
+            Self::RunsList(args) => Viewed::Value(crate::operator_tools::runs_list(state, &args)?),
+            Self::LimitsRead => Viewed::Value(crate::operator_tools::limits_read(state)),
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),

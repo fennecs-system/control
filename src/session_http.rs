@@ -454,6 +454,22 @@ fn tool_change(
         crate::inference::set_default(&mut state.runtime, arguments, crate::providers::save_settings)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into)
+    } else if name == "control.accounts.clear" {
+        crate::operator_tools::accounts_clear(state, arguments)
+            .map(|value| (value, Effects::none()))
+            .map_err(Into::into)
+    } else if name == "control.bot.manage" {
+        crate::operator_tools::bot_manage(state, arguments).map_err(Into::into)
+    } else if name == "control.room.claim.release" {
+        crate::operator_tools::room_claim_release(state, arguments).map_err(Into::into)
+    } else if name == "control.knowledge.save" {
+        crate::operator_tools::knowledge_save(state, arguments).map_err(Into::into)
+    } else if name == "control.run.cancel" {
+        crate::operator_tools::run_cancel(state, arguments).map_err(Into::into)
+    } else if name == "control.run.retry" {
+        crate::operator_tools::run_retry(state, arguments).map_err(Into::into)
+    } else if name == "control.limits.set" {
+        crate::operator_tools::limits_set(state, arguments).map_err(Into::into)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
@@ -544,6 +560,8 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
         let result: Result<Value, std::borrow::Cow<'static, str>> = if let Some(read) = ReadTool::of(name, arguments) {
             // The steps `/mcp` takes around the lock, here under it.
             read.view(state).and_then(reads::Viewed::value).map_err(Into::into)
+        } else if name == "control.accounts.clear" {
+            crate::operator_tools::accounts_clear(state, arguments).map_err(Into::into)
         } else if name == "control.chat.delete" {
             crate::cleanup::delete_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
         } else if name == "control.state.prune" {

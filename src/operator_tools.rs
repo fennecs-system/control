@@ -1,0 +1,746 @@
+//! Canonical operator control-plane MCP primitives that bridge the web UI /
+//! CLI / external-harness gaps and eliminate HTML-form backdoors in
+//! `control-client::Hive`.
+//!
+//! Every read tool here runs through `session_http::reads` (lock-free snapshot
+//! read); every write tool validates inputs and persists through the store's
+//! save/checkpoint path.
+use crate::State;
+use crate::application::effects::Effects;
+use crate::store::{Save, Store};
+use control_effect::spawn::{Spawner, Start};
+use control_knowledge::{Index, Kind, Note, Target};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io;
+
+/// Tool schemas registered into the operator `/mcp` catalogue (never added to
+/// worker prompt policies).
+pub(crate) fn definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "control.gate.decide",
+            "description": concat!(
+                "Decide an operator approval gate (port, folder, knowledge proposal, bot request, grant, or ",
+                "design question) over MCP without submitting HTML forms or slash-command strings."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["port", "folder", "knowledge", "bot", "grant", "question"]},
+                    "decision": {"type": "string", "enum": ["allow", "deny", "approve", "dismiss", "accept", "reject"]},
+                    "chat": {"type": "string", "maxLength": 128},
+                    "request": {"type": "string", "maxLength": 160},
+                    "loopback": {"type": "boolean", "default": false},
+                    "seconds": {"type": "integer", "minimum": -1, "maximum": 86400},
+                    "answer": {"type": "string", "maxLength": 4000}
+                },
+                "required": ["kind"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.accounts.list",
+            "description": "List cooling and rate-limited provider accounts and held runs.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.accounts.clear",
+            "description": "Clear a provider account's cooldown so its held turns can start.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "provider": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "account": {"type": "string", "minLength": 1, "maxLength": 64}
+                },
+                "required": ["provider", "account"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.bots.list",
+            "description": "List all defined bots with their status, priority, surface threshold, budget, and subscriptions.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.bot.manage",
+            "description": "Control a bot: pause, resume, stop, or adjust priority (opportunistic|normal|immediate) or surface threshold (0-100).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "action": {"type": "string", "enum": ["pause", "resume", "stop", "priority", "threshold"]},
+                    "value": {"type": "string", "maxLength": 64}
+                },
+                "required": ["id", "action"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.room.claims",
+            "description": "List claims (active, blocked, done, abandoned) in a room.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"room": {"type": "string", "minLength": 1, "maxLength": 128}},
+                "required": ["room"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.room.claim.release",
+            "description": "Release a room claim whose owner can no longer act, checked against its exact revision.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "room": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "key": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "revision": {"type": "integer", "minimum": 1}
+                },
+                "required": ["room", "key", "revision"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.room.plan",
+            "description": "Read the dependency DAG plan and ready/blocked claim frontier for a room.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"room": {"type": "string", "minLength": 1, "maxLength": 128}},
+                "required": ["room"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.knowledge.graph",
+            "description": "Return the knowledge graph as structured JSON: nodes, resolved directed edges, unresolved links, and orphan notes.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.knowledge.save",
+            "description": "Create or update a knowledge note directly as the operator (base_revision required when updating an existing note).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "body": {"type": "string", "maxLength": crate::knowledge::BODY_CHARS},
+                    "description": {"type": "string", "maxLength": 300},
+                    "type": {"type": "string", "enum": ["user", "feedback", "project", "reference"]},
+                    "folder": {"type": "string", "maxLength": 240},
+                    "base_revision": {"type": "integer", "minimum": 1}
+                },
+                "required": ["name", "body"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.runs.list",
+            "description": "List recent runs across the node, optionally filtered by chat ID or status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "chat": {"type": "string", "maxLength": 128},
+                    "status": {"type": "string", "maxLength": 32},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.run.cancel",
+            "description": "Cancel a chat's active run, a specific run ID, or the whole spawned team (`scope: \"all\"`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "scope": {"type": "string", "maxLength": 128}
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.run.retry",
+            "description": "Re-queue a failed, cancelled, or interrupted run by its run ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 128}},
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.limits.read",
+            "description": "Read the node's active execution and hive scheduling limits.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.limits.set",
+            "description": "Update live node scheduling limits (validated against hard safety bounds).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "max_parallel_runs": {"type": "integer", "minimum": 1, "maximum": crate::scheduler::MAX_PARALLEL},
+                    "max_agents_per_root": {"type": "integer", "minimum": 1, "maximum": 65536},
+                    "max_pending_agent_intents": {"type": "integer", "minimum": 1, "maximum": 65536},
+                    "max_advisors_per_root": {"type": "integer", "minimum": 0, "maximum": 64},
+                    "local_agent_steps": {"type": "integer", "minimum": 1, "maximum": 256},
+                    "operator_notices_per_hour": {"type": "integer", "minimum": 0, "maximum": 120}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Read projections (called via ReadTool under lock-free Snapshot reads)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn accounts_list(state: &State) -> Value {
+    let notes = crate::providers::accounts::notes(&state.runtime, crate::providers::accounts::now());
+    serde_json::to_value(notes).expect("account notes serialize")
+}
+
+pub(crate) fn bots_list(state: &State) -> Value {
+    let supervisor = state.bots.supervisor();
+    let now = control_effect::machine::Now(crate::bots::now_ms());
+    let bots: Vec<Value> = supervisor
+        .definitions()
+        .map(|def| {
+            let chat_id = def.chat.0.as_str();
+            let title = crate::callsigns::name_or_id(&state.chats, chat_id);
+            let status = match supervisor.status(&def.bot) {
+                Some(control_bot::Status::WaitingTurn) => "running",
+                Some(control_bot::Status::Paused) => "paused",
+                Some(control_bot::Status::Stopping) => "stopping",
+                Some(control_bot::Status::Ready) => "ready",
+                None => "stopped",
+            };
+            json!({
+                "id": chat_id,
+                "title": title,
+                "kind": state.bots.kind(chat_id),
+                "status": status,
+                "priority": format!("{:?}", def.priority).to_lowercase(),
+                "surface_threshold": def.surface_threshold,
+                "turns_in_window": supervisor.turns_in_window(&def.bot, now),
+                "turns_per_window": def.budget.turns_per_window,
+                "budget_exhausted": supervisor.budget_exhausted(&def.bot),
+                "sources": def.sources.len(),
+                "pending": supervisor.pending_count(&def.bot),
+            })
+        })
+        .collect();
+    json!({
+        "count": bots.len(),
+        "requested": state.bots.requested_len(),
+        "bots": bots,
+    })
+}
+
+pub(crate) fn room_claims(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    let room = arguments["room"].as_str().map(str::trim).unwrap_or("");
+    if !crate::rooms::valid(room) {
+        return Err("Invalid room address.");
+    }
+    let claims = crate::rooms::claims::listed(state, room);
+    Ok(json!({
+        "room": room,
+        "count": claims.len(),
+        "claims": claims,
+    }))
+}
+
+pub(crate) fn room_plan(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    let room = arguments["room"].as_str().map(str::trim).unwrap_or("");
+    if !crate::rooms::valid(room) {
+        return Err("Invalid room address.");
+    }
+    Ok(crate::rooms::plan::plan(state, room))
+}
+
+pub(crate) fn knowledge_graph(state: &State) -> Value {
+    let entries = crate::knowledge::entries(&state.documents);
+    let index = Index::of(&entries);
+    let mut nodes = Vec::with_capacity(state.documents.len());
+    let mut edges = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut orphans = Vec::new();
+
+    for (at, doc) in state.documents.iter().enumerate() {
+        let note = Note::parse(&doc.body);
+        let links = index.links(at);
+        let backlink_count = index.backlinks(at).count();
+        let mut resolved_out = 0usize;
+        for target in links {
+            match target {
+                Target::Entry(to) => {
+                    resolved_out += 1;
+                    edges.push(json!({
+                        "from": doc.id,
+                        "to": state.documents[*to].id,
+                    }));
+                }
+                Target::Unresolved(name) => {
+                    unresolved.push(json!({
+                        "from": doc.id,
+                        "target": name.as_str(),
+                    }));
+                }
+            }
+        }
+        if resolved_out == 0 && backlink_count == 0 {
+            orphans.push(doc.id.clone());
+        }
+        nodes.push(json!({
+            "id": doc.id,
+            "title": doc.title,
+            "type": note.kind.map(Kind::as_str),
+            "description": note.description,
+            "folder": doc.folder,
+            "revision": doc.revision,
+            "updated": doc.saved_at,
+            "out_links": resolved_out,
+            "backlinks": backlink_count,
+        }));
+    }
+
+    json!({
+        "node_count": nodes.len(),
+        "edge_count": edges.len(),
+        "nodes": nodes,
+        "edges": edges,
+        "unresolved": unresolved,
+        "orphans": orphans,
+    })
+}
+
+pub(crate) fn runs_list(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    let chat = arguments["chat"].as_str().filter(|s| !s.is_empty());
+    let status = arguments["status"].as_str().filter(|s| !s.is_empty());
+    let limit = arguments["limit"].as_u64().map(|n| n.clamp(1, 200) as usize).unwrap_or(30);
+    let runs: Vec<Value> = state
+        .runtime
+        .runs
+        .iter()
+        .rev()
+        .filter(|run| chat.is_none_or(|id| run.chat_id.as_deref() == Some(id)))
+        .filter(|run| status.is_none_or(|want| run.status.as_str().eq_ignore_ascii_case(want)))
+        .take(limit)
+        .map(|run| {
+            let last = run.attempts.last();
+            json!({
+                "id": run.id().as_str(),
+                "chat_id": run.chat_id,
+                "status": run.status.as_str(),
+                "backend": run.target.backend.id(),
+                "model": run.target.model,
+                "attempts": run.attempts.len(),
+                "objective": run.objective.chars().take(160).collect::<String>(),
+                "tokens": last.and_then(|a| a.tokens).map(|t| json!({
+                    "input": t.input_tokens,
+                    "cached_input": t.cached_input_tokens,
+                    "output": t.output_tokens,
+                })),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "count": runs.len(),
+        "total": state.runtime.runs.len(),
+        "runs": runs,
+    }))
+}
+
+pub(crate) fn limits_read(state: &State) -> Value {
+    serde_json::to_value(&state.runtime.execution).expect("execution limits serialize")
+}
+
+// ---------------------------------------------------------------------------
+// Write operations
+// ---------------------------------------------------------------------------
+
+/// Unlocked entry point for `control.gate.decide` (needed because port and
+/// folder approvals perform I/O or spawn background import tasks outside the
+/// state lock).
+pub(crate) fn gate_decide_unlocked(
+    shared: &Store,
+    spawner: &Spawner,
+    arguments: &Value,
+    effects: &mut Vec<Start>,
+) -> Result<Value, String> {
+    let kind = arguments["kind"].as_str().ok_or("Missing gate kind.")?;
+    match kind {
+        "port" => {
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing port request ID.")?;
+            let chat = arguments["chat"].as_str().filter(|id| crate::chat::valid_id(id));
+            let decision = arguments["decision"].as_str().unwrap_or("");
+            let allow = match decision {
+                "allow" | "approve" => true,
+                "deny" | "reject" | "dismiss" => false,
+                _ => return Err("Port decision must be allow or deny.".into()),
+            };
+            let loopback = arguments["loopback"].as_bool().unwrap_or(false);
+            let seconds = arguments["seconds"].as_i64().unwrap_or(-1);
+            crate::ports::decide_operator(
+                shared,
+                spawner,
+                chat,
+                request,
+                allow,
+                loopback,
+                seconds,
+                crate::storage::submit,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "kind": "port",
+                "request": request,
+                "decision": if allow { "allow" } else { "deny" },
+            }))
+        }
+        "folder" => {
+            let chat = arguments["chat"]
+                .as_str()
+                .filter(|id| crate::chat::valid_id(id))
+                .ok_or("Missing or invalid chat ID.")?;
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing folder request ID.")?;
+            let decision = arguments["decision"].as_str().unwrap_or("");
+            match decision {
+                "approve" | "allow" => {
+                    crate::projects::approve_operator(shared, chat, request, crate::storage::submit, effects)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({
+                        "ok": true,
+                        "kind": "folder",
+                        "chat": chat,
+                        "request": request,
+                        "decision": "approve",
+                    }))
+                }
+                "dismiss" | "deny" | "reject" => {
+                    let message =
+                        crate::projects::dismiss_operator(shared, chat, request, crate::storage::submit)
+                            .map_err(|e| e.to_string())?;
+                    Ok(json!({
+                        "ok": true,
+                        "kind": "folder",
+                        "chat": chat,
+                        "request": request,
+                        "decision": "dismiss",
+                        "message": message,
+                    }))
+                }
+                _ => Err("Folder decision must be approve or dismiss.".into()),
+            }
+        }
+        "knowledge" => {
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing knowledge proposal ID.")?;
+            let decision = arguments["decision"].as_str().unwrap_or("");
+            let verdict = match decision {
+                "accept" | "allow" | "approve" => "accepted",
+                "reject" | "deny" | "dismiss" => "rejected",
+                _ => return Err("Knowledge decision must be accept or reject.".into()),
+            };
+            let index = request.strip_prefix("claim:").unwrap_or(request);
+            let mut fields = HashMap::new();
+            fields.insert("id".to_owned(), index.to_owned());
+            fields.insert("decision".to_owned(), verdict.to_owned());
+            shared
+                .staged_with(
+                    |state, stage| {
+                        crate::knowledge_tools::review_action(
+                            state,
+                            "/review",
+                            &fields,
+                            crate::config::unix_seconds(),
+                            |s| stage.save(s),
+                        )
+                        .map_err(io::Error::other)
+                    },
+                    crate::storage::submit,
+                )
+                .map_err(|_| "Control state is unavailable.".to_owned())?
+                .wait()
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "kind": "knowledge",
+                "request": request,
+                "decision": verdict,
+            }))
+        }
+        "bot" | "grant" | "question" => {
+            let chat = arguments["chat"]
+                .as_str()
+                .filter(|id| crate::chat::valid_id(id))
+                .ok_or("Missing or invalid chat ID.")?;
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing request ID.")?;
+            let command = match kind {
+                "bot" | "grant" => {
+                    let verdict = match arguments["decision"].as_str().unwrap_or("") {
+                        "allow" | "approve" | "accept" => "allow",
+                        "deny" | "reject" | "dismiss" => "deny",
+                        _ => return Err("Decision must be allow or deny.".into()),
+                    };
+                    format!("/{kind} {verdict} {request}")
+                }
+                "question" => {
+                    let answer = arguments["answer"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Missing answer for design question.")?;
+                    format!("/answer {request} {answer}")
+                }
+                _ => unreachable!(),
+            };
+            let send_args = json!({"id": chat, "message": command});
+            let detail = shared
+                .staged_with(
+                    |state, mut stage| {
+                        let tx = crate::store::legacy_tx();
+                        let targets = [chat].into_iter().collect();
+                        let checkpoint = crate::chat::Checkpoint::for_send(state, &targets, &command);
+                        let result = crate::chat::send_applied(state, &send_args, tx);
+                        match result {
+                            Ok(wake) => {
+                                if stage.save_then(state, wake).is_err() {
+                                    checkpoint.restore(state);
+                                    return Err(io::Error::other("Could not save decision."));
+                                }
+                                crate::chat::detail(state, chat).map_err(io::Error::other)
+                            }
+                            Err(err) => {
+                                checkpoint.restore(state);
+                                Err(io::Error::other(err.to_string()))
+                            }
+                        }
+                    },
+                    crate::storage::submit,
+                )
+                .map_err(|_| "Control state is unavailable.".to_owned())?
+                .wait()
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "kind": kind,
+                "chat": chat,
+                "request": request,
+                "detail": detail,
+            }))
+        }
+        _ => Err("Unknown gate kind.".into()),
+    }
+}
+
+pub(crate) fn accounts_clear(state: &mut State, arguments: &Value) -> Result<Value, &'static str> {
+    let provider = arguments["provider"].as_str().ok_or("Missing provider.")?;
+    let account = arguments["account"].as_str().ok_or("Missing account.")?;
+    let mut fields = HashMap::new();
+    fields.insert("provider".to_owned(), provider.to_owned());
+    fields.insert("account".to_owned(), account.to_owned());
+    crate::providers::clear_account(&mut state.runtime, &fields)?;
+    Ok(json!({
+        "ok": true,
+        "provider": provider,
+        "account": account,
+    }))
+}
+
+pub(crate) fn bot_manage(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+    let id = arguments["id"]
+        .as_str()
+        .filter(|id| crate::chat::valid_id(id))
+        .ok_or("Missing or invalid chat ID.")?;
+    let action = arguments["action"].as_str().ok_or("Missing bot action.")?;
+    let option = match action {
+        "pause" => "pause".to_owned(),
+        "resume" => "resume".to_owned(),
+        "stop" => "off".to_owned(),
+        "priority" => {
+            let value = arguments["value"].as_str().ok_or("Missing priority value.")?;
+            format!("priority {value}")
+        }
+        "threshold" => {
+            let value = arguments["value"].as_str().ok_or("Missing threshold value.")?;
+            format!("threshold {value}")
+        }
+        _ => return Err("Unsupported bot action."),
+    };
+    let message = crate::bots::command(state, id, &option)?;
+    Ok((
+        json!({
+            "ok": true,
+            "id": id,
+            "action": action,
+            "message": message,
+        }),
+        Effects::none(),
+    ))
+}
+
+pub(crate) fn room_claim_release(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+    let room = arguments["room"].as_str().map(str::trim).unwrap_or("");
+    if !crate::rooms::valid(room) {
+        return Err("Invalid room address.");
+    }
+    let key = arguments["key"].as_str().map(str::trim).unwrap_or("");
+    if !crate::rooms::claims::valid_key(key) {
+        return Err("Invalid claim key.");
+    }
+    let revision = arguments["revision"].as_u64().ok_or("Missing claim revision.")?;
+    let resolved = crate::rooms::claims::operator_release(state, room, key, revision)?;
+    crate::bots::claim_resolved(state, &resolved);
+    Ok((
+        json!({
+            "ok": true,
+            "room": resolved.room,
+            "key": resolved.key,
+            "revision": resolved.revision,
+            "outcome": "released",
+        }),
+        Effects::none(),
+    ))
+}
+
+pub(crate) fn knowledge_save(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+    let name = arguments["name"].as_str().ok_or("Missing note name.")?;
+    let raw_body = arguments["body"].as_str().ok_or("Missing note body.")?;
+    let description = arguments["description"].as_str().filter(|d| !d.trim().is_empty());
+    if description.is_some_and(|d| d.chars().count() > 300) {
+        return Err("Keep a description within 300 characters.");
+    }
+    let kind = arguments["type"]
+        .as_str()
+        .map(|k| Kind::parse(k).ok_or("type is user, feedback, project or reference"))
+        .transpose()?;
+    let body = if description.is_none() && kind.is_none() {
+        raw_body.to_owned()
+    } else if Note::parse(raw_body).front_matter {
+        return Err("Give description and type in the body's front matter or as fields, not both.");
+    } else {
+        control_knowledge::note::compose(description, kind, raw_body)
+    };
+    let base_revision = arguments["base_revision"].as_u64();
+    let mut change = crate::knowledge::plan_note(&state.documents, name, body, base_revision)?;
+    if let Some(folder) = arguments["folder"].as_str() {
+        change.folder = crate::knowledge::folders::selected(folder)?;
+    }
+    let new_id = format!("doc-{}", crate::ids::stamp());
+    let now = crate::config::unix_seconds();
+    let (position, doc) = crate::knowledge::admit_note(&state.documents, &change, new_id, now)?;
+    let out = json!({
+        "ok": true,
+        "id": doc.id,
+        "title": doc.title,
+        "revision": doc.revision,
+        "folder": doc.folder,
+    });
+    match position {
+        Some(at) => state.documents[at] = doc.into(),
+        None => state.documents.push(doc.into()),
+    }
+    Ok((out, Effects::none()))
+}
+
+pub(crate) fn run_cancel(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+    let id = arguments["id"]
+        .as_str()
+        .filter(|id| crate::chat::valid_id(id))
+        .ok_or("Missing or invalid chat ID.")?;
+    let scope = arguments["scope"].as_str().unwrap_or("");
+    let command = crate::application::cancel::Scope::parse(scope).command();
+    let tx = crate::store::legacy_tx();
+    let effects = crate::chat::send_applied(state, &json!({"id": id, "message": command}), tx)
+        .map_err(|_| "Could not cancel run.")?;
+    let detail = crate::chat::detail(state, id)?;
+    Ok((
+        json!({
+            "ok": true,
+            "id": id,
+            "command": command,
+            "detail": detail,
+        }),
+        effects,
+    ))
+}
+
+pub(crate) fn run_retry(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+    let id = arguments["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Missing run ID.")?;
+    if !state.runtime.runs.iter().any(|r| r.id().as_str() == id) {
+        return Err("Run not found.");
+    }
+    state.runtime.retry(id);
+    Ok((
+        json!({
+            "ok": true,
+            "id": id,
+        }),
+        Effects::wake(),
+    ))
+}
+
+pub(crate) fn limits_set(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+    let mut updated = state.runtime.execution.clone();
+    if let Some(v) = arguments["max_parallel_runs"].as_u64() {
+        updated.max_parallel_runs = v as usize;
+    }
+    if let Some(v) = arguments["max_agents_per_root"].as_u64() {
+        updated.max_agents_per_root = v as usize;
+    }
+    if let Some(v) = arguments["max_pending_agent_intents"].as_u64() {
+        updated.max_pending_agent_intents = v as usize;
+    }
+    if let Some(v) = arguments["max_advisors_per_root"].as_u64() {
+        updated.max_advisors_per_root = v as usize;
+    }
+    if let Some(v) = arguments["local_agent_steps"].as_u64() {
+        updated.local_agent_steps = v as usize;
+    }
+    if let Some(v) = arguments["operator_notices_per_hour"].as_u64() {
+        updated.operator_notices_per_hour = v as usize;
+    }
+    let validated = updated.validate().map_err(|_| "Invalid scheduling limit value.")?;
+    state.runtime.execution = validated.clone();
+    Ok((
+        serde_json::to_value(validated).expect("limits serialize"),
+        Effects::wake(),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

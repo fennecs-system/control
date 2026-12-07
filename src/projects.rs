@@ -1528,6 +1528,75 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
         .wait()?
 }
 
+/// Typed operator folder dismissal shared by `POST /dm/{id}/project` and
+/// `control.gate.decide`.
+pub(crate) fn dismiss_operator(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<String> {
+    shared
+        .staged_with(
+            |state, mut stage| {
+                let index = state
+                    .chats
+                    .iter()
+                    .position(|c| c.id == id)
+                    .ok_or_else(|| io::Error::other("Chat not found"))?;
+                let (previous, runs, notice) = (
+                    state.chats[index].clone(),
+                    state.runtime.runs.len(),
+                    state.runtime.notice.clone(),
+                );
+                let message = match dismiss(state, id, request).map_err(io::Error::other)? {
+                    None => "That folder request was already dismissed, replaced or approved; nothing changed.",
+                    Some(outcome) => {
+                        let wake = if matches!(outcome, crate::approvals::Outcome::Resumed(_)) {
+                            Effects::wake()
+                        } else {
+                            Effects::none()
+                        };
+                        if stage.save_then(state, wake).is_err() {
+                            state.chats[index] = previous;
+                            state.runtime.runs.truncate(runs);
+                            state.runtime.notice = notice;
+                            return Err(io::Error::other(
+                                "Could not save the dismissal; the request is unchanged",
+                            ));
+                        }
+                        crate::live_updates::notify();
+                        DISMISSED
+                    }
+                };
+                Ok(message.to_owned())
+            },
+            save,
+        )?
+        .wait()?
+}
+
+/// Typed operator folder approval shared by `POST /dm/{id}/project` and
+/// `control.gate.decide`. Starts the background import (appending its `Start`
+/// effect into `effects`) and confirms the request was accepted.
+pub(crate) fn approve_operator(
+    shared: &Store,
+    id: &str,
+    request: &str,
+    save: Submit,
+    effects: &mut Vec<Start>,
+) -> io::Result<()> {
+    effects.extend(start(shared, id, request, save)?);
+    shared.read(|state| {
+        let current = state.chats.iter().find(|c| c.id == id).and_then(|c| c.project.as_ref());
+        let running = importing(id).is_some_and(|import| import.request == request);
+        match current.filter(|p| p.request == request) {
+            Some(p) if running || !p.needs_approval() => Ok(()),
+            Some(p) => Err(io::Error::other(
+                p.error
+                    .clone()
+                    .unwrap_or_else(|| "Folder was not opened; review the request".into()),
+            )),
+            None => Err(io::Error::other("Project request changed; review the current request")),
+        }
+    })?
+}
+
 pub fn http(
     stream: &mut impl Write,
     shared: &Store,

@@ -180,6 +180,8 @@ pub const TOOLS: [Tool; 39] = [
         href: None,
         aliases: "bot persistent callback wake listen timer swarm",
         mcp_names: &[
+            op("control.bots.list"),
+            op("control.bot.manage"),
             w("control_bot_request", "request a persistent event-woken bot")
                 .core(WORKERS)
                 .brief(concat!(
@@ -529,6 +531,8 @@ pub const TOOLS: [Tool; 39] = [
             op("control.knowledge.folders"),
             op("control.knowledge.folder.create"),
             op("control.knowledge.move"),
+            op("control.knowledge.graph"),
+            op("control.knowledge.save"),
             w("control_knowledge_search", "search documents").judge(),
             w("control_knowledge_read", "read a document").judge(),
             w("control_knowledge_lookup", "find a note and its backlinks").judge(),
@@ -707,6 +711,9 @@ pub const TOOLS: [Tool; 39] = [
             op("control.rooms.list"),
             op("control.room.read"),
             op("control.room.post"),
+            op("control.room.claims"),
+            op("control.room.claim.release"),
+            op("control.room.plan"),
             w("control_room_list", "list channels").judge(),
             w("control_room_read", "read room posts and participants")
                 .core(ALL)
@@ -779,6 +786,11 @@ pub const TOOLS: [Tool; 39] = [
             op("control.history.search"),
             op("control.factory.graph"),
             op("control.factory.apply"),
+            op("control.runs.list"),
+            op("control.run.cancel"),
+            op("control.run.retry"),
+            op("control.limits.read"),
+            op("control.limits.set"),
             w("control_chat", "drive DMs in its own task (operator opt-in)"),
         ],
         execution: "local Rust / chat service",
@@ -814,6 +826,9 @@ pub const TOOLS: [Tool; 39] = [
             op("control.models.list"),
             op("control.models.default"),
             op("control.gates.list"),
+            op("control.gate.decide"),
+            op("control.accounts.list"),
+            op("control.accounts.clear"),
             w("control_models_list", "models").judge(),
             w("control_model_deploy", "deploy model"),
         ],

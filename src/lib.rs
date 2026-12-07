@@ -35,6 +35,7 @@ mod ids;
 mod inference;
 mod observe;
 mod operator_integrations;
+mod operator_tools;
 mod pagination;
 mod turn_context;
 #[path = "../tools/service-runner/frame.rs"]

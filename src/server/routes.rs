@@ -268,7 +268,7 @@ pub(crate) fn respond(
     if web_access::http(&mut gated_out, state, method, path, body) {
         return Response::Built(out);
     }
-    if let Some(reply) = mcp_http::handle(state, spawner, method, path, header, body) {
+    if let Some(reply) = mcp_http::handle_with_effects(state, spawner, method, path, header, body, effects) {
         return Response::Built(gated(state, reply));
     }
     if github::http(&mut gated_out, state, method, path, body) {
