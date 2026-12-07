@@ -66,8 +66,16 @@ mod tests {
     #[test]
     fn setup_logo_pulse_traces_unicursal_command_mark_straight_through_crossings() {
         let css = include_str!("../assets/desktop-setup.css");
-        let after = css.split("offset-path: path(\"").nth(2).expect("pulse offset-path");
-        let path = after.split('"').next().expect("closing quote");
+        let pulse_rule = css
+            .split(".setup-pulse {")
+            .nth(2)
+            .and_then(|rest| rest.split('}').next())
+            .expect(".setup-pulse animation rule");
+        let path = pulse_rule
+            .split("offset-path: path(\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("pulse offset-path");
 
         let tokens: Vec<&str> = path.split_whitespace().collect();
         let mut i = 0;
@@ -86,8 +94,10 @@ mod tests {
                 }
                 "H" => {
                     let target: i32 = tokens[i + 1].parse().unwrap();
-                    let dir = (target - cur.0).signum();
-                    assert_ne!(dir, 0);
+                    let delta = target - cur.0;
+                    assert_ne!(delta, 0);
+                    assert_eq!(delta % 8, 0, "H segment must align to 8px grid");
+                    let dir = delta.signum();
                     while cur.0 != target {
                         cur.0 += dir * 8;
                         steps.push(cur);
@@ -96,8 +106,10 @@ mod tests {
                 }
                 "V" => {
                     let target: i32 = tokens[i + 1].parse().unwrap();
-                    let dir = (target - cur.1).signum();
-                    assert_ne!(dir, 0);
+                    let delta = target - cur.1;
+                    assert_ne!(delta, 0);
+                    assert_eq!(delta % 8, 0, "V segment must align to 8px grid");
+                    let dir = delta.signum();
                     while cur.1 != target {
                         cur.1 += dir * 8;
                         steps.push(cur);
@@ -105,12 +117,15 @@ mod tests {
                     i += 2;
                 }
                 "Z" => {
-                    let dx = (start.0 - cur.0).signum();
-                    let dy = (start.1 - cur.1).signum();
-                    assert_eq!(dx.abs() + dy.abs(), 1, "closing segment must be axis-aligned");
+                    let dx = start.0 - cur.0;
+                    let dy = start.1 - cur.1;
+                    assert_eq!(dx % 8, 0, "Z horizontal closing delta must align to 8px grid");
+                    assert_eq!(dy % 8, 0, "Z vertical closing delta must align to 8px grid");
+                    let (sx, sy) = (dx.signum(), dy.signum());
+                    assert_eq!(sx.abs() + sy.abs(), 1, "closing segment must be axis-aligned");
                     while cur != start {
-                        cur.0 += dx * 8;
-                        cur.1 += dy * 8;
+                        cur.0 += sx * 8;
+                        cur.1 += sy * 8;
                         steps.push(cur);
                     }
                     i += 1;
@@ -123,14 +138,21 @@ mod tests {
 
         // 56 steps of 8px matches `steps(56, end)` in CSS.
         assert_eq!(steps.len(), 56);
-        assert!(css.contains("steps(56, end)"));
+        assert!(pulse_rule.contains("steps(56, end)"));
 
-        // Every pixel of `.setup-pixels` (base at 20,20 plus box-shadow offsets) is visited.
-        let mut expected_pixels: HashSet<(i32, i32)> = HashSet::from([(20, 20)]);
-        let shadow_block = css
-            .split("box-shadow:\n")
+        // Verify `.setup-pixels` origin (top: 17px; left: 17px; 6x6px -> center at 20,20)
+        // and confirm every pixel of `.setup-pixels` is visited.
+        let pixels_rule = css
+            .split(".setup-pixels {")
             .nth(1)
-            .expect("box-shadow block")
+            .and_then(|rest| rest.split('}').next())
+            .expect(".setup-pixels rule");
+        assert!(pixels_rule.contains("top: 17px;") && pixels_rule.contains("left: 17px;"));
+        let mut expected_pixels: HashSet<(i32, i32)> = HashSet::from([(20, 20)]);
+        let shadow_block = pixels_rule
+            .split("box-shadow:")
+            .nth(1)
+            .expect("box-shadow property")
             .split(';')
             .next()
             .expect("box-shadow end");
