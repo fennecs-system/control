@@ -254,6 +254,11 @@ pub(crate) fn messages(
         .and_then(|route| route.strip_suffix("/messages"))
         .filter(|id| method == "POST" && chat::valid_id(id))?;
     let fields = crate::fields(&String::from_utf8_lossy(body));
+    if fields.get("message").is_some_and(|message| {
+        control_context::commands::tail(message.trim(), control_context::commands::Kind::Model).is_some()
+    }) {
+        crate::providers::accounts::refresh(store);
+    }
     let lens = |state: &State| crate::lens_ui::selected(&state.lens_library, header, requested_lens).to_owned();
     let committed = send_commit(
         store,

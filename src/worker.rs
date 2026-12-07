@@ -169,6 +169,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                     }
                 }
                 if triggered {
+                    crate::providers::accounts::refresh(&state);
                     loop {
                         if crate::shutdown::requested() {
                             break 'supervisor;
@@ -176,19 +177,10 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         // The pass's saves are staged under the lock and waited
                         // for after it, before anything is launched.
                         let pass = state.staged(|s, stage| {
-                            crate::providers::accounts::refresh(&mut s.runtime);
                             // Reconcile before projecting: callbacks can admit new
                             // work even when there was no queued run on entry.
                             if crate::history::emit(s, |s| stage.save(s)).is_err() {
                                 s.runtime.notice = "Could not record deliveries; they will be retried.".into();
-                            }
-                            if workers.handles.len()
-                                >= s.runtime
-                                    .execution
-                                    .max_parallel_runs
-                                    .min(crate::scheduler::MAX_PARALLEL)
-                            {
-                                return Pass::Idle;
                             }
                             let reconciles: [Reconcile; 4] = [
                                 |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
@@ -196,10 +188,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                                 |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
                                 crate::bots::reconcile_staged,
                             ];
-                            for reconcile in reconciles {
-                                if let Err(message) = reconcile(s, stage) {
-                                    s.runtime.notice = message.into();
-                                }
+                            if reconcile_at_capacity(s, stage, workers.handles.len(), reconciles) {
+                                return Pass::Idle;
                             }
                             let managed_index = crate::scheduler::next_in(s)
                                 .filter(|&i| crate::turn_context::managed(s, &s.runtime.runs[i]));
@@ -905,6 +895,19 @@ pub(crate) fn checkpoint_next(
 }
 /// One reconcile of the dispatcher pass, saving through the pass's stage.
 type Reconcile = fn(&mut State, &mut Stage<'_>) -> Result<(), &'static str>;
+fn reconcile_at_capacity(state: &mut State, stage: &mut Stage<'_>, running: usize, reconciles: [Reconcile; 4]) -> bool {
+    for reconcile in reconciles {
+        if let Err(message) = reconcile(state, stage) {
+            state.runtime.notice = message.into();
+        }
+    }
+    running
+        >= state
+            .runtime
+            .execution
+            .max_parallel_runs
+            .min(crate::scheduler::MAX_PARALLEL)
+}
 /// What one dispatcher pass found under the lock.
 enum Pass {
     /// Every slot is taken, or the next run could not be prepared.

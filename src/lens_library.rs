@@ -45,7 +45,9 @@ pub(crate) fn resolve(sources: Sources<'_>, roots: &[String]) -> Result<Resolved
 pub(crate) fn offers(library: &control_context::Library, roots: &[String], tool: &str) -> bool {
     let mut pending = roots.iter().map(String::as_str).collect::<Vec<_>>();
     for _ in 0..256 {
-        let Some(id) = pending.pop() else { return false };
+        let Some(id) = pending.pop() else {
+            return false;
+        };
         let Some(definition) = library.get(id) else {
             continue;
         };
@@ -119,9 +121,61 @@ pub fn prompt(context: &Resolved, role: Audience) -> String {
     }
     text
 }
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LensListOptions {
+    #[serde(default)]
+    summary_only: bool,
+}
+#[derive(serde::Serialize)]
+struct LensSummary<'a> {
+    id: &'a str,
+    name: &'a str,
+    revision: u64,
+    includes: &'a [String],
+    tools: &'a [String],
+    documents: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    packages: &'a [String],
+    #[serde(skip_serializing_if = "str::is_empty")]
+    summary: &'a str,
+    #[serde(skip_serializing_if = "<[Audience]>::is_empty")]
+    roles: &'a [Audience],
+    #[serde(skip_serializing_if = "<[Audience]>::is_empty")]
+    inline: &'a [Audience],
+}
+impl<'a> From<&'a Definition> for LensSummary<'a> {
+    fn from(definition: &'a Definition) -> Self {
+        Self {
+            id: &definition.id,
+            name: &definition.name,
+            revision: definition.revision,
+            includes: &definition.includes,
+            tools: &definition.tools,
+            documents: &definition.documents,
+            packages: &definition.packages,
+            summary: &definition.summary,
+            roles: &definition.roles,
+            inline: &definition.inline,
+        }
+    }
+}
 pub fn tool(sources: Sources<'_>, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
     match name {
-        "control.lenses.list" => Ok(serde_json::json!(sources.library.current())),
+        "control.lenses.list" => {
+            let options = if args.is_null() {
+                LensListOptions::default()
+            } else {
+                serde_json::from_value(args.clone()).map_err(|_| "Invalid lens list arguments.")?
+            };
+            if options.summary_only {
+                let summaries: Vec<LensSummary<'_>> =
+                    sources.library.current().into_iter().map(LensSummary::from).collect();
+                Ok(serde_json::json!(summaries))
+            } else {
+                Ok(serde_json::json!(sources.library.current()))
+            }
+        }
         "control.lens.read" => sources
             .library
             .get(args["id"].as_str().ok_or("Missing lens ID.")?)

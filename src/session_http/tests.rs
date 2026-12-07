@@ -1,5 +1,51 @@
 use crate::runtime::RunKind;
 use crate::runtime::RunStatus;
+
+#[test]
+fn chat_listing_filters_preserve_default_bytes_and_apply_limit_last() {
+    use serde_json::json;
+    let mut state = crate::State::default();
+    let root = crate::chat::create(&mut state);
+    let child = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|s| s.id == child).unwrap().parent_chat = Some(root);
+    crate::chat::create(&mut state);
+    let read = |args| reads::ReadTool::of("control.chats.list", &args).unwrap().view(&state);
+    let original = crate::chat::Listing::of(&state);
+    assert_eq!(
+        read(json!({})).unwrap().raw().unwrap().get(),
+        serde_json::value::to_raw_value(&original).unwrap().get()
+    );
+    let all = read(json!({})).unwrap().value().unwrap();
+    let roots = read(json!({"roots_only":true,"status":"idle","limit":1}))
+        .unwrap()
+        .value()
+        .unwrap();
+    let expected: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["parent_chat"].is_null() && row["status"] == "idle")
+        .take(1)
+        .cloned()
+        .collect();
+    assert_eq!(roots, json!(expected));
+    assert_eq!(read(json!({"status":"queued"})).unwrap().value().unwrap(), json!([]));
+    assert_eq!(
+        read(json!({"roots_only":false,"limit":200})).unwrap().value().unwrap(),
+        all
+    );
+    for args in [
+        json!({"limit":0}),
+        json!({"limit":201}),
+        json!({"limit":1.5}),
+        json!({"roots_only":"true"}),
+        json!({"status":1}),
+        json!({"status":"missing"}),
+        json!({"extra":true}),
+    ] {
+        assert!(read(args).is_err());
+    }
+}
 /// Control's own work around a conversation, without model calls: send,
 /// record the run's reply, save durably, then load the transcript and page,
 /// for many 15-turn conversations in one growing state. Profile with perf.

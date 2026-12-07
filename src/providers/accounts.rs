@@ -177,19 +177,44 @@ pub(crate) fn primary_codex_subscription(name: &AccountName) -> io::Result<()> {
 /// Reloads accounts.json when it changed on disk since it was read, so
 /// `control accounts` changes apply without a restart. An invalid file keeps
 /// the accounts already loaded and says why.
-pub(crate) fn refresh(runtime: &mut crate::runtime::Runtime) {
-    let modified = crate::config::directory()
-        .ok()
-        .and_then(|directory| std::fs::metadata(directory.join("accounts.json")).ok())
-        .and_then(|meta| meta.modified().ok());
-    if modified == runtime.accounts_read {
+pub(crate) fn refresh(state: &crate::store::Store) {
+    let Ok(directory) = crate::config::directory() else {
         return;
+    };
+    refresh_in(state, &directory);
+}
+
+fn refresh_in(state: &crate::store::Store, directory: &std::path::Path) {
+    let Ok(previous) = state.read(|s| s.runtime.accounts_read) else {
+        return;
+    };
+    let Some((modified, result)) = reload(previous, directory) else {
+        return;
+    };
+    let _ = state.write(|s| {
+        // Another refresh may have published while this one was reading.
+        if s.runtime.accounts_read != previous {
+            return;
+        }
+        s.runtime.accounts_read = modified;
+        match result {
+            Ok(store) => s.runtime.accounts = store,
+            Err(error) => s.runtime.notice = format!("accounts.json was not reloaded: {error}"),
+        }
+    });
+}
+
+fn reload(
+    previous: Option<SystemTime>,
+    directory: &std::path::Path,
+) -> Option<(Option<SystemTime>, io::Result<Store<Backend>>)> {
+    let modified = std::fs::metadata(directory.join("accounts.json"))
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    if modified == previous {
+        return None;
     }
-    runtime.accounts_read = modified;
-    match read() {
-        Ok(store) => runtime.accounts = store,
-        Err(error) => runtime.notice = format!("accounts.json was not reloaded: {error}"),
-    }
+    Some((modified, crate::accounts::read(directory)))
 }
 
 pub(crate) fn now() -> UnixSeconds {

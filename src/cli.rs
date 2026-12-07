@@ -50,18 +50,24 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     if args.get(1).is_some_and(|s| s == "secrets") {
         return crate::secrets_cli::command(&args[2..]);
     }
-    if args.get(1).is_some_and(|s| s == "google" || s == "tool") {
-        let command = args[1].as_str();
-        let (name, arguments) = if command == "tool" {
-            let name = args
-                .get(2)
-                .ok_or_else(|| std::io::Error::other("control tool NAME JSON"))?;
-            let arguments = serde_json::from_str(args.get(3).map(String::as_str).unwrap_or("{}"))
-                .map_err(|_| std::io::Error::other("Expected a JSON object."))?;
-            (name.as_str(), arguments)
-        } else {
-            control_client::integrations::request(command, &args[2..].join(" "))?
-        };
+    if args.get(1).is_some_and(|s| s == "tool") {
+        match ToolCommand::parse(&args[2..])? {
+            ToolCommand::Discover(discovery) => {
+                let tools = control_client::Hive::connect_configured()?.rpc("tools/list", serde_json::json!({}))?;
+                println!("{}", discovery.render(&tools)?);
+            }
+            ToolCommand::Call { name, arguments } => {
+                let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
+                );
+            }
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|s| s == "google") {
+        let (name, arguments) = control_client::integrations::request("google", &args[2..].join(" "))?;
         let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
         println!(
             "{}",
@@ -110,6 +116,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         println!("open --link: print a one-use local browser sign-in link");
         println!(
+            "tool NAME [JSON]: call a tool; tool --list [--json]: discover tools; tool --schema NAME: print a tool's JSON schema"
+        );
+        println!(
             "secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
@@ -156,7 +165,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                 }
                 println!("Private node configuration ready in {}", directory.display());
             }
-            _ => return Err(std::io::Error::other("Use control config init or control config path")),
+            _ => {
+                return Err(std::io::Error::other("Use control config init or control config path"));
+            }
         }
         return Ok(());
     }
@@ -194,3 +205,85 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
     server::serve(&spawner, &addr)
 }
+
+enum ToolCommand<'a> {
+    Discover(ToolDiscovery<'a>),
+    Call {
+        name: &'a str,
+        arguments: serde_json::Value,
+    },
+}
+impl<'a> ToolCommand<'a> {
+    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+        if args.first().is_some_and(|s| s.starts_with("--")) {
+            return ToolDiscovery::parse(args).map(Self::Discover);
+        }
+        match args {
+            [name] => Ok(Self::Call {
+                name,
+                arguments: serde_json::json!({}),
+            }),
+            [name, raw] => {
+                let arguments: serde_json::Value =
+                    serde_json::from_str(raw).map_err(|_| std::io::Error::other("Expected a JSON object."))?;
+                if !arguments.is_object() {
+                    return Err(std::io::Error::other("Expected a JSON object."));
+                }
+                Ok(Self::Call { name, arguments })
+            }
+            _ => Err(std::io::Error::other(
+                "control tool NAME [JSON] | --list [--json] | --schema NAME",
+            )),
+        }
+    }
+}
+
+enum ToolDiscovery<'a> {
+    List { json: bool },
+    Schema(&'a str),
+}
+impl<'a> ToolDiscovery<'a> {
+    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+        match args {
+            [list] if list == "--list" => Ok(Self::List { json: false }),
+            [list, json] if list == "--list" && json == "--json" => Ok(Self::List { json: true }),
+            [schema, name] if schema == "--schema" => Ok(Self::Schema(name)),
+            _ => Err(std::io::Error::other("control tool --list [--json] | --schema NAME")),
+        }
+    }
+    fn render(&self, result: &serde_json::Value) -> std::io::Result<String> {
+        let tools = result["tools"]
+            .as_array()
+            .ok_or_else(|| std::io::Error::other("Missing tools list."))?;
+        match self {
+            Self::List { json: true } => serde_json::to_string_pretty(tools).map_err(std::io::Error::other),
+            Self::List { json: false } => Ok(tools
+                .iter()
+                .map(|tool| {
+                    let name = tool["name"].as_str().unwrap_or_default();
+                    let description = tool["description"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("{name}\t{description}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")),
+            Self::Schema(name) => {
+                let tool = tools
+                    .iter()
+                    .find(|tool| tool["name"].as_str() == Some(*name))
+                    .ok_or_else(|| std::io::Error::other(format!("Unknown tool: {name}")))?;
+                let schema = tool
+                    .get("inputSchema")
+                    .ok_or_else(|| std::io::Error::other("Missing tool schema."))?;
+                serde_json::to_string_pretty(schema).map_err(std::io::Error::other)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

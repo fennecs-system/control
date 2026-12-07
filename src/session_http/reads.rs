@@ -9,7 +9,7 @@ use serde_json::{Value, value::RawValue};
 
 /// A read-only tool call, its arguments checked before locking.
 pub(crate) enum ReadTool {
-    Chats,
+    Chats(Result<chat::ListOptions, &'static str>),
     /// The chat id argument, or why it is refused (likewise below).
     Chat(Result<String, &'static str>),
     /// Waiting questions' ages count from this reading of the clock.
@@ -33,7 +33,7 @@ impl ReadTool {
         let chat = || chat::chat_id(arguments).map(str::to_owned);
         let lookup = |family| Some(Self::Lookup(family, name.to_owned(), arguments.clone()));
         Some(match name {
-            "control.chats.list" => Self::Chats,
+            "control.chats.list" => Self::Chats(chat::ListOptions::parse(arguments)),
             "control.chat.read" => Self::Chat(chat()),
             "control.requests.list" => Self::Requests(crate::design::UnixSeconds::now()),
             "control.run.scores" => Self::Scores(chat()),
@@ -42,7 +42,9 @@ impl ReadTool {
                 Self::Artifacts(crate::artifacts::Call::of(name == "control.artifacts.list", arguments))
             }
             "control.personas.list" | "control.persona.read" => return lookup(Lookup::Personas),
-            "control.lenses.list" | "control.lens.read" | "control.lenses.resolve" => return lookup(Lookup::Lenses),
+            "control.lenses.list" | "control.lens.read" | "control.lenses.resolve" => {
+                return lookup(Lookup::Lenses);
+            }
             "control.rooms.list" | "control.room.read" => return lookup(Lookup::Rooms),
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
@@ -51,7 +53,10 @@ impl ReadTool {
     /// Copies what the call answers; refusals that need only state come here.
     pub(crate) fn view(self, state: &State) -> Result<Viewed, &'static str> {
         Ok(match self {
-            Self::Chats => Viewed::Chats(chat::Listing::of(state)),
+            Self::Chats(options) => {
+                let options = options?;
+                Viewed::Chats(chat::Listing::of_filtered(state, &options))
+            }
             Self::Chat(chat) => Viewed::Value(chat.and_then(|chat| chat::detail(state, &chat))?),
             Self::Requests(now) => Viewed::Requests(chat::Waiting::of(state, now)),
             Self::Scores(chat) => Viewed::Checked(chat.and_then(|chat| crate::scores::view(state, &chat))?),
