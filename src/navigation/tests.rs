@@ -38,9 +38,14 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
     for (view, label) in super::MANAGE {
         let html = crate::render(&state, view, "research", "");
         assert!(html.contains("href='/?view=manage' aria-current='location'"));
-        assert!(html.contains(&format!("href='/?view={view}' aria-current='page'>{label}</a>")));
         assert!(html.contains("class=\"body-grid with-section-nav\""));
-        assert_eq!(html.matches("aria-label='Manage'").count(), 1);
+        let (shell, mobile_menu) = html
+            .split_once("id=\"workspace-menu\" role=\"dialog\" aria-label=\"Workspace menu\" popover")
+            .unwrap();
+        for layout in [shell, mobile_menu] {
+            assert_eq!(layout.matches("aria-label='Manage'").count(), 1);
+            assert!(layout.contains(&format!("href='/?view={view}' aria-current='page'>{label}</a>")));
+        }
         assert!(!html.contains("nav-more"));
     }
     let entry = crate::render(&state, "manage", "none", "");
