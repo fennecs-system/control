@@ -14,6 +14,7 @@ pub mod integrations;
 pub mod operator;
 pub mod updates;
 pub use address::ServerAddress;
+pub use control_protocol::PortDecision;
 use control_context::github;
 pub struct Hive {
     client: Client,
@@ -21,12 +22,6 @@ pub struct Hive {
     endpoint: String,
     next: u64,
     operator_cookie: HeaderValue,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortDecision {
-    Allow,
-    Deny,
 }
 
 /// The refreshed projection is retained even when approval is not confirmed.

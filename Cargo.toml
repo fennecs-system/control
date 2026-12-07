@@ -34,6 +34,7 @@ control-delivery = { path = "crates/delivery" }
 control-diff = { path = "crates/diff" }
 control-url-names = { path = "crates/url-names" }
 control-ingress = { path = "crates/ingress" }
+control-protocol = { path = "crates/protocol" }
 control-client = { path = "crates/client" }
 control-discord = { path = "crates/discord" }
 control-isolation = { path = "crates/isolation" }
@@ -76,7 +77,7 @@ control-effect = { path = "crates/effect", features = ["testing"] }
 
 
 [workspace]
-members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/client", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google", "crates/knowledge", "crates/grants"]
+members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/protocol", "crates/client", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google", "crates/knowledge", "crates/grants"]
 exclude = ["web"]
 
 [workspace.package]

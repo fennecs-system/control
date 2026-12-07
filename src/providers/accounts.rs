@@ -413,7 +413,7 @@ fn when(RetryAt(at): RetryAt, now: UnixSeconds) -> String {
         "{date}{:02}:{:02} UTC (in {})",
         at.0 % 86_400 / 3600,
         at.0 % 3600 / 60,
-        control_client::operator::age(at.0.saturating_sub(now.0))
+        control_protocol::operator::age(at.0.saturating_sub(now.0))
     )
 }
 /// One cooling account's note, as the server serves it to the CLI.

@@ -4,7 +4,7 @@
 //! operator. The decisions themselves stay in each DM, where the exact
 //! request is shown.
 use crate::permissions::{self, AutoApproval, KindMode, Mode};
-use control_client::operator;
+use control_protocol::operator;
 use std::io::Write;
 
 const PATH: &str = "/manage/permissions";

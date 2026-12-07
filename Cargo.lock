@@ -209,6 +209,7 @@ dependencies = [
  "control-knowledge",
  "control-local",
  "control-mcp",
+ "control-protocol",
  "control-search",
  "control-secrets",
  "control-tui",
@@ -289,6 +290,7 @@ dependencies = [
  "control-effect",
  "control-identity",
  "control-mcp",
+ "control-protocol",
  "reqwest",
  "rustls",
  "serde",
@@ -482,6 +484,17 @@ dependencies = [
 name = "control-mcp"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "control-protocol"
+version = "0.1.0"
+dependencies = [
+ "control-config",
+ "control-context",
+ "control-delivery",
+ "serde",
  "serde_json",
 ]
 

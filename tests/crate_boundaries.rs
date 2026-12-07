@@ -102,6 +102,7 @@ fn leaf_crates_and_clients_do_not_depend_upwards() {
     let graph = workspace();
     [
         "control",
+        "control-protocol",
         "control-client",
         "control-delivery",
         "control-diff",
