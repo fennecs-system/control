@@ -933,26 +933,32 @@ fn descendant_bot_requests_reach_ancestors_and_fence_other_actors_and_trees() {
         crate::store::scripted::quick,
     );
     let payload = format!("id={id}&return_chat={parent}&allow=yes&response=json");
-    let mut response = Vec::new();
-    http_with_save(
-        &mut response,
+    let response = match http_with_save(
         &shared,
         "POST",
         "/tools/bots",
         payload.as_bytes(),
         crate::store::scripted::refused,
-    );
+    )
+    .unwrap()
+    {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 400"));
     assert_eq!(pending_count(&shared.guard().unwrap(), &parent), 1);
-    let mut response = Vec::new();
-    http_with_save(
-        &mut response,
+    let response = match http_with_save(
         &shared,
         "POST",
         "/tools/bots",
         payload.as_bytes(),
         crate::store::scripted::stage(&writer),
-    );
+    )
+    .unwrap()
+    {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 200"));
     let state = shared.guard().unwrap();
     assert!(defined(&state, &grandchild));
@@ -1188,52 +1194,63 @@ fn the_chat_panel_route_decides_and_rolls_back_failed_saves() {
         crate::store::scripted::quick,
     );
     let body = format!("id={id}&return_chat={parent}&allow=yes&response=json");
-    let mut out = Vec::new();
-    assert!(http_with_save(
-        &mut out,
+    let out = match http_with_save(
         &shared,
         "POST",
         "/tools/bots",
         body.as_bytes(),
-        crate::store::scripted::refused
-    ));
+        crate::store::scripted::refused,
+    )
+    .expect("handled /tools/bots")
+    {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"));
     assert!(
         !defined(&shared.guard().unwrap(), &child),
         "a failed save leaves no bot behind"
     );
-    let mut out = Vec::new();
-    http_with_save(
-        &mut out,
+    let out = match http_with_save(
         &shared,
         "POST",
         "/tools/bots",
         body.as_bytes(),
         crate::store::scripted::stage(&writer),
-    );
+    )
+    .unwrap()
+    {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     assert!(String::from_utf8_lossy(&out).contains("\"ok\":true"));
     assert!(defined(&shared.guard().unwrap(), &child));
-    let mut out = Vec::new();
-    http_with_save(
-        &mut out,
+    let out = match http_with_save(
         &shared,
         "POST",
         "/tools/bots",
         format!("id={id}&return_chat={parent}&deny=yes").as_bytes(),
         crate::store::scripted::stage(&writer),
-    );
+    )
+    .unwrap()
+    {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     assert!(
         String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400"),
         "decided requests are not pending"
     );
-    assert!(!http_with_save(
-        &mut Vec::new(),
-        &shared,
-        "POST",
-        "/tools/ports",
-        b"",
-        crate::store::scripted::stage(&writer)
-    ));
+    assert!(
+        http_with_save(
+            &shared,
+            "POST",
+            "/tools/ports",
+            b"",
+            crate::store::scripted::stage(&writer)
+        )
+        .is_none()
+    );
 }
 
 #[test]

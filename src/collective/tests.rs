@@ -1,49 +1,30 @@
 use super::*;
-fn form(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-}
 #[test]
 fn knowledge_requires_evidence_and_rejects_duplicates() {
     let mut c = Collective::default();
-    c.action("/propose", &form(&[("claim", "A fact")]));
+    c.propose_claim("A fact", "", "", "");
     assert!(c.proposals.is_empty());
-    let f = form(&[
-        ("claim", "A fact"),
-        ("evidence", "artifact:1"),
-        ("scope", "test"),
-        ("validity", "revision changes"),
-    ]);
-    c.action("/propose", &f);
-    c.action("/propose", &f);
+    c.propose_claim("A fact", "artifact:1", "test", "revision changes");
+    c.propose_claim("A fact", "artifact:1", "test", "revision changes");
     assert_eq!(c.proposals.len(), 1);
-    c.action("/review", &form(&[("id", "0"), ("decision", "accepted")]));
-    c.action("/review", &form(&[("id", "0"), ("decision", "rejected")]));
+    c.review_proposal(Some(0), ProposalStatus::Accepted);
+    c.review_proposal(Some(0), ProposalStatus::Rejected);
     assert_eq!(c.proposals[0].status, ProposalStatus::Accepted);
 }
 #[test]
 fn requests_need_a_valid_route_and_decisions_are_terminal() {
     let mut c = Collective::default();
-    let mut f = form(&[
-        ("capability", "network.read"),
-        ("resource", "example.org"),
-        ("purpose", "Read docs"),
-        ("authority", "auto"),
-    ]);
-    c.action("/request", &f);
+    c.request_access("network.read", "example.org", "Read docs", "auto");
     assert!(c.requests.is_empty());
-    f.insert("authority".into(), "human".into());
-    c.action("/request", &f);
-    c.action("/decide", &form(&[("id", "0"), ("decision", "approved")]));
-    c.action("/decide", &form(&[("id", "0"), ("decision", "denied")]));
+    c.request_access("network.read", "example.org", "Read docs", "human");
+    c.decide_access(Some(0), RequestStatus::Approved);
+    c.decide_access(Some(0), RequestStatus::Denied);
     assert_eq!(c.requests[0].status, RequestStatus::Approved);
 }
 #[test]
 fn rooms_escape_content_and_separate_channels() {
     let mut c = Collective::default();
-    c.action(
-        "/room",
-        &form(&[("channel", "research"), ("message", "<script>oops</script>")]),
-    );
+    c.post_room("research", "<script>oops</script>");
     let state = crate::State {
         collective: c.into(),
         ..Default::default()

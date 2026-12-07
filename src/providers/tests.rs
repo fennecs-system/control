@@ -694,12 +694,16 @@ fn local_endpoint_cards_carry_a_live_statistics_line_read_only_while_open() {
     assert!(!cli_card.contains("data-live="));
     // The endpoint answers only GET and only for its own path.
     let state = crate::store::Store::new(crate::State::default());
-    let mut response = Vec::new();
-    assert!(!live_http(&mut response, &state, &threads(), "GET", "/providers"));
-    assert!(live_http(&mut response, &state, &threads(), "POST", "/providers/live"));
+    assert!(live_http(&state, &threads(), "GET", "/providers").is_none());
+    let response = match live_http(&state, &threads(), "POST", "/providers/live").unwrap() {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"));
-    response.clear();
-    assert!(live_http(&mut response, &state, &threads(), "GET", "/providers/live"));
+    let response = match live_http(&state, &threads(), "GET", "/providers/live").unwrap() {
+        crate::server::routes::Response::Built(bytes) => bytes,
+        _ => panic!("expected built response"),
+    };
     let text = String::from_utf8_lossy(&response);
     assert!(text.starts_with("HTTP/1.1 200") && text.ends_with("{}"), "{text}");
 }

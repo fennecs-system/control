@@ -1,6 +1,5 @@
 use control_journal::snapshot::Part;
 use control_web::collective as view;
-use std::collections::HashMap;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -49,7 +48,7 @@ impl ProposalStatus {
 }
 crate::application::status_text::status_enum! {
     /// An authority request's state, saved as its lowercase name.
-    enum RequestStatus {
+    pub(crate) enum RequestStatus {
         Pending = "pending",
         Approved = "approved",
         Denied = "denied",
@@ -57,7 +56,7 @@ crate::application::status_text::status_enum! {
 }
 impl RequestStatus {
     /// An operator's decision, as opposed to a state a decision starts from.
-    fn is_decision(&self) -> bool {
+    pub(crate) fn is_decision(&self) -> bool {
         match self {
             Self::Approved | Self::Denied => true,
             Self::Pending | Self::Unrecognised(_) => false,
@@ -86,123 +85,119 @@ struct Request {
     status: RequestStatus,
 }
 
-fn value(f: &HashMap<String, String>, key: &str) -> String {
-    f.get(key).map(|s| s.trim().to_owned()).unwrap_or_default()
-}
 impl Collective {
-    pub fn action(&mut self, path: &str, f: &HashMap<String, String>) -> &'static str {
+    fn clear_notice(&mut self) {
         // Only through a mutable borrow when there is a notice to clear: any
         // borrow forgets the notice's saved encoding.
         if !self.notice.is_empty() {
             self.notice.clear();
         }
-        match path {
-            "/room" => {
-                let text = value(f, "message");
-                let channel = value(f, "channel");
-                if !text.is_empty() && text.chars().count() <= 2000 && crate::rooms::valid(&channel) {
-                    self.posts.push(
-                        crate::rooms::Post {
-                            room: channel,
-                            text,
-                            chat: None,
-                            run: None,
-                            key: String::new(),
-                            delivery: crate::rooms::Delivery::Notify,
-                        }
-                        .into(),
-                    );
+    }
+    pub fn post_room(&mut self, channel: &str, message: &str) -> bool {
+        self.clear_notice();
+        let text = message.trim();
+        let channel = channel.trim();
+        if !text.is_empty() && text.chars().count() <= 2000 && crate::rooms::valid(channel) {
+            self.posts.push(
+                crate::rooms::Post {
+                    room: channel.to_owned(),
+                    text: text.to_owned(),
+                    chat: None,
+                    run: None,
+                    key: String::new(),
+                    delivery: crate::rooms::Delivery::Notify,
                 }
-                match value(f, "channel").as_str() {
-                    "research" => "/?view=rooms&channel=research",
-                    "engineering" => "/?view=rooms&channel=engineering",
-                    _ => "/?view=rooms",
-                }
-            }
-            "/propose" => {
-                let claim = value(f, "claim");
-                let evidence = value(f, "evidence");
-                let scope = value(f, "scope");
-                let validity = value(f, "validity");
-                if claim.is_empty()
-                    || claim.chars().count() > 280
-                    || evidence.is_empty()
-                    || evidence.chars().count() > 1000
-                    || scope.is_empty()
-                    || scope.chars().count() > 300
-                    || validity.is_empty()
-                    || validity.chars().count() > 300
-                    || self.proposals.len() >= crate::knowledge_tools::MAX_PROPOSALS
-                {
-                    *self.notice =
-                        "A proposal needs a claim of at most 280 characters, evidence, scope, and a recheck condition."
-                            .into();
-                } else if self
-                    .proposals
-                    .iter()
-                    .any(|p| p.status.is_standing() && p.claim.to_lowercase() == claim.to_lowercase())
-                {
-                    *self.notice = "That claim already exists. Review the existing record instead.".into();
-                } else {
-                    self.proposals.push(Knowledge {
-                        claim,
-                        evidence,
-                        scope,
-                        validity,
-                        status: ProposalStatus::Pending,
-                        source: None,
-                        note: None,
-                    });
-                }
-                "/?view=knowledge"
-            }
-            "/review" => {
-                let decision = ProposalStatus::parse(&value(f, "decision"));
-                if let Some(p) = value(f, "id")
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|id| self.proposals.get_mut(id))
-                    && p.status == ProposalStatus::Pending
-                    && decision.is_decision()
-                {
-                    p.status = decision;
-                }
-                "/?view=knowledge"
-            }
-            "/request" => {
-                let capability = value(f, "capability");
-                let resource = value(f, "resource");
-                let purpose = value(f, "purpose");
-                let authority = value(f, "authority");
-                if ["network.read", "environment.package", "tool.access"].contains(&capability.as_str())
-                    && ["human", "judge"].contains(&authority.as_str())
-                    && !resource.is_empty()
-                    && !purpose.is_empty()
-                {
-                    self.requests.push(Request {
-                        capability,
-                        resource,
-                        purpose,
-                        authority,
-                        status: RequestStatus::Pending,
-                    });
-                }
-                "/?view=authority"
-            }
-            "/decide" => {
-                let decision = RequestStatus::parse(&value(f, "decision"));
-                if let Some(r) = value(f, "id")
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|id| self.requests.get_mut(id))
-                    && r.status == RequestStatus::Pending
-                    && decision.is_decision()
-                {
-                    r.status = decision;
-                }
-                "/?view=authority"
-            }
-            _ => "/",
+                .into(),
+            );
+            true
+        } else {
+            false
+        }
+    }
+    pub fn propose_claim(&mut self, claim: &str, evidence: &str, scope: &str, validity: &str) -> bool {
+        self.clear_notice();
+        let claim = claim.trim().to_owned();
+        let evidence = evidence.trim().to_owned();
+        let scope = scope.trim().to_owned();
+        let validity = validity.trim().to_owned();
+        if claim.is_empty()
+            || claim.chars().count() > 280
+            || evidence.is_empty()
+            || evidence.chars().count() > 1000
+            || scope.is_empty()
+            || scope.chars().count() > 300
+            || validity.is_empty()
+            || validity.chars().count() > 300
+            || self.proposals.len() >= crate::knowledge_tools::MAX_PROPOSALS
+        {
+            *self.notice =
+                "A proposal needs a claim of at most 280 characters, evidence, scope, and a recheck condition.".into();
+            false
+        } else if self
+            .proposals
+            .iter()
+            .any(|p| p.status.is_standing() && p.claim.to_lowercase() == claim.to_lowercase())
+        {
+            *self.notice = "That claim already exists. Review the existing record instead.".into();
+            false
+        } else {
+            self.proposals.push(Knowledge {
+                claim,
+                evidence,
+                scope,
+                validity,
+                status: ProposalStatus::Pending,
+                source: None,
+                note: None,
+            });
+            true
+        }
+    }
+    pub(crate) fn review_proposal(&mut self, id: Option<usize>, decision: ProposalStatus) -> bool {
+        self.clear_notice();
+        if let Some(p) = id.and_then(|id| self.proposals.get_mut(id))
+            && p.status == ProposalStatus::Pending
+            && decision.is_decision()
+        {
+            p.status = decision;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn request_access(&mut self, capability: &str, resource: &str, purpose: &str, authority: &str) -> bool {
+        self.clear_notice();
+        let capability = capability.trim();
+        let resource = resource.trim();
+        let purpose = purpose.trim();
+        let authority = authority.trim();
+        if ["network.read", "environment.package", "tool.access"].contains(&capability)
+            && ["human", "judge"].contains(&authority)
+            && !resource.is_empty()
+            && !purpose.is_empty()
+        {
+            self.requests.push(Request {
+                capability: capability.to_owned(),
+                resource: resource.to_owned(),
+                purpose: purpose.to_owned(),
+                authority: authority.to_owned(),
+                status: RequestStatus::Pending,
+            });
+            true
+        } else {
+            false
+        }
+    }
+    pub(crate) fn decide_access(&mut self, id: Option<usize>, decision: RequestStatus) -> bool {
+        self.clear_notice();
+        if let Some(r) = id.and_then(|id| self.requests.get_mut(id))
+            && r.status == RequestStatus::Pending
+            && decision.is_decision()
+        {
+            r.status = decision;
+            true
+        } else {
+            false
         }
     }
     pub fn render(&self, view: &str, _channel: &str) -> Option<String> {

@@ -31,7 +31,9 @@ generic invariant that existing interfaces cannot express.
 | `control-diff` | Bounded, deterministic unified-diff snapshots and previews and their line classes, used by the server, the terminal and Discord. |
 | `control-url-names` | User-facing URL names (`/dm/ID`, `/dms`, `/dna`, history pages) and the permanent redirects from earlier names. |
 | `control-ingress` | The inbound message contract between the Discord bridge and the server: the `discord-inbox/` record (`Incoming`), DM chat ids and links, and the `!control` / `/improve` command grammar both apply. |
-| `control-client` | The loopback MCP client (`Hive`) and typed operator operations, operator decisions, the live-update follower, chat navigation and the chat-app channel core. Talks to the server only over HTTP/MCP and node files. |
+| `control-protocol` | Pure shared wire/protocol vocabulary between server and clients: operator decision types and command parsing (`operator`), chat navigation and slash-command catalogues (`chats`), and channel settings/dates (`channel`). Depends only on `control-config` and `control-context`; no HTTP transport or server state. |
+| `control-client` | The HTTP/MCP client (`Hive`) supporting loopback, opt-in private LAN (`--allow-lan`), and verified HTTPS (`rustls`), typed operator MCP operations (zero HTML-form POST backdoors), the remote SSE live-update follower, and re-exports of `control-protocol`. Talks to the server only over HTTP/MCP and node files. |
+| `control-web` | Pure HTML/SVG renderers (`navigation`, `collective`, `factory`, `usage`, `graveyard`, `github`, `browser`, `permissions`, `tool_catalog`, `tools`, `html`) with zero `State` dependency, plus the standalone loopback proxy frontend (`control web --server ORIGIN [--allow-lan]`) that relays browser traffic and SSE `/events` to a remote Control backend with operator auth. |
 | `control-tui` | The terminal interface behind `control tui` and `control-harness`. Depends on `control-client`; owns ratatui and crossterm. |
 | `control-discord` | The Discord bridge (`control discord`, `control-discord`): gateway, components, delivery and the per-DM routing. Depends on `control-client` and `control-ingress`. |
 | `control-isolation` | Containers as data: `RunSpec` (image, program, user, mounts, secrets, tmpfs, limits, seccomp, network, logs, input) and the `Isolation` trait that carries out every container operation (run, create, start, kill, remove, inspect, list, exec, wait, logs, stats, top, image labels, volumes), with the `Docker` backend; engine output is parsed into typed observations by pure functions. `std`, Serde and `serde_json` only. |
@@ -179,40 +181,33 @@ it can be evened out on purpose; do not add to the list.
 
 ## Client and server
 
-The terminal, the loopback client and the Discord bridge are crates that do not
+The terminal, the web frontend proxy, the HTTP/MCP client and the Discord bridge are crates that do not
 depend on the server: the compiler rejects any use of its `State`, routing or
-rendering. They reach Control only over HTTP/MCP and the node's files. The
-server binary depends on them, not the other way round: it runs `control tui`
-and `control discord`, and uses the MCP client for `control mcp`, `control mcp
---chat` and `control package`.
+state locks. They reach Control only over HTTP/MCP (loopback, opt-in private LAN, or verified HTTPS) and the node's files. The
+server binary depends on them, not the other way round: it runs `control tui`,
+`control web`, and `control discord`, and uses the MCP client for `control mcp`
+(`--scope read|chat|operator`), operator CLI commands, and `control package`.
 
 Dependencies point one way. Formats that a writer and its readers share live in
 leaf crates (`control-config`, `control-identity`, `control-context`,
-`control-delivery`, `control-diff`, `control-url-names`, `control-ingress`)
-that depend on no client and not on the server. Agent backend crates depend on
+`control-delivery`, `control-diff`, `control-url-names`, `control-ingress`,
+`control-protocol`)
+that depend on no client and not on the server. `control-web` depends only on
+leaf crates and `control-client`, never on the server. Agent backend crates depend on
 `control-agent` and leaf crates, never on the server, a client or each other;
 only the server links them. Clients depend on leaf crates,
 the server depends on leaf crates, and the binary composes the server with the
 clients as subcommands. `tests/crate_boundaries.rs` checks this with `cargo
 metadata`.
 
-Some server modules still name `control-client` because the format they share
-with clients has not left it yet: the channel settings page
-(`channel::Settings`, `channels.json`), the permissions page and the chat MCP
-tools (`operator::pending`, the reading of a request group), and the Intel
-brief date (`channel::utc_date`). `operator::Kind` is used by the channel
-settings too, so these move together, as one leaf crate for operator requests
-and channel settings, once `operator.rs` and `channel.rs` are split from the
-`Hive` calls beside them. `mcp_chat` is both the `control mcp --chat` client and
-the server's `control_chat` worker tool; its `Hive` transport moves to the
-entry point when the MCP stdio code settles.
-
 The `tui` feature is on by default and is the optional dependency on
 `control-tui`; `--no-default-features` builds a server without terminal code or
-its dependencies. The terminal calls typed client operations for port decisions
-and project approval; only `control-client` owns their HTTP routes, forms,
-origin headers and confirmation rules. The Rust/WASM package under `web/` is the
-browser client. Server state, routing and rendering remain coupled in places.
+its dependencies. The terminal and CLI call typed `/mcp` client operations for
+port decisions, project approval, knowledge review, bot management, room claims,
+runs and limits; `control-client` uses `/mcp` exclusively with no HTML-form POST
+routes. The Rust/WASM package under `web/` is the browser client, and
+`control web --server ORIGIN` runs a local loopback web frontend against a
+remote backend (optionally launched with `control serve --headless --allow-lan`).
 
 File formats still couple Discord to the server. The bridge reads
 `discord_seen` from `state.json` and its patch log through
@@ -221,16 +216,11 @@ File formats still couple Discord to the server. The bridge reads
 `discord-outbox/` notices and outbox feed. These are data contracts between
 processes, not shared code.
 
-Possible later splits:
-
-- `control-web` for server-side HTTP/UI adapters, once web routing and rendering
-  call explicit projections and authorization. `control-web-ui` could rename the
-  existing browser client.
-
-Extract each one only once its application interface is real, rather than
-exporting the whole state to a cosmetic crate. These crates can still run in one
-binary and call each other directly, with no extra processes, network hops,
-message bus or repeated serialization.
+Pure HTML/SVG renderers live in `control-web` and take explicit view projections
+with no `State` dependency; remaining page shells and legacy HTTP handlers in
+the root crate continue migrating to `control-web` and `Option<Response>`.
+These crates still run in one binary and call each other directly, with no extra
+processes, network hops, message bus or repeated serialization.
 
 ## Application interface
 

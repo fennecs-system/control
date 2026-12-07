@@ -35,3 +35,37 @@ pub fn channels_panel(rows: &[ChannelRow<'_>]) -> String {
         })
         .collect()
 }
+
+pub struct ChatOption {
+    pub id: String,
+    pub label: String,
+}
+
+pub struct WebGrantRow {
+    pub id: String,
+    pub origin: String,
+    pub chat: String,
+    pub remaining_seconds: u64,
+}
+
+pub fn web_access_page(chats: &[ChatOption], grants: &[WebGrantRow]) -> String {
+    let chat_options = chats
+        .iter()
+        .map(|c| format!("<option value='{}'>{}</option>", escape(&c.id), escape(&c.label)))
+        .collect::<String>();
+    let grant_items = grants
+        .iter()
+        .map(|g| {
+            format!(
+                "<li>{} · {} · {}s <form class='decision-form' method='post' action='/tools/browser/access'><input type='hidden' name='revoke' value='{}'><button>Revoke</button></form></li>",
+                escape(&g.origin),
+                escape(&g.chat),
+                g.remaining_seconds,
+                escape(&g.id)
+            )
+        })
+        .collect::<String>();
+    format!(
+        "<h2>Web access</h2><form method='post' action='/tools/browser/access'><label>DM<select name='chat'>{chat_options}</select></label><label>Origin<input name='origin' type='url' placeholder='https://example.com' required></label><label>Seconds<input name='seconds' type='number' value='900' min='1' max='3600' required></label><button class='primary'>Allow origin</button></form><ul>{grant_items}</ul><a href='/tools/browser'>Browser</a>"
+    )
+}

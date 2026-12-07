@@ -1197,14 +1197,11 @@ pub(crate) fn mcp_open_pr(shared: &Store, request: &Value) -> Value {
         });
     control_mcp::reply(&id, crate::toolbox::result(result))
 }
-pub fn http(stream: &mut impl Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
-    let Some(chat) = path
+pub(crate) fn http(shared: &Store, method: &str, path: &str, body: &[u8]) -> Option<crate::server::routes::Response> {
+    let chat = path
         .strip_prefix("/dm/")
         .and_then(|s| s.strip_suffix("/github"))
-        .filter(|s| crate::chat::valid_id(s))
-    else {
-        return false;
-    };
+        .filter(|s| crate::chat::valid_id(s))?;
     let result = if method != "POST" {
         Err(io::Error::other("Use POST"))
     } else {
@@ -1219,30 +1216,26 @@ pub fn http(stream: &mut impl Write, shared: &Store, method: &str, path: &str, b
             },
         )
     };
-    match result {
-        Ok(_) => {
-            let _ = control_http::respond(
-                stream,
-                "303 See Other",
-                "text/plain",
-                b"",
-                &format!("Location: /dm/{chat}\r\n"),
-                control_http::Policy::Restricted,
-            );
-        }
+    let response = match result {
+        Ok(_) => crate::server::routes::Response::built(
+            "303 See Other",
+            "text/plain",
+            b"",
+            &format!("Location: /dm/{chat}\r\n"),
+            control_http::Policy::Restricted,
+        ),
         Err(error) => {
             let body = crate::error_page(&error.to_string(), &format!("/dm/{chat}"));
-            let _ = control_http::respond(
-                stream,
+            crate::server::routes::Response::built(
                 "400 Bad Request",
                 "text/html; charset=utf-8",
                 body.as_bytes(),
                 "",
                 control_http::Policy::Restricted,
-            );
+            )
         }
-    }
-    true
+    };
+    Some(response)
 }
 
 #[cfg(test)]

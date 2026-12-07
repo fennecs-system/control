@@ -281,6 +281,13 @@ fn gated(state: &Store, reply: Vec<u8>) -> Vec<u8> {
     reply
 }
 
+fn gated_response(state: &Store, response: Response) -> Response {
+    match response {
+        Response::Built(reply) => Response::Built(gated(state, reply)),
+        other => other,
+    }
+}
+
 /// The `Host` a request names; [`admit`] answers only a loopback one.
 fn host(header: &str) -> &str {
     header
@@ -329,14 +336,14 @@ pub(crate) fn respond(
     if compaction::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
     }
-    if providers::live_http(&mut gated_out, state, spawner, method, path) {
-        return Response::Built(out);
+    if let Some(response) = providers::live_http(state, spawner, method, path) {
+        return gated_response(state, response);
     }
     if ports::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
     }
-    if bots::http(&mut gated_out, state, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = bots::http(state, method, path, body) {
+        return gated_response(state, response);
     }
     if let Some(response) = channel_settings::http(method, path, body) {
         return response;
@@ -347,14 +354,14 @@ pub(crate) fn respond(
     if services::http(&mut gated_out, state, spawner, method, path, body) {
         return Response::Built(out);
     }
-    if web_access::http(&mut gated_out, state, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = web_access::http(state, method, path, body) {
+        return gated_response(state, response);
     }
     if let Some(reply) = mcp_http::handle_with_effects(state, spawner, method, path, header, body, effects) {
         return Response::Built(gated(state, reply));
     }
-    if github::http(&mut gated_out, state, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = github::http(state, method, path, body) {
+        return gated_response(state, response);
     }
     if projects::http(&mut gated_out, state, method, path, query, body, effects) {
         return Response::Built(out);
@@ -585,9 +592,39 @@ pub(crate) fn respond(
         let mut policy = control_http::Policy::Page;
         let (status, mime, body, extra) = if method == "POST" {
             let f = fields(&String::from_utf8_lossy(body));
+            let field = |key: &str| f.get(key).map(String::as_str).unwrap_or("");
             let location = match path {
                 // POST /chat and /improve are handled by session_http.
-                "/propose" | "/review" | "/request" | "/decide" => state.collective.action(path, &f),
+                "/propose" => {
+                    state.collective.propose_claim(
+                        field("claim"),
+                        field("evidence"),
+                        field("scope"),
+                        field("validity"),
+                    );
+                    "/?view=knowledge"
+                }
+                "/review" => {
+                    let id = field("id").trim().parse::<usize>().ok();
+                    let decision = crate::collective::ProposalStatus::parse(field("decision").trim());
+                    state.collective.review_proposal(id, decision);
+                    "/?view=knowledge"
+                }
+                "/request" => {
+                    state.collective.request_access(
+                        field("capability"),
+                        field("resource"),
+                        field("purpose"),
+                        field("authority"),
+                    );
+                    "/?view=authority"
+                }
+                "/decide" => {
+                    let id = field("id").trim().parse::<usize>().ok();
+                    let decision = crate::collective::RequestStatus::parse(field("decision").trim());
+                    state.collective.decide_access(id, decision);
+                    "/?view=authority"
+                }
                 "/room-claim-release" => {
                     rooms::claims::operator_action(state, &f);
                     "/?view=rooms"

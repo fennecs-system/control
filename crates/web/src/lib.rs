@@ -11,6 +11,8 @@
 pub mod browser;
 pub mod collective;
 pub mod factory;
+pub mod github;
+pub mod graveyard;
 pub mod html;
 pub mod navigation;
 pub mod permissions;

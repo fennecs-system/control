@@ -3043,22 +3043,21 @@ pub(crate) fn pending_json(state: &State, chat: &str) -> Value {
 }
 
 /// `POST /tools/bots` from the chat panel: allow or deny, then return to the chat.
-pub fn http(stream: &mut impl io::Write, shared: &Store, method: &str, path: &str, body: &[u8]) -> bool {
-    http_with_save(stream, shared, method, path, body, crate::storage::submit)
+pub(crate) fn http(shared: &Store, method: &str, path: &str, body: &[u8]) -> Option<crate::server::routes::Response> {
+    http_with_save(shared, method, path, body, crate::storage::submit)
 }
 /// `http`, staging the decision's save by `submit` (tests script the disk).
 /// It is waited for after the lock is released; the reply leaves once the
 /// decision is durable.
 fn http_with_save(
-    stream: &mut impl io::Write,
     shared: &Store,
     method: &str,
     path: &str,
     body: &[u8],
     submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
-) -> bool {
+) -> Option<crate::server::routes::Response> {
     if path != "/tools/bots" {
-        return false;
+        return None;
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
     let asynchronous = fields.get("response").is_some_and(|value| value == "json");
@@ -3099,14 +3098,13 @@ fn http_with_save(
             .map_err(|unsaved| unsaved.to_string())?
             .map_err(Into::into)
     })();
-    let _ = match (result, chat) {
+    let response = match (result, chat) {
         (result, _) if asynchronous => {
             let (status, value) = match result {
                 Ok(()) => ("200 OK", json!({"ok":true})),
                 Err(error) => ("400 Bad Request", json!({"error":error})),
             };
-            control_http::respond(
-                stream,
+            crate::server::routes::Response::built(
                 status,
                 "application/json",
                 value.to_string().as_bytes(),
@@ -3114,24 +3112,21 @@ fn http_with_save(
                 control_http::Policy::Page,
             )
         }
-        (Ok(()), Some(chat)) => control_http::respond(
-            stream,
+        (Ok(()), Some(chat)) => crate::server::routes::Response::built(
             "303 See Other",
             "text/plain",
             b"",
             &format!("Location: /dm/{chat}\r\n"),
             control_http::Policy::Page,
         ),
-        (Ok(()), None) => control_http::respond(
-            stream,
+        (Ok(()), None) => crate::server::routes::Response::built(
             "204 No Content",
             "text/plain",
             b"",
             "",
             control_http::Policy::Page,
         ),
-        (Err(error), back) => control_http::respond(
-            stream,
+        (Err(error), back) => crate::server::routes::Response::built(
             "400 Bad Request",
             "text/html; charset=utf-8",
             crate::error_page(&error, &back.map_or("/".to_owned(), |chat| format!("/dm/{chat}"))).as_bytes(),
@@ -3139,7 +3134,7 @@ fn http_with_save(
             control_http::Policy::Page,
         ),
     };
-    true
+    Some(response)
 }
 
 #[cfg(test)]
