@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn flat_and_nested_note_proposals_are_equivalent_and_strict() {
+    let flat = json!({"name":"New", "body":"text", "description":"Summary", "type":"project", "folder":"Work", "reason":"record it", "chat":"chat"});
+    let nested = json!({"note":{"name":"New", "body":"text", "description":"Summary", "type":"project", "folder":"Work"}, "reason":"record it", "chat":"chat"});
+    let (a, chat_a) = Proposed::parse(&[], &flat).unwrap();
+    let (b, chat_b) = Proposed::parse(&[], &nested).unwrap();
+    assert_eq!(chat_a, chat_b);
+    let (Proposed::Note(a, reason_a), Proposed::Note(b, reason_b)) = (a, b) else {
+        panic!("expected notes")
+    };
+    assert!(a == b);
+    assert_eq!(reason_a, reason_b);
+    for mut input in [flat, nested.clone()] {
+        input["unexpected"] = json!(true);
+        assert!(Proposed::parse(&[], &input).is_err());
+    }
+    let mut input = nested;
+    input["note"]["unexpected"] = json!(true);
+    assert!(Proposed::parse(&[], &input).is_err());
+}
 #[test]
 fn folder_management_is_operator_only_and_proposals_keep_the_requested_folder() {
     let (mut state, id) = fixture();

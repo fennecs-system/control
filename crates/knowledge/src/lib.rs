@@ -15,6 +15,7 @@ pub mod search;
 pub use folder::Folder;
 pub use note::{Kind, Link, Name, Note};
 pub use search::{Hit, Query};
+use std::collections::HashMap;
 
 /// One entry as the core reads it: its display title and Markdown body.
 #[derive(Clone, Copy, Debug)]
@@ -37,21 +38,46 @@ pub enum Target {
 pub struct Index {
     names: Vec<Option<Name>>,
     links: Vec<Vec<Target>>,
+    backlinks: Vec<Vec<usize>>,
 }
 impl Index {
     pub fn of(entries: &[Entry<'_>]) -> Self {
         let names: Vec<_> = entries.iter().map(|e| Name::of(e.title)).collect();
-        let position = |name: &Name| names.iter().position(|n| n.as_ref() == Some(name));
-        let links = entries
+        let mut positions: HashMap<&Name, usize> = HashMap::new();
+        for (index, name) in names.iter().enumerate() {
+            if let Some(name) = name {
+                positions.entry(name).or_insert(index);
+            }
+        }
+        let links: Vec<Vec<Target>> = entries
             .iter()
             .map(|entry| {
                 note::links(Note::parse(entry.body).content)
                     .into_iter()
-                    .map(|link| position(&link.target).map_or(Target::Unresolved(link.target), Target::Entry))
+                    .map(|link| {
+                        positions
+                            .get(&link.target)
+                            .copied()
+                            .map_or(Target::Unresolved(link.target), Target::Entry)
+                    })
                     .collect()
             })
             .collect();
-        Self { names, links }
+        let mut backlinks = vec![Vec::new(); names.len()];
+        for (from, targets) in links.iter().enumerate() {
+            for target in targets {
+                if let Target::Entry(to) = target
+                    && *to != from
+                {
+                    backlinks[*to].push(from);
+                }
+            }
+        }
+        Self {
+            names,
+            links,
+            backlinks,
+        }
     }
     pub fn len(&self) -> usize {
         self.names.len()
@@ -69,11 +95,7 @@ impl Index {
     }
     /// The entries that link to entry `index`, in entry order.
     pub fn backlinks(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
-        self.links
-            .iter()
-            .enumerate()
-            .filter(move |(from, links)| *from != index && links.contains(&Target::Entry(index)))
-            .map(|(from, _)| from)
+        self.backlinks.get(index).into_iter().flatten().copied()
     }
     /// The entries that link to `name`, resolved or not.
     pub fn linking_to<'a>(&'a self, name: &'a Name) -> impl Iterator<Item = usize> + 'a {

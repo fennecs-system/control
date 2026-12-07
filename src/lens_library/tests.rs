@@ -1,5 +1,40 @@
 use super::*;
 use std::io;
+
+#[test]
+fn list_summary_omits_only_instructions() {
+    let state = State::default();
+    let full = tool(Sources::of(&state), "control.lenses.list", &serde_json::json!({})).unwrap();
+    assert!(!full.as_array().unwrap().is_empty());
+    assert_eq!(
+        full,
+        tool(
+            Sources::of(&state),
+            "control.lenses.list",
+            &serde_json::json!({"summary_only":false})
+        )
+        .unwrap()
+    );
+    let summary = tool(
+        Sources::of(&state),
+        "control.lenses.list",
+        &serde_json::json!({"summary_only":true}),
+    )
+    .unwrap();
+    let mut expected = full;
+    for row in expected.as_array_mut().unwrap() {
+        assert!(row.as_object_mut().unwrap().remove("instructions").is_some());
+    }
+    assert_eq!(summary, expected);
+    assert!(
+        tool(
+            Sources::of(&state),
+            "control.lenses.list",
+            &serde_json::json!({"summary_only":"yes"})
+        )
+        .is_err()
+    );
+}
 #[test]
 fn gene_editor_shows_its_own_selections_and_resolves_composed_guidance() {
     let mut state = State::default();

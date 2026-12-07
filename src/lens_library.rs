@@ -44,7 +44,9 @@ pub(crate) fn resolve(sources: Sources<'_>, roots: &[String]) -> Result<Resolved
 pub(crate) fn offers(library: &control_context::Library, roots: &[String], tool: &str) -> bool {
     let mut pending = roots.iter().map(String::as_str).collect::<Vec<_>>();
     for _ in 0..256 {
-        let Some(id) = pending.pop() else { return false };
+        let Some(id) = pending.pop() else {
+            return false;
+        };
         let Some(definition) = library.get(id) else {
             continue;
         };
@@ -120,7 +122,22 @@ pub fn prompt(context: &Resolved, role: Audience) -> String {
 }
 pub fn tool(sources: Sources<'_>, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
     match name {
-        "control.lenses.list" => Ok(serde_json::json!(sources.library.current())),
+        "control.lenses.list" => {
+            let summary_only = match args.get("summary_only") {
+                None => false,
+                Some(value) => value.as_bool().ok_or("summary_only must be a boolean.")?,
+            };
+            let mut definitions = serde_json::json!(sources.library.current());
+            if summary_only {
+                for definition in definitions.as_array_mut().expect("lens definitions are an array") {
+                    definition
+                        .as_object_mut()
+                        .expect("a lens is an object")
+                        .remove("instructions");
+                }
+            }
+            Ok(definitions)
+        }
         "control.lens.read" => sources
             .library
             .get(args["id"].as_str().ok_or("Missing lens ID.")?)

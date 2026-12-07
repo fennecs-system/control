@@ -623,7 +623,6 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Model) {
         let State { chats, runtime, .. } = state;
-        crate::providers::accounts::refresh(runtime);
         let session = chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
         let reply = crate::providers::selection::command(session, runtime, option)?;
         session.messages.push(Message {
@@ -1257,6 +1256,26 @@ pub fn list(state: &State) -> Value {
 #[derive(serde::Serialize)]
 #[serde(transparent)]
 pub struct Listing(Vec<Listed>);
+
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct ListOptions {
+    limit: Option<usize>,
+    #[serde(default)]
+    roots_only: bool,
+    status: Option<String>,
+}
+impl ListOptions {
+    pub(crate) fn parse(arguments: &Value) -> Result<Self, &'static str> {
+        if arguments.is_null() {
+            return Ok(Self::default());
+        }
+        let options: Self = serde_json::from_value(arguments.clone()).map_err(|_| "Invalid chat list arguments.")?;
+        if options.limit.is_some_and(|limit| !(1..=200).contains(&limit)) {
+            return Err("limit must be between 1 and 200.");
+        }
+        Ok(options)
+    }
+}
 /// One row. Fields are in the order `serde_json::Map` sorts its keys, so the
 /// typed encoding is byte for byte the one the row had as a `Value`.
 #[derive(serde::Serialize)]
@@ -1285,6 +1304,19 @@ fn status_or_idle<S: serde::Serializer>(status: &Option<RunStatus>, out: S) -> R
     out.serialize_str(status.as_ref().map_or("idle", RunStatus::as_str))
 }
 impl Listing {
+    pub(crate) fn filtered(mut self, options: &ListOptions) -> Self {
+        self.0.retain(|row| {
+            (!options.roots_only || row.parent_chat.is_none())
+                && options
+                    .status
+                    .as_deref()
+                    .is_none_or(|status| row.status.as_ref().map_or("idle", RunStatus::as_str) == status)
+        });
+        if let Some(limit) = options.limit {
+            self.0.truncate(limit);
+        }
+        self
+    }
     pub fn of(state: &State) -> Self {
         let decision_revision = crate::design::decision_revision(state);
         let port_revision = crate::ports::decision_revision(&state.ports);

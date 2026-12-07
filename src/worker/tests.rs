@@ -2348,3 +2348,44 @@ fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
     assert_eq!(launched, Some(0));
     assert_eq!(status(&store), (RunStatus::Running, 1));
 }
+#[test]
+fn full_capacity_still_runs_all_reconcilers_in_order() {
+    let store = Store::new(State::default());
+    let pass = store
+        .staged_with(
+            |state, stage| {
+                state.runtime.execution.max_parallel_runs = 1;
+                state.runtime.notice.clear();
+                let busy = reconcile_at_capacity(
+                    state,
+                    stage,
+                    1,
+                    [
+                        |s, _| {
+                            s.runtime.notice.push('1');
+                            Ok(())
+                        },
+                        |s, _| {
+                            assert_eq!(s.runtime.notice, "1");
+                            Err("12")
+                        },
+                        |s, _| {
+                            assert_eq!(s.runtime.notice, "12");
+                            s.runtime.notice.push('3');
+                            Ok(())
+                        },
+                        |s, _| {
+                            assert_eq!(s.runtime.notice, "123");
+                            s.runtime.notice.push('4');
+                            Ok(())
+                        },
+                    ],
+                );
+                assert!(busy);
+                assert_eq!(state.runtime.notice, "1234");
+            },
+            |_, _| panic!("The injected reconcilers do not save"),
+        )
+        .unwrap();
+    pass.wait().unwrap();
+}

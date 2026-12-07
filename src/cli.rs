@@ -51,6 +51,12 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         return crate::secrets_cli::command(&args[2..]);
     }
     if args.get(1).is_some_and(|s| s == "google" || s == "tool") {
+        if args[1] == "tool" && args.get(2).is_some_and(|s| s == "--list" || s == "--schema") {
+            let discovery = ToolDiscovery::parse(&args[2..])?;
+            let tools = control_client::Hive::connect_configured()?.rpc("tools/list", serde_json::json!({}))?;
+            println!("{}", discovery.render(&tools)?);
+            return Ok(());
+        }
         let command = args[1].as_str();
         let (name, arguments) = if command == "tool" {
             let name = args
@@ -104,6 +110,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         );
         println!("open --link: print a one-use local browser sign-in link");
         println!(
+            "tool NAME [JSON]: call a tool; tool --list [--json]: discover tools; tool --schema NAME: print a tool's JSON schema"
+        );
+        println!(
             "secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault; values come from stdin or a hidden prompt and are never printed"
         );
         println!("github configure: bind improvement PR publication to a repository and private credential reference");
@@ -146,7 +155,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                 }
                 println!("Private node configuration ready in {}", directory.display());
             }
-            _ => return Err(std::io::Error::other("Use control config init or control config path")),
+            _ => {
+                return Err(std::io::Error::other("Use control config init or control config path"));
+            }
         }
         return Ok(());
     }
@@ -184,3 +195,53 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
     server::serve(&spawner, &addr)
 }
+
+enum ToolDiscovery<'a> {
+    List { json: bool },
+    Schema(&'a str),
+}
+impl<'a> ToolDiscovery<'a> {
+    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+        match args {
+            [list] if list == "--list" => Ok(Self::List { json: false }),
+            [list, json] if list == "--list" && json == "--json" => Ok(Self::List { json: true }),
+            [schema, name] if schema == "--schema" => Ok(Self::Schema(name)),
+            _ => Err(std::io::Error::other("control tool --list [--json] | --schema NAME")),
+        }
+    }
+    fn render(&self, result: &serde_json::Value) -> std::io::Result<String> {
+        let tools = result["tools"]
+            .as_array()
+            .ok_or_else(|| std::io::Error::other("Missing tools list."))?;
+        match self {
+            Self::List { json: true } => serde_json::to_string_pretty(tools).map_err(std::io::Error::other),
+            Self::List { json: false } => Ok(tools
+                .iter()
+                .map(|tool| {
+                    let name = tool["name"].as_str().unwrap_or_default();
+                    let description = tool["description"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("{name}\t{description}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")),
+            Self::Schema(name) => {
+                let tool = tools
+                    .iter()
+                    .find(|tool| tool["name"].as_str() == Some(*name))
+                    .ok_or_else(|| std::io::Error::other(format!("Unknown tool: {name}")))?;
+                let schema = tool
+                    .get("inputSchema")
+                    .ok_or_else(|| std::io::Error::other("Missing tool schema."))?;
+                serde_json::to_string_pretty(schema).map_err(std::io::Error::other)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

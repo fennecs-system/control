@@ -961,7 +961,19 @@
       },
       "description": "List local chats.",
       "inputSchema": {
-        "properties": {},
+        "properties": {
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "roots_only": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "name": "control.chats.list"
@@ -1137,7 +1149,12 @@
       },
       "description": "List current declarative lens definitions.",
       "inputSchema": {
-        "properties": {},
+        "properties": {
+          "summary_only": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "name": "control.lenses.list"
@@ -1683,13 +1700,17 @@
         "destructiveHint": false,
         "readOnlyHint": false
       },
-      "description": "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) or a note (note: name, body in Markdown with [[name]] links, optional description and type; reason; base_revision to update an existing note, which must be current). Pending until the operator reviews it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted update of a note that changed meanwhile is refused. Local MCP callers may name their own local operator chat ID (default: the Decisions DM); workers use their bound chat.",
+      "description": "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) or a note (nested note or flat name/body, Markdown with [[name]] links, optional description, type and folder; reason; base_revision to update an existing note, which must be current). Pending until the operator reviews it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted update of a note that changed meanwhile is refused. Local MCP callers may name their own local operator chat ID (default: the Decisions DM); workers use their bound chat.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "base_revision": {
             "minimum": 1,
             "type": "integer"
+          },
+          "body": {
+            "maxLength": 32000,
+            "type": "string"
           },
           "chat": {
             "maxLength": 128,
@@ -1700,8 +1721,21 @@
             "minLength": 1,
             "type": "string"
           },
+          "description": {
+            "maxLength": 300,
+            "type": "string"
+          },
           "evidence": {
             "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "folder": {
+            "maxLength": 240,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
             "minLength": 1,
             "type": "string"
           },
@@ -1750,6 +1784,15 @@
           "scope": {
             "maxLength": 300,
             "minLength": 1,
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "user",
+              "feedback",
+              "project",
+              "reference"
+            ],
             "type": "string"
           },
           "validity": {
@@ -3293,13 +3336,17 @@
         "destructiveHint": false,
         "readOnlyHint": false
       },
-      "description": "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) or a note (note: name, body in Markdown with [[name]] links, optional description and type; reason; base_revision to update an existing note, which must be current). Pending until the operator reviews it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted update of a note that changed meanwhile is refused. Local MCP callers may name their own local operator chat ID (default: the Decisions DM); workers use their bound chat.",
+      "description": "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) or a note (nested note or flat name/body, Markdown with [[name]] links, optional description, type and folder; reason; base_revision to update an existing note, which must be current). Pending until the operator reviews it; returns at once, so carry on. Nothing is written until the operator accepts, and an accepted update of a note that changed meanwhile is refused. Local MCP callers may name their own local operator chat ID (default: the Decisions DM); workers use their bound chat.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "base_revision": {
             "minimum": 1,
             "type": "integer"
+          },
+          "body": {
+            "maxLength": 32000,
+            "type": "string"
           },
           "chat": {
             "maxLength": 128,
@@ -3310,8 +3357,21 @@
             "minLength": 1,
             "type": "string"
           },
+          "description": {
+            "maxLength": 300,
+            "type": "string"
+          },
           "evidence": {
             "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "folder": {
+            "maxLength": 240,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
             "minLength": 1,
             "type": "string"
           },
@@ -3360,6 +3420,15 @@
           "scope": {
             "maxLength": 300,
             "minLength": 1,
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "user",
+              "feedback",
+              "project",
+              "reference"
+            ],
             "type": "string"
           },
           "validity": {

@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn listing_schemas_advertise_optional_filters() {
+    let entries = entries();
+    let chats = &entries
+        .iter()
+        .find(|e| e.name() == "control.chats.list")
+        .unwrap()
+        .definition["inputSchema"];
+    assert_eq!(chats["properties"]["limit"]["minimum"], 1);
+    assert_eq!(chats["properties"]["limit"]["maximum"], 200);
+    assert_eq!(chats["properties"]["roots_only"]["type"], "boolean");
+    assert_eq!(chats["properties"]["status"]["type"], "string");
+    assert!(chats.get("required").is_none());
+    let lenses = &entries
+        .iter()
+        .find(|e| e.name() == "control.lenses.list")
+        .unwrap()
+        .definition["inputSchema"];
+    assert_eq!(lenses["properties"]["summary_only"]["default"], false);
+}
 #[test]
 fn schemas_and_transport_policy_share_one_registration() {
     let mut names = std::collections::HashSet::new();

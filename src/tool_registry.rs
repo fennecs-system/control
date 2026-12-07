@@ -100,7 +100,11 @@ fn session_definitions() -> Vec<Value> {
             {
                 "name": "control.chats.list",
                 "description": "List local chats.",
-                "inputSchema": {"type": "object", "properties": {}}
+                "inputSchema": {"type": "object", "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                    "roots_only": {"type": "boolean"},
+                    "status": {"type": "string"}
+                }}
             },
             {
                 "name": "control.chat.create",
@@ -157,7 +161,9 @@ fn session_definitions() -> Vec<Value> {
             {
                 "name": "control.lenses.list",
                 "description": "List current declarative lens definitions.",
-                "inputSchema": {"type": "object", "properties": {}}
+                "inputSchema": {"type": "object", "properties": {
+                    "summary_only": {"type": "boolean", "default": false}
+                }}
             },
             {
                 "name": "control.chat.persona",
