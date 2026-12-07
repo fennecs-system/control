@@ -1254,7 +1254,9 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
         "{:?}",
         remote.calls
     );
-    // The operator endpoint offers no knowledge tool that decides.
+    // The operator endpoint offers no knowledge tool that reviews/decides proposals
+    // (operator review goes through `control.gate.decide`; `control.knowledge.save`
+    // is direct operator authoring and is not exposed to chat/worker tools).
     let tools = crate::tool_registry::http_definitions();
     let knowledge = tools
         .iter()
@@ -1272,7 +1274,9 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
             "control.knowledge.propose",
             "control.knowledge.folders",
             "control.knowledge.folder.create",
-            "control.knowledge.move"
+            "control.knowledge.move",
+            "control.knowledge.graph",
+            "control.knowledge.save",
         ]
     );
     // With knowledge decisions enabled, chat_decide goes through the operator's review form.

@@ -199,7 +199,10 @@ fn every_document_declares_its_dark_scheme_before_styles_load() {
     for (file, source) in [
         ("access.rs", include_str!("../../access.rs")),
         ("chat.rs", include_str!("../../chat.rs")),
-        ("pages.rs", include_str!("../../pages.rs")),
+        (
+            "crates/web/src/html.rs",
+            include_str!("../../../crates/web/src/html.rs"),
+        ),
         ("projects.rs", include_str!("../../projects.rs")),
         ("session_http.rs", include_str!("../../session_http.rs")),
         ("compaction/recall.rs", include_str!("../../compaction/recall.rs")),
