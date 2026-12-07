@@ -3,11 +3,12 @@ Control preview for Apple Silicon (macOS 14.0 or later)
 Drag Control.app to Applications, then open it. This test build is ad hoc signed.
 On first launch, choose Set Up. Control opens a progress page in your browser
 while its bundled Nix container builds the worker and build-tool images.
-The page opens Providers when setup finishes. Docker must be installed.
+The page opens Providers when setup finishes. If there is no Docker engine,
+Control offers links to get OrbStack or Docker Desktop.
 
-To use the control command from Terminal, double-click Install Control CLI
-on the mounted disk image after dragging Control.app into Applications.
-The installer offers to add ~/.local/bin to PATH for new terminals.
+Choose Set Up + CLI on first launch to install control in ~/.local/bin.
+Open a new Terminal window to use it. You can also double-click Install Control
+CLI on the mounted disk image to install the command later.
 
 The Finder launcher uses a separate preview node on port 18080. To start the
 same node from Terminal, run the four commands below and keep Terminal open.

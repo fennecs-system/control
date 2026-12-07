@@ -451,8 +451,17 @@ before sending; otherwise the declared timeout bounds them.
 
 `nix run .#inference -- --model /absolute/model.gguf` starts a llama.cpp server for
 one model. Each `--alias` is its own service, so several models can run on
-separate ports. The binary comes from the pinned nixpkgs, weights are never
-downloaded, and the server binds to loopback only.
+separate ports. The binary comes from the pinned nixpkgs, and the server binds
+to loopback only.
+
+From a checkout with Nix, list available presets with
+`nix run .#inference -- --list-presets`. To download, verify, and start the
+smallest preset, run `nix run .#inference -- --preset qwen3-5-4b`. Model weights
+are cached by revision under
+`${XDG_DATA_HOME:-$HOME/.local/share}/control/models/presets`. Once the
+server is running on the Control machine, open **Models → Install a local
+model** and select **Add running endpoint** for that preset. If you changed the
+alias, port, or context size, use **New model** and enter those values.
 
 | Backend | Selected when | What runs |
 | --- | --- | --- |
