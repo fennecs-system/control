@@ -763,6 +763,90 @@ impl Page {
     }
 }
 
+/// Typed bot management control shared by `/bot ...` slash commands and
+/// `control.bot.manage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Control {
+    Pause,
+    Resume,
+    Stop,
+    Priority(Priority),
+    Threshold(u8),
+}
+
+impl Control {
+    pub(crate) fn parse_priority(level: &str) -> Result<Priority, &'static str> {
+        match level {
+            "opportunistic" => Ok(Priority::Opportunistic),
+            "normal" => Ok(Priority::Normal),
+            "immediate" => Ok(Priority::Immediate),
+            _ => Err("Use /bot priority opportunistic, normal or immediate."),
+        }
+    }
+
+    pub(crate) fn parse_threshold(value: &str) -> Result<u8, &'static str> {
+        value
+            .parse::<u8>()
+            .ok()
+            .filter(|v| *v <= 100)
+            .ok_or("Use /bot threshold N, with N from 0 to 100.")
+    }
+}
+
+/// Applies a typed bot control operation, enforcing chat existence and operator
+/// `Action::Task` authority.
+pub(crate) fn apply_control(state: &mut State, chat: &str, control: Control) -> Result<&'static str, &'static str> {
+    apply_control_at(state, chat, control, Now(now_ms()))
+}
+
+fn apply_control_at(state: &mut State, chat: &str, control: Control, now: Now) -> Result<&'static str, &'static str> {
+    let session = state
+        .chats
+        .iter()
+        .find(|session| session.id == chat)
+        .ok_or("Chat not found.")?;
+    identity::authorize(&session.actor, identity::Action::Task)?;
+    let id = bot(chat);
+    match control {
+        Control::Stop => {
+            lifecycle::forget(state, chat);
+            let effects = state.bots.supervisor.step(Event::Stop(id), now);
+            record(state, effects);
+            cancel_queued_turns(state, chat);
+            abandon_claims(state, chat, now);
+            Ok("Bot stopped. A running turn finishes first.")
+        }
+        Control::Pause if defined(state, chat) => {
+            let effects = state.bots.supervisor.step(Event::Pause(id), now);
+            record(state, effects);
+            Ok("Bot paused. Events are kept for when it resumes.")
+        }
+        Control::Resume if defined(state, chat) => {
+            let effects = state.bots.supervisor.step(Event::Resume(id), now);
+            record(state, effects);
+            Ok("Bot resumed.")
+        }
+        Control::Priority(priority) if defined(state, chat) => {
+            set_priority_at(state, chat, priority, now)?;
+            Ok(match priority {
+                Priority::Opportunistic => "Bot priority set to opportunistic.",
+                Priority::Normal => "Bot priority set to normal.",
+                Priority::Immediate => "Bot priority set to immediate.",
+            })
+        }
+        Control::Threshold(threshold) if defined(state, chat) => {
+            if threshold > 100 {
+                return Err("Use /bot threshold N, with N from 0 to 100.");
+            }
+            set_surface_threshold_at(state, chat, threshold, now)?;
+            Ok("Bot surface threshold updated.")
+        }
+        Control::Pause | Control::Resume | Control::Priority(_) | Control::Threshold(_) => {
+            Err("This chat has no bot. Start one with /bot on.")
+        }
+    }
+}
+
 /// `/bot on [every N]`, `/bot off`, `/bot pause` and `/bot resume`. Reached only
 /// through the authenticated chat command route, never from room text or tools.
 pub(crate) fn command(state: &mut State, chat: &str, option: &str) -> Result<&'static str, &'static str> {
@@ -776,49 +860,15 @@ fn command_at(state: &mut State, chat: &str, option: &str, now: Now) -> Result<&
         .ok_or("Chat not found.")?;
     identity::authorize(&session.actor, identity::Action::Task)?;
     let words = option.split_whitespace().collect::<Vec<_>>();
-    let id = bot(chat);
     match words.as_slice() {
-        ["off"] => {
-            lifecycle::forget(state, chat);
-            let effects = state.bots.supervisor.step(Event::Stop(id), now);
-            record(state, effects);
-            cancel_queued_turns(state, chat);
-            abandon_claims(state, chat, now);
-            Ok("Bot stopped. A running turn finishes first.")
-        }
-        ["pause"] if defined(state, chat) => {
-            let effects = state.bots.supervisor.step(Event::Pause(id), now);
-            record(state, effects);
-            Ok("Bot paused. Events are kept for when it resumes.")
-        }
-        ["resume"] if defined(state, chat) => {
-            let effects = state.bots.supervisor.step(Event::Resume(id), now);
-            record(state, effects);
-            Ok("Bot resumed.")
-        }
-        ["pause" | "resume"] => Err("This chat has no bot. Start one with /bot on."),
+        ["off"] => apply_control_at(state, chat, Control::Stop, now),
+        ["pause"] => apply_control_at(state, chat, Control::Pause, now),
+        ["resume"] => apply_control_at(state, chat, Control::Resume, now),
         ["priority", level] if defined(state, chat) => {
-            let priority = match *level {
-                "opportunistic" => Priority::Opportunistic,
-                "normal" => Priority::Normal,
-                "immediate" => Priority::Immediate,
-                _ => return Err("Use /bot priority opportunistic, normal or immediate."),
-            };
-            set_priority_at(state, chat, priority, now)?;
-            Ok(match priority {
-                Priority::Opportunistic => "Bot priority set to opportunistic.",
-                Priority::Normal => "Bot priority set to normal.",
-                Priority::Immediate => "Bot priority set to immediate.",
-            })
+            apply_control_at(state, chat, Control::Priority(Control::parse_priority(level)?), now)
         }
         ["threshold", value] if defined(state, chat) => {
-            let threshold = value
-                .parse::<u8>()
-                .ok()
-                .filter(|v| *v <= 100)
-                .ok_or("Use /bot threshold N, with N from 0 to 100.")?;
-            set_surface_threshold_at(state, chat, threshold, now)?;
-            Ok("Bot surface threshold updated.")
+            apply_control_at(state, chat, Control::Threshold(Control::parse_threshold(value)?), now)
         }
         ["priority", ..] if defined(state, chat) => Err("Use /bot priority opportunistic, normal or immediate."),
         ["threshold", ..] if defined(state, chat) => Err("Use /bot threshold N, with N from 0 to 100."),
@@ -3042,6 +3092,43 @@ pub(crate) fn pending_json(state: &State, chat: &str) -> Value {
     )
 }
 
+/// Single checkpointed bot-approval decision path shared by `POST /tools/bots`
+/// and `control.gate.decide` (`kind=bot`).
+pub(crate) fn decide_operator(
+    shared: &Store,
+    id: &str,
+    allow: bool,
+    chat: &str,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> Result<&'static str, std::borrow::Cow<'static, str>> {
+    shared
+        .staged_with(
+            |state, stage| {
+                let checkpoint = {
+                    let targets = state
+                        .bots
+                        .approvals
+                        .iter()
+                        .filter(|a| a.id == id)
+                        .flat_map(|a| [a.chat.as_str(), a.requester.as_str()])
+                        .collect();
+                    crate::chat::Checkpoint::capture(state, &targets)
+                };
+                let result = decide(state, id, allow, Some(chat), Now(now_ms()));
+                if result.is_err() || stage.save(state).is_err() {
+                    checkpoint.restore(state);
+                    return result.and(Err("Could not save the decision. Try again."));
+                }
+                result
+            },
+            submit,
+        )
+        .map_err(|_| std::borrow::Cow::Borrowed("State unavailable"))?
+        .wait()
+        .map_err(|unsaved| std::borrow::Cow::Owned(unsaved.to_string()))?
+        .map_err(Into::into)
+}
+
 /// `POST /tools/bots` from the chat panel: allow or deny, then return to the chat.
 pub(crate) fn http(shared: &Store, method: &str, path: &str, body: &[u8]) -> Option<crate::server::routes::Response> {
     http_with_save(shared, method, path, body, crate::storage::submit)
@@ -3071,32 +3158,7 @@ fn http_with_save(
         }
         let id = fields.get("id").ok_or("Missing request ID")?;
         let chat = chat.as_deref().ok_or("Missing chat")?;
-        shared
-            .staged_with(
-                |state, stage| {
-                    let checkpoint = {
-                        let targets = state
-                            .bots
-                            .approvals
-                            .iter()
-                            .filter(|a| &a.id == id)
-                            .flat_map(|a| [a.chat.as_str(), a.requester.as_str()])
-                            .collect();
-                        crate::chat::Checkpoint::capture(state, &targets)
-                    };
-                    let result = decide(state, id, fields.contains_key("allow"), Some(chat), Now(now_ms()));
-                    if result.is_err() || stage.save(state).is_err() {
-                        checkpoint.restore(state);
-                        return result.and(Err("Could not save the decision. Try again."));
-                    }
-                    Ok(())
-                },
-                submit,
-            )
-            .map_err(|_| "State unavailable")?
-            .wait()
-            .map_err(|unsaved| unsaved.to_string())?
-            .map_err(Into::into)
+        decide_operator(shared, id, fields.contains_key("allow"), chat, submit).map(|_| ())
     })();
     let response = match (result, chat) {
         (result, _) if asynchronous => {

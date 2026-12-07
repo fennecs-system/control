@@ -233,3 +233,48 @@ fn the_root_drives_no_backend_loop_directly() {
         .collect::<Vec<_>>();
     assert_eq!(doors, Vec::<PathBuf>::new());
 }
+
+/// Server runtime and HTTP routing modules must never import `control_client`
+/// transport code; shared protocol vocabulary lives in `control_protocol`.
+/// Only CLI/stdio entrypoints in the single binary may reach `control_client`.
+#[test]
+fn server_modules_do_not_import_control_client() {
+    fn sources(directory: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(directory)
+            .expect("source directory is readable")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .flat_map(|path| match path.is_dir() {
+                true if path.file_name().is_some_and(|name| name == "tests") => Vec::new(),
+                true => sources(&path),
+                false => vec![path],
+            })
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            .filter(|path| path.file_name().is_some_and(|name| name != "tests.rs"))
+            .collect()
+    }
+    const ALLOWED_CLI_ENTRYPOINTS: [&str; 6] = [
+        "src/cli.rs",
+        "src/mcp_stdio.rs",
+        "src/mcp_chat.rs",
+        "src/cleanup.rs",
+        "src/github.rs",
+        "src/providers/accounts.rs",
+    ];
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let violations = sources(&manifest_dir.join("src"))
+        .into_iter()
+        .filter_map(|path| {
+            let rel = path
+                .strip_prefix(manifest_dir)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if ALLOWED_CLI_ENTRYPOINTS.contains(&rel.as_str()) {
+                return None;
+            }
+            let text = std::fs::read_to_string(&path).expect("source is readable");
+            text.contains("control_client").then_some(rel)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(violations, Vec::<String>::new());
+}

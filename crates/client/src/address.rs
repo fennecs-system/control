@@ -8,7 +8,7 @@
 use reqwest::Url;
 use std::{
     fmt, io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
 };
 
 /// Environment variable naming the server for clients: an origin such as
@@ -57,37 +57,7 @@ impl Host {
     }
 }
 
-/// Whether `ip` belongs to a private local network (RFC 1918, link-local,
-/// IPv6 ULA, Tailscale/CGNAT `100.64.0.0/10`, or loopback).
-pub fn is_private_lan_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_private_lan_v4(v4),
-        IpAddr::V6(v6) => is_private_lan_v6(v6),
-    }
-}
-
-fn is_private_lan_v4(v4: Ipv4Addr) -> bool {
-    let [a, b, _, _] = v4.octets();
-    v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (64..=127).contains(&b))
-}
-
-fn is_private_lan_v6(v6: Ipv6Addr) -> bool {
-    let first = v6.segments()[0];
-    v6.is_loopback()
-        || (first & 0xfe00) == 0xfc00 // Unique Local Address (fc00::/7)
-        || (first & 0xffc0) == 0xfe80 // Link-local (fe80::/10)
-}
-
-/// Whether a host string (IP literal, `[ipv6]`, or `.local` mDNS hostname) is
-/// strictly on a private local network.
-pub fn is_private_lan_host(host: &str) -> bool {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return is_private_lan_ip(ip);
-    }
-    let lower = bare.to_ascii_lowercase();
-    lower == "localhost" || (lower.ends_with(".local") && lower.len() > ".local".len() && !lower.contains(".."))
-}
+pub use control_protocol::lan::{is_private_lan_host, is_private_lan_ip};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AddressError {

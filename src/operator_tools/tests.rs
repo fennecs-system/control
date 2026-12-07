@@ -139,3 +139,112 @@ fn room_claims_and_operator_release_round_trip() {
     assert_eq!(released["outcome"], "released");
     assert_eq!(released["revision"], 4);
 }
+
+#[test]
+fn shared_gate_decide_rolls_back_on_save_failure_and_rejects_stale_requests() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    state.collective.propose_claim("Fact", "Evidence", "Scope", "Weekly");
+
+    // Seed a pending folder request on the chat.
+    let mut val = serde_json::to_value(&state).unwrap();
+    val["chats"][0]["project"] = json!({
+        "request": "req-1",
+        "path": "/tmp/demo",
+        "grant": null,
+        "head": null,
+        "pending": true,
+        "name": "demo"
+    });
+    let state: State = serde_json::from_value(val).unwrap();
+    let store = Store::new(state);
+    let spawner = crate::test_support::threads();
+    let mut effects = Vec::new();
+
+    // 1) Folder dismiss: save failure rolls back cleanly leaving the pending folder intact.
+    let err = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "folder", "chat": chat, "request": "req-1", "decision": "dismiss"}),
+        &mut effects,
+        crate::store::scripted::refused,
+    )
+    .unwrap_err();
+    assert!(err.contains("Could not save"), "{err}");
+    assert!(
+        store.guard().unwrap().chats[0]
+            .project
+            .as_ref()
+            .is_some_and(|p| p.request == "req-1" && p.grant.is_none()),
+        "failed save must preserve pending folder request"
+    );
+
+    // 2) Stale folder dismiss (wrong request id) succeeds as a safe no-op without mutating.
+    let writer = control_journal::writer::Writer::new(
+        &spawner,
+        crate::store::scripted::Disk::default(),
+        crate::store::scripted::quick,
+    );
+    let stale_msg =
+        crate::projects::dismiss_operator(&store, &chat, "req-stale", crate::store::scripted::stage(&writer))
+            .expect("stale dismiss is a safe no-op");
+    assert!(stale_msg.contains("nothing changed"), "{stale_msg}");
+    assert!(store.guard().unwrap().chats[0].project.is_some());
+
+    // 3) Knowledge review: save failure rolls back proposal status to Pending; stale id is refused.
+    let err = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "knowledge", "request": "claim:0", "decision": "accept"}),
+        &mut effects,
+        crate::store::scripted::refused,
+    )
+    .unwrap_err();
+    assert!(err.contains("Could not persist"), "{err}");
+    assert_eq!(
+        store.guard().unwrap().collective.proposals[0].status,
+        crate::collective::ProposalStatus::Pending
+    );
+    let err = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "knowledge", "request": "claim:99", "decision": "accept"}),
+        &mut effects,
+        crate::store::scripted::refused,
+    )
+    .unwrap_err();
+    assert_eq!(err, crate::knowledge_tools::STALE);
+
+    // 4) Stale bot / grant / question gates are refused cleanly without mutating state.
+    for payload in [
+        json!({"kind": "bot", "chat": chat, "request": "missing-bot", "decision": "allow"}),
+        json!({"kind": "grant", "chat": chat, "request": "missing-grant", "decision": "allow"}),
+        json!({"kind": "question", "chat": chat, "request": "missing-q", "answer": "yes"}),
+    ] {
+        assert!(
+            gate_decide_with_save(
+                &store,
+                &spawner,
+                &payload,
+                &mut effects,
+                crate::store::scripted::refused
+            )
+            .is_err(),
+            "stale gate must be refused: {payload}"
+        );
+    }
+    assert!(store.guard().unwrap().chats[0].messages.is_empty());
+}
+
+#[test]
+fn bot_manage_and_accounts_clear_validate_typed_inputs() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    assert!(bot_manage(&mut state, &json!({"id": chat, "action": "pause"})).is_err());
+    assert!(bot_manage(&mut state, &json!({"id": chat, "action": "priority", "value": "bogus"})).is_err());
+    assert!(bot_manage(&mut state, &json!({"id": chat, "action": "threshold", "value": "101"})).is_err());
+
+    assert!(accounts_clear(&mut state, &json!({"provider": "unknown", "account": "default"})).is_err());
+    let cleared = accounts_clear(&mut state, &json!({"provider": "codex", "account": "default"})).unwrap();
+    assert_eq!(cleared["ok"], true);
+}

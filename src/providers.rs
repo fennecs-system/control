@@ -1137,20 +1137,24 @@ pub fn save_with(
 }
 #[cfg(test)]
 mod tests;
+/// Clears an account's cooldown by typed provider and account name; its held turns may start.
+pub(crate) fn clear_account_named(
+    runtime: &mut crate::runtime::Runtime,
+    provider: &str,
+    account: &str,
+) -> Result<(), &'static str> {
+    let backend = hosted(provider).ok_or("Unknown backend")?;
+    let name = crate::accounts::AccountName::try_from(account).map_err(|_| "Unknown account")?;
+    accounts::clear(runtime, backend, &name);
+    crate::worker::wake();
+    Ok(())
+}
 /// Clears an account's cooldown from the page; its held turns may start.
 pub(crate) fn clear_account(
     runtime: &mut crate::runtime::Runtime,
     fields: &HashMap<String, String>,
 ) -> Result<(), &'static str> {
-    let backend = fields
-        .get("provider")
-        .and_then(|id| hosted(id))
-        .ok_or("Unknown backend")?;
-    let name = fields
-        .get("account")
-        .and_then(|name| crate::accounts::AccountName::try_from(name.as_str()).ok())
-        .ok_or("Unknown account")?;
-    accounts::clear(runtime, backend, &name);
-    crate::worker::wake();
-    Ok(())
+    let provider = fields.get("provider").map(String::as_str).unwrap_or("");
+    let account = fields.get("account").map(String::as_str).unwrap_or("");
+    clear_account_named(runtime, provider, account)
 }

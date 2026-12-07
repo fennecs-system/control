@@ -501,6 +501,44 @@ fn fork_queued(
     Ok((child, effects))
 }
 
+/// Typed operator grant decision inside a chat, shared by `/grant allow|deny ID`
+/// and `control.gate.decide` (`kind=grant`). Enforces `Action::Task` authority,
+/// checks team-scoped lineage, updates the chat transcript, and returns any
+/// follow-up deployment effect.
+pub(crate) fn decide_grant_in_chat(
+    state: &mut State,
+    chat: &str,
+    request: &str,
+    allow: bool,
+    transcript_text: &str,
+    now: u64,
+) -> Result<(&'static str, Effects), &'static str> {
+    let session = state
+        .chats
+        .iter()
+        .find(|session| session.id == chat)
+        .ok_or("Chat not found.")?;
+    identity::authorize(&session.actor, Action::Task)?;
+    let (reply, approved) = {
+        let lineage = Lineage::of(&state.chats);
+        let team = lineage.team_root(chat);
+        crate::grants::decide(&mut state.grants, |c| lineage.team_root(c) == team, request, allow, now)?
+    };
+    let session = state.chats.iter_mut().find(|session| session.id == chat).unwrap();
+    session.messages.push(Message {
+        speaker: Default::default(),
+        text: transcript_text.into(),
+        run_id: None,
+        reply: reply.into(),
+    });
+    session.revision = session.revision.saturating_add(1);
+    let effects = match approved {
+        crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
+        crate::grants::Approved::None => Effects::none(),
+    };
+    Ok((reply, effects))
+}
+
 /// `send_queued` for tests, which run no dispatcher to wake.
 #[cfg(test)]
 pub fn send(state: &mut State, id: &str, text: &str, source: &str) -> Result<(), Cow<'static, str>> {
@@ -699,35 +737,13 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
         return Ok(Effects::none());
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Grant) {
-        let session = state
-            .chats
-            .iter()
-            .find(|session| session.id == id)
-            .ok_or("Chat not found.")?;
-        identity::authorize(&session.actor, Action::Task)?;
-        // A request is decided from its own chat or anywhere in its team.
-        let (reply, approved) = {
-            let lineage = Lineage::of(&state.chats);
-            let team = lineage.team_root(id);
-            crate::grants::command(
-                &mut state.grants,
-                |chat| lineage.team_root(chat) == team,
-                option,
-                crate::config::unix_seconds(),
-            )?
+        let (allow, request_id) = match option.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["allow", request_id] => (true, *request_id),
+            ["deny", request_id] => (false, *request_id),
+            _ => return Err("Use /grant allow ID or /grant deny ID.".into()),
         };
-        let session = state.chats.iter_mut().find(|session| session.id == id).unwrap();
-        session.messages.push(Message {
-            speaker: Default::default(),
-            text: text.trim().into(),
-            run_id: None,
-            reply: reply.into(),
-        });
-        session.revision = session.revision.saturating_add(1);
-        let effects = match approved {
-            crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
-            crate::grants::Approved::None => Effects::none(),
-        };
+        let (_, effects) =
+            decide_grant_in_chat(state, id, request_id, allow, text.trim(), crate::config::unix_seconds())?;
         return Ok(effects);
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Listen) {

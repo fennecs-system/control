@@ -11,7 +11,6 @@ use crate::store::{Save, Store};
 use control_effect::spawn::{Spawner, Start};
 use control_knowledge::{Index, Kind, Note, Target};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::io;
 
 /// Tool schemas registered into the operator `/mcp` catalogue (never added to
@@ -387,6 +386,16 @@ pub(crate) fn gate_decide_unlocked(
     arguments: &Value,
     effects: &mut Vec<Start>,
 ) -> Result<Value, String> {
+    gate_decide_with_save(shared, spawner, arguments, effects, crate::storage::submit)
+}
+
+fn gate_decide_with_save(
+    shared: &Store,
+    spawner: &Spawner,
+    arguments: &Value,
+    effects: &mut Vec<Start>,
+    save: fn(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> Result<Value, String> {
     let kind = arguments["kind"].as_str().ok_or("Missing gate kind.")?;
     match kind {
         "port" => {
@@ -403,17 +412,8 @@ pub(crate) fn gate_decide_unlocked(
             };
             let loopback = arguments["loopback"].as_bool().unwrap_or(false);
             let seconds = arguments["seconds"].as_i64().unwrap_or(-1);
-            crate::ports::decide_operator(
-                shared,
-                spawner,
-                chat,
-                request,
-                allow,
-                loopback,
-                seconds,
-                crate::storage::submit,
-            )
-            .map_err(|e| e.to_string())?;
+            crate::ports::decide_operator(shared, spawner, chat, request, allow, loopback, seconds, save)
+                .map_err(|e| e.to_string())?;
             Ok(json!({
                 "ok": true,
                 "kind": "port",
@@ -433,7 +433,7 @@ pub(crate) fn gate_decide_unlocked(
             let decision = arguments["decision"].as_str().unwrap_or("");
             match decision {
                 "approve" | "allow" => {
-                    crate::projects::approve_operator(shared, chat, request, crate::storage::submit, effects)
+                    crate::projects::approve_operator(shared, chat, request, save, effects)
                         .map_err(|e| e.to_string())?;
                     Ok(json!({
                         "ok": true,
@@ -444,8 +444,8 @@ pub(crate) fn gate_decide_unlocked(
                     }))
                 }
                 "dismiss" | "deny" | "reject" => {
-                    let message = crate::projects::dismiss_operator(shared, chat, request, crate::storage::submit)
-                        .map_err(|e| e.to_string())?;
+                    let message =
+                        crate::projects::dismiss_operator(shared, chat, request, save).map_err(|e| e.to_string())?;
                     Ok(json!({
                         "ok": true,
                         "kind": "folder",
@@ -463,29 +463,30 @@ pub(crate) fn gate_decide_unlocked(
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("Missing knowledge proposal ID.")?;
-            let decision = arguments["decision"].as_str().unwrap_or("");
-            let verdict = match decision {
-                "accept" | "allow" | "approve" => "accepted",
-                "reject" | "deny" | "dismiss" => "rejected",
+            let decision = match arguments["decision"].as_str().unwrap_or("") {
+                "accept" | "allow" | "approve" => crate::collective::ProposalStatus::Accepted,
+                "reject" | "deny" | "dismiss" => crate::collective::ProposalStatus::Rejected,
                 _ => return Err("Knowledge decision must be accept or reject.".into()),
             };
-            let index = request.strip_prefix("claim:").unwrap_or(request);
-            let mut fields = HashMap::new();
-            fields.insert("id".to_owned(), index.to_owned());
-            fields.insert("decision".to_owned(), verdict.to_owned());
+            let index = request
+                .strip_prefix("claim:")
+                .unwrap_or(request)
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| crate::knowledge_tools::STALE.to_owned())?;
             shared
                 .staged_with(
                     |state, stage| {
-                        crate::knowledge_tools::review_action(
+                        crate::knowledge_tools::review_proposal(
                             state,
-                            "/review",
-                            &fields,
+                            index,
+                            decision.clone(),
                             crate::config::unix_seconds(),
                             |s| stage.save(s),
                         )
                         .map_err(io::Error::other)
                     },
-                    crate::storage::submit,
+                    save,
                 )
                 .map_err(|_| "Control state is unavailable.".to_owned())?
                 .wait()
@@ -495,10 +496,10 @@ pub(crate) fn gate_decide_unlocked(
                 "ok": true,
                 "kind": "knowledge",
                 "request": request,
-                "decision": verdict,
+                "decision": decision.as_str(),
             }))
         }
-        "bot" | "grant" | "question" => {
+        "bot" => {
             let chat = arguments["chat"]
                 .as_str()
                 .filter(|id| crate::chat::valid_id(id))
@@ -507,34 +508,105 @@ pub(crate) fn gate_decide_unlocked(
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("Missing request ID.")?;
-            let command = match kind {
-                "bot" | "grant" => {
-                    let verdict = match arguments["decision"].as_str().unwrap_or("") {
-                        "allow" | "approve" | "accept" => "allow",
-                        "deny" | "reject" | "dismiss" => "deny",
-                        _ => return Err("Decision must be allow or deny.".into()),
-                    };
-                    format!("/{kind} {verdict} {request}")
-                }
-                "question" => {
-                    let answer = arguments["answer"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or("Missing answer for design question.")?;
-                    format!("/answer {request} {answer}")
-                }
-                _ => unreachable!(),
+            let allow = match arguments["decision"].as_str().unwrap_or("") {
+                "allow" | "approve" | "accept" => true,
+                "deny" | "reject" | "dismiss" => false,
+                _ => return Err("Decision must be allow or deny.".into()),
             };
-            let send_args = json!({"id": chat, "message": command});
+            let message =
+                crate::bots::decide_operator(shared, request, allow, chat, save).map_err(|e| e.into_owned())?;
+            Ok(json!({
+                "ok": true,
+                "kind": "bot",
+                "chat": chat,
+                "request": request,
+                "decision": if allow { "allow" } else { "deny" },
+                "message": message,
+            }))
+        }
+        "grant" => {
+            let chat = arguments["chat"]
+                .as_str()
+                .filter(|id| crate::chat::valid_id(id))
+                .ok_or("Missing or invalid chat ID.")?;
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing request ID.")?;
+            let allow = match arguments["decision"].as_str().unwrap_or("") {
+                "allow" | "approve" | "accept" => true,
+                "deny" | "reject" | "dismiss" => false,
+                _ => return Err("Decision must be allow or deny.".into()),
+            };
+            let verdict = if allow { "allow" } else { "deny" };
+            let transcript_text = format!("/grant {verdict} {request}");
+            let (reply, detail) = shared
+                .staged_with(
+                    |state, mut stage| {
+                        let targets = [chat].into_iter().collect();
+                        let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
+                        let grants_before = state.grants.clone();
+                        match crate::chat::decide_grant_in_chat(
+                            state,
+                            chat,
+                            request,
+                            allow,
+                            &transcript_text,
+                            crate::config::unix_seconds(),
+                        ) {
+                            Ok((reply, wake)) => {
+                                if stage.save_then(state, wake).is_err() {
+                                    checkpoint.restore(state);
+                                    state.grants = grants_before;
+                                    return Err(io::Error::other("Could not save decision."));
+                                }
+                                let detail = crate::chat::detail(state, chat).map_err(io::Error::other)?;
+                                Ok((reply, detail))
+                            }
+                            Err(err) => {
+                                checkpoint.restore(state);
+                                state.grants = grants_before;
+                                Err(io::Error::other(err))
+                            }
+                        }
+                    },
+                    save,
+                )
+                .map_err(|_| "Control state is unavailable.".to_owned())?
+                .wait()
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "kind": "grant",
+                "chat": chat,
+                "request": request,
+                "decision": verdict,
+                "message": reply,
+                "detail": detail,
+            }))
+        }
+        "question" => {
+            let chat = arguments["chat"]
+                .as_str()
+                .filter(|id| crate::chat::valid_id(id))
+                .ok_or("Missing or invalid chat ID.")?;
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing request ID.")?;
+            let answer = arguments["answer"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing answer for design question.")?;
             let detail = shared
                 .staged_with(
                     |state, mut stage| {
                         let tx = crate::store::legacy_tx();
                         let targets = [chat].into_iter().collect();
-                        let checkpoint = crate::chat::Checkpoint::for_send(state, &targets, &command);
-                        let result = crate::chat::send_applied(state, &send_args, tx);
-                        match result {
+                        let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
+                        match crate::design::answer_queued(state, chat, Some(request), answer, "mcp", tx) {
                             Ok(wake) => {
                                 if stage.save_then(state, wake).is_err() {
                                     checkpoint.restore(state);
@@ -544,11 +616,11 @@ pub(crate) fn gate_decide_unlocked(
                             }
                             Err(err) => {
                                 checkpoint.restore(state);
-                                Err(io::Error::other(err.to_string()))
+                                Err(io::Error::other(err))
                             }
                         }
                     },
-                    crate::storage::submit,
+                    save,
                 )
                 .map_err(|_| "Control state is unavailable.".to_owned())?
                 .wait()
@@ -556,7 +628,7 @@ pub(crate) fn gate_decide_unlocked(
                 .map_err(|e| e.to_string())?;
             Ok(json!({
                 "ok": true,
-                "kind": kind,
+                "kind": "question",
                 "chat": chat,
                 "request": request,
                 "detail": detail,
@@ -569,10 +641,7 @@ pub(crate) fn gate_decide_unlocked(
 pub(crate) fn accounts_clear(state: &mut State, arguments: &Value) -> Result<Value, &'static str> {
     let provider = arguments["provider"].as_str().ok_or("Missing provider.")?;
     let account = arguments["account"].as_str().ok_or("Missing account.")?;
-    let mut fields = HashMap::new();
-    fields.insert("provider".to_owned(), provider.to_owned());
-    fields.insert("account".to_owned(), account.to_owned());
-    crate::providers::clear_account(&mut state.runtime, &fields)?;
+    crate::providers::clear_account_named(&mut state.runtime, provider, account)?;
     Ok(json!({
         "ok": true,
         "provider": provider,
@@ -586,21 +655,21 @@ pub(crate) fn bot_manage(state: &mut State, arguments: &Value) -> Result<(Value,
         .filter(|id| crate::chat::valid_id(id))
         .ok_or("Missing or invalid chat ID.")?;
     let action = arguments["action"].as_str().ok_or("Missing bot action.")?;
-    let option = match action {
-        "pause" => "pause".to_owned(),
-        "resume" => "resume".to_owned(),
-        "stop" => "off".to_owned(),
+    let control = match action {
+        "pause" => crate::bots::Control::Pause,
+        "resume" => crate::bots::Control::Resume,
+        "stop" => crate::bots::Control::Stop,
         "priority" => {
             let value = arguments["value"].as_str().ok_or("Missing priority value.")?;
-            format!("priority {value}")
+            crate::bots::Control::Priority(crate::bots::Control::parse_priority(value)?)
         }
         "threshold" => {
             let value = arguments["value"].as_str().ok_or("Missing threshold value.")?;
-            format!("threshold {value}")
+            crate::bots::Control::Threshold(crate::bots::Control::parse_threshold(value)?)
         }
         _ => return Err("Unsupported bot action."),
     };
-    let message = crate::bots::command(state, id, &option)?;
+    let message = crate::bots::apply_control(state, id, control)?;
     Ok((
         json!({
             "ok": true,
