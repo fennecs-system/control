@@ -206,8 +206,9 @@ its dependencies. The terminal and CLI call typed `/mcp` client operations for
 port decisions, project approval, knowledge review, bot management, room claims,
 runs and limits; `control-client` uses `/mcp` exclusively with no HTML-form POST
 routes. The Rust/WASM package under `web/` is the browser client, and
-`control web --server ORIGIN` runs a local loopback web frontend against a
-remote backend (optionally launched with `control serve --headless --allow-lan`).
+`control web --server ORIGIN` runs a local loopback web proxy against a
+remote backend serving HTML routes (e.g. `control serve --listen 0.0.0.0:8080 --allow-lan`);
+`--headless` disables HTML routes for API-only clients (`control tui`, `control mcp`, and CLI commands).
 
 File formats still couple Discord to the server. The bridge reads
 `discord_seen` from `state.json` and its patch log through

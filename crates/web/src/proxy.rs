@@ -1,9 +1,10 @@
 //! Standalone local Web frontend (`control web --server ORIGIN`).
 //!
-//! Runs a loopback-only HTTP server on the client machine that serves the
+//! Runs a loopback-only HTTP server on the client machine that proxies the
 //! Control Web UI in your local browser while authenticating privileged
-//! requests to a remote Control backend (same-network LAN HTTP or verified
-//! HTTPS) and relaying live SSE `/events` streams.
+//! requests to a remote Control backend serving HTML routes (same-network LAN
+//! HTTP without `--headless`, or verified HTTPS) and relaying live SSE `/events`
+//! streams.
 //!
 //! Trust boundary:
 //! - Every privileged request (HTTP and SSE `/events`) requires a local
