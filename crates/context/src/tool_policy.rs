@@ -86,7 +86,7 @@ policies! {
     "control.requests.list" => (Chat,false,Hidden,true),
     "control.gates.list" => (Chat,false,Read,true),
     "control.models.list" => (Chat,false,Read,true),
-    "control.models.default" => (Chat,true,Hidden,true),
+    "control.models.default" => (Chat,false,Hidden,true),
     "control.chat.ask" => (Chat,true,Hidden,true),
     "control.chat.withdraw" => (Chat,true,Hidden,true),
     "control.run.scores" => (Chat,false,Read,true),

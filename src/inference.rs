@@ -95,11 +95,14 @@ pub fn find(query: &str) -> Option<&'static Preset> {
 pub fn validate_alias(alias: &str) -> Result<(), &'static str> {
     if alias.is_empty()
         || alias.len() > 64
+        || !alias.as_bytes()[0].is_ascii_alphanumeric()
         || !alias
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
     {
-        return Err("Alias must be 1-64 letters, digits, dots, colons, dashes or underscores.");
+        return Err(
+            "Alias must start with a letter or digit and use 1-64 letters, digits, dots, colons, dashes or underscores.",
+        );
     }
     Ok(())
 }
@@ -241,42 +244,68 @@ pub(crate) fn register_preset(
     Ok(endpoint)
 }
 
-/// Runs a host deployment outside the state lock, then registers the endpoint
-/// and posts a concise outcome message into the originating DM.
+/// Runs a host deployment outside the state lock, saves `model.json` outside
+/// the state lock, then commits the in-memory runtime update and durable DM
+/// outcome notice under a staged state transaction.
 pub(crate) fn deploy_and_register(store: &Store, runner: &dyn Runner, chat_id: &str, spec: &DeploySpec) {
-    let outcome = match runner.deploy(spec) {
+    match runner.deploy(spec) {
         Ok(_) => {
-            let saved = store.write(|state| {
-                let result = register_preset(&mut state.runtime, spec, crate::providers::save_settings);
-                let note = match &result {
-                    Ok(endpoint) => format!(
+            let saved_file = store
+                .read(|state| state.runtime.clone())
+                .ok()
+                .map(|mut copy| register_preset(&mut copy, spec, crate::providers::save_settings));
+            match saved_file {
+                Some(Ok(endpoint)) => {
+                    let note = format!(
                         "Deployed local model {} on {} (select as local:{}){}.",
                         spec.preset,
                         endpoint.url,
                         endpoint.id,
                         if spec.set_default { " and set as default" } else { "" }
-                    ),
-                    Err(error) => format!(
+                    );
+                    commit_deploy_outcome(store, chat_id, Some(spec), &note);
+                }
+                Some(Err(error)) => {
+                    let note = format!(
                         "Started local model {}, but could not register it in model.json: {error}",
                         spec.preset
-                    ),
-                };
-                append_notice(state, chat_id, &note);
-                result.map(|_| ())
-            });
-            saved.is_ok()
+                    );
+                    commit_deploy_outcome(store, chat_id, None, &note);
+                }
+                None => {}
+            }
         }
         Err(error) => {
             let note = format!("Local model deployment for {} failed: {error}", spec.preset);
-            let _ = store.write(|state| append_notice(state, chat_id, &note));
-            false
+            commit_deploy_outcome(store, chat_id, None, &note);
         }
-    };
-    let _ = outcome;
+    }
     crate::live_updates::notify();
 }
 
-fn append_notice(state: &mut crate::State, chat_id: &str, reply: &str) {
+fn commit_deploy_outcome(store: &Store, chat_id: &str, registered: Option<&DeploySpec>, reply: &str) {
+    let staged = store.staged(|state, stage| {
+        let prev_runtime = registered.map(|_| state.runtime.clone());
+        if let Some(spec) = registered {
+            let _ = register_preset(&mut state.runtime, spec, |_| Ok(()));
+        }
+        let pushed = append_notice(state, chat_id, reply);
+        if stage.save(state).is_err() {
+            if let Some(prev) = prev_runtime {
+                state.runtime = prev;
+            }
+            if pushed && let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) {
+                session.messages.pop();
+                session.revision = session.revision.saturating_sub(1);
+            }
+        }
+    });
+    if let Ok(staged) = staged {
+        let _ = staged.wait();
+    }
+}
+
+fn append_notice(state: &mut crate::State, chat_id: &str, reply: &str) -> bool {
     if let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) {
         session.messages.push(crate::chat::Message {
             speaker: Default::default(),
@@ -285,6 +314,9 @@ fn append_notice(state: &mut crate::State, chat_id: &str, reply: &str) {
             reply: reply.into(),
         });
         session.revision = session.revision.saturating_add(1);
+        true
+    } else {
+        false
     }
 }
 
@@ -349,6 +381,21 @@ pub(crate) fn models_summary(runtime: &crate::runtime::Runtime) -> Value {
 }
 
 /// Operator MCP write tool `control.models.default`: selects default backend + model.
+/// Saves `model.json` outside `Store::lock` before updating in-memory runtime.
+pub(crate) fn set_default_unlocked(store: &Store, arguments: &Value) -> Result<Value, &'static str> {
+    let mut copy = store
+        .read(|state| state.runtime.clone())
+        .map_err(|_| "State unavailable.")?;
+    let reply = set_default(&mut copy, arguments, crate::providers::save_settings)?;
+    store
+        .write(|state| {
+            let _ = set_default(&mut state.runtime, arguments, |_| Ok(()));
+        })
+        .map_err(|_| "State unavailable.")?;
+    Ok(reply)
+}
+
+/// Pure/injected default selection helper (used by unlocked HTTP MCP and tests).
 pub(crate) fn set_default(
     runtime: &mut crate::runtime::Runtime,
     arguments: &Value,
@@ -376,66 +423,112 @@ pub(crate) fn set_default(
     }))
 }
 
-/// Unified read projection of all pending operator gates across the node.
-pub(crate) fn gates_summary(state: &crate::State, now: crate::design::UnixSeconds) -> Value {
-    let mut gates = Vec::new();
-    for request in state.grants.waiting() {
-        gates.push(json!({
-            "kind": "grant",
-            "id": request.id.0,
-            "chat_id": request.chat.0,
-            "subject_kind": control_grants::Subject::kind(&request.subject),
-            "subject": control_grants::Subject::subject(&request.subject),
-            "detail": control_grants::Subject::detail(&request.subject),
-            "asked": request.asked.0,
-            "decide_command": format!("/grant allow {}", request.id.0),
-        }));
-    }
-    for chat in &state.chats {
-        for q in crate::design::pending_json(state, &chat.id, now) {
-            gates.push(json!({
-                "kind": "question",
-                "id": q["id"],
-                "chat_id": chat.id,
-                "subject": q["question"],
-                "detail": q["options"],
-            }));
+/// Owned snapshot of all pending operator gates across the node, collected in
+/// one linear pass under the state lock and authorized after releasing it.
+pub(crate) struct Gates {
+    items: Vec<crate::identity::Unchecked<Value>>,
+}
+
+impl Gates {
+    pub(crate) fn of(state: &crate::State, now: crate::design::UnixSeconds) -> Self {
+        let actors: HashMap<&str, &crate::identity::Actor> =
+            state.chats.iter().map(|c| (c.id.as_str(), &c.actor)).collect();
+        let actor_for = |chat: Option<&str>| -> crate::identity::Actor {
+            chat.and_then(|id| actors.get(id).copied())
+                .cloned()
+                .unwrap_or(crate::identity::Actor::LocalOperator)
+        };
+        let mut items = Vec::new();
+        for request in state.grants.waiting() {
+            items.push(crate::identity::Unchecked::new(
+                actor_for(Some(request.chat.0.as_str())),
+                json!({
+                    "kind": "grant",
+                    "id": request.id.0,
+                    "chat_id": request.chat.0,
+                    "subject_kind": control_grants::Subject::kind(&request.subject),
+                    "subject": control_grants::Subject::subject(&request.subject),
+                    "detail": control_grants::Subject::detail(&request.subject),
+                    "asked": request.asked.0,
+                    "decide_command": format!("/grant allow {}", request.id.0),
+                }),
+            ));
         }
-        for port in crate::ports::pending_json(state, &chat.id) {
-            gates.push(json!({
-                "kind": "port",
-                "id": port["id"],
-                "chat_id": chat.id,
-                "subject": port["target"],
-                "detail": port["purpose"],
-            }));
-        }
-        if let Some(bots) = crate::bots::pending_json(state, &chat.id).as_array() {
-            for bot in bots {
-                gates.push(json!({
-                    "kind": "bot",
-                    "id": bot["id"],
-                    "chat_id": chat.id,
-                    "subject": bot["summary"],
-                    "detail": bot["budget"],
-                }));
+        for run in state.runtime.runs.iter() {
+            if run.status == crate::runtime::RunStatus::Waiting
+                && let Some(q) = run.question.as_deref()
+                && q.pending()
+            {
+                items.push(crate::identity::Unchecked::new(
+                    actor_for(run.chat_id.as_deref()),
+                    json!({
+                        "kind": "question",
+                        "id": q.id,
+                        "chat_id": run.chat_id,
+                        "subject": q.input.question,
+                        "detail": q.input.options,
+                        "age": q.asked_at().map(|at| now.0.saturating_sub(at.0)),
+                    }),
+                ));
             }
         }
-    }
-    for (index, proposal) in state.collective.proposals.iter().enumerate() {
-        if proposal.status == crate::collective::ProposalStatus::Pending {
-            gates.push(json!({
-                "kind": "knowledge",
-                "id": index.to_string(),
-                "subject": proposal.note.as_ref().map(|n| n.title.as_str()).unwrap_or(&proposal.claim),
-                "detail": proposal.scope,
-            }));
+        for (chat_id, port) in crate::ports::pending_all(&state.ports) {
+            items.push(crate::identity::Unchecked::new(
+                actor_for(Some(chat_id.as_str())),
+                json!({
+                    "kind": "port",
+                    "id": port["id"],
+                    "chat_id": chat_id,
+                    "subject": port["target"],
+                    "detail": port["purpose"],
+                }),
+            ));
         }
+        for (chat_id, bot) in crate::bots::pending_all(state) {
+            items.push(crate::identity::Unchecked::new(
+                actor_for(Some(chat_id.as_str())),
+                json!({
+                    "kind": "bot",
+                    "id": bot["id"],
+                    "chat_id": chat_id,
+                    "subject": bot["summary"],
+                    "detail": bot["budget"],
+                }),
+            ));
+        }
+        for (index, proposal) in state.collective.proposals.iter().enumerate() {
+            if proposal.status == crate::collective::ProposalStatus::Pending {
+                items.push(crate::identity::Unchecked::new(
+                    actor_for(proposal.source.as_ref().map(|s| s.chat.as_str())),
+                    json!({
+                        "kind": "knowledge",
+                        "id": index.to_string(),
+                        "chat_id": proposal.source.as_ref().map(|s| s.chat.as_str()),
+                        "subject": proposal.note.as_ref().map(|n| n.title.as_str()).unwrap_or(&proposal.claim),
+                        "detail": proposal.scope,
+                    }),
+                ));
+            }
+        }
+        Self { items }
     }
-    json!({
-        "count": gates.len(),
-        "gates": gates,
-    })
+
+    pub(crate) fn authorized(self) -> Value {
+        let gates: Vec<Value> = self
+            .items
+            .into_iter()
+            .filter_map(|item| item.check(crate::identity::authorize).ok())
+            .collect();
+        json!({
+            "count": gates.len(),
+            "gates": gates,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn gates_summary(state: &crate::State, now: crate::design::UnixSeconds) -> Value {
+    Gates::of(state, now).authorized()
 }
 
 /// Worker MCP tool family for inspecting models and requesting local model deployments.
@@ -521,18 +614,21 @@ fn deploy_request(cx: &AttemptCall<'_>, args: &Value) -> io::Result<Value> {
     })?;
     let (spec, preset) = DeploySpec::resolve(&input.preset, input.alias.as_deref(), input.port, input.set_default)
         .map_err(io::Error::other)?;
-    let chat_id = cx
+    let (chat_id, is_lead) = cx
         .host
         .0
         .read(|state| {
-            state
-                .runtime
-                .runs
-                .get(cx.attempt.run)
-                .and_then(|run| run.chat_id.clone())
+            let run = state.runtime.runs.get(cx.attempt.run)?;
+            let is_lead = crate::lens_library::audience(run) == control_context::Audience::Lead;
+            Some((run.chat_id.clone()?, is_lead))
         })
         .map_err(|_| io::Error::other("State unavailable"))?
         .ok_or_else(|| io::Error::other("Model deployment requests must come from a chat."))?;
+    if !is_lead {
+        return Err(io::Error::other(
+            "Only a top-level lead conversation may request a host local model deployment.",
+        ));
+    }
     let staged = cx
         .host
         .0
@@ -548,12 +644,7 @@ fn deploy_request(cx: &AttemptCall<'_>, args: &Value) -> io::Result<Value> {
                 }));
             }
             let id = RequestId(format!("grant-{:x}", crate::ids::stamp()));
-            let access = Access::LocalModel {
-                preset: spec.preset.clone(),
-                alias: spec.alias.clone(),
-                port: spec.port,
-                set_default: spec.set_default,
-            };
+            let access = Access::LocalModel(spec.clone());
             let old = state.grants.clone();
             let asked = state
                 .grants

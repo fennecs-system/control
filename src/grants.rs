@@ -14,13 +14,7 @@ pub(crate) enum Access {
     /// One Google document or spreadsheet, read or read-write.
     Google { file: FileId, mode: Mode },
     /// A pinned local model preset to download, launch, and register on loopback.
-    LocalModel {
-        preset: String,
-        alias: String,
-        port: u16,
-        #[serde(default)]
-        set_default: bool,
-    },
+    LocalModel(crate::inference::DeploySpec),
 }
 impl Subject for Access {
     fn kind(&self) -> &'static str {
@@ -33,7 +27,7 @@ impl Subject for Access {
                 file: FileId::Spreadsheet(_),
                 ..
             } => "Google Sheet",
-            Self::LocalModel { .. } => "Local model",
+            Self::LocalModel(_) => "Local model",
         }
     }
     fn subject(&self) -> String {
@@ -46,16 +40,14 @@ impl Subject for Access {
                 file: FileId::Spreadsheet(id),
                 ..
             } => id.as_str().to_owned(),
-            Self::LocalModel {
-                preset, alias, port, ..
-            } => {
-                let label = crate::inference::find(preset)
+            Self::LocalModel(spec) => {
+                let label = crate::inference::find(&spec.preset)
                     .map(|p| p.name.as_str())
-                    .unwrap_or(preset.as_str());
-                if alias == preset {
-                    format!("{label} (port {port})")
+                    .unwrap_or(spec.preset.as_str());
+                if spec.alias == spec.preset {
+                    format!("{label} (port {})", spec.port)
                 } else {
-                    format!("{label} as {alias} (port {port})")
+                    format!("{label} as {} (port {})", spec.alias, spec.port)
                 }
             }
         }
@@ -66,13 +58,11 @@ impl Subject for Access {
             Self::Google {
                 mode: Mode::ReadWrite, ..
             } => "read-write".into(),
-            Self::LocalModel {
-                preset, set_default, ..
-            } => {
-                let size = crate::inference::find(preset)
+            Self::LocalModel(spec) => {
+                let size = crate::inference::find(&spec.preset)
                     .map(|p| format!("{:.1} GB · ctx {}", p.size_gb(), p.context_tokens))
                     .unwrap_or_else(|| "local preset".into());
-                if *set_default {
+                if spec.set_default {
                     format!("{size} · set default")
                 } else {
                     size
@@ -89,21 +79,9 @@ impl Subject for Access {
                     mode: allowed,
                 },
             ) => file == has && allowed.permits(*mode),
-            (
-                Self::LocalModel {
-                    preset,
-                    alias,
-                    port,
-                    set_default,
-                },
-                Self::LocalModel {
-                    preset: g_preset,
-                    alias: g_alias,
-                    port: g_port,
-                    set_default: g_default,
-                },
-            ) => preset == g_preset && alias == g_alias && port == g_port && (!*set_default || *g_default),
-            _ => false,
+            // Local model deployments are one-shot host actions: a prior approval
+            // must not silently short-circuit a retry if the launcher failed.
+            (Self::LocalModel(_), _) | (_, Self::LocalModel(_)) => false,
         }
     }
 }
@@ -161,22 +139,9 @@ pub(crate) fn command(
         )
         .map_err(|_| "No pending grant request with that ID in this conversation.")?;
     let approved = match (decision, &request.subject) {
-        (
-            Decision::Allow,
-            Access::LocalModel {
-                preset,
-                alias,
-                port,
-                set_default,
-            },
-        ) => Approved::LocalModel {
+        (Decision::Allow, Access::LocalModel(spec)) => Approved::LocalModel {
             chat: request.chat.0.clone(),
-            spec: crate::inference::DeploySpec {
-                preset: preset.clone(),
-                alias: alias.clone(),
-                port: *port,
-                set_default: *set_default,
-            },
+            spec: spec.clone(),
         },
         _ => Approved::None,
     };

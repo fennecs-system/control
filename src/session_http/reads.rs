@@ -58,7 +58,7 @@ impl ReadTool {
             Self::Chats => Viewed::Chats(chat::Listing::of(state)),
             Self::Chat(chat) => Viewed::Value(chat.and_then(|chat| chat::detail(state, &chat))?),
             Self::Requests(now) => Viewed::Requests(chat::Waiting::of(state, now)),
-            Self::Gates(now) => Viewed::Value(crate::inference::gates_summary(state, now)),
+            Self::Gates(now) => Viewed::Gates(crate::inference::Gates::of(state, now)),
             Self::Models => Viewed::Value(crate::inference::models_summary(&state.runtime)),
             Self::Scores(chat) => Viewed::Checked(chat.and_then(|chat| crate::scores::view(state, &chat))?),
             Self::Services(chat, team) => Viewed::Services(
@@ -86,6 +86,7 @@ pub(crate) enum Viewed {
     /// As `Checked`, but a refused actor reads as a missing chat.
     Services(identity::Unchecked<Value>),
     Requests(chat::Waiting),
+    Gates(crate::inference::Gates),
     Artifacts(crate::artifacts::Listed),
 }
 impl Viewed {
@@ -98,6 +99,7 @@ impl Viewed {
             Self::Checked(value) => value.check(identity::authorize),
             Self::Services(value) => value.check(identity::authorize).map_err(|_| "Chat not found."),
             Self::Requests(waiting) => Ok(waiting.authorized()),
+            Self::Gates(gates) => Ok(gates.authorized()),
             Self::Artifacts(listed) => listed.answer(),
         }
     }

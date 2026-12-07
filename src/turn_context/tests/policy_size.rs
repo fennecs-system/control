@@ -244,7 +244,7 @@ fn wake_policy_is_a_short_core_with_guidance_on_demand() {
     assert!(member <= 2_944 && lead <= 3_136, "member {member}, lead {lead}");
     assert!(advisor <= 5_632, "advisor {advisor}: its own procedure is inline");
     for id in ids {
-        assert!(index(id) <= 1_760, "index {}", index(id));
+        assert!(index(id) <= 1_700, "index {}", index(id));
         for shell in [false, true] {
             let (before, after, _) = tool_bytes(&team, id, shell);
             // Every role's always-loaded schemas stay below 10 KB.
