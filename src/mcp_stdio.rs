@@ -102,9 +102,15 @@ fn capture(root: &Path, args: &Value) -> io::Result<Value> {
         json!({"content":[{"type":"text","text":format!("Screenshot: {} ({}×{})",result.path.display(),result.width,result.height)},{"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)}],"structuredContent":{"path":result.path,"bytes":result.bytes,"width":result.width,"height":result.height},"isError":false}),
     )
 }
-fn hive(connection: &mut Option<Hive>) -> io::Result<&mut Hive> {
+fn hive<'a>(
+    connection: &'a mut Option<Hive>,
+    address: Option<&control_client::ServerAddress>,
+) -> io::Result<&'a mut Hive> {
     if connection.is_none() {
-        *connection = Some(Hive::connect_configured()?);
+        *connection = Some(match address {
+            Some(addr) => Hive::connect(addr)?,
+            None => Hive::connect_configured()?,
+        });
     }
     Ok(connection.as_mut().unwrap())
 }
@@ -119,9 +125,22 @@ const BRIDGE: control_mcp::Server = control_mcp::Server {
     invalid: (control_mcp::METHOD_NOT_FOUND, "Invalid JSON-RPC request"),
     unknown: (control_mcp::METHOD_NOT_FOUND, "Method not found"),
 };
-/// Read-only Control tools through the operator connection, plus local ones.
+/// Which tool surface `control mcp` exposes over stdio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// Default: read-only bridged tools + local offline toolbox/browser tools.
+    Read,
+    /// Legacy compact text-formatted chat loop (`--chat` / `--scope chat`).
+    Chat,
+    /// Full canonical operator `/mcp` surface + local browser capture.
+    Operator,
+}
+
+/// Control tools over stdio, scoped to `scope`.
 struct Bridge<'a> {
     connection: &'a mut Option<Hive>,
+    address: Option<&'a control_client::ServerAddress>,
+    scope: Scope,
     root: &'a Path,
     /// This bridge process's own integrations: it is not the server.
     integrations: &'a crate::integrations::Integrations,
@@ -130,36 +149,50 @@ struct Bridge<'a> {
 }
 impl control_mcp::Tools for Bridge<'_> {
     fn list(&mut self) -> Vec<Value> {
-        let mut tools = match hive(self.connection).and_then(|h| h.rpc("tools/list", json!({}))) {
-            Ok(value) => value["tools"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|t| crate::tool_registry::bridge_read(t["name"].as_str().unwrap_or("")))
-                .map(|mut t| {
-                    t["annotations"] = json!({"readOnlyHint":true,"openWorldHint":false});
-                    t
-                })
-                .collect::<Vec<_>>(),
+        let mut tools = match hive(self.connection, self.address).and_then(|h| h.rpc("tools/list", json!({}))) {
+            Ok(value) => {
+                let raw = value["tools"].as_array().cloned().unwrap_or_default();
+                match self.scope {
+                    Scope::Operator => raw,
+                    Scope::Read | Scope::Chat => raw
+                        .into_iter()
+                        .filter(|t| crate::tool_registry::bridge_read(t["name"].as_str().unwrap_or("")))
+                        .map(|mut t| {
+                            t["annotations"] = json!({"readOnlyHint":true,"openWorldHint":false});
+                            t
+                        })
+                        .collect(),
+                }
+            }
             Err(_) => Vec::new(),
         };
-        tools.extend(local_definitions());
+        let local = local_definitions();
+        match self.scope {
+            Scope::Operator => {
+                for tool in local {
+                    let name = tool["name"].as_str().unwrap_or("");
+                    if !tools.iter().any(|existing| existing["name"].as_str() == Some(name)) {
+                        tools.push(tool);
+                    }
+                }
+            }
+            Scope::Read | Scope::Chat => tools.extend(local),
+        }
         tools
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
         let (name, arguments) = (call.name, call.arguments);
         let result = if name == "control.browser.capture" {
             capture(self.root, arguments)
-        } else if crate::toolbox::known(name) {
+        } else if crate::toolbox::known(name) && self.scope != Scope::Operator {
             Ok(crate::toolbox::result(crate::toolbox::call(
                 self.integrations,
                 self.spawner,
                 name,
                 arguments,
             )))
-        } else if crate::tool_registry::bridge_forward(name) {
-            hive(self.connection).and_then(|h| h.rpc("tools/call", call.params.clone()))
+        } else if self.scope == Scope::Operator || crate::tool_registry::bridge_forward(name) {
+            hive(self.connection, self.address).and_then(|h| h.rpc("tools/call", call.params.clone()))
         } else {
             Err(io::Error::other(
                 "Tool unavailable: use tools/list to discover Control operations, integrations and local tools.",
@@ -168,8 +201,20 @@ impl control_mcp::Tools for Bridge<'_> {
         result.unwrap_or_else(|e| control_mcp::failure(&e.to_string()))
     }
 }
+#[cfg(test)]
 fn dispatch(
     connection: &mut Option<Hive>,
+    root: &Path,
+    integrations: &crate::integrations::Integrations,
+    spawner: &control_effect::spawn::Spawner,
+    request: &Value,
+) -> Value {
+    dispatch_scoped(connection, None, Scope::Read, root, integrations, spawner, request)
+}
+fn dispatch_scoped(
+    connection: &mut Option<Hive>,
+    address: Option<&control_client::ServerAddress>,
+    scope: Scope,
     root: &Path,
     integrations: &crate::integrations::Integrations,
     spawner: &control_effect::spawn::Spawner,
@@ -180,27 +225,91 @@ fn dispatch(
         request,
         &mut Bridge {
             connection,
+            address,
+            scope,
             root,
             integrations,
             spawner,
         },
     )
 }
-pub fn run(spawner: &control_effect::spawn::Spawner, args: &[String]) -> io::Result<()> {
-    let root = match args {
-        [] => crate::config::state_directory().map_err(io::Error::other)?,
-        [flag, directory] if flag == "--root" && Path::new(directory).is_absolute() => fs::canonicalize(directory)?,
-        [flag] if flag == "--chat" => return crate::mcp_chat::run(),
-        _ => {
-            return Err(io::Error::other(
-                "control mcp [--root /absolute/preview/directory | --chat]",
-            ));
+pub(crate) fn parse_args(args: &[String]) -> io::Result<(Scope, Option<PathBuf>, Option<String>)> {
+    let mut scope = Scope::Read;
+    let mut root: Option<PathBuf> = None;
+    let mut server: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--chat" => {
+                scope = Scope::Chat;
+                i += 1;
+            }
+            "--scope" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected --scope read|chat|operator"))?;
+                scope = match value.as_str() {
+                    "read" => Scope::Read,
+                    "chat" => Scope::Chat,
+                    "operator" => Scope::Operator,
+                    _ => return Err(io::Error::other("Use --scope read, chat, or operator")),
+                };
+                i += 2;
+            }
+            "--root" => {
+                let directory = args
+                    .get(i + 1)
+                    .filter(|d| Path::new(d).is_absolute())
+                    .ok_or_else(|| io::Error::other("Expected an absolute path after --root"))?;
+                root = Some(fs::canonicalize(directory)?);
+                i += 2;
+            }
+            "--server" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected server origin after --server"))?;
+                server = Some(value.clone());
+                i += 2;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "control mcp [--scope read|chat|operator] [--root /absolute/preview/directory] [--server ORIGIN]",
+                ));
+            }
         }
+    }
+    Ok((scope, root, server))
+}
+pub fn run(
+    spawner: &control_effect::spawn::Spawner,
+    args: &[String],
+    default_server: Option<&control_client::ServerAddress>,
+) -> io::Result<()> {
+    let (scope, root, server_flag) = parse_args(args)?;
+    let address = match server_flag {
+        Some(flag) => Some(control_client::ServerAddress::resolve(Some(&flag))?),
+        None => default_server.cloned(),
     };
-    // Codex launches this native host application; worker containers never receive its credential.
+    if scope == Scope::Chat {
+        return crate::mcp_chat::run_with(address);
+    }
+    let root = match root {
+        Some(dir) => dir,
+        None => crate::config::state_directory().map_err(io::Error::other)?,
+    };
     let mut connection = None;
     let integrations = crate::integrations::Integrations::new();
-    serve(|request| dispatch(&mut connection, &root, &integrations, spawner, request))
+    serve(|request| {
+        dispatch_scoped(
+            &mut connection,
+            address.as_ref(),
+            scope,
+            &root,
+            &integrations,
+            spawner,
+            request,
+        )
+    })
 }
 /// Newline-delimited JSON-RPC over stdio, shared by every `control mcp` mode:
 /// bounded lines, parse errors answered, notifications ignored.

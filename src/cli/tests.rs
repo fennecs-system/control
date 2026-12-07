@@ -1,18 +1,21 @@
 use super::*;
 use serde_json::json;
 
+fn words(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
 #[test]
 fn tool_discovery_lists_and_selects_schemas() {
     let result = json!({"tools":[{"name":"control.example","description":"One\n concise description", "inputSchema":{"type":"object"}}]});
-    let parse = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        ToolDiscovery::parse(&parse(&["--list"]))
+        ToolDiscovery::parse(&words(&["--list"]))
             .unwrap()
             .render(&result)
             .unwrap(),
         "control.example\tOne concise description"
     );
-    let output = ToolDiscovery::parse(&parse(&["--list", "--json"]))
+    let output = ToolDiscovery::parse(&words(&["--list", "--json"]))
         .unwrap()
         .render(&result)
         .unwrap();
@@ -20,7 +23,7 @@ fn tool_discovery_lists_and_selects_schemas() {
         serde_json::from_str::<serde_json::Value>(&output).unwrap(),
         result["tools"]
     );
-    let output = ToolDiscovery::parse(&parse(&["--schema", "control.example"]))
+    let output = ToolDiscovery::parse(&words(&["--schema", "control.example"]))
         .unwrap()
         .render(&result)
         .unwrap();
@@ -29,7 +32,7 @@ fn tool_discovery_lists_and_selects_schemas() {
         result["tools"][0]["inputSchema"]
     );
     assert!(
-        ToolDiscovery::parse(&parse(&["--schema", "missing"]))
+        ToolDiscovery::parse(&words(&["--schema", "missing"]))
             .unwrap()
             .render(&result)
             .is_err()
@@ -39,6 +42,72 @@ fn tool_discovery_lists_and_selects_schemas() {
         vec!["--list", "unexpected"],
         vec!["--schema", "name", "extra"],
     ] {
-        assert!(ToolDiscovery::parse(&parse(&args)).is_err());
+        assert!(ToolDiscovery::parse(&words(&args)).is_err());
     }
+}
+
+#[test]
+fn global_flags_extract_server_origin_before_subcommand() {
+    let args = words(&["control", "--server", "https://studio.local:8443", "status"]);
+    let (flags, rest) = GlobalFlags::extract(&args).unwrap();
+    assert_eq!(flags.server.as_deref(), Some("https://studio.local:8443"));
+    assert_eq!(rest, &words(&["status"])[..]);
+}
+
+#[test]
+fn thin_cli_subcommands_map_to_canonical_mcp_tools() {
+    assert_eq!(
+        parse_gate_command(&words(&[
+            "decide",
+            "port",
+            "p-1",
+            "allow",
+            "--chat",
+            "c-1",
+            "--loopback"
+        ]))
+        .unwrap(),
+        (
+            "control.gate.decide",
+            json!({"kind":"port","request":"p-1","decision":"allow","chat":"c-1","loopback":true})
+        )
+    );
+    assert_eq!(
+        parse_bots_command(&words(&["pause", "c-bot"])).unwrap(),
+        ("control.bot.manage", json!({"id":"c-bot","action":"pause"}))
+    );
+    assert_eq!(
+        parse_rooms_command(&words(&["claims", "engineering"])).unwrap(),
+        ("control.room.claims", json!({"room":"engineering"}))
+    );
+    assert_eq!(
+        parse_knowledge_command(&words(&["graph"])).unwrap(),
+        ("control.knowledge.graph", json!({}))
+    );
+    assert_eq!(
+        parse_runs_command(&words(&["list", "--chat", "c-1", "--limit", "5"])).unwrap(),
+        ("control.runs.list", json!({"chat":"c-1","limit":5}))
+    );
+    assert_eq!(
+        parse_limits_command(&words(&["set", "--max-parallel", "6", "--steps", "48"])).unwrap(),
+        ("control.limits.set", json!({"max_parallel_runs":6,"local_agent_steps":48}))
+    );
+}
+
+#[test]
+fn mcp_stdio_parses_scopes_and_server_flags() {
+    assert_eq!(
+        crate::mcp_stdio::parse_args(&words(&["--chat"])).unwrap().0,
+        crate::mcp_stdio::Scope::Chat
+    );
+    assert_eq!(
+        crate::mcp_stdio::parse_args(&words(&["--scope", "operator", "--server", "http://127.0.0.1:8080"]))
+            .unwrap(),
+        (
+            crate::mcp_stdio::Scope::Operator,
+            None,
+            Some("http://127.0.0.1:8080".into())
+        )
+    );
+    assert!(crate::mcp_stdio::parse_args(&words(&["--scope", "invalid"])).is_err());
 }

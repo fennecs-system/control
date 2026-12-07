@@ -1022,8 +1022,11 @@ fn dispatch<R: Remote>(
 /// Serves the chat tools on stdio until EOF. The connection authenticates with
 /// the local operator credential, so only a process the operator starts on
 /// this host (with read access to that private file) can act as the operator.
-pub fn run() -> io::Result<()> {
-    let mut connect = || Hive::connect_configured();
+pub fn run_with(address: Option<control_client::ServerAddress>) -> io::Result<()> {
+    let mut connect = move || match &address {
+        Some(addr) => Hive::connect(addr),
+        None => Hive::connect_configured(),
+    };
     let mut connection = None;
     crate::mcp_stdio::serve(|request| dispatch(&mut connect, &mut connection, request))
 }
