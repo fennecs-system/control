@@ -121,6 +121,7 @@ fn leaf_crates_and_clients_do_not_depend_upwards() {
         "control-antigravity",
         "control-local",
         "control-policy",
+        "control-program",
     ]
     .iter()
     .for_each(|name| {
@@ -319,4 +320,27 @@ fn control_policy_is_a_pure_leaf_crate() {
         }
     }
     assert_eq!(impure, Vec::<String>::new());
+}
+
+/// `control-program` is a pure leaf workflow IR & `control-effect::Machine`
+/// crate: zero server, client, agent, or runtime dependencies.
+#[test]
+fn control_program_is_a_pure_leaf_effect_crate() {
+    const ALLOWED_DEPS: [&str; 3] = ["control-effect", "serde", "serde_json"];
+    let metadata = metadata();
+    let package = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|pkg| pkg["name"] == "control-program")
+        .expect("control-program is a workspace member");
+    let disallowed: Vec<String> = package["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|dep| dep["name"].as_str())
+        .filter(|name| !ALLOWED_DEPS.contains(name))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(disallowed, Vec::<String>::new());
 }

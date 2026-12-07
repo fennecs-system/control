@@ -498,6 +498,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "control-program"
+version = "0.1.0"
+dependencies = [
+ "control-effect",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "control-protocol"
 version = "0.1.0"
 dependencies = [
