@@ -90,7 +90,7 @@ impl Policy {
             return true;
         }
         let host_only = strip_port(host);
-        if self.allow_lan && control_client::address::is_private_lan_host(host_only) {
+        if self.allow_lan && control_protocol::lan::is_private_lan_host(host_only) {
             return true;
         }
         self.allowed_origins.iter().any(|origin| {

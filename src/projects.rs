@@ -1528,9 +1528,16 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
         .wait()?
 }
 
-/// Typed operator folder dismissal shared by `POST /dm/{id}/project` and
-/// `control.gate.decide`.
-pub(crate) fn dismiss_operator(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<String> {
+/// Single transaction + rollback path for dismissing a folder request, shared by
+/// `POST /dm/{id}/project` and `control.gate.decide`.
+fn dismiss_staged<T>(
+    shared: &Store,
+    id: &str,
+    request: &str,
+    save: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    map: impl FnOnce(&State, &'static str) -> T,
+) -> io::Result<T> {
+    // A resumed run is woken once the dismissal is durable.
     shared
         .staged_with(
             |state, mut stage| {
@@ -1564,11 +1571,58 @@ pub(crate) fn dismiss_operator(shared: &Store, id: &str, request: &str, save: Su
                         DISMISSED
                     }
                 };
-                Ok(message.to_owned())
+                Ok(map(state, message))
             },
             save,
         )?
         .wait()?
+}
+
+/// Typed operator folder dismissal shared by `POST /dm/{id}/project` and
+/// `control.gate.decide`.
+pub(crate) fn dismiss_operator(
+    shared: &Store,
+    id: &str,
+    request: &str,
+    save: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> io::Result<String> {
+    dismiss_staged(shared, id, request, save, |_, message| message.to_owned())
+}
+
+enum ApproveOutcome {
+    Accepted { current: String },
+    Rejected { current: String, reason: String },
+}
+
+/// Single approval + status check path shared by `POST /dm/{id}/project` and
+/// `control.gate.decide`.
+fn approve_staged(
+    shared: &Store,
+    id: &str,
+    request: &str,
+    save: Submit,
+    effects: &mut Vec<Start>,
+) -> io::Result<ApproveOutcome> {
+    effects.extend(start(shared, id, request, save)?);
+    Ok(shared.read(|state| {
+        let current = state.chats.iter().find(|c| c.id == id).and_then(|c| c.project.as_ref());
+        let current_id = current.map(|p| p.request.clone()).unwrap_or_default();
+        let running = importing(id).is_some_and(|import| import.request == request);
+        match current.filter(|p| p.request == request) {
+            Some(p) if running || !p.needs_approval() => ApproveOutcome::Accepted { current: current_id },
+            Some(p) => ApproveOutcome::Rejected {
+                current: current_id,
+                reason: p
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Folder was not opened; review the request".into()),
+            },
+            None => ApproveOutcome::Rejected {
+                current: current_id,
+                reason: "Project request changed; review the current request".into(),
+            },
+        }
+    })?)
 }
 
 /// Typed operator folder approval shared by `POST /dm/{id}/project` and
@@ -1581,20 +1635,10 @@ pub(crate) fn approve_operator(
     save: Submit,
     effects: &mut Vec<Start>,
 ) -> io::Result<()> {
-    effects.extend(start(shared, id, request, save)?);
-    shared.read(|state| {
-        let current = state.chats.iter().find(|c| c.id == id).and_then(|c| c.project.as_ref());
-        let running = importing(id).is_some_and(|import| import.request == request);
-        match current.filter(|p| p.request == request) {
-            Some(p) if running || !p.needs_approval() => Ok(()),
-            Some(p) => Err(io::Error::other(
-                p.error
-                    .clone()
-                    .unwrap_or_else(|| "Folder was not opened; review the request".into()),
-            )),
-            None => Err(io::Error::other("Project request changed; review the current request")),
-        }
-    })?
+    match approve_staged(shared, id, request, save, effects)? {
+        ApproveOutcome::Accepted { .. } => Ok(()),
+        ApproveOutcome::Rejected { reason, .. } => Err(io::Error::other(reason)),
+    }
 }
 
 pub fn http(
@@ -1732,77 +1776,25 @@ fn http_in(
         if fields.get("dismiss").is_some_and(|v| v == "yes") {
             // Names the displayed request, like approval; a stale one is a no-op.
             let request = fields.get("request").map(String::as_str).unwrap_or("");
-            // A resumed run is woken once the dismissal is durable.
-            return shared
-                .staged_with(
-                    |state, mut stage| {
-                        let index = state
-                            .chats
-                            .iter()
-                            .position(|c| c.id == id)
-                            .ok_or_else(|| io::Error::other("Chat not found"))?;
-                        let (previous, runs, notice) = (
-                            state.chats[index].clone(),
-                            state.runtime.runs.len(),
-                            state.runtime.notice.clone(),
-                        );
-                        let message = match dismiss(state, id, request).map_err(io::Error::other)? {
-                            None => "That folder request was already dismissed, replaced or approved; nothing changed.",
-                            Some(outcome) => {
-                                let wake = if matches!(outcome, crate::approvals::Outcome::Resumed(_)) {
-                                    Effects::wake()
-                                } else {
-                                    Effects::none()
-                                };
-                                if stage.save_then(state, wake).is_err() {
-                                    state.chats[index] = previous;
-                                    state.runtime.runs.truncate(runs);
-                                    state.runtime.notice = notice;
-                                    return Err(io::Error::other(
-                                        "Could not save the dismissal; the request is unchanged",
-                                    ));
-                                }
-                                crate::live_updates::notify();
-                                DISMISSED
-                            }
-                        };
-                        Ok(if asynchronous {
-                            Reply::Dismissed(message.into())
-                        } else {
-                            Reply::Page(page(state, &format!("<p role='status'>{}</p>", crate::escape(message))))
-                        })
-                    },
-                    save,
-                )?
-                .wait()?;
+            return dismiss_staged(shared, id, request, save, |state, message| {
+                if asynchronous {
+                    Reply::Dismissed(message.into())
+                } else {
+                    Reply::Page(page(state, &format!("<p role='status'>{}</p>", crate::escape(message))))
+                }
+            });
         }
         if fields.get("approve").is_some_and(|v| v == "yes") {
             // Respond at once; the approval page shows the import's progress,
             // returns to the chat when it opens, or shows its error inline.
             let request = fields.get("request").map(String::as_str).unwrap_or("");
-            effects.extend(start(shared, id, request, save)?);
-            return shared.read(|state| {
-                let current = state.chats.iter().find(|c| c.id == id).and_then(|c| c.project.as_ref());
-                if asynchronous {
-                    // Same contract as port and bot decisions: accepted, or the
-                    // reason shown in the form. Completion arrives as a live update.
-                    let running = importing(id).is_some_and(|import| import.request == request);
-                    return match current.filter(|p| p.request == request) {
-                        Some(p) if running || !p.needs_approval() => Ok(Reply::Accepted),
-                        Some(p) => Err(io::Error::other(
-                            p.error
-                                .clone()
-                                .unwrap_or_else(|| "Folder was not opened; review the request".into()),
-                        )),
-                        None => Err(io::Error::other("Project request changed; review the current request")),
-                    };
-                }
-                let current = current.map(|p| p.request.clone()).unwrap_or_default();
-                Ok(Reply::Redirect(format!(
-                    "/dm/{id}/project?importing={}",
-                    crate::escape(&current)
-                )))
-            })?;
+            return match approve_staged(shared, id, request, save, effects)? {
+                ApproveOutcome::Accepted { .. } if asynchronous => Ok(Reply::Accepted),
+                ApproveOutcome::Rejected { reason, .. } if asynchronous => Err(io::Error::other(reason)),
+                ApproveOutcome::Accepted { current } | ApproveOutcome::Rejected { current, .. } => Ok(Reply::Redirect(
+                    format!("/dm/{id}/project?importing={}", crate::escape(&current)),
+                )),
+            };
         } else {
             // The queued run is woken once the request is durable.
             shared

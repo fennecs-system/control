@@ -118,17 +118,16 @@ pub(crate) enum Approved {
 
 /// `/grant allow ID` or `/grant deny ID`, typed (or pressed) by the operator
 /// in a chat whose team holds the request.
-pub(crate) fn command(
+/// Typed operator grant decision shared by `/grant allow|deny ID` and
+/// `control.gate.decide` (`kind=grant`).
+pub(crate) fn decide(
     grants: &mut Records,
     in_scope: impl Fn(&str) -> bool,
-    option: &str,
+    id: &str,
+    allow: bool,
     now: u64,
 ) -> Result<(&'static str, Approved), &'static str> {
-    let (decision, id) = match option.split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["allow", id] => (Decision::Allow, *id),
-        ["deny", id] => (Decision::Deny, *id),
-        _ => return Err("Use /grant allow ID or /grant deny ID."),
-    };
+    let decision = if allow { Decision::Allow } else { Decision::Deny };
     let request = grants
         .decide(
             ByOperator::person(),

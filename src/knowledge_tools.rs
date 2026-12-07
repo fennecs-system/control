@@ -969,6 +969,58 @@ pub(crate) fn pending_panel(pending: &[Value]) -> String {
 
 /// Why a review of a proposal that is not pending (or an invalid decision) is refused.
 pub(crate) const STALE: &str = "That proposal is no longer pending; see Knowledge → Review.";
+/// Typed operator proposal review shared by Knowledge → Review (`/review`)
+/// and `control.gate.decide` (`kind=knowledge`).
+pub(crate) fn review_proposal(
+    state: &mut State,
+    index: usize,
+    decision: ProposalStatus,
+    now: u64,
+    save: impl FnOnce(&mut State) -> io::Result<()>,
+) -> Result<(), &'static str> {
+    let proposal = state
+        .collective
+        .proposals
+        .get(index)
+        .filter(|p| p.status == ProposalStatus::Pending);
+    let Some(proposal) = proposal.filter(|_| decision.is_decision()) else {
+        return Err(STALE);
+    };
+    let write = if let (Some(change), ProposalStatus::Accepted) = (&proposal.note, &decision) {
+        let id = format!("note-p{index}");
+        Some(crate::knowledge::admit_note(&state.documents, change, id, now)?)
+    } else {
+        None
+    };
+    let old_status = proposal.status.clone();
+    let notice = state.collective.notice.clone();
+    let notes = state.documents.len();
+    let old_folders = state.note_folders.clone();
+    if let Some((_, document)) = &write {
+        *state.note_folders = crate::knowledge::folders::remember(&state.note_folders, document.folder.as_deref());
+    }
+    let replaced = match write {
+        Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc.into()))),
+        Some((None, doc)) => {
+            state.documents.push(doc.into());
+            None
+        }
+        None => None,
+    };
+    state.collective.review_proposal(Some(index), decision);
+    if save(state).is_err() {
+        state.note_folders = old_folders;
+        state.collective.proposals[index].status = old_status;
+        state.documents.truncate(notes);
+        if let Some((at, doc)) = replaced {
+            state.documents[at] = doc;
+        }
+        state.collective.notice = notice;
+        return Err("Could not persist the knowledge change");
+    }
+    Ok(())
+}
+
 /// Local web admission is checkpointed separately from ordinary chat mutations.
 /// Knowledge → Review and request replies both decide here; a proposal that is
 /// no longer pending is refused. Accepting a note proposal writes its note,
@@ -981,68 +1033,23 @@ pub fn review_action(
     now: u64,
     save: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> Result<(), &'static str> {
-    let reviewed = fields.get("id").and_then(|id| id.parse::<usize>().ok());
-    let mut write = None;
+    let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or("");
     if path == "/review" {
-        let decision = fields.get("decision").map(|d| ProposalStatus::parse(d));
-        let proposal = reviewed
-            .and_then(|index| state.collective.proposals.get(index))
-            .filter(|p| p.status == ProposalStatus::Pending);
-        let (Some(proposal), Some(decision)) = (proposal, decision.filter(ProposalStatus::is_decision)) else {
+        let Some(index) = field("id").trim().parse::<usize>().ok() else {
             return Err(STALE);
         };
-        if let (Some(change), ProposalStatus::Accepted) = (&proposal.note, &decision) {
-            let id = format!("note-p{}", reviewed.unwrap_or_default());
-            write = Some(crate::knowledge::admit_note(&state.documents, change, id, now)?);
-        }
+        let decision = ProposalStatus::parse(field("decision").trim());
+        return review_proposal(state, index, decision, now, save);
     }
     let count = state.collective.proposals.len();
-    let old = reviewed.and_then(|index| {
+    let notice = state.collective.notice.clone();
+    if path == "/propose" {
         state
             .collective
-            .proposals
-            .get(index)
-            .map(|proposal| (index, proposal.status.clone()))
-    });
-    let notice = state.collective.notice.clone();
-    let notes = state.documents.len();
-    let old_folders = state.note_folders.clone();
-    if let Some((_, document)) = &write {
-        *state.note_folders = crate::knowledge::folders::remember(&state.note_folders, document.folder.as_deref());
-    }
-    // The replaced document, to restore if the checkpoint fails.
-    let replaced = match write {
-        Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc.into()))),
-        Some((None, doc)) => {
-            state.documents.push(doc.into());
-            None
-        }
-        None => None,
-    };
-    let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or("");
-    match path {
-        "/propose" => {
-            state
-                .collective
-                .propose_claim(field("claim"), field("evidence"), field("scope"), field("validity"));
-        }
-        "/review" => {
-            state
-                .collective
-                .review_proposal(reviewed, ProposalStatus::parse(field("decision").trim()));
-        }
-        _ => {}
+            .propose_claim(field("claim"), field("evidence"), field("scope"), field("validity"));
     }
     if save(state).is_err() {
         state.collective.proposals.truncate(count);
-        state.note_folders = old_folders;
-        if let Some((index, status)) = old {
-            state.collective.proposals[index].status = status;
-        }
-        state.documents.truncate(notes);
-        if let Some((at, doc)) = replaced {
-            state.documents[at] = doc;
-        }
         state.collective.notice = notice;
         return Err("Could not persist the knowledge change");
     }

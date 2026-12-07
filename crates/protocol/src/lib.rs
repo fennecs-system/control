@@ -6,6 +6,7 @@
 //! source of truth without inverted dependencies.
 pub mod channel;
 pub mod chats;
+pub mod lan;
 pub mod operator;
 
 pub use operator::PortDecision;
