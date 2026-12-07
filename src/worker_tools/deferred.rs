@@ -91,6 +91,9 @@ pub(crate) fn offered(facts: &Facts) -> Vec<Value> {
             && (!facts.judge || control_context::judge_may_call(name, facts.advisor))
             // A persona's deny list hides what it may not call.
             && (facts.judge || facts.standing.may_call(name))
+            // Only leads deploy host models; members do not inspect or deploy host models.
+            && (name != "control_model_deploy" || facts.role == control_context::Audience::Lead)
+            && (name != "control_models_list" || facts.role != control_context::Audience::Member)
             // A tool that needs an integration is listed only while it is connected.
             && control_context::listed(name, facts.connected)
     });

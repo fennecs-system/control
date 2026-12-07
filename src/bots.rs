@@ -2891,6 +2891,20 @@ pub(crate) fn pending_chats(state: &State) -> impl Iterator<Item = &str> {
         .filter(|a| a.decision == Decision::Pending)
         .map(|a| a.requester.as_str())
 }
+/// Every pending bot approval once across the node, as `(chat_id, summary)`.
+pub(crate) fn pending_all(state: &State) -> Vec<(String, Value)> {
+    state
+        .bots
+        .approvals
+        .iter()
+        .filter(|a| a.decision == Decision::Pending)
+        .map(|a| {
+            let mut summary = a.summary();
+            summary["name"] = json!(crate::callsigns::name_or_id(&state.chats, &a.chat));
+            (a.chat.clone(), summary)
+        })
+        .collect()
+}
 pub(crate) fn decision_revision(state: &State) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();

@@ -114,7 +114,7 @@ impl Mcp {
     }
 }
 use roles::{ALL, JUDGE, LEAD, WORKERS};
-pub const TOOLS: [Tool; 38] = [
+pub const TOOLS: [Tool; 39] = [
     Tool {
         name: "tools.search",
         title: "Tool search",
@@ -799,6 +799,23 @@ pub const TOOLS: [Tool; 38] = [
         ],
         execution: "pure Rust / lens library",
         surface: "lens library / MCP",
+        available: true,
+    },
+    Tool {
+        name: "models.local",
+        title: "Local models",
+        description: "Inspect configured models & presets · request operator-gated local model deployment",
+        href: Some("/?view=models"),
+        aliases: "model local inference inkling qwen llama deploy preset gate",
+        mcp_names: &[
+            op("control.models.list"),
+            op("control.models.default"),
+            op("control.gates.list"),
+            w("control_models_list", "models").judge(),
+            w("control_model_deploy", "deploy model"),
+        ],
+        execution: "Rust gate / Nix llama.cpp launcher",
+        surface: "chat / Models / MCP",
         available: true,
     },
 ];

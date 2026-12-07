@@ -706,7 +706,7 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             .ok_or("Chat not found.")?;
         identity::authorize(&session.actor, Action::Task)?;
         // A request is decided from its own chat or anywhere in its team.
-        let reply = {
+        let (reply, approved) = {
             let lineage = Lineage::of(&state.chats);
             let team = lineage.team_root(id);
             crate::grants::command(
@@ -724,7 +724,11 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
             reply: reply.into(),
         });
         session.revision = session.revision.saturating_add(1);
-        return Ok(Effects::none());
+        let effects = match approved {
+            crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
+            crate::grants::Approved::None => Effects::none(),
+        };
+        return Ok(effects);
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Listen) {
         let enabled = match option.trim() {

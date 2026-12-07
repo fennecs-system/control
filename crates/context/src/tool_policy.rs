@@ -31,6 +31,7 @@ pub fn after_handoff(name: &str) -> bool {
             | "control_agent_result"
             | "control_agent_spawn_status"
             | "control_github_read"
+            | "control_models_list"
     )
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,9 @@ policies! {
     "control.state.prune" => (Chat,true,Hidden,true),
     "control.chat.read" => (Chat,false,Read,true),
     "control.requests.list" => (Chat,false,Hidden,true),
+    "control.gates.list" => (Chat,false,Read,true),
+    "control.models.list" => (Chat,false,Read,true),
+    "control.models.default" => (Chat,false,Hidden,true),
     "control.chat.ask" => (Chat,true,Hidden,true),
     "control.chat.withdraw" => (Chat,true,Hidden,true),
     "control.run.scores" => (Chat,false,Read,true),

@@ -289,7 +289,7 @@ impl Store {
         };
         Ok(match saving.wait() {
             Ok(durable) => {
-                perform_with(effects.release(&durable), wake);
+                perform_with(effects.release(&durable), Some(self), wake);
                 Commit::Saved(answer)
             }
             Err(unsaved) => {
@@ -351,7 +351,12 @@ impl Store {
             effects,
         } = stage;
         let wait = saving.map_or_else(|| Wait::Seen(self.pending()), Wait::Saving);
-        Staged { answer, wait, effects }
+        Staged {
+            answer,
+            wait,
+            effects,
+            store: self.clone(),
+        }
     }
 
     /// Hold the lock across statements. Prefer `read` or `write`.
@@ -480,6 +485,7 @@ pub(crate) struct Staged<T> {
     answer: T,
     wait: Wait,
     effects: Effects,
+    store: Store,
 }
 impl<T> Staged<T> {
     /// The answer once its changes are durable, after its held effects are
@@ -509,7 +515,7 @@ impl<T> Staged<T> {
             }
             Wait::Saving(saving) => match saving.wait() {
                 Ok(durable) => {
-                    perform_with(self.effects.release(&durable), wake);
+                    perform_with(self.effects.release(&durable), Some(&self.store), wake);
                     Ok(())
                 }
                 Err(unsaved) => {
@@ -531,16 +537,26 @@ pub(crate) fn legacy_tx() -> Tx {
 /// Performs released effects for a legacy driver, after its save under the
 /// lock returned (`Effects::after_held_save`).
 pub(crate) fn perform(released: Released) {
-    perform_with(released, crate::worker::wake);
+    perform_with(released, None, crate::worker::wake);
 }
 /// Performs released effects, with the wake passed in (tests see it).
-/// Unit tests never touch the node's spool directory.
-fn perform_with(released: Released, wake: impl FnOnce()) {
+/// Unit tests never touch the node's spool directory or host launchers.
+fn perform_with(released: Released, store: Option<&Store>, wake: impl FnOnce()) {
     if released.wake {
         wake();
     }
     if !cfg!(test) {
         crate::watches::discard(&released.spools);
+        if let Some(store) = store {
+            for (chat_id, spec) in released.deployments {
+                let shared = store.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("control-model-deploy-{}", spec.alias))
+                    .spawn(move || {
+                        crate::inference::deploy_and_register(&shared, &crate::inference::HostRunner, &chat_id, &spec);
+                    });
+            }
+        }
     }
 }
 

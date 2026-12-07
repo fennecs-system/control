@@ -44,7 +44,7 @@ impl From<io::Result<Value>> for Answer {
         }
     }
 }
-static ATTEMPT_TOOLS: [&dyn AttemptTools; 16] = [
+static ATTEMPT_TOOLS: [&dyn AttemptTools; 17] = [
     &crate::github::inspection::Tools,
     &crate::compaction::Tools,
     &crate::recovery::Tools,
@@ -61,6 +61,7 @@ static ATTEMPT_TOOLS: [&dyn AttemptTools; 16] = [
     &crate::scores::Tools,
     &crate::intel::Tools,
     &crate::mcp_chat::AgentTools,
+    &crate::inference::Tools,
 ];
 /// Every family, in registration order.
 pub fn attempt_families() -> &'static [&'static dyn AttemptTools] {
@@ -396,6 +397,35 @@ fn session_definitions() -> Vec<Value> {
                     },
                     "required": ["id", "message"]
                 }
+            },
+            {
+                "name": "control.models.list",
+                "description": concat!(
+                    "List configured hosted models, registered local endpoints, the active default, ",
+                    "and pinned local model presets."
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+            },
+            {
+                "name": "control.models.default",
+                "description": "Select the default backend and model for new chats and spawned agents.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "backend": {"type": "string", "minLength": 1, "maxLength": 64},
+                        "model": {"type": "string", "minLength": 1, "maxLength": 100}
+                    },
+                    "required": ["backend", "model"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "control.gates.list",
+                "description": concat!(
+                    "List all pending operator approval gates across the node (grants, local model deployments, ",
+                    "design questions, ports, bots, and knowledge proposals)."
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
             }
         ]
     })["tools"]

@@ -450,6 +450,10 @@ fn tool_change(
         )
         .map(|value| (value, Effects::none()))
         .map_err(Into::into)
+    } else if name == "control.models.default" {
+        crate::inference::set_default(&mut state.runtime, arguments, crate::providers::save_settings)
+            .map(|value| (value, Effects::none()))
+            .map_err(Into::into)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))

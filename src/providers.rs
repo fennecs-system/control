@@ -787,60 +787,17 @@ fn capabilities(model: &crate::model_calls::Endpoint) -> &'static str {
         "summaries · text generation"
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LocalPreset {
-    id: &'static str,
-    name: &'static str,
-    file: &'static str,
-    sha256: &'static str,
-    bytes: u64,
-    context_tokens: u32,
-    port: u16,
-}
-
-impl LocalPreset {
-    fn all() -> Vec<Self> {
-        include_str!("../hosting/inference-presets.tsv")
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                let fields: Vec<_> = line.split('\t').collect();
-                let [id, name, _repo, _commit, file, sha256, bytes, context, port] = fields.as_slice() else {
-                    panic!("invalid inference-presets.tsv row: {line}");
-                };
-                Self {
-                    id,
-                    name,
-                    file,
-                    sha256,
-                    bytes: bytes.parse().expect("preset download size bytes"),
-                    context_tokens: context.parse().expect("preset context tokens"),
-                    port: port.parse().expect("preset default port"),
-                }
-            })
-            .collect()
-    }
-
-    fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/v1", self.port)
-    }
-
-    fn revision(&self) -> String {
-        format!("{} sha256:{}", self.file, self.sha256)
-    }
-}
-
 fn local_model_setup(endpoints: &[crate::model_calls::Endpoint]) -> String {
     use std::fmt::Write;
 
     let mut html = String::from(
         "<details class='model-add'><summary>Install a local model</summary><p class='provider-description'>Run the command from the Control checkout on the machine running Control. It requires Nix and downloads the model separately. Once it is running, add the endpoint here. Use New model if you changed the alias, port, or context size.</p><div class='model-list'>",
     );
-    for preset in LocalPreset::all() {
-        let size = preset.bytes as f64 / 1e9;
-        let id = crate::escape(preset.id);
-        let name = crate::escape(preset.name);
-        let url = preset.url();
+    for preset in crate::inference::presets() {
+        let size = preset.size_gb();
+        let id = crate::escape(&preset.id);
+        let name = crate::escape(&preset.name);
+        let url = preset.url(preset.port);
         let revision = crate::escape(&preset.revision());
         let _ = write!(
             html,
