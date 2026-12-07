@@ -152,7 +152,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         break;
                     }
                 }
-                if last_reconcile.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                if last_reconcile.is_none_or(|t| t.elapsed() >= RECONCILE_INTERVAL) {
                     last_reconcile = Some(Instant::now());
                     triggered = true;
                     let now = control_secrets::UnixSeconds(crate::config::unix_seconds());
@@ -316,7 +316,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         }
                     }
                 }
-                triggered = awakened.recv_timeout(Duration::from_millis(200)).is_ok();
+                let wait = dispatch_wait(last_reconcile, Instant::now());
+                triggered = awakened.recv_timeout(wait).is_ok();
             }
         })
         .expect("failed to spawn thread");
@@ -325,6 +326,17 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
         engine: watcher,
         dispatcher,
         failed,
+    }
+}
+/// How often periodic secret expiry, GitHub availability, and reconcilers run
+/// while the dispatcher is idle.
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
+/// Sleep until the next periodic reconcile instead of waking on a fixed
+/// sub-second poll; work admission, worker exit, and shutdown wake immediately.
+fn dispatch_wait(last_reconcile: Option<Instant>, now: Instant) -> Duration {
+    match last_reconcile {
+        None => Duration::ZERO,
+        Some(last) => RECONCILE_INTERVAL.saturating_sub(now.saturating_duration_since(last)),
     }
 }
 /// How often the engine is checked and its containers reconciled.

@@ -173,7 +173,7 @@ fn publication_is_bounded_sorted_and_never_promotes_symlinks_or_private_files() 
     assert!(error.contains("large: Larger than the 2 MiB file limit"));
     assert!(!root.join("output/test-3").exists());
     fs::remove_file(root.join("source/large")).unwrap();
-    for n in 0..9 {
+    for n in 0..17 {
         fs::File::create(root.join(format!("source/big-{n}")))
             .unwrap()
             .set_len(FILE_BYTES)
@@ -183,7 +183,7 @@ fn publication_is_bounded_sorted_and_never_promotes_symlinks_or_private_files() 
         .err()
         .unwrap()
         .to_string();
-    assert!(error.contains("16 MiB total limit"));
+    assert!(error.contains("32 MiB total limit"));
     assert!(!root.join("output/test-4").exists());
     restore_in(&root.join("output"), "test-1", &[&root.join("restored")]).unwrap();
     assert_eq!(fs::read(root.join("restored/src/main.rs")).unwrap(), b"fn main() {}\n");
@@ -220,12 +220,40 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
         fs::write(workspace.join(format!("file-{n:04}")), "x").unwrap();
     }
     let error = publish_in(&outputs, &workspace, "too-many").err().unwrap().to_string();
-    assert!(error.contains("512-file limit"));
+    assert!(error.contains(&format!("{FILE_COUNT}-file limit")));
     assert!(!outputs.join("too-many").exists());
     assert!(!outputs.join("too-many.staging").exists());
     let next = root.join("next-turn");
     restore_in(&outputs, "before", &[&next]).unwrap();
     assert_eq!(fs::read(next.join("project.txt")).unwrap(), b"original project data");
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn workspaces_larger_than_512_files_and_rustfmt_snapshot_publish_cleanly() {
+    let root = crate::test_support::scratch("control-large-checkpoint");
+    let source = root.join("source");
+    let outputs = root.join("outputs");
+    fs::create_dir_all(source.join("src")).unwrap();
+    fs::write(source.join("rustfmt.toml"), "max_width = 120\n").unwrap();
+    for dir in 0..6 {
+        let sub = source.join(format!("src/mod_{dir}"));
+        fs::create_dir_all(&sub).unwrap();
+        for file in 0..100 {
+            fs::write(sub.join(format!("f_{file:03}.rs")), "pub fn ok() {}\n").unwrap();
+        }
+    }
+    let snapshot_dir = root.join("snapshot");
+    crate::runtime::snapshot(&source, &snapshot_dir).unwrap();
+    assert!(snapshot_dir.join("rustfmt.toml").is_file());
+    let manifest = publish_in(&outputs, &snapshot_dir, "large-1").unwrap();
+    assert_eq!(manifest.files.len(), 601);
+    assert!(manifest.omitted.is_empty());
+    let restored = root.join("restored");
+    restore_in(&outputs, "large-1", &[&restored]).unwrap();
+    assert_eq!(
+        fs::read_to_string(restored.join("rustfmt.toml")).unwrap(),
+        "max_width = 120\n"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 #[test]

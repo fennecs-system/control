@@ -160,13 +160,86 @@ fn the_explorer_groups_notes_by_type_and_marks_proposals_beside_the_graph() {
     // Review stays the existing form.
     assert!(page(&s, "mode=review").contains("action='/review'"));
     // Beyond the cap, the most linked notes are drawn and the rest counted.
-    s.documents.extend((0..GRAPH_NODES).map(|i| Document {
-        id: format!("extra-{i}"),
-        title: format!("extra-{i}.md"),
-        body: String::new(),
-        revision: 1,
-        saved_at: None,
-        folder: None,
+    s.documents.extend((0..GRAPH_NODES).map(|i| {
+        Part::from(Document {
+            id: format!("extra-{i}"),
+            title: format!("extra-{i}.md"),
+            body: String::new(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        })
     }));
     assert!(page(&s, "").contains(&format!("{} more are in the explorer", 30)));
+}
+
+#[test]
+fn editing_one_document_or_claim_preserves_sibling_part_encodings() {
+    let mut s = State::default();
+    s.documents.push(
+        Document {
+            id: "one".into(),
+            title: "One.md".into(),
+            body: "stable note".into(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
+    s.documents.push(
+        Document {
+            id: "two".into(),
+            title: "Two.md".into(),
+            body: "changing note".into(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
+    s.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: "general".into(),
+            key: "stable".into(),
+            owner: "c-1".into(),
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: String::new(),
+            revision: 1,
+            incarnation: 1,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 0,
+        }
+        .into(),
+    );
+    s.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: "general".into(),
+            key: "moving".into(),
+            owner: "c-2".into(),
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: String::new(),
+            revision: 2,
+            incarnation: 2,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 0,
+        }
+        .into(),
+    );
+    let before = control_journal::snapshot::split(&s).unwrap();
+    let doc_before = s.documents[0].saved().expect("document part saved after split").clone();
+    let claim_before = s.collective.claims[0]
+        .saved()
+        .expect("claim part saved after split")
+        .clone();
+    s.documents[1].body = "edited note".into();
+    s.collective.claims[1].status = crate::rooms::claims::Status::Done;
+    let after = control_journal::snapshot::split(&s).unwrap();
+    assert!(!before.same(&after));
+    assert!(doc_before.same(s.documents[0].saved().unwrap()));
+    assert!(claim_before.same(s.collective.claims[0].saved().unwrap()));
 }

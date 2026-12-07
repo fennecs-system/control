@@ -519,14 +519,17 @@ fn attempt_activity_and_context_trimming_survive_serialization_and_escape_html()
 #[test]
 fn runs_pin_nested_definitions_and_document_contents() {
     let mut state = State::default();
-    state.documents.push(crate::knowledge::Document {
-        id: "doc-1".into(),
-        title: "Architecture.md".into(),
-        body: "Original document body".into(),
-        revision: 1,
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "doc-1".into(),
+            title: "Architecture.md".into(),
+            body: "Original document body".into(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     let mut definition = state.lens_library.get("architecture-notes").unwrap().clone();
     definition.revision = 2;
     definition.documents.push("doc-1".into());

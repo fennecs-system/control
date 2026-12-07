@@ -112,14 +112,17 @@ fn saving_validates_and_preserves_history_and_rolls_back_disk_failure() {
 fn dna_page_lists_genes_compactly_and_keeps_every_editor_capability() {
     let mut state = crate::State::default();
     crate::ui_previews::genes(&mut state, 30);
-    state.documents.push(crate::knowledge::Document {
-        id: "castle".into(),
-        title: "Castle.md".into(),
-        body: "Keep".into(),
-        revision: 1,
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "castle".into(),
+            title: "Castle.md".into(),
+            body: "Keep".into(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     state
         .lens_library
         .definitions
