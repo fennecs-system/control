@@ -53,7 +53,10 @@ impl ReadTool {
     /// Copies what the call answers; refusals that need only state come here.
     pub(crate) fn view(self, state: &State) -> Result<Viewed, &'static str> {
         Ok(match self {
-            Self::Chats(options) => Viewed::Chats(chat::Listing::of(state).filtered(&options?)),
+            Self::Chats(options) => {
+                let options = options?;
+                Viewed::Chats(chat::Listing::of_filtered(state, &options))
+            }
             Self::Chat(chat) => Viewed::Value(chat.and_then(|chat| chat::detail(state, &chat))?),
             Self::Requests(now) => Viewed::Requests(chat::Waiting::of(state, now)),
             Self::Scores(chat) => Viewed::Checked(chat.and_then(|chat| crate::scores::view(state, &chat))?),

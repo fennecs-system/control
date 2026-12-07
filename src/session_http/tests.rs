@@ -29,7 +29,7 @@ fn chat_listing_filters_preserve_default_bytes_and_apply_limit_last() {
         .cloned()
         .collect();
     assert_eq!(roots, json!(expected));
-    assert_eq!(read(json!({"status":"missing"})).unwrap().value().unwrap(), json!([]));
+    assert_eq!(read(json!({"status":"queued"})).unwrap().value().unwrap(), json!([]));
     assert_eq!(
         read(json!({"roots_only":false,"limit":200})).unwrap().value().unwrap(),
         all
@@ -40,6 +40,8 @@ fn chat_listing_filters_preserve_default_bytes_and_apply_limit_last() {
         json!({"limit":1.5}),
         json!({"roots_only":"true"}),
         json!({"status":1}),
+        json!({"status":"missing"}),
+        json!({"extra":true}),
     ] {
         assert!(read(args).is_err());
     }

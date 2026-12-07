@@ -37,16 +37,17 @@ pub enum Target {
 #[derive(Debug)]
 pub struct Index {
     names: Vec<Option<Name>>,
+    positions: HashMap<Name, usize>,
     links: Vec<Vec<Target>>,
     backlinks: Vec<Vec<usize>>,
 }
 impl Index {
     pub fn of(entries: &[Entry<'_>]) -> Self {
         let names: Vec<_> = entries.iter().map(|e| Name::of(e.title)).collect();
-        let mut positions: HashMap<&Name, usize> = HashMap::new();
+        let mut positions: HashMap<Name, usize> = HashMap::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
             if let Some(name) = name {
-                positions.entry(name).or_insert(index);
+                positions.entry(name.clone()).or_insert(index);
             }
         }
         let links: Vec<Vec<Target>> = entries
@@ -75,6 +76,7 @@ impl Index {
         }
         Self {
             names,
+            positions,
             links,
             backlinks,
         }
@@ -87,7 +89,7 @@ impl Index {
     }
     /// The entry with this name.
     pub fn find(&self, name: &Name) -> Option<usize> {
-        self.names.iter().position(|n| n.as_ref() == Some(name))
+        self.positions.get(name).copied()
     }
     /// Entry `index`'s links, in the order they first appear.
     pub fn links(&self, index: usize) -> &[Target] {
@@ -98,19 +100,14 @@ impl Index {
         self.backlinks.get(index).into_iter().flatten().copied()
     }
     /// The entries that link to `name`, resolved or not.
-    pub fn linking_to<'a>(&'a self, name: &'a Name) -> impl Iterator<Item = usize> + 'a {
-        let resolved = self.find(name);
-        self.links
-            .iter()
-            .enumerate()
-            .filter(move |(from, links)| {
-                Some(*from) != resolved
-                    && links.iter().any(|target| match target {
-                        Target::Entry(to) => Some(*to) == resolved,
-                        Target::Unresolved(missing) => missing == name,
-                    })
-            })
-            .map(|(from, _)| from)
+    pub fn linking_to<'a>(&'a self, name: &'a Name) -> LinkingTo<'a> {
+        match self.find(name) {
+            Some(index) => LinkingTo::Resolved(self.backlinks[index].iter()),
+            None => LinkingTo::Unresolved {
+                links: self.links.iter().enumerate(),
+                name,
+            },
+        }
     }
     /// Resolved links between distinct entries.
     pub fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -120,6 +117,34 @@ impl Index {
                 Target::Entry(_) | Target::Unresolved(_) => None,
             })
         })
+    }
+}
+
+/// Iterator over entries linking to a resolved or unresolved note name.
+pub enum LinkingTo<'a> {
+    Resolved(std::slice::Iter<'a, usize>),
+    Unresolved {
+        links: std::iter::Enumerate<std::slice::Iter<'a, Vec<Target>>>,
+        name: &'a Name,
+    },
+}
+impl Iterator for LinkingTo<'_> {
+    type Item = usize;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Resolved(iter) => iter.next().copied(),
+            Self::Unresolved { links, name } => {
+                for (from, targets) in links.by_ref() {
+                    if targets
+                        .iter()
+                        .any(|target| matches!(target, Target::Unresolved(missing) if missing == *name))
+                    {
+                        return Some(from);
+                    }
+                }
+                None
+            }
+        }
     }
 }
 

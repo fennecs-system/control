@@ -165,13 +165,13 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                     }
                 }
                 if triggered {
+                    crate::providers::accounts::refresh(&state);
                     loop {
                         if crate::shutdown::requested() {
                             break 'supervisor;
                         }
                         // The pass's saves are staged under the lock and waited
                         // for after it, before anything is launched.
-                        crate::providers::accounts::refresh(&state);
                         let pass = state.staged(|s, stage| {
                             // Reconcile before projecting: callbacks can admit new
                             // work even when there was no queued run on entry.

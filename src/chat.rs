@@ -1257,12 +1257,47 @@ pub fn list(state: &State) -> Value {
 #[serde(transparent)]
 pub struct Listing(Vec<Listed>);
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StatusFilter {
+    Idle,
+    Queued,
+    Running,
+    Cancelling,
+    Waiting,
+    Completed,
+    Blocked,
+    Failed,
+    Interrupted,
+    Cancelled,
+    Continued,
+}
+impl StatusFilter {
+    fn matches(self, status: Option<&RunStatus>) -> bool {
+        matches!(
+            (self, status),
+            (Self::Idle, None)
+                | (Self::Queued, Some(RunStatus::Queued))
+                | (Self::Running, Some(RunStatus::Running))
+                | (Self::Cancelling, Some(RunStatus::Cancelling))
+                | (Self::Waiting, Some(RunStatus::Waiting))
+                | (Self::Completed, Some(RunStatus::Completed))
+                | (Self::Blocked, Some(RunStatus::Blocked))
+                | (Self::Failed, Some(RunStatus::Failed))
+                | (Self::Interrupted, Some(RunStatus::Interrupted))
+                | (Self::Cancelled, Some(RunStatus::Cancelled))
+                | (Self::Continued, Some(RunStatus::Continued))
+        )
+    }
+}
+
 #[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListOptions {
     limit: Option<usize>,
     #[serde(default)]
     roots_only: bool,
-    status: Option<String>,
+    status: Option<StatusFilter>,
 }
 impl ListOptions {
     pub(crate) fn parse(arguments: &Value) -> Result<Self, &'static str> {
@@ -1304,29 +1339,25 @@ fn status_or_idle<S: serde::Serializer>(status: &Option<RunStatus>, out: S) -> R
     out.serialize_str(status.as_ref().map_or("idle", RunStatus::as_str))
 }
 impl Listing {
-    pub(crate) fn filtered(mut self, options: &ListOptions) -> Self {
-        self.0.retain(|row| {
-            (!options.roots_only || row.parent_chat.is_none())
-                && options
-                    .status
-                    .as_deref()
-                    .is_none_or(|status| row.status.as_ref().map_or("idle", RunStatus::as_str) == status)
-        });
-        if let Some(limit) = options.limit {
-            self.0.truncate(limit);
-        }
-        self
-    }
-    pub fn of(state: &State) -> Self {
+    pub(crate) fn of_filtered(state: &State, options: &ListOptions) -> Self {
         let decision_revision = crate::design::decision_revision(state);
         let port_revision = crate::ports::decision_revision(&state.ports);
         let bot_revision = crate::bots::decision_revision(state);
         let callsigns = crate::callsigns::all(&state.chats);
         let status = statuses(state);
         let held = held_chats(state);
+        let ordered = crate::conversations::ordered(&state.chats);
+        let limit = options.limit.unwrap_or(usize::MAX);
         Self(
-            crate::conversations::ordered(&state.chats)
+            ordered
                 .into_iter()
+                .filter(|entry| {
+                    (!options.roots_only || entry.parent.is_none())
+                        && options
+                            .status
+                            .is_none_or(|wanted| wanted.matches(status(entry.session)))
+                })
+                .take(limit)
                 .map(|entry| {
                     let s = entry.session;
                     Listed {
@@ -1351,6 +1382,10 @@ impl Listing {
                 })
                 .collect(),
         )
+    }
+    #[cfg(test)]
+    pub fn of(state: &State) -> Self {
+        Self::of_filtered(state, &ListOptions::default())
     }
 }
 /// Each chat's first queued run its account holds, in the hold's words.

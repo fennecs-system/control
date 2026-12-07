@@ -78,6 +78,20 @@ pub(crate) fn handle(
     {
         return Some(crate::server::routes::read_reply(shared, &READ_TOOLS, call));
     }
+    if method == "POST"
+        && request.as_ref().is_some_and(|request| {
+            request["method"] == "tools/call"
+                && request["params"]["name"] == "control.chat.send"
+                && request["params"]["arguments"]["message"]
+                    .as_str()
+                    .is_some_and(|message| {
+                        control_context::commands::tail(message.trim(), control_context::commands::Kind::Model)
+                            .is_some()
+                    })
+        })
+    {
+        crate::providers::accounts::refresh(shared);
+    }
     Some(crate::server::routes::state_reply(shared, |stream, state, stage| {
         locked(stream, state, stage, method, version, request.as_ref())
     }))

@@ -50,24 +50,24 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     if args.get(1).is_some_and(|s| s == "secrets") {
         return crate::secrets_cli::command(&args[2..]);
     }
-    if args.get(1).is_some_and(|s| s == "google" || s == "tool") {
-        if args[1] == "tool" && args.get(2).is_some_and(|s| s == "--list" || s == "--schema") {
-            let discovery = ToolDiscovery::parse(&args[2..])?;
-            let tools = control_client::Hive::connect_configured()?.rpc("tools/list", serde_json::json!({}))?;
-            println!("{}", discovery.render(&tools)?);
-            return Ok(());
+    if args.get(1).is_some_and(|s| s == "tool") {
+        match ToolCommand::parse(&args[2..])? {
+            ToolCommand::Discover(discovery) => {
+                let tools = control_client::Hive::connect_configured()?.rpc("tools/list", serde_json::json!({}))?;
+                println!("{}", discovery.render(&tools)?);
+            }
+            ToolCommand::Call { name, arguments } => {
+                let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?
+                );
+            }
         }
-        let command = args[1].as_str();
-        let (name, arguments) = if command == "tool" {
-            let name = args
-                .get(2)
-                .ok_or_else(|| std::io::Error::other("control tool NAME JSON"))?;
-            let arguments = serde_json::from_str(args.get(3).map(String::as_str).unwrap_or("{}"))
-                .map_err(|_| std::io::Error::other("Expected a JSON object."))?;
-            (name.as_str(), arguments)
-        } else {
-            control_client::integrations::request(command, &args[2..].join(" "))?
-        };
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|s| s == "google") {
+        let (name, arguments) = control_client::integrations::request("google", &args[2..].join(" "))?;
         let value = control_client::Hive::connect_configured()?.tool(name, arguments)?;
         println!(
             "{}",
@@ -194,6 +194,38 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         return Err(std::io::Error::other("Unknown command. Use control --help."));
     }
     server::serve(&spawner, &addr)
+}
+
+enum ToolCommand<'a> {
+    Discover(ToolDiscovery<'a>),
+    Call {
+        name: &'a str,
+        arguments: serde_json::Value,
+    },
+}
+impl<'a> ToolCommand<'a> {
+    fn parse(args: &'a [String]) -> std::io::Result<Self> {
+        if args.first().is_some_and(|s| s.starts_with("--")) {
+            return ToolDiscovery::parse(args).map(Self::Discover);
+        }
+        match args {
+            [name] => Ok(Self::Call {
+                name,
+                arguments: serde_json::json!({}),
+            }),
+            [name, raw] => {
+                let arguments: serde_json::Value =
+                    serde_json::from_str(raw).map_err(|_| std::io::Error::other("Expected a JSON object."))?;
+                if !arguments.is_object() {
+                    return Err(std::io::Error::other("Expected a JSON object."));
+                }
+                Ok(Self::Call { name, arguments })
+            }
+            _ => Err(std::io::Error::other(
+                "control tool NAME [JSON] | --list [--json] | --schema NAME",
+            )),
+        }
+    }
 }
 
 enum ToolDiscovery<'a> {
