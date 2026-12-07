@@ -86,7 +86,14 @@ pub fn run(args: &[String]) -> io::Result<()> {
 
     match command {
         Some("accounts") => providers::accounts::command(tail),
-        Some("models") => model_calls::command(&spawner, tail),
+        Some("models") => match tail.first().map(String::as_str) {
+            Some("list") => {
+                let (tool, arguments) = parse_models_list_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
+            _ => model_calls::command(&spawner, tail),
+        },
         Some("--version") => {
             if tail.first().is_some_and(|s| s == "--json") {
                 println!(
@@ -180,7 +187,14 @@ pub fn run(args: &[String]) -> io::Result<()> {
             mcp_stdio::run(&spawner, tail, addr.as_ref())
         }
         Some("browser") => mcp_stdio::browser_cli(tail),
-        Some("github") => github::cli(tail),
+        Some("github") => match tail.first().map(String::as_str) {
+            Some("dispatch") => {
+                let (tool, arguments) = parse_github_dispatch_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
+            _ => github::cli(tail),
+        },
         Some("package") => {
             let (tool, arguments) = packages::cli_request(tail)?;
             let result = global.connect()?.tool(tool, arguments)?;
@@ -797,6 +811,53 @@ fn parse_limits_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     }
 }
 
+fn parse_models_list_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    if !args.is_empty() {
+        return Err(io::Error::other("Usage: control models list"));
+    }
+    Ok(("control.models.list", json!({})))
+}
+
+fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control github dispatch WORKFLOW [--repo OWNER/REPO] [--ref REF] [--input KEY=VAL]...";
+    let workflow = args
+        .first()
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .ok_or_else(|| io::Error::other(USAGE))?;
+    let mut map = serde_json::Map::new();
+    map.insert("workflow".into(), json!(workflow));
+    let mut inputs = serde_json::Map::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--repo" | "--repository" => {
+                let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                map.insert("repository".into(), json!(value));
+                i += 2;
+            }
+            "--ref" => {
+                let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                map.insert("ref".into(), json!(value));
+                i += 2;
+            }
+            "--input" => {
+                let pair = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                let (key, val) = pair
+                    .split_once('=')
+                    .filter(|(k, _)| !k.is_empty())
+                    .ok_or_else(|| io::Error::other("Expected --input KEY=VAL with non-empty key"))?;
+                inputs.insert(key.to_owned(), json!(val));
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    if !inputs.is_empty() {
+        map.insert("inputs".into(), Value::Object(inputs));
+    }
+    Ok(("control.github.workflow_dispatch", Value::Object(map)))
+}
+
 fn print_help() {
     println!(
         "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
@@ -834,7 +895,8 @@ accounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled
 config init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\n\
 --bind-discord LABEL ID: bind a configured principal locally\n\
 secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault\n\
-github configure | allow-checkout OWNER/REPO --secret NAME: bind GitHub publication or private checkout\n\
+github configure | add-repo | remove-repo | merge | dispatch | allow-checkout: bind GitHub repositories, merge PRs, dispatch workflows or authorize checkout\n\
+models list | test | generate | bench | stats | compare: list configured models or inspect local text endpoints\n\
 prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history\n\
 chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its unused disk files"
     );

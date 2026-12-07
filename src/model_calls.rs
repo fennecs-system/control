@@ -178,7 +178,7 @@ pub fn recover() -> io::Result<()> {
     cli::recover()
 }
 
-const USAGE: &str = "Use control models test MODEL_ID, control models generate MODEL_ID [--max-output-tokens N] < prompt, control models bench MODEL_ID [RUNS], control models stats MODEL_ID [--json] or control models compare MODEL_ID...";
+const USAGE: &str = "Use control models list, control models test MODEL_ID, control models generate MODEL_ID [--max-output-tokens N] < prompt, control models bench MODEL_ID [RUNS], control models stats MODEL_ID [--json] or control models compare MODEL_ID...";
 pub fn command(spawner: &Spawner, args: &[String]) -> io::Result<()> {
     crate::shutdown::install(spawner)?;
     if args.first().is_some_and(|s| s == "compare") {

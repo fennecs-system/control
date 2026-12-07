@@ -72,6 +72,7 @@ policies! {
     "control.google" => (Integration,false,Forward,true),
     "control.secrets" => (Integration,false,Forward,true),
     "control.github.merge_pr" => (Integration,false,Hidden,true),
+    "control.github.workflow_dispatch" => (Integration,false,Hidden,true),
     "control_google_doc" => (Integration,false,Forward,true),
     "control_google_sheet" => (Integration,false,Forward,true),
     "control.chats.list" => (Chat,false,Read,true),
@@ -148,6 +149,7 @@ policies! {
     "control.limits.read" => (Chat,false,Read,true),
     "control.limits.set" => (Chat,true,Hidden,true),
     "control.usage.stats" => (Chat,false,Read,true),
+    "control.chat.model" => (Chat,true,Hidden,true),
 }
 pub fn lookup(name: &str) -> Option<&'static Policy> {
     POLICIES.iter().find(|p| p.name == name)

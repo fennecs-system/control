@@ -248,3 +248,48 @@ fn bot_manage_and_accounts_clear_validate_typed_inputs() {
     let cleared = accounts_clear(&mut state, &json!({"provider": "codex", "account": "default"})).unwrap();
     assert_eq!(cleared["ok"], true);
 }
+
+#[test]
+fn chat_model_sets_and_resets_without_slash_commands_and_validates_inputs() {
+    let mut state = State::default();
+    state.runtime.models.push(crate::providers::Model::captured(
+        crate::backend::Backend::Claude,
+        "sonnet".into(),
+    ));
+    let chat = crate::chat::create(&mut state);
+
+    // Selecting a configured model sets session.model directly without adding transcript messages.
+    let (selected, _) = chat_model(&mut state, &json!({"id": chat, "model": "claude:sonnet"})).unwrap();
+    assert_eq!(selected["ok"], true);
+    assert_eq!(selected["model"], "claude:sonnet");
+    assert_eq!(selected["effective"]["backend"], "claude");
+    assert_eq!(selected["effective"]["model"], "sonnet");
+    assert_eq!(selected["effective"]["default"], false);
+    assert!(
+        state.chats[0].messages.is_empty(),
+        "control.chat.model must not inject synthetic slash-command messages"
+    );
+
+    // Subsequent turn picks up the selected model.
+    crate::chat::send(&mut state, &chat, "Check parity", "test").unwrap();
+    assert_eq!(state.runtime.runs[0].target.backend, crate::backend::Backend::Claude);
+    assert_eq!(state.runtime.runs[0].target.model.as_deref(), Some("sonnet"));
+
+    // Resetting to null clears session.model without mutating already-queued runs.
+    let (reset, _) = chat_model(&mut state, &json!({"id": chat, "model": null})).unwrap();
+    assert_eq!(reset["model"], Value::Null);
+    assert_eq!(reset["effective"]["default"], true);
+    assert!(state.chats[0].model.is_none());
+    assert_eq!(state.runtime.runs[0].target.backend, crate::backend::Backend::Claude);
+
+    // Rejects unknown models, missing model key, wrong types, unknown keys, and bad chat IDs.
+    for bad in [
+        json!({"id": chat, "model": "claude:nonexistent"}),
+        json!({"id": chat}),
+        json!({"id": chat, "model": 42}),
+        json!({"id": chat, "model": "claude:sonnet", "extra": true}),
+        json!({"id": "missing-chat", "model": null}),
+    ] {
+        assert!(chat_model(&mut state, &bad).is_err(), "must reject {bad}");
+    }
+}

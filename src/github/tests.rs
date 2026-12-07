@@ -545,6 +545,8 @@ fn a_publication_reaches_github_only_once_its_intent_is_durable() {
         ssh_secret: None,
         base: "main".into(),
         allow_merge: false,
+        allow_dispatch: false,
+        repositories: Vec::new(),
     };
     let refusal = intend(&store, &chat, first, "a-fixture", &config, BASE, refused);
     let Err(error) = refusal else {
@@ -602,6 +604,8 @@ fn configuration_credential_enforces_single_valid_source_and_rest_reads_vault() 
         ssh_secret: None,
         base: "main".into(),
         allow_merge: true,
+        allow_dispatch: false,
+        repositories: Vec::new(),
     };
     assert!(both.credential().is_err(), "ambiguous dual credential must fail");
     let neither = Configuration {
@@ -619,4 +623,110 @@ fn configuration_credential_enforces_single_valid_source_and_rest_reads_vault() 
     let rest = Rest::new(&node_secrets, &valid).expect("vault token builds Rest client");
     assert!(rest.authorization.is_sensitive());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_repo_configuration_preserves_legacy_json_inherits_credentials_and_resolves_targets() {
+    let legacy: Configuration = serde_json::from_value(json!({
+        "repository": "example/primary",
+        "source_root": "/fixture",
+        "token_secret": "github-api-token",
+        "ssh_secret": "git-ssh-key",
+        "base": "main",
+        "allow_merge": true
+    }))
+    .expect("legacy single-repo github.json must deserialize cleanly");
+    assert!(!legacy.allow_dispatch);
+    assert!(legacy.repositories.is_empty());
+    let serialized = serde_json::to_value(&legacy).unwrap();
+    assert!(serialized.get("repositories").is_none());
+    assert!(serialized.get("allow_dispatch").is_none());
+
+    let mut cfg = legacy;
+    add_repository(
+        &mut cfg,
+        RepositoryBinding {
+            repository: "example/secondary".into(),
+            base: "develop".into(),
+            token_secret: None,
+            ssh_secret: None,
+            allow_merge: false,
+            allow_dispatch: true,
+        },
+    )
+    .expect("add secondary repo");
+    add_repository(
+        &mut cfg,
+        RepositoryBinding {
+            repository: "example/custom-creds".into(),
+            base: "release".into(),
+            token_secret: Some("other-token".into()),
+            ssh_secret: Some("other-ssh".into()),
+            allow_merge: true,
+            allow_dispatch: true,
+        },
+    )
+    .expect("add repo with custom vault overrides");
+
+    // Duplicate of primary is rejected; duplicate secondary updates in place.
+    assert!(
+        add_repository(
+            &mut cfg,
+            RepositoryBinding {
+                repository: "EXAMPLE/PRIMARY".into(),
+                base: "main".into(),
+                token_secret: None,
+                ssh_secret: None,
+                allow_merge: false,
+                allow_dispatch: false,
+            }
+        )
+        .is_err()
+    );
+    let all = cfg.authorized_repositories();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].repository, "example/primary");
+    assert_eq!(all[1].repository, "example/secondary");
+    assert_eq!(all[1].token_secret.as_deref(), Some("github-api-token"));
+    assert_eq!(all[1].ssh_secret.as_deref(), Some("git-ssh-key"));
+    assert_eq!(all[2].token_secret.as_deref(), Some("other-token"));
+    assert_eq!(all[2].ssh_secret.as_deref(), Some("other-ssh"));
+
+    // Omitting repository falls back to primary.
+    let primary = cfg.resolve_repository(None).unwrap();
+    assert_eq!(primary.repository, "example/primary");
+    assert!(primary.primary);
+    assert!(primary.allow_merge);
+    assert!(!primary.allow_dispatch);
+
+    // Secondary inherits primary vault token and ssh_secret.
+    let secondary = cfg.resolve_repository(Some("EXAMPLE/SECONDARY")).unwrap();
+    assert_eq!(secondary.repository, "example/secondary");
+    assert_eq!(secondary.base, "develop");
+    assert!(!secondary.primary);
+    assert!(!secondary.allow_merge);
+    assert!(secondary.allow_dispatch);
+    assert_eq!(
+        secondary.credential,
+        CredentialSource::Vault(control_secrets::SecretName::try_from("github-api-token").unwrap())
+    );
+    assert_eq!(secondary.ssh_secret.as_deref(), Some("git-ssh-key"));
+
+    // Per-repo override selects its own vault secret.
+    let custom = cfg.resolve_repository(Some("example/custom-creds")).unwrap();
+    assert_eq!(
+        custom.credential,
+        CredentialSource::Vault(control_secrets::SecretName::try_from("other-token").unwrap())
+    );
+    assert_eq!(custom.ssh_secret.as_deref(), Some("other-ssh"));
+
+    // Unauthorized or malformed repositories are rejected.
+    assert!(cfg.resolve_repository(Some("evil/unlisted")).is_err());
+    assert!(cfg.resolve_repository(Some("../escape")).is_err());
+
+    // Cannot remove primary; can remove secondary.
+    assert!(remove_repository(&mut cfg, "example/primary").is_err());
+    remove_repository(&mut cfg, "example/secondary").unwrap();
+    assert!(cfg.resolve_repository(Some("example/secondary")).is_err());
+    assert_eq!(cfg.authorized_repositories().len(), 2);
 }

@@ -391,18 +391,61 @@ fn forms(runtime: &Runtime) -> String {
     format!("Forms: {}.{add}", lines.join(" · "))
 }
 
+/// Outcome of applying a chat model selection or reset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChatModelUpdate {
+    /// Explicit per-chat override stored in `session.model` (`None` when reset to node default).
+    pub(crate) chosen: Option<Model>,
+    /// Effective model for the next turn (`chosen`, or the node's current default).
+    pub(crate) effective: Model,
+}
+
+/// Single canonical chat-model mutation shared by `/model` and `control.chat.model`.
+///
+/// Authorizes `Action::Task`, validates `selector`, and updates `session.model`:
+/// - `None` or `Some("default")` clears `session.model = None` so future turns follow the node default.
+/// - `Some(selector)` resolves and stores the explicit `Model` override.
+///
+/// Never appends transcript messages or mutates active attempts.
+pub(crate) fn set_chat_model(
+    session: &mut crate::chat::Session,
+    runtime: &Runtime,
+    selector: Option<&str>,
+) -> Result<ChatModelUpdate, Cow<'static, str>> {
+    crate::identity::authorize(&session.actor, crate::identity::Action::Task)?;
+    let default_model = Model::captured(runtime.backend, runtime.configured_model());
+    let chosen = match selector.map(str::trim) {
+        None | Some("default") => None,
+        Some("") => {
+            return Err(format!("{} {}", SelectionError::Empty, forms(runtime)).into());
+        }
+        Some(text) => {
+            let preferred = session
+                .model
+                .as_ref()
+                .map_or(default_model.backend, |model| model.backend);
+            let selected = choose(runtime, Chooser::Operator, preferred, text)
+                .map_err(|error| format!("{error} {}", forms(runtime)))?;
+            Some(selected)
+        }
+    };
+    session.model = chosen.clone();
+    let effective = chosen.clone().unwrap_or(default_model);
+    Ok(ChatModelUpdate { chosen, effective })
+}
+
 pub(crate) fn command(
     session: &mut crate::chat::Session,
     runtime: &Runtime,
     option: &str,
 ) -> Result<String, Cow<'static, str>> {
-    crate::identity::authorize(&session.actor, crate::identity::Action::Task)?;
     let option = option.trim();
-    let current = session
-        .model
-        .clone()
-        .unwrap_or_else(|| Model::captured(runtime.backend, runtime.configured_model()));
     if option.is_empty() {
+        crate::identity::authorize(&session.actor, crate::identity::Action::Task)?;
+        let current = session
+            .model
+            .clone()
+            .unwrap_or_else(|| Model::captured(runtime.backend, runtime.configured_model()));
         // Only selectable models are listed; text-only local models are named once,
         // apart, with the way to enable them.
         let (agents, text): (Vec<_>, Vec<_>) = super::choices(runtime)
@@ -423,15 +466,11 @@ pub(crate) fn command(
             forms(runtime)
         ));
     }
-    let selected = if option == "default" {
-        Model::captured(runtime.backend, runtime.configured_model())
-    } else {
-        choose(runtime, Chooser::Operator, current.backend, option)
-            .map_err(|error| format!("{error} {}", forms(runtime)))?
-    };
-    let reply = format!("Future turns use {selected}. Active attempts are unchanged.");
-    session.model = Some(selected);
-    Ok(reply)
+    let update = set_chat_model(session, runtime, Some(option))?;
+    Ok(format!(
+        "Future turns use {}. Active attempts are unchanged.",
+        update.effective
+    ))
 }
 
 #[cfg(test)]

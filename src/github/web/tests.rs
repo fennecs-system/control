@@ -14,6 +14,27 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
         ssh_secret: Some(DEFAULT_SSH_SECRET.into()),
         ssh_stored: None,
         allow_merge: true,
+        allow_dispatch: false,
+        repositories: vec![
+            view::RepoEntry {
+                repository: "fennecs-system/control".into(),
+                base: "main".into(),
+                token_secret: None,
+                ssh_secret: None,
+                allow_merge: true,
+                allow_dispatch: false,
+                primary: true,
+            },
+            view::RepoEntry {
+                repository: "fennecs-system/infra".into(),
+                base: "prod".into(),
+                token_secret: None,
+                ssh_secret: None,
+                allow_merge: true,
+                allow_dispatch: true,
+                primary: false,
+            },
+        ],
         notice: None,
     };
 
@@ -26,8 +47,12 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
 
     let repo = make(view::Tab::Repository).render();
     assert!(repo.contains("action='/github/configure'"));
+    assert!(repo.contains("action='/github/repos/add'"));
+    assert!(repo.contains("action='/github/repos/remove'"));
+    assert!(repo.contains("fennecs-system/infra"));
     assert!(repo.contains("required for PRs"));
     assert!(repo.contains("optional · git SSH only"));
+    assert!(repo.contains("name='allow_dispatch'"));
 
     let token = make(view::Tab::Token).render();
     assert!(token.contains("action='/secrets'"));
@@ -48,6 +73,8 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
 
     let merge = make(view::Tab::Merge).render();
     assert!(merge.contains("action='/github/merge'"));
+    assert!(merge.contains("<select name='repository'>"));
+    assert!(merge.contains("fennecs-system/infra"));
     assert!(merge.contains("<option value='squash' selected>"));
 }
 

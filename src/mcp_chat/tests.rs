@@ -132,7 +132,7 @@ fn operator_loop_creates_sends_reads_and_cancels_through_the_server() {
     let session = remote.state.chats.iter().find(|c| c.id == id).unwrap();
     assert_eq!(session.name.as_deref(), Some("Run A"));
     assert_eq!(session.lenses.as_deref(), Some(&["coordination".to_owned()][..]));
-    assert!(session.model.is_some());
+    assert!(session.model.is_none());
 
     let listed = run(&mut remote, "chats_list", &json!({})).unwrap();
     assert!(listed.contains(&format!("{id} [idle] Run A")), "{listed}");

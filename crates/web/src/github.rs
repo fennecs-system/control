@@ -2,6 +2,8 @@
 use crate::html::escape;
 
 pub const CONFIGURE: &str = "/github/configure";
+pub const REPO_ADD: &str = "/github/repos/add";
+pub const REPO_REMOVE: &str = "/github/repos/remove";
 pub const MERGE: &str = "/github/merge";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,7 +50,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
-            Self::Repository => "Repository",
+            Self::Repository => "Repositories",
             Self::Token => "API token",
             Self::Ssh => "SSH key",
             Self::Merge => "Merge PR",
@@ -87,6 +89,18 @@ impl SecretTier {
     }
 }
 
+/// One authorized repository row for `/github`. Never holds secret bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoEntry {
+    pub repository: String,
+    pub base: String,
+    pub token_secret: Option<String>,
+    pub ssh_secret: Option<String>,
+    pub allow_merge: bool,
+    pub allow_dispatch: bool,
+    pub primary: bool,
+}
+
 /// Pure view model for `/github`. Never holds secret bytes.
 pub struct Page {
     pub tab: Tab,
@@ -101,6 +115,8 @@ pub struct Page {
     pub ssh_stored: Option<SecretTier>,
     pub default_ssh_secret: &'static str,
     pub allow_merge: bool,
+    pub allow_dispatch: bool,
+    pub repositories: Vec<RepoEntry>,
     pub notice: Option<Notice>,
 }
 
@@ -158,14 +174,21 @@ impl Page {
         } else {
             "<span class='tag cyan'>bound</span>"
         };
+        let additional = self.repositories.iter().filter(|r| !r.primary).count();
         let repo_body = if self.repository.is_empty() {
             "<p class='muted'>No repository bound yet. Required before opening or merging pull requests.</p>".to_owned()
         } else {
+            let extra = if additional > 0 {
+                format!("<dt>Additional repos</dt><dd>{additional}</dd>")
+            } else {
+                String::new()
+            };
             format!(
-                "<dl><dt>Repository</dt><dd><code>{}</code></dd><dt>Base</dt><dd><code>{}</code></dd><dt>PR merges</dt><dd>{}</dd></dl>",
+                "<dl><dt>Repository</dt><dd><code>{}</code></dd><dt>Base</dt><dd><code>{}</code></dd><dt>PR merges</dt><dd>{}</dd><dt>Workflow dispatch</dt><dd>{}</dd>{extra}</dl>",
                 escape(&self.repository),
                 escape(&self.base),
-                if self.allow_merge { "Enabled" } else { "Disabled" }
+                if self.allow_merge { "Enabled" } else { "Disabled" },
+                if self.allow_dispatch { "Enabled" } else { "Disabled" },
             )
         };
 
@@ -200,7 +223,8 @@ impl Page {
             ),
         };
 
-        let merge_card = if !self.repository.is_empty() && self.allow_merge {
+        let any_merge = self.allow_merge || self.repositories.iter().any(|r| r.allow_merge);
+        let merge_card = if !self.repository.is_empty() && any_merge {
             format!(
                 "<section class='record'><span class='tag cyan'>enabled</span><h3>Pull request merge</h3>\
                  <p class='muted'>Squash-merge an open, non-draft PR into <code>{}</code> by exact 40-character head SHA.</p>\
@@ -244,6 +268,7 @@ impl Page {
 
     fn render_repository(&self) -> String {
         let merge_checked = if self.allow_merge { " checked" } else { "" };
+        let dispatch_checked = if self.allow_dispatch { " checked" } else { "" };
         let legacy_keep = match &self.token_file_legacy {
             Some(path) => format!(
                 "<label><input type='checkbox' name='keep_legacy_token_file' value='yes' checked> Keep legacy token file (<code>{}</code>); uncheck to use the vault secret</label>",
@@ -252,8 +277,8 @@ impl Page {
             None => String::new(),
         };
         let default_ssh = self.default_ssh_secret;
-        format!(
-            "<section class='record'><span class='tag'>required for PRs</span><h3>Repository binding</h3>\
+        let primary_card = format!(
+            "<section class='record'><span class='tag'>required for PRs</span><h3>Primary repository binding</h3>\
              <p class='muted'>Choose which GitHub repository Control targets and which vault entries it reads. Leave the SSH key name blank if you only use the API token.</p>\
              <form method='post' action='{CONFIGURE}'>\
              <label>Repository (OWNER/REPO)<input name='repository' value='{}' placeholder='owner/repo' required maxlength='201'></label>\
@@ -262,13 +287,84 @@ impl Page {
              {legacy_keep}\
              <label>SSH key vault name (optional · git SSH only)<input name='ssh_secret' value='{}' placeholder='{default_ssh}' maxlength='64'></label>\
              <label><input type='checkbox' name='allow_merge' value='yes'{merge_checked}> Allow PR merges (exact 40-char head SHA required)</label>\
+             <label><input type='checkbox' name='allow_dispatch' value='yes'{dispatch_checked}> Allow GitHub Actions workflow dispatch</label>\
              <div class='actions'><button class='primary'>Save repository binding</button></div>\
              </form></section>",
             escape(&self.repository),
             escape(&self.base),
             escape(&self.token_secret),
             escape(self.ssh_secret.as_deref().unwrap_or("")),
-        )
+        );
+
+        if self.repository.is_empty() {
+            return primary_card;
+        }
+
+        let rows: String = self
+            .repositories
+            .iter()
+            .map(|entry| {
+                let role = if entry.primary {
+                    "<span class='tag cyan'>primary</span>"
+                } else {
+                    "<span class='tag'>shared credentials</span>"
+                };
+                let mut perms = Vec::new();
+                if entry.allow_merge {
+                    perms.push("merge");
+                }
+                if entry.allow_dispatch {
+                    perms.push("dispatch");
+                }
+                let perm_text = if perms.is_empty() {
+                    "read-only".to_owned()
+                } else {
+                    perms.join(" · ")
+                };
+                let cred_note = match (&entry.token_secret, &entry.ssh_secret) {
+                    (None, None) => "inherits default vault token / SSH".to_owned(),
+                    (Some(tok), None) => format!("token <code>{}</code>", escape(tok)),
+                    (None, Some(ssh)) => format!("default token · SSH <code>{}</code>", escape(ssh)),
+                    (Some(tok), Some(ssh)) => {
+                        format!("token <code>{}</code> · SSH <code>{}</code>", escape(tok), escape(ssh))
+                    }
+                };
+                let remove = if entry.primary {
+                    String::new()
+                } else {
+                    format!(
+                        "<form class='inline' method='post' action='{REPO_REMOVE}'>\
+                         <input type='hidden' name='repository' value='{}'>\
+                         <button>Remove</button></form>",
+                        escape(&entry.repository)
+                    )
+                };
+                format!(
+                    "<div class='row'>{role} <code>{}</code> <span class='muted'>base <code>{}</code> · {perm_text} · {cred_note}</span> {remove}</div>",
+                    escape(&entry.repository),
+                    escape(&entry.base),
+                )
+            })
+            .collect();
+
+        let authorized_card = format!(
+            "<section class='record'><span class='tag cyan'>{} authorized</span><h3>Authorized repositories</h3>\
+             <p class='muted'>Additional repositories share the configured API token and SSH key unless an override vault name is supplied.</p>\
+             {rows}\
+             <form method='post' action='{REPO_ADD}'>\
+             <label>Add repository (OWNER/REPO)<input name='repository' placeholder='owner/other-repo' required maxlength='201'></label>\
+             <label>Base branch<input name='base' value='main' placeholder='main' required maxlength='200'></label>\
+             <label>API token vault override (optional)<input name='token_secret' placeholder='inherit {}' maxlength='64'></label>\
+             <label>SSH key vault override (optional)<input name='ssh_secret' placeholder='inherit default' maxlength='64'></label>\
+             <label><input type='checkbox' name='allow_merge' value='yes'> Allow PR merges</label>\
+             <label><input type='checkbox' name='allow_dispatch' value='yes'> Allow GitHub Actions workflow dispatch</label>\
+             <div class='actions'><button class='primary'>Add repository</button></div>\
+             </form></section>",
+            self.repositories.len().max(1),
+            escape(&self.token_secret),
+        );
+
+        format!("{primary_card}{authorized_card}")
     }
 
     fn render_token(&self) -> String {
@@ -321,21 +417,56 @@ impl Page {
     }
 
     fn render_merge(&self) -> String {
-        if self.repository.is_empty() || !self.allow_merge {
+        let mergeable: Vec<(&str, &str)> = if self.repositories.is_empty() {
+            if !self.repository.is_empty() && self.allow_merge {
+                vec![(self.repository.as_str(), self.base.as_str())]
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.repositories
+                .iter()
+                .filter(|r| r.allow_merge)
+                .map(|r| (r.repository.as_str(), r.base.as_str()))
+                .collect()
+        };
+        if mergeable.is_empty() {
             return "<section class='record'><span class='tag'>disabled</span><h3>Squash-merge pull request</h3>\
-                    <p class='muted'>Bind a repository and enable <strong>Allow PR merges</strong> in <a href='/github?tab=repository'>Repository</a> first.</p></section>"
+                    <p class='muted'>Bind a repository and enable <strong>Allow PR merges</strong> in <a href='/github?tab=repository'>Repositories</a> first.</p></section>"
                 .to_owned();
         }
+        let repo_select = if mergeable.len() > 1 {
+            let options: String = mergeable
+                .iter()
+                .enumerate()
+                .map(|(idx, (repo, base))| {
+                    let selected = if idx == 0 { " selected" } else { "" };
+                    format!(
+                        "<option value='{}'{selected}>{} (base {})</option>",
+                        escape(repo),
+                        escape(repo),
+                        escape(base)
+                    )
+                })
+                .collect();
+            format!("<label>Repository<select name='repository'>{options}</select></label>")
+        } else {
+            format!(
+                "<input type='hidden' name='repository' value='{}'>",
+                escape(mergeable[0].0)
+            )
+        };
         format!(
             "<section class='record'><span class='tag cyan'>enabled</span><h3>Squash-merge pull request</h3>\
-             <p class='muted'>Merges only an open, non-draft PR targeting <code>{}</code> whose current head matches the exact 40-character SHA.</p>\
+             <p class='muted'>Merges only an open, non-draft PR targeting the bound base branch (<code>{}</code>) whose current head matches the exact 40-character SHA.</p>\
              <form method='post' action='{MERGE}'>\
+             {repo_select}\
              <label>PR number<input type='number' name='pull_request' min='1' required></label>\
              <label>Expected head SHA (40 hex chars)<input name='expected_head_sha' required pattern='[0-9a-fA-F]{{40}}' maxlength='40' placeholder='0123456789abcdef…'></label>\
              <label>Method<select name='method'><option value='squash' selected>Squash and merge</option><option value='merge'>Create merge commit</option><option value='rebase'>Rebase and merge</option></select></label>\
              <div class='actions'><button class='primary'>Merge pull request</button></div>\
              </form></section>",
-            escape(&self.base),
+            escape(mergeable[0].1),
         )
     }
 }
