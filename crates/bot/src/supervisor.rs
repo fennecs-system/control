@@ -100,6 +100,30 @@ pub enum Restart {
     Temporary,
 }
 
+/// Dispatch priority, ordered from background work to immediate work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum Priority {
+    Opportunistic,
+    #[default]
+    Normal,
+    Immediate,
+}
+impl Priority {
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+}
+
+#[cfg(feature = "serde")]
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
 /// A bot's identity, the conversation its turns run in, its subscriptions and
 /// budget. Configuration, not a grant: authority is checked by the application.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,9 +139,17 @@ pub struct Definition {
     /// turn itself. `None` keeps it until something else wakes the bot.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     pub defer_ms: Option<u64>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Priority::is_normal"))]
+    pub priority: Priority,
+    /// Minimum confidence to surface output; zero always surfaces.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero_u8"))]
+    pub surface_threshold: u8,
 }
 impl Definition {
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.surface_threshold > 100 {
+            return Err("Surface threshold must be between 0 and 100");
+        }
         if self.sources.is_empty() {
             return Err("A bot needs at least one event source");
         }
@@ -434,6 +466,24 @@ impl<I> Default for Supervisor<I> {
     }
 }
 impl<I: Info> Supervisor<I> {
+    /// Whether a defined bot's output meets its configured confidence threshold.
+    pub fn should_surface(&self, id: &BotId, confidence: u8) -> bool {
+        self.bots
+            .get(id)
+            .is_some_and(|bot| confidence >= bot.definition.surface_threshold)
+    }
+    /// Select the newest outstanding opportunistic turn for immediate work.
+    /// Turn IDs break ties between turns started at the same logical time.
+    pub fn preemptible_turn(&self, incoming: Priority) -> Option<(&BotId, &TurnId)> {
+        if incoming != Priority::Immediate {
+            return None;
+        }
+        self.bots
+            .iter()
+            .filter(|(_, bot)| bot.definition.priority == Priority::Opportunistic)
+            .filter_map(|(id, bot)| bot.turn.as_ref().map(|(turn, _)| (id, turn)))
+            .max_by_key(|(_, turn)| *turn)
+    }
     /// Evidence referenced by a pending or outstanding callback must remain readable.
     pub fn retains(&self, topic: &Topic) -> bool {
         self.bots.values().any(|bot| {
@@ -461,6 +511,18 @@ impl<I: Info> Supervisor<I> {
     /// turn until its result arrives; a pause prevents starting retained work.
     pub fn paused(&self, bot: &BotId) -> bool {
         self.bots.get(bot).is_some_and(|bot| bot.paused)
+    }
+    /// Pending coalesced reasons waiting for this bot's next turn.
+    pub fn pending_count(&self, bot: &BotId) -> usize {
+        self.bots.get(bot).map_or(0, |bot| bot.pending.len())
+    }
+    /// Charged turns recorded within this bot's current budget window.
+    pub fn turns_in_window(&self, bot: &BotId, now: Now) -> u32 {
+        self.bots.get(bot).map_or(0, |bot| bot.recent(now.0).count() as u32)
+    }
+    /// Whether this bot has currently exhausted its turn budget.
+    pub fn budget_exhausted(&self, bot: &BotId) -> bool {
+        self.bots.get(bot).is_some_and(|bot| bot.exhausted)
     }
     /// When this bot's recurring timer is next due, regardless of a wait.
     pub fn timer_deadline(&self, bot: &BotId) -> Option<u64> {
@@ -641,7 +703,10 @@ impl<I: Info> Supervisor<I> {
                 if let Some(bot) = self.bots.get_mut(&id) {
                     let cursor = bot.processed.entry(topic.key()).or_default();
                     *cursor = (*cursor).max(through);
-                    bot.pending.retain(|reason| !matches!(reason,Reason::Info{topic:t,through:pending,..} if t==&topic && *pending<=through));
+                    bot.pending.retain(|reason| {
+                        !matches!(reason, Reason::Info { topic: t, through: pending, .. }
+                            if t == &topic && *pending <= through)
+                    });
                     bot.note_deferred(now);
                     // A later ingestion watermark keeps its gap visible.
                     if bot.cursors.get(&topic.key()).is_some_and(|seen| *seen <= through) {
@@ -740,98 +805,101 @@ impl<I: Info> Supervisor<I> {
     }
     fn drain(&mut self, now: u64) -> Vec<Planned<BotId, Effect<I>>> {
         let mut planned = Vec::new();
-        for (id, bot) in &mut self.bots {
-            let Some(ready) = bot.ready_at(now) else {
-                if bot.waking()
-                    && bot.turn.is_none()
-                    && bot.wait.is_none()
-                    && !bot.paused
-                    && !bot.stopping
+        // Three-tier scan avoids heap allocation/sorting per tick while preserving BotId order within each priority.
+        for tier in [Priority::Immediate, Priority::Normal, Priority::Opportunistic] {
+            for (id, bot) in self.bots.iter_mut().filter(|(_, bot)| bot.definition.priority == tier) {
+                let Some(ready) = bot.ready_at(now) else {
+                    if bot.waking()
+                        && bot.turn.is_none()
+                        && bot.wait.is_none()
+                        && !bot.paused
+                        && !bot.stopping
+                        && !bot.exhausted
+                    {
+                        bot.exhausted = true;
+                        self.revision += 1;
+                        planned.push(Planned {
+                            stamp: Stamp {
+                                resource: id.clone(),
+                                generation: bot.generation,
+                                revision: self.revision,
+                            },
+                            durability: Durability::None,
+                            effect: Effect::BudgetExhausted {
+                                bot: id.clone(),
+                                until: u64::MAX,
+                            },
+                        });
+                    }
+                    continue;
+                };
+                while bot.turns.len() > HISTORY {
+                    bot.turns.pop_front();
+                }
+                let effect = if ready <= now {
+                    self.next_turn += 1;
+                    let turn = TurnId(self.next_turn);
+                    bot.turn = Some((turn, bot.definition.chat.clone()));
+                    bot.last_turn = Some(now);
+                    bot.turns.push_back(now);
+                    bot.exhausted = false;
+                    let mut reasons = std::mem::take(&mut bot.pending);
+                    bot.idle = if reasons.iter().all(|reason| matches!(reason, Reason::Timer)) {
+                        bot.idle.saturating_add(1).min(3)
+                    } else {
+                        0
+                    };
+                    bot.deferred_since = None;
+                    bot.selected = false;
+                    if bot.dropped > 0 {
+                        reasons.push(Reason::Overflow {
+                            dropped: std::mem::take(&mut bot.dropped),
+                            topics: std::mem::take(&mut bot.overflowed),
+                        });
+                    }
+                    bot.held = reasons
+                        .iter()
+                        .flat_map(|reason| match reason {
+                            Reason::Info { topic, .. } => std::slice::from_ref(topic),
+                            Reason::Overflow { topics, .. } => topics.as_slice(),
+                            Reason::Timer | Reason::Continue => &[],
+                        })
+                        .cloned()
+                        .collect();
+                    Effect::RequestTurn {
+                        bot: id.clone(),
+                        chat: bot.definition.chat.clone(),
+                        turn,
+                        reasons,
+                    }
+                } else if bot.recent(now).count() >= bot.definition.budget.turns_per_window as usize
                     && !bot.exhausted
+                    && (bot.waking() || bot.deferred_due().is_some_and(|due| due <= now))
                 {
                     bot.exhausted = true;
-                    self.revision += 1;
-                    planned.push(Planned {
-                        stamp: Stamp {
-                            resource: id.clone(),
-                            generation: bot.generation,
-                            revision: self.revision,
-                        },
-                        durability: Durability::None,
-                        effect: Effect::BudgetExhausted {
-                            bot: id.clone(),
-                            until: u64::MAX,
-                        },
-                    });
-                }
-                continue;
-            };
-            while bot.turns.len() > HISTORY {
-                bot.turns.pop_front();
-            }
-            let effect = if ready <= now {
-                self.next_turn += 1;
-                let turn = TurnId(self.next_turn);
-                bot.turn = Some((turn, bot.definition.chat.clone()));
-                bot.last_turn = Some(now);
-                bot.turns.push_back(now);
-                bot.exhausted = false;
-                let mut reasons = std::mem::take(&mut bot.pending);
-                bot.idle = if reasons.iter().all(|reason| matches!(reason, Reason::Timer)) {
-                    bot.idle.saturating_add(1).min(3)
+                    Effect::BudgetExhausted {
+                        bot: id.clone(),
+                        until: ready,
+                    }
                 } else {
-                    0
+                    continue;
                 };
-                bot.deferred_since = None;
-                bot.selected = false;
-                if bot.dropped > 0 {
-                    reasons.push(Reason::Overflow {
-                        dropped: std::mem::take(&mut bot.dropped),
-                        topics: std::mem::take(&mut bot.overflowed),
-                    });
-                }
-                bot.held = reasons
-                    .iter()
-                    .flat_map(|reason| match reason {
-                        Reason::Info { topic, .. } => std::slice::from_ref(topic),
-                        Reason::Overflow { topics, .. } => topics.as_slice(),
-                        Reason::Timer | Reason::Continue => &[],
-                    })
-                    .cloned()
-                    .collect();
-                Effect::RequestTurn {
-                    bot: id.clone(),
-                    chat: bot.definition.chat.clone(),
-                    turn,
-                    reasons,
-                }
-            } else if bot.recent(now).count() >= bot.definition.budget.turns_per_window as usize
-                && !bot.exhausted
-                && (bot.waking() || bot.deferred_due().is_some_and(|due| due <= now))
-            {
-                bot.exhausted = true;
-                Effect::BudgetExhausted {
-                    bot: id.clone(),
-                    until: ready,
-                }
-            } else {
-                continue;
-            };
-            self.revision += 1;
-            let durability = if matches!(effect, Effect::RequestTurn { .. }) {
-                Durability::Intent
-            } else {
-                Durability::None
-            };
-            planned.push(Planned {
-                stamp: Stamp {
-                    resource: id.clone(),
-                    generation: bot.generation,
-                    revision: self.revision,
-                },
-                durability,
-                effect,
-            });
+                self.revision += 1;
+                let durability = if matches!(effect, Effect::RequestTurn { .. }) {
+                    Durability::Intent
+                } else {
+                    Durability::None
+                };
+                planned.push(Planned {
+                    stamp: Stamp {
+                        resource: id.clone(),
+                        generation: bot.generation,
+                        revision: self.revision,
+                    },
+                    durability,
+                    effect,
+                });
+            }
         }
         planned
     }

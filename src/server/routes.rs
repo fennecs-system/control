@@ -332,6 +332,14 @@ pub(crate) fn respond(
         let dms = session_http::Dms::of(&query, header, lens);
         return Response::Built(read_reply(state, &session_http::DMS, dms));
     }
+    if method == "GET" && path == "/bots/factory" {
+        let search = query.get("q").cloned().unwrap_or_default();
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_PAGE, search));
+    }
+    if method == "GET" && path == "/bots/factory.json" {
+        let search = query.get("q").cloned().unwrap_or_default();
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_JSON, search));
+    }
     if method == "GET" && path == history_view::PATH {
         return Response::Built(read_reply(
             state,

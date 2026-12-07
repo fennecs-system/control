@@ -301,6 +301,60 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
+                "name": "control.history.search",
+                "description": concat!(
+                    "Search raw recent chat turns, room posts and claims with multi-word AND matching, ",
+                    "phrase bonus and optional kind/scope/time filters. Read-only and zero-I/O."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "minLength": 1, "maxLength": 200},
+                        "kind": {"type": "string", "enum": ["chat", "room", "claim"]},
+                        "scope": {"type": "string"},
+                        "since_unix": {"type": "integer", "minimum": 0},
+                        "until_unix": {"type": "integer", "minimum": 0},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+                    },
+                    "required": ["query"]
+                }
+            },
+            {
+                "name": "control.factory.graph",
+                "description": concat!(
+                    "Project the live node as a factory topology: slot capacity and satisfaction (power), ",
+                    "bots and active workers (machines), directed message/room/port/spawn links (belts), ",
+                    "and real bottlenecks or pending approvals (signals)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "search": {"type": "string", "maxLength": 100}
+                    }
+                }
+            },
+            {
+                "name": "control.factory.apply",
+                "description": concat!(
+                    "Plan or idempotently apply a declarative factory blueprint of rooms and scheduled bots ",
+                    "(including opportunistic/immediate priority and surface_threshold). Pass dry_run=true to preview."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "dry_run": {"type": "boolean", "default": false},
+                        "blueprint": {
+                            "type": "object",
+                            "properties": {
+                                "rooms": {"type": "array", "items": {"type": "object"}},
+                                "bots": {"type": "array", "items": {"type": "object"}}
+                            }
+                        }
+                    },
+                    "required": ["blueprint"]
+                }
+            },
+            {
                 "name": "control.requests.list",
                 "description": concat!(
                     "List pending operator decisions across all chats: design questions, bot requests and port ",

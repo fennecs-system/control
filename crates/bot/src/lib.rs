@@ -8,5 +8,6 @@
 //! See docs/research/BOT-CONTROL.md for the contract this implements a slice of.
 pub mod supervisor;
 pub use supervisor::{
-    BotId, Budget, ChatId, Definition, Effect, Event, Info, Reason, Restart, Source, Status, Supervisor, Topic, TurnId,
+    BotId, Budget, ChatId, Definition, Effect, Event, Info, Priority, Reason, Restart, Source, Status, Supervisor,
+    Topic, TurnId,
 };

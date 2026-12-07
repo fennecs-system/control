@@ -2,7 +2,7 @@
 //! `control_bot::Supervisor` decides; this adapter feeds it room messages, turn
 //! completions and time, and interprets its turn requests as ordinary queued
 //! turns. Supervisor state, requested turns and queued runs share one checkpoint.
-mod connections;
+pub(crate) mod connections;
 pub(crate) mod flows;
 pub(crate) mod lifecycle;
 mod pathology;
@@ -14,7 +14,7 @@ use crate::runtime::RunKind;
 use crate::runtime::RunStatus;
 use crate::store::Store;
 use crate::{State, identity, tool_registry::AttemptRef};
-use control_bot::{BotId, Budget, ChatId, Definition, Event, Restart, Source, Status, Topic, TurnId};
+use control_bot::{BotId, Budget, ChatId, Definition, Event, Priority, Restart, Source, Status, Topic, TurnId};
 use control_effect::machine::{Machine, Now, Planned};
 pub use lifecycle::Facts;
 use serde::{Deserialize, Serialize};
@@ -300,6 +300,12 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 impl Bots {
+    pub(crate) fn supervisor(&self) -> &Supervisor {
+        &self.supervisor
+    }
+    pub(crate) fn requested_len(&self) -> usize {
+        self.requests.len()
+    }
     pub(crate) fn retains_watch(&self, id: &str) -> bool {
         self.supervisor.retains(&watch(id))
     }
@@ -791,6 +797,32 @@ fn command_at(state: &mut State, chat: &str, option: &str, now: Now) -> Result<&
             Ok("Bot resumed.")
         }
         ["pause" | "resume"] => Err("This chat has no bot. Start one with /bot on."),
+        ["priority", level] if defined(state, chat) => {
+            let priority = match *level {
+                "opportunistic" => Priority::Opportunistic,
+                "normal" => Priority::Normal,
+                "immediate" => Priority::Immediate,
+                _ => return Err("Use /bot priority opportunistic, normal or immediate."),
+            };
+            set_priority_at(state, chat, priority, now)?;
+            Ok(match priority {
+                Priority::Opportunistic => "Bot priority set to opportunistic.",
+                Priority::Normal => "Bot priority set to normal.",
+                Priority::Immediate => "Bot priority set to immediate.",
+            })
+        }
+        ["threshold", value] if defined(state, chat) => {
+            let threshold = value
+                .parse::<u8>()
+                .ok()
+                .filter(|v| *v <= 100)
+                .ok_or("Use /bot threshold N, with N from 0 to 100.")?;
+            set_surface_threshold_at(state, chat, threshold, now)?;
+            Ok("Bot surface threshold updated.")
+        }
+        ["priority", ..] if defined(state, chat) => Err("Use /bot priority opportunistic, normal or immediate."),
+        ["threshold", ..] if defined(state, chat) => Err("Use /bot threshold N, with N from 0 to 100."),
+        ["priority" | "threshold", ..] => Err("This chat has no bot. Start one with /bot on."),
         ["allow", id] => decide(state, id, true, Some(chat), now),
         ["deny", id] => decide(state, id, false, Some(chat), now),
         [] | ["on"] | ["on", "every", _] | ["every", _] => {
@@ -884,6 +916,16 @@ fn define(
     if state.bots.supervisor.definitions().next().is_none() {
         state.bots.room_cursor = state.collective.posts.len();
     }
+    let (priority, surface_threshold) = if fresh {
+        (Priority::Normal, 0)
+    } else {
+        state
+            .bots
+            .supervisor
+            .definitions()
+            .find(|d| d.chat.0 == chat)
+            .map_or((Priority::Normal, 0), |d| (d.priority, d.surface_threshold))
+    };
     let definition = Definition {
         bot: bot(chat),
         chat: ChatId(chat.into()),
@@ -895,6 +937,8 @@ fn define(
         },
         restart: Restart::Permanent,
         defer_ms: Some(digest_ms(state)),
+        priority,
+        surface_threshold,
     };
     definition.validate()?;
     let effects = state.bots.supervisor.step(Event::Define(definition), now);
@@ -978,6 +1022,8 @@ fn advise(state: &mut State, chat: &str, minutes: Option<u64>, now: Now) -> Resu
         },
         restart: Restart::Permanent,
         defer_ms: Some(digest_ms(state)),
+        priority: Priority::Normal,
+        surface_threshold: 0,
     };
     definition.validate()?;
     if state.bots.supervisor.definitions().next().is_none() {
@@ -1029,6 +1075,44 @@ pub(crate) fn link_room(state: &mut State, chat: &str, name: &str) -> Result<(),
     Ok(())
 }
 
+pub(crate) fn set_priority_at(state: &mut State, chat: &str, priority: Priority, now: Now) -> Result<(), &'static str> {
+    let definition = state
+        .bots
+        .supervisor
+        .definitions()
+        .find(|d| d.chat.0 == chat)
+        .cloned()
+        .ok_or("This chat has no bot.")?;
+    let next = Definition { priority, ..definition };
+    next.validate()?;
+    let effects = state.bots.supervisor.step(Event::Define(next), now);
+    record(state, effects);
+    Ok(())
+}
+
+pub(crate) fn set_surface_threshold_at(
+    state: &mut State,
+    chat: &str,
+    surface_threshold: u8,
+    now: Now,
+) -> Result<(), &'static str> {
+    let definition = state
+        .bots
+        .supervisor
+        .definitions()
+        .find(|d| d.chat.0 == chat)
+        .cloned()
+        .ok_or("This chat has no bot.")?;
+    let next = Definition {
+        surface_threshold,
+        ..definition
+    };
+    next.validate()?;
+    let effects = state.bots.supervisor.step(Event::Define(next), now);
+    record(state, effects);
+    Ok(())
+}
+
 /// Arms a one-shot wake: a temporary bot on the chat's watches that ends after
 /// one turn. Returns false when the chat already runs as a bot.
 pub(crate) fn arm(state: &mut State, chat: &str) -> Result<bool, &'static str> {
@@ -1076,6 +1160,8 @@ fn arm_at(state: &mut State, chat: &str, now: Now) -> Result<bool, &'static str>
         },
         restart: Restart::Temporary,
         defer_ms: None,
+        priority: Priority::Normal,
+        surface_threshold: 0,
     };
     let effects = state.bots.supervisor.step(Event::Define(definition), now);
     record(state, effects);
