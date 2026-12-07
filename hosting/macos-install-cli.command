@@ -10,11 +10,17 @@ case "${1:-}" in
     *) printf '%s\n' 'Usage: Install Control CLI.command [--with-path]' >&2; exit 2 ;;
 esac
 
-app=/Applications/Control.app/Contents
+app=
+for candidate in /Applications/Control.app/Contents "$HOME/Applications/Control.app/Contents"; do
+    if [[ -x "$candidate/MacOS/control" && -f "$candidate/Resources/node-env.sh" ]]; then
+        app=$candidate
+        break
+    fi
+done
 bin="$HOME/.local/bin"
 destination="$bin/control"
 
-if [[ ! -x "$app/MacOS/control" || ! -f "$app/Resources/node-env.sh" ]]; then
+if [[ -z "$app" ]]; then
     printf '%s\n' 'Drag Control.app into Applications before installing the CLI.' >&2
     exit 1
 fi
@@ -25,13 +31,11 @@ fi
 mkdir -p -- "$bin"
 staged=$(mktemp "$bin/.control.XXXXXXXX")
 trap 'rm -f -- "$staged"' EXIT
-cat > "$staged" <<'CONTROL'
-#!/bin/bash
-set -euo pipefail
-app=/Applications/Control.app/Contents
-source "$app/Resources/node-env.sh"
-exec "$app/MacOS/control" "$@"
-CONTROL
+{
+    printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
+    printf 'app=%q\n' "$app"
+    printf '%s\n' 'source "$app/Resources/node-env.sh"' 'exec "$app/MacOS/control" "$@"'
+} > "$staged"
 chmod 755 "$staged"
 if [[ -e "$destination" || -L "$destination" ]]; then
     if [[ -L "$destination" || ! -f "$destination" ]] || ! cmp -s "$staged" "$destination"; then

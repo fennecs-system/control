@@ -83,7 +83,26 @@ prepare() {
 }
 
 lock="$CONTROL_STATE_DIR/.launcher-lock"
-if ! mkdir "$lock" 2>/dev/null; then
+acquire_lock() {
+    if mkdir "$lock" 2>/dev/null; then
+        printf '%s\n' "$$" > "$lock/pid"
+        return 0
+    fi
+    local owner=''
+    if [[ -f "$lock/pid" ]]; then
+        owner=$(cat "$lock/pid" 2>/dev/null || :)
+    fi
+    if [[ ! "$owner" =~ ^[0-9]+$ ]] || ! kill -0 "$owner" 2>/dev/null; then
+        rm -f -- "$lock/pid" "$lock/status"
+        rmdir "$lock" 2>/dev/null || :
+        if mkdir "$lock" 2>/dev/null; then
+            printf '%s\n' "$$" > "$lock/pid"
+            return 0
+        fi
+    fi
+    return 1
+}
+if ! acquire_lock; then
     if running 2>/dev/null; then
         "$control" open --desktop-setup
     else
@@ -99,7 +118,8 @@ write_status() {
 cleanup() {
     if "$installing"; then write_status failed; fi
     if [[ -e "$lock/status" ]]; then rm -f -- "$lock/status"; fi
-    rmdir "$lock"
+    if [[ -e "$lock/pid" ]]; then rm -f -- "$lock/pid"; fi
+    rmdir "$lock" 2>/dev/null || :
 }
 trap cleanup EXIT
 trap 'exit 130' INT
