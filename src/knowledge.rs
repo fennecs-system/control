@@ -1,5 +1,6 @@
 //! Local documents and explicit links. Writing does not confer evidence-review status.
 use crate::{State, escape};
+use control_journal::snapshot::Part;
 use control_knowledge::{
     Entry, Index, Kind, Name, Note, Query, Target,
     graph::Node,
@@ -26,14 +27,14 @@ pub fn migrate(state: &mut State) -> bool {
     if !state.note.is_empty() && !state.documents.iter().any(|d| d.id == "scratchpad") {
         state.documents.insert(
             0,
-            Document {
+            Part::from(Document {
                 id: "scratchpad".into(),
                 title: "Scratchpad.md".into(),
                 body: (*state.note).clone(),
                 revision: u64::from(*state.saved),
                 saved_at: None,
                 folder: None,
-            },
+            }),
         );
         return true;
     }
@@ -42,7 +43,7 @@ pub fn migrate(state: &mut State) -> bool {
 use crate::config::unix_seconds as now;
 pub(crate) mod folders;
 /// The core's view of documents.
-pub(crate) fn entries(documents: &[Document]) -> Vec<Entry<'_>> {
+pub(crate) fn entries(documents: &[Part<Document>]) -> Vec<Entry<'_>> {
     documents
         .iter()
         .map(|d| Entry {
@@ -74,11 +75,12 @@ fn file_name(title: &str) -> Result<(String, Name), &'static str> {
         _ => Err("Use a note name of 1–80 characters, without paths or link punctuation."),
     }
 }
-fn named<'a>(documents: &'a [Document], name: &Name) -> Option<(usize, &'a Document)> {
+fn named<'a>(documents: &'a [Part<Document>], name: &Name) -> Option<(usize, &'a Document)> {
     documents
         .iter()
         .enumerate()
         .find(|(_, d)| Name::of(&d.title).as_ref() == Some(name))
+        .map(|(i, d)| (i, &**d))
 }
 
 /// A note a proposal would write, checked when proposed and again when the
@@ -107,7 +109,7 @@ pub(crate) const NOTE_STALE: &str =
 /// The change proposing `body` as note `title` would make: a new note when
 /// `base` is `None`, else an update of that revision, which must be current.
 pub(crate) fn plan_note(
-    documents: &[Document],
+    documents: &[Part<Document>],
     title: &str,
     body: String,
     base: Option<u64>,
@@ -141,7 +143,7 @@ pub(crate) fn plan_note(
 /// The document accepting `change` writes, and the position it replaces;
 /// refused with [`NOTE_STALE`] when the note moved on since the proposal.
 pub(crate) fn admit_note(
-    documents: &[Document],
+    documents: &[Part<Document>],
     change: &NoteChange,
     new_id: String,
     now: u64,
@@ -232,9 +234,9 @@ fn save_with(
     let old_folders = state.note_folders.clone();
     *state.note_folders = folders::remember(&state.note_folders, doc.folder.as_deref());
     if let Some(index) = previous {
-        state.documents[index] = doc;
+        state.documents[index] = doc.into();
     } else {
-        state.documents.push(doc);
+        state.documents.push(doc.into());
     }
     if persist(state).is_err() {
         state.note_folders = old_folders;
@@ -371,7 +373,7 @@ struct Pending {
 }
 /// A Knowledge page, copied out of state so it renders after the state lock.
 pub(crate) struct Page {
-    documents: Vec<Document>,
+    documents: Vec<Part<Document>>,
     request: Request,
     /// The review page, when that is the view.
     review: Option<crate::collective::Page>,
@@ -387,7 +389,11 @@ impl Page {
     pub(crate) fn interactive(&self) -> bool {
         self.request.view == View::Graph && !self.documents.is_empty()
     }
-    pub(crate) fn of(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> Self {
+    pub(crate) fn of(
+        documents: &[Part<Document>],
+        collective: &crate::collective::Collective,
+        request: Request,
+    ) -> Self {
         let pending: Vec<Pending> = collective
             .proposals
             .iter()
@@ -458,7 +464,7 @@ impl Page {
         )
     }
     /// The left pane: search, views and the notes by type.
-    fn explorer(&self, documents: &[Document], entries: &[Entry<'_>], selected: Option<usize>) -> String {
+    fn explorer(&self, documents: &[Part<Document>], entries: &[Entry<'_>], selected: Option<usize>) -> String {
         let query = &self.request.query;
         let hits = Query::parse(query)
             .ok()
@@ -499,8 +505,8 @@ impl Page {
         }
         let mut grouped = documents.iter().enumerate().filter(|(at, _)| shown(*at)).fold(
             BTreeMap::<&str, Vec<(usize, &Document)>>::new(),
-            |mut groups, row| {
-                groups.entry(folders::path(row.1)).or_default().push(row);
+            |mut groups, (at, doc)| {
+                groups.entry(folders::path(doc)).or_default().push((at, doc));
                 groups
             },
         );
@@ -598,7 +604,7 @@ impl Page {
         html
     }
     /// The main area's path and view toggle.
-    fn bar(&self, documents: &[Document], selected: Option<usize>) -> String {
+    fn bar(&self, documents: &[Part<Document>], selected: Option<usize>) -> String {
         let doc = selected.map(|at| &documents[at]);
         let crumbs = match (self.request.view, doc) {
             (View::Review, _) => "Review".to_owned(),
@@ -641,7 +647,7 @@ impl Page {
         )
     }
     /// A note read or edited, beside its links.
-    fn note(&self, documents: &[Document], index: &Index, at: usize) -> String {
+    fn note(&self, documents: &[Part<Document>], index: &Index, at: usize) -> String {
         let doc = &documents[at];
         let main = if self.request.view == View::Edit {
             let saved = (self.request.saved == Some(doc.revision)).then(|| {
@@ -671,7 +677,7 @@ impl Page {
         )
     }
     /// The selected note's outgoing links, backlinks and pending proposals.
-    fn links(&self, documents: &[Document], index: &Index, at: usize) -> String {
+    fn links(&self, documents: &[Part<Document>], index: &Index, at: usize) -> String {
         let outgoing: String = index
             .links(at)
             .iter()
@@ -739,7 +745,7 @@ fn label(kind: Kind) -> &'static str {
     }
 }
 /// A note's rendered reading view.
-fn read(documents: &[Document], index: &Index, doc: &Document) -> String {
+fn read(documents: &[Part<Document>], index: &Index, doc: &Document) -> String {
     let note = Note::parse(&doc.body);
     let saved = doc
         .saved_at
@@ -769,7 +775,7 @@ fn read(documents: &[Document], index: &Index, doc: &Document) -> String {
         }
     )
 }
-fn render_block(documents: &[Document], index: &Index, block: &Block) -> String {
+fn render_block(documents: &[Part<Document>], index: &Index, block: &Block) -> String {
     let spans = |inlines: &[Inline]| render_inline(documents, index, inlines);
     match block {
         Block::Heading(level, text) => {
@@ -783,7 +789,7 @@ fn render_block(documents: &[Document], index: &Index, block: &Block) -> String 
         Block::Rule => "<hr>".into(),
     }
 }
-fn render_inline(documents: &[Document], index: &Index, inlines: &[Inline]) -> String {
+fn render_inline(documents: &[Part<Document>], index: &Index, inlines: &[Inline]) -> String {
     inlines
         .iter()
         .map(|inline| match inline {
@@ -805,7 +811,7 @@ fn render_inline(documents: &[Document], index: &Index, inlines: &[Inline]) -> S
         .collect()
 }
 /// The whole graph, the selected note and its neighbours highlighted.
-fn graph(documents: &[Document], index: &Index, selected: Option<usize>) -> String {
+fn graph(documents: &[Part<Document>], index: &Index, selected: Option<usize>) -> String {
     if documents.is_empty() {
         return "<div class='vault-pad'><div class='empty'>Create a note to begin. Connect notes with [[note name]].</div></div>".into();
     }
@@ -883,7 +889,11 @@ fn graph(documents: &[Document], index: &Index, selected: Option<usize>) -> Stri
     )
 }
 #[cfg(test)]
-pub(crate) fn render(documents: &[Document], collective: &crate::collective::Collective, request: Request) -> String {
+pub(crate) fn render(
+    documents: &[Part<Document>],
+    collective: &crate::collective::Collective,
+    request: Request,
+) -> String {
     Page::of(documents, collective, request).render()
 }
 pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {

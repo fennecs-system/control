@@ -142,7 +142,7 @@ pub fn push(samples: &mut VecDeque<Sample>, sample: Sample) {
 pub(crate) struct TeamProgress<'a> {
     chats: &'a [Part<crate::chat::Session>],
     runs: &'a crate::runtime::Runs,
-    claims: &'a [crate::rooms::claims::Claim],
+    claims: &'a [Part<crate::rooms::claims::Claim>],
 }
 impl<'a> TeamProgress<'a> {
     pub(crate) fn of(state: &'a State) -> Self {

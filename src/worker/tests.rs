@@ -2348,3 +2348,18 @@ fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
     assert_eq!(launched, Some(0));
     assert_eq!(status(&store), (RunStatus::Running, 1));
 }
+
+#[test]
+fn dispatch_wait_sleeps_until_next_reconcile_deadline() {
+    let base = Instant::now();
+    assert_eq!(dispatch_wait(None, base), Duration::ZERO);
+    assert_eq!(dispatch_wait(Some(base), base), RECONCILE_INTERVAL);
+    assert_eq!(
+        dispatch_wait(Some(base), base + Duration::from_millis(750)),
+        Duration::from_millis(1250)
+    );
+    assert_eq!(
+        dispatch_wait(Some(base), base + RECONCILE_INTERVAL + Duration::from_millis(10)),
+        Duration::ZERO
+    );
+}

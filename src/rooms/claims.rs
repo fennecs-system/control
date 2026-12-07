@@ -211,7 +211,12 @@ pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
     }
 }
 pub(crate) fn find<'a>(state: &'a State, room: &str, key: &str) -> Option<&'a Claim> {
-    state.collective.claims.iter().find(|c| c.room == room && c.key == key)
+    state
+        .collective
+        .claims
+        .iter()
+        .find(|c| c.room == room && c.key == key)
+        .map(|c| &**c)
 }
 /// Chats that can still act on their claims: an active or queued turn, or a
 /// persistent bot. Computed once per pass.
@@ -276,7 +281,7 @@ fn related(state: &State, room: &str, key: &str, note: &str) -> Vec<Value> {
             let (their_keys, theirs) = (words(&c.key), words(&format!("{} {}", c.key, c.note)));
             let shared_keys = keys.intersection(&their_keys).count();
             let shared = all.intersection(&theirs).count();
-            (shared_keys >= 2 || shared >= 3).then_some((shared_keys * 2 + shared, c))
+            (shared_keys >= 2 || shared >= 3).then_some((shared_keys * 2 + shared, &**c))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.revision.cmp(&a.1.revision)));
@@ -506,8 +511,8 @@ fn apply(state: &mut State, chat: &str, room: &str, call: Call) -> Result<(Value
     }
     let value = json!({"applied":true,"claim":applied,"related":related});
     match index {
-        Some(i) => state.collective.claims[i] = claim,
-        None => state.collective.claims.push(claim),
+        Some(i) => state.collective.claims[i] = claim.into(),
+        None => state.collective.claims.push(claim.into()),
     }
     Ok((value, resolved))
 }

@@ -298,7 +298,10 @@ impl Record<'_> {
     }
 }
 /// The notes a caller reads: a run's captured documents, or else the current ones.
-fn notes<'a>(documents: &'a [crate::knowledge::Document], run: Option<&'a crate::runtime::Run>) -> Vec<Record<'a>> {
+fn notes<'a>(
+    documents: &'a [control_journal::snapshot::Part<crate::knowledge::Document>],
+    run: Option<&'a crate::runtime::Run>,
+) -> Vec<Record<'a>> {
     let captured = run
         .and_then(|run| run.context.as_ref())
         .into_iter()
@@ -424,7 +427,7 @@ fn proposal_json(index: usize, p: &Knowledge) -> Value {
     value
 }
 pub fn read(
-    documents: &[crate::knowledge::Document],
+    documents: &[control_journal::snapshot::Part<crate::knowledge::Document>],
     proposals: &[Knowledge],
     run: Option<&crate::runtime::Run>,
     name: &str,
@@ -621,7 +624,10 @@ enum Proposed {
     Note(NoteChange, String),
 }
 impl Proposed {
-    fn parse(documents: &[crate::knowledge::Document], args: &Value) -> Result<(Self, Option<String>), &'static str> {
+    fn parse(
+        documents: &[control_journal::snapshot::Part<crate::knowledge::Document>],
+        args: &Value,
+    ) -> Result<(Self, Option<String>), &'static str> {
         if args.get("note").is_some() {
             let input: NoteProposal = serde_json::from_value(args.clone()).map_err(
                 |_| "Expected note (name, body, optional description and type), reason and optional base_revision",
@@ -969,9 +975,9 @@ pub fn review_action(
     }
     // The replaced document, to restore if the checkpoint fails.
     let replaced = match write {
-        Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc))),
+        Some((Some(at), doc)) => Some((at, std::mem::replace(&mut state.documents[at], doc.into()))),
         Some((None, doc)) => {
-            state.documents.push(doc);
+            state.documents.push(doc.into());
             None
         }
         None => None,

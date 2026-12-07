@@ -58,6 +58,7 @@ fn watch(fd: libc::c_int, token: &CancelToken) {
         }
     }
     token.cancel();
+    crate::worker::wake();
 }
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
@@ -80,6 +81,7 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 pub fn request() {
     REQUESTED.store(true, Ordering::SeqCst);
     root().cancel();
+    crate::worker::wake();
 }
 
 pub fn install(spawner: &Spawner) -> io::Result<()> {

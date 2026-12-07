@@ -32,7 +32,7 @@ pub(crate) struct State {
     pub(crate) scores: Part<Vec<scores::Probe>>,
     pub(crate) observations: Part<observe::Observations>,
     pub(crate) agent_messages: Part<Vec<application::messages::Sent>>,
-    pub(crate) documents: Part<Vec<knowledge::Document>>,
+    pub(crate) documents: Part<Vec<Part<knowledge::Document>>>,
     #[serde(skip_serializing_if = "is_empty")]
     pub(crate) note_folders: Part<Vec<String>>,
     pub(crate) lens_library: Part<control_context::Library>,

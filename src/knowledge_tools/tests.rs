@@ -58,22 +58,28 @@ fn fixture() -> (State, String) {
         ..Default::default()
     });
     let id = run.id().as_str().to_owned();
-    state.documents.push(crate::knowledge::Document {
-        id: "selected".into(),
-        title: "Selected.md".into(),
-        revision: 3,
-        body: "New live body".into(),
-        saved_at: None,
-        folder: None,
-    });
-    state.documents.push(crate::knowledge::Document {
-        id: "unselected".into(),
-        title: "Unselected.md".into(),
-        revision: 1,
-        body: "Private draft".into(),
-        saved_at: None,
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "selected".into(),
+            title: "Selected.md".into(),
+            revision: 3,
+            body: "New live body".into(),
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "unselected".into(),
+            title: "Unselected.md".into(),
+            revision: 1,
+            body: "Private draft".into(),
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     (state, id)
 }
 fn input() -> Value {
@@ -365,14 +371,17 @@ fn multiword_search_is_order_independent_and_requires_every_term() {
 fn search_result_count_and_proposal_storage_are_bounded() {
     let (mut state, id) = fixture();
     for index in 0..30 {
-        state.documents.push(crate::knowledge::Document {
-            id: format!("test-{index}"),
-            title: "Match".into(),
-            body: "match".repeat(1000),
-            revision: 1,
-            saved_at: None,
-            folder: None,
-        });
+        state.documents.push(
+            crate::knowledge::Document {
+                id: format!("test-{index}"),
+                title: "Match".into(),
+                body: "match".repeat(1000),
+                revision: 1,
+                saved_at: None,
+                folder: None,
+            }
+            .into(),
+        );
     }
     let results = read(
         &state.documents,

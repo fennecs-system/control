@@ -13,7 +13,7 @@ pub struct Collective {
     requests: Part<Vec<Request>>,
     pub notice: Part<String>,
     #[serde(default, skip_serializing_if = "is_empty")]
-    pub(crate) claims: Part<Vec<crate::rooms::claims::Claim>>,
+    pub(crate) claims: Part<Vec<Part<crate::rooms::claims::Claim>>>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) claim_seq: u64,
 }

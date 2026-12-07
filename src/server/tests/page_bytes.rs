@@ -15,14 +15,17 @@ const SESSION: &str = "page-bytes-operator-session";
 #[test]
 fn virtual_folder_forms_round_trip_through_the_operator_http_boundary() {
     let mut initial = State::default();
-    initial.documents.push(crate::knowledge::Document {
-        id: "folder-note".into(),
-        title: "One.md".into(),
-        body: "[[Two]]".into(),
-        revision: 1,
-        saved_at: None,
-        folder: None,
-    });
+    initial.documents.push(
+        crate::knowledge::Document {
+            id: "folder-note".into(),
+            title: "One.md".into(),
+            body: "[[Two]]".into(),
+            revision: 1,
+            saved_at: None,
+            folder: None,
+        }
+        .into(),
+    );
     let state = Store::new(initial);
     let created = exchange(
         &state,
@@ -1114,14 +1117,17 @@ fn models_page_matches_its_pinned_bytes() {
 #[test]
 fn knowledge_pages_match_their_pinned_bytes() {
     let mut state = operator_fixture();
-    state.documents.push(crate::knowledge::Document {
-        id: "plan".into(),
-        title: "Plan".into(),
-        body: "Back to [[Scratchpad.md]] & [[Missing <note>]]".into(),
-        revision: 3,
-        saved_at: Some(1_800_000_000),
-        folder: None,
-    });
+    state.documents.push(
+        crate::knowledge::Document {
+            id: "plan".into(),
+            title: "Plan".into(),
+            body: "Back to [[Scratchpad.md]] & [[Missing <note>]]".into(),
+            revision: 3,
+            saved_at: Some(1_800_000_000),
+            folder: None,
+        }
+        .into(),
+    );
     let state = Store::new(state);
     let pages = [
         ("knowledge", "/knowledge"),

@@ -413,6 +413,7 @@ pub fn snapshot(source: &Path, destination: &Path) -> std::io::Result<()> {
         "roadmap.md",
         "Cargo.toml",
         "Cargo.lock",
+        "rustfmt.toml",
         "build.rs",
         "AGENTS.md",
         "CONTRIBUTING.md",

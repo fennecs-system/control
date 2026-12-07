@@ -43,6 +43,7 @@ pub(crate) fn plan(state: &State, room: &str) -> Value {
         .claims
         .iter()
         .filter(|claim| claim.room == room && claim.status != Status::Released)
+        .map(|claim| &**claim)
         .collect::<Vec<&Claim>>();
     let by_key = claims
         .iter()

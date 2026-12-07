@@ -1198,6 +1198,7 @@ pub(super) fn observe(state: &State) -> Vec<(String, Team, Facts)> {
                             .get(claim.owner.as_str())
                             .is_some_and(|&position| team_at[position] == slot)
                     })
+                    .map(|claim| &**claim)
                     .collect::<Vec<_>>();
                 bottlenecks(state, &claims, crowd)
             });

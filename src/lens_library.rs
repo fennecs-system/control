@@ -1,8 +1,9 @@
 use crate::{State, escape};
 use control_context::{Audience, Definition, DocumentInput, Resolved};
+use control_journal::snapshot::Part;
 use std::{collections::HashMap, io::Write};
 
-pub fn inputs(documents: &[crate::knowledge::Document]) -> Vec<DocumentInput> {
+pub fn inputs(documents: &[Part<crate::knowledge::Document>]) -> Vec<DocumentInput> {
     documents
         .iter()
         .map(|d| DocumentInput {
@@ -18,7 +19,7 @@ pub fn inputs(documents: &[crate::knowledge::Document]) -> Vec<DocumentInput> {
 #[derive(Clone, Copy)]
 pub(crate) struct Sources<'a> {
     library: &'a control_context::Library,
-    documents: &'a [crate::knowledge::Document],
+    documents: &'a [Part<crate::knowledge::Document>],
     packages: &'a [crate::packages::Manifest],
 }
 impl<'a> Sources<'a> {

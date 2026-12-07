@@ -7,8 +7,11 @@ use std::{
 };
 
 const FILE_BYTES: u64 = 2 * 1024 * 1024;
-const TOTAL_BYTES: u64 = 16 * 1024 * 1024;
-const FILE_COUNT: usize = 512;
+const TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const FILE_COUNT: usize = 4096;
+const MANIFEST_BYTES: u64 = 1024 * 1024;
+const DIR_ENTRY_LIMIT: usize = 8192;
+const VISITED_LIMIT: usize = 16384;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +120,7 @@ pub(crate) fn diff_snapshot(root: &Path) -> io::Result<control_diff::Snapshot> {
         visited: &mut usize,
         depth: usize,
     ) -> io::Result<()> {
-        if depth > 32 || *visited >= 4096 {
+        if depth > 32 || *visited >= 8192 {
             snapshot.incomplete = true;
             return Ok(());
         }
@@ -129,7 +132,7 @@ pub(crate) fn diff_snapshot(root: &Path) -> io::Result<control_diff::Snapshot> {
         entries.sort();
         for name in entries {
             *visited += 1;
-            if *visited > 4096 || *total >= 4 * 1024 * 1024 || snapshot.files.len() >= 512 {
+            if *visited > 8192 || *total >= 16 * 1024 * 1024 || snapshot.files.len() >= 2048 {
                 snapshot.incomplete = true;
                 break;
             }
@@ -188,7 +191,7 @@ pub(crate) fn diff_snapshot(root: &Path) -> io::Result<control_diff::Snapshot> {
                     None
                 };
                 match text {
-                    Some(text) if *total + text.len() <= 4 * 1024 * 1024 => {
+                    Some(text) if *total + text.len() <= 16 * 1024 * 1024 => {
                         *total += text.len();
                         snapshot.files.insert(relative, text);
                     }
@@ -324,23 +327,23 @@ fn walk(
         )));
     }
     let mut entries = fs::read_dir(directory)?
-        .take(FILE_COUNT * 4 + 1)
+        .take(DIR_ENTRY_LIMIT + 1)
         .collect::<io::Result<Vec<_>>>()?;
-    if entries.len() > FILE_COUNT * 4 {
+    if entries.len() > DIR_ENTRY_LIMIT {
         return Err(io::Error::other(format!(
             "{}: more than {} directory entries",
             label(directory),
-            FILE_COUNT * 4
+            DIR_ENTRY_LIMIT
         )));
     }
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         *visited += 1;
-        if *visited > FILE_COUNT * 8 {
+        if *visited > VISITED_LIMIT {
             return Err(io::Error::other(format!(
                 "{}: tree entry limit ({}) exceeded",
                 label(&entry.path()),
-                FILE_COUNT * 8
+                VISITED_LIMIT
             )));
         }
         let name = entry.file_name();
@@ -367,14 +370,22 @@ fn walk(
             if length > FILE_BYTES {
                 omit(manifest, relative, "Larger than the 2 MiB file limit");
             } else if manifest.files.len() >= FILE_COUNT {
-                omit(manifest, relative, "Over the 512-file limit");
+                omit(manifest, relative, &format!("Over the {FILE_COUNT}-file limit"));
             } else if *total + length > TOTAL_BYTES {
-                omit(manifest, relative, "Over the 16 MiB total limit");
+                omit(
+                    manifest,
+                    relative,
+                    &format!("Over the {} MiB total limit", TOTAL_BYTES / (1024 * 1024)),
+                );
             } else {
                 let bytes = safe_read(source, &relative, FILE_BYTES)
                     .map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
                 if *total + bytes.len() as u64 > TOTAL_BYTES {
-                    omit(manifest, relative, "Over the 16 MiB total limit");
+                    omit(
+                        manifest,
+                        relative,
+                        &format!("Over the {} MiB total limit", TOTAL_BYTES / (1024 * 1024)),
+                    );
                     continue;
                 }
                 *total += bytes.len() as u64;
@@ -448,7 +459,7 @@ fn build_manifest(source: &Path, directory: &Path, staging: &Path, id: &str) -> 
     }
     manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
     let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
-    if bytes.len() > 256 * 1024 {
+    if bytes.len() as u64 > MANIFEST_BYTES {
         return Err(io::Error::other("Artifact manifest limit exceeded"));
     }
     private_write(&staging.join("manifest.json"), &bytes)?;
@@ -517,7 +528,7 @@ pub(crate) fn manifest_in(root: &Path, id: &str) -> io::Result<Manifest> {
     if !crate::chat::valid_id(id) {
         return Err(io::Error::other("Invalid artifact ID"));
     }
-    let bytes = safe_read(&root.join(id), "manifest.json", 256 * 1024)?;
+    let bytes = safe_read(&root.join(id), "manifest.json", MANIFEST_BYTES)?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|_| io::Error::other("Invalid artifact manifest"))?;
     let mut paths = std::collections::HashSet::new();
@@ -553,10 +564,15 @@ pub(crate) fn read_in(root: &Path, manifest: &Manifest, path: &str) -> io::Resul
 pub(crate) fn read_start_in(root: &Path, manifest: &Manifest, path: &str, keep: u64) -> io::Result<(Vec<u8>, bool)> {
     let entry = manifest
         .files
-        .iter()
-        .find(|f| f.path == path)
+        .binary_search_by(|f| f.path.as_str().cmp(path))
+        .ok()
+        .map(|idx| &manifest.files[idx])
+        .or_else(|| manifest.files.iter().find(|f| f.path == path))
         .ok_or_else(|| io::Error::other("Artifact not in manifest"))?;
-    let mut file = safe_open(&root.join(&manifest.id).join("files"), path, FILE_BYTES)?.take(FILE_BYTES + 1);
+    read_entry_in(root, &manifest.id, entry, keep)
+}
+fn read_entry_in(root: &Path, id: &str, entry: &Entry, keep: u64) -> io::Result<(Vec<u8>, bool)> {
+    let mut file = safe_open(&root.join(id).join("files"), &entry.path, FILE_BYTES)?.take(FILE_BYTES + 1);
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut kept = Vec::with_capacity(keep.min(entry.bytes) as usize);
     let mut total = 0u64;
@@ -585,7 +601,7 @@ pub fn restore(id: &str, destinations: &[&Path]) -> io::Result<()> {
 fn restore_in(root: &Path, id: &str, destinations: &[&Path]) -> io::Result<()> {
     let manifest = manifest_in(root, id)?;
     manifest.files.iter().try_for_each(|entry| {
-        let bytes = read_in(root, &manifest, &entry.path)?;
+        let (bytes, _) = read_entry_in(root, &manifest.id, entry, FILE_BYTES)?;
         destinations
             .iter()
             .try_for_each(|destination| private_write(&destination.join(&entry.path), &bytes))
