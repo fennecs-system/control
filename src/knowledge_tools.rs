@@ -1022,12 +1022,9 @@ pub fn review_action(
     let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or("");
     match path {
         "/propose" => {
-            state.collective.propose_claim(
-                field("claim"),
-                field("evidence"),
-                field("scope"),
-                field("validity"),
-            );
+            state
+                .collective
+                .propose_claim(field("claim"), field("evidence"), field("scope"), field("validity"));
         }
         "/review" => {
             state

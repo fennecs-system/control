@@ -101,7 +101,12 @@ pub fn render_form(data: &FormData) -> String {
         </details><details class='permission-details'><summary>Notices and people who always need approval</summary>{}<p class='muted'>Rate-limited FYI notices through your messaging channels; no action needed.</p>\
         <p class='muted'>Always ask for tasks of:</p>{strict}</details></fieldset>",
         radio("auto_mode", "strict", "Strict (everything asks)", !data.auto_mode),
-        radio("auto_mode", "auto", "Auto (routine requests within scope)", data.auto_mode),
+        radio(
+            "auto_mode",
+            "auto",
+            "Auto (routine requests within scope)",
+            data.auto_mode
+        ),
         kind_mode("auto_port", "Network ports", data.auto_port),
         kind_mode("auto_bot", "Persistent bots", data.auto_bot),
         escape(&data.standing_targets.join("\n")),

@@ -182,327 +182,327 @@ pub(crate) fn history_search(state: &State, args: &Value) -> Result<Value, &'sta
 
 /// Builds the live Factory Floor graph projection from `state`.
 pub(crate) fn graph_of(state: &State, search: &str, now_ms: u64) -> Graph {
-        let now = Now(now_ms);
-        let slots_capacity = state.runtime.execution.max_parallel_runs.max(1);
-        let mut slots_in_use = 0usize;
-        let mut queued_runs = 0usize;
-        let mut active_chats: HashSet<&str> = HashSet::new();
-        for run in state.runtime.runs.iter() {
-            match run.status {
-                RunStatus::Running => {
-                    slots_in_use += 1;
-                    if let Some(chat) = run.chat_id.as_deref() {
-                        active_chats.insert(chat);
-                    }
+    let now = Now(now_ms);
+    let slots_capacity = state.runtime.execution.max_parallel_runs.max(1);
+    let mut slots_in_use = 0usize;
+    let mut queued_runs = 0usize;
+    let mut active_chats: HashSet<&str> = HashSet::new();
+    for run in state.runtime.runs.iter() {
+        match run.status {
+            RunStatus::Running => {
+                slots_in_use += 1;
+                if let Some(chat) = run.chat_id.as_deref() {
+                    active_chats.insert(chat);
                 }
-                RunStatus::Queued => {
-                    queued_runs += 1;
-                    if let Some(chat) = run.chat_id.as_deref() {
-                        active_chats.insert(chat);
-                    }
-                }
-                _ => {}
             }
+            RunStatus::Queued => {
+                queued_runs += 1;
+                if let Some(chat) = run.chat_id.as_deref() {
+                    active_chats.insert(chat);
+                }
+            }
+            _ => {}
         }
-        let demand = slots_in_use + queued_runs;
-        let satisfaction_pct = if demand == 0 || demand <= slots_capacity {
-            100
-        } else {
-            ((slots_capacity * 100) / demand).min(100) as u8
-        };
-        let local_endpoints = state.runtime.compaction.models.len();
-        let cooling_accounts = state.runtime.account_status.all().count();
-        let power = Power {
-            slots_in_use,
-            slots_capacity,
-            queued_runs,
-            satisfaction_pct,
-            local_endpoints,
-            cooling_accounts,
-        };
+    }
+    let demand = slots_in_use + queued_runs;
+    let satisfaction_pct = if demand == 0 || demand <= slots_capacity {
+        100
+    } else {
+        ((slots_capacity * 100) / demand).min(100) as u8
+    };
+    let local_endpoints = state.runtime.compaction.models.len();
+    let cooling_accounts = state.runtime.account_status.all().count();
+    let power = Power {
+        slots_in_use,
+        slots_capacity,
+        queued_runs,
+        satisfaction_pct,
+        local_endpoints,
+        cooling_accounts,
+    };
 
-        let callsigns = crate::callsigns::all(&state.chats);
-        let chat_labels: HashMap<&str, (String, &str, Option<&str>)> = state
-            .chats
-            .iter()
-            .zip(callsigns)
-            .map(|(chat, cs)| {
+    let callsigns = crate::callsigns::all(&state.chats);
+    let chat_labels: HashMap<&str, (String, &str, Option<&str>)> = state
+        .chats
+        .iter()
+        .zip(callsigns)
+        .map(|(chat, cs)| {
+            (
+                chat.id.as_str(),
                 (
-                    chat.id.as_str(),
-                    (
-                        crate::callsigns::label(chat, cs).into_owned(),
-                        chat.title.as_str(),
-                        chat.room.as_deref(),
-                    ),
-                )
-            })
-            .collect();
+                    crate::callsigns::label(chat, cs).into_owned(),
+                    chat.title.as_str(),
+                    chat.room.as_deref(),
+                ),
+            )
+        })
+        .collect();
 
-        let needle = search.trim().to_lowercase();
-        let matches = |id: &str| {
-            needle.is_empty()
-                || chat_labels.get(id).is_some_and(|(name, title, room)| {
-                    name.to_lowercase().contains(&needle)
-                        || title.to_lowercase().contains(&needle)
-                        || room.is_some_and(|r| r.to_lowercase().contains(&needle))
+    let needle = search.trim().to_lowercase();
+    let matches = |id: &str| {
+        needle.is_empty()
+            || chat_labels.get(id).is_some_and(|(name, title, room)| {
+                name.to_lowercase().contains(&needle)
+                    || title.to_lowercase().contains(&needle)
+                    || room.is_some_and(|r| r.to_lowercase().contains(&needle))
+            })
+    };
+
+    let definitions: Vec<_> = state
+        .bots
+        .supervisor()
+        .definitions()
+        .filter(|def| matches(&def.chat.0))
+        .collect();
+
+    let flow_bots: Vec<Bot> = definitions
+        .iter()
+        .map(|def| Bot {
+            chat: def.chat.clone(),
+            hears: def
+                .sources
+                .iter()
+                .filter_map(|s| match s {
+                    Source::Topic(Topic { kind, name }) if kind == "room" => Some(RoomName(name.clone())),
+                    Source::Topic(_) | Source::Timer { .. } => None,
                 })
-        };
+                .collect(),
+        })
+        .collect();
+    let derived = derive(&flow_bots, crate::bots::connections::facts(state, &flow_bots));
+    let spent_by_chat: HashMap<&str, (u64, u64)> = derived
+        .iter()
+        .map(|bf| (bf.bot.0.as_str(), (bf.spent.tokens.0, bf.spent.turns.0)))
+        .collect();
 
-        let definitions: Vec<_> = state
-            .bots
-            .supervisor()
-            .definitions()
-            .filter(|def| matches(&def.chat.0))
-            .collect();
+    let mut machines = Vec::new();
+    let mut machine_ids: HashSet<String> = HashSet::new();
+    let mut pending_by_chat: HashMap<String, usize> = HashMap::new();
+    let mut signals = Vec::new();
 
-        let flow_bots: Vec<Bot> = definitions
-            .iter()
-            .map(|def| Bot {
-                chat: def.chat.clone(),
-                hears: def
-                    .sources
-                    .iter()
-                    .filter_map(|s| match s {
-                        Source::Topic(Topic { kind, name }) if kind == "room" => Some(RoomName(name.clone())),
-                        Source::Topic(_) | Source::Timer { .. } => None,
-                    })
-                    .collect(),
-            })
-            .collect();
-        let derived = derive(&flow_bots, crate::bots::connections::facts(state, &flow_bots));
-        let spent_by_chat: HashMap<&str, (u64, u64)> = derived
-            .iter()
-            .map(|bf| (bf.bot.0.as_str(), (bf.spent.tokens.0, bf.spent.turns.0)))
-            .collect();
+    for def in &definitions {
+        let chat_id = def.chat.0.clone();
+        let bot_id = BotId(def.bot.0.clone());
+        let (name, room) = chat_labels
+            .get(chat_id.as_str())
+            .map(|(n, _, r)| (n.clone(), r.map(str::to_owned)))
+            .unwrap_or_else(|| (chat_id.clone(), None));
+        let sup_status = state.bots.supervisor().status(&bot_id);
+        let status = match sup_status {
+            Some(Status::WaitingTurn) => "running",
+            Some(Status::Paused) => "paused",
+            Some(Status::Stopping) => "stopping",
+            Some(Status::Ready) => "sleeping",
+            None => "stopped",
+        }
+        .to_owned();
+        let pending_events = state.bots.supervisor().pending_count(&bot_id);
+        let budget_used = state.bots.supervisor().turns_in_window(&bot_id, now);
+        let budget_cap = def.budget.turns_per_window;
+        let exhausted = state.bots.supervisor().budget_exhausted(&bot_id);
+        let active_run = active_chats.contains(chat_id.as_str());
+        let (tokens, turns) = spent_by_chat.get(chat_id.as_str()).copied().unwrap_or((0, 0));
+        let stalled = exhausted || (pending_events > 0 && status == "paused");
+        let kind = state.bots.kind(&chat_id).to_lowercase();
 
-        let mut machines = Vec::new();
-        let mut machine_ids: HashSet<String> = HashSet::new();
-        let mut pending_by_chat: HashMap<String, usize> = HashMap::new();
-        let mut signals = Vec::new();
-
-        for def in &definitions {
-            let chat_id = def.chat.0.clone();
-            let bot_id = BotId(def.bot.0.clone());
-            let (name, room) = chat_labels
-                .get(chat_id.as_str())
-                .map(|(n, _, r)| (n.clone(), r.map(str::to_owned)))
-                .unwrap_or_else(|| (chat_id.clone(), None));
-            let sup_status = state.bots.supervisor().status(&bot_id);
-            let status = match sup_status {
-                Some(Status::WaitingTurn) => "running",
-                Some(Status::Paused) => "paused",
-                Some(Status::Stopping) => "stopping",
-                Some(Status::Ready) => "sleeping",
-                None => "stopped",
-            }
-            .to_owned();
-            let pending_events = state.bots.supervisor().pending_count(&bot_id);
-            let budget_used = state.bots.supervisor().turns_in_window(&bot_id, now);
-            let budget_cap = def.budget.turns_per_window;
-            let exhausted = state.bots.supervisor().budget_exhausted(&bot_id);
-            let active_run = active_chats.contains(chat_id.as_str());
-            let (tokens, turns) = spent_by_chat.get(chat_id.as_str()).copied().unwrap_or((0, 0));
-            let stalled = exhausted || (pending_events > 0 && status == "paused");
-            let kind = state.bots.kind(&chat_id).to_lowercase();
-
-            if exhausted {
-                signals.push(Signal {
-                    severity: "warn",
-                    kind: "budget_exhausted",
-                    target: chat_id.clone(),
-                    message: format!("{name} hit its turn budget ({budget_used}/{budget_cap})."),
-                    href: format!("/dm/{chat_id}"),
-                });
-            }
-            pending_by_chat.insert(chat_id.clone(), pending_events);
-            machine_ids.insert(chat_id.clone());
-            machines.push(Machine {
-                id: chat_id,
-                name,
-                kind,
-                status,
-                priority: def.priority,
-                surface_threshold: def.surface_threshold,
-                pending_events,
-                room,
-                tokens,
-                turns,
-                budget_used,
-                budget_cap,
-                active_run,
-                stalled,
+        if exhausted {
+            signals.push(Signal {
+                severity: "warn",
+                kind: "budget_exhausted",
+                target: chat_id.clone(),
+                message: format!("{name} hit its turn budget ({budget_used}/{budget_cap})."),
+                href: format!("/dm/{chat_id}"),
             });
         }
+        pending_by_chat.insert(chat_id.clone(), pending_events);
+        machine_ids.insert(chat_id.clone());
+        machines.push(Machine {
+            id: chat_id,
+            name,
+            kind,
+            status,
+            priority: def.priority,
+            surface_threshold: def.surface_threshold,
+            pending_events,
+            room,
+            tokens,
+            turns,
+            budget_used,
+            budget_cap,
+            active_run,
+            stalled,
+        });
+    }
 
-        // Also include currently active non-bot chats so running worker trees appear on the floor.
-        for chat in state.chats.iter() {
-            if machine_ids.contains(&chat.id) || !active_chats.contains(chat.id.as_str()) || !matches(&chat.id) {
-                continue;
-            }
-            let (name, room) = chat_labels
-                .get(chat.id.as_str())
-                .map(|(n, _, r)| (n.clone(), r.map(str::to_owned)))
-                .unwrap_or_else(|| (chat.id.clone(), None));
-            machine_ids.insert(chat.id.clone());
-            machines.push(Machine {
-                id: chat.id.clone(),
-                name,
-                kind: "worker".into(),
-                status: "running".into(),
-                priority: Priority::Normal,
-                surface_threshold: 0,
-                pending_events: 0,
-                room,
-                tokens: 0,
-                turns: 0,
-                budget_used: 0,
-                budget_cap: 0,
-                active_run: true,
-                stalled: false,
-            });
+    // Also include currently active non-bot chats so running worker trees appear on the floor.
+    for chat in state.chats.iter() {
+        if machine_ids.contains(&chat.id) || !active_chats.contains(chat.id.as_str()) || !matches(&chat.id) {
+            continue;
         }
+        let (name, room) = chat_labels
+            .get(chat.id.as_str())
+            .map(|(n, _, r)| (n.clone(), r.map(str::to_owned)))
+            .unwrap_or_else(|| (chat.id.clone(), None));
+        machine_ids.insert(chat.id.clone());
+        machines.push(Machine {
+            id: chat.id.clone(),
+            name,
+            kind: "worker".into(),
+            status: "running".into(),
+            priority: Priority::Normal,
+            surface_threshold: 0,
+            pending_events: 0,
+            room,
+            tokens: 0,
+            turns: 0,
+            budget_used: 0,
+            budget_cap: 0,
+            active_run: true,
+            stalled: false,
+        });
+    }
 
-        // Deduplicated belts from derived flows + parent->child spawn links.
-        let mut belt_map: BTreeMap<(String, String, String), Belt> = BTreeMap::new();
-        let endpoint_meta = |end: &Endpoint| -> (String, String, String) {
-            match end {
-                Endpoint::Chat(ChatId(id)) => {
-                    let label = chat_labels
-                        .get(id.as_str())
-                        .map(|(n, _, _)| n.clone())
-                        .unwrap_or_else(|| id.clone());
-                    (format!("chat:{id}"), label, "chat".into())
-                }
-                Endpoint::Room(RoomName(name)) => (format!("room:{name}"), format!("#{name}"), "room".into()),
-                Endpoint::External(Host(host)) => (format!("external:{host}"), host.clone(), "external".into()),
-                Endpoint::Operator => ("operator".into(), "Operator".into(), "operator".into()),
+    // Deduplicated belts from derived flows + parent->child spawn links.
+    let mut belt_map: BTreeMap<(String, String, String), Belt> = BTreeMap::new();
+    let endpoint_meta = |end: &Endpoint| -> (String, String, String) {
+        match end {
+            Endpoint::Chat(ChatId(id)) => {
+                let label = chat_labels
+                    .get(id.as_str())
+                    .map(|(n, _, _)| n.clone())
+                    .unwrap_or_else(|| id.clone());
+                (format!("chat:{id}"), label, "chat".into())
             }
-        };
-
-        for bf in &derived {
-            for flow in &bf.flows {
-                let (from, from_label, from_kind) = endpoint_meta(&flow.from);
-                let (to, to_label, to_kind) = endpoint_meta(&flow.to);
-                let kind = match &flow.kind {
-                    FlowKind::Message => "message".to_owned(),
-                    FlowKind::Note => "note".to_owned(),
-                    FlowKind::Post => "post".to_owned(),
-                    FlowKind::Hears => "hears".to_owned(),
-                    FlowKind::Port(PortName(p)) => format!("port:{p}"),
-                    FlowKind::Web => "web".to_owned(),
-                };
-                let backpressure = match &flow.to {
-                    Endpoint::Chat(ChatId(id)) => pending_by_chat.get(id).copied().unwrap_or(0),
-                    _ => 0,
-                };
-                belt_map
-                    .entry((from.clone(), to.clone(), kind.clone()))
-                    .and_modify(|existing| {
-                        existing.count = existing.count.max(flow.count.0);
-                        existing.backpressure = existing.backpressure.max(backpressure);
-                    })
-                    .or_insert(Belt {
-                        from,
-                        from_label,
-                        from_kind,
-                        to,
-                        to_label,
-                        to_kind,
-                        kind,
-                        count: flow.count.0,
-                        backpressure,
-                    });
-            }
+            Endpoint::Room(RoomName(name)) => (format!("room:{name}"), format!("#{name}"), "room".into()),
+            Endpoint::External(Host(host)) => (format!("external:{host}"), host.clone(), "external".into()),
+            Endpoint::Operator => ("operator".into(), "Operator".into(), "operator".into()),
         }
+    };
 
-        for chat in state.chats.iter() {
-            let Some(parent) = chat.parent_chat.as_deref() else {
-                continue;
+    for bf in &derived {
+        for flow in &bf.flows {
+            let (from, from_label, from_kind) = endpoint_meta(&flow.from);
+            let (to, to_label, to_kind) = endpoint_meta(&flow.to);
+            let kind = match &flow.kind {
+                FlowKind::Message => "message".to_owned(),
+                FlowKind::Note => "note".to_owned(),
+                FlowKind::Post => "post".to_owned(),
+                FlowKind::Hears => "hears".to_owned(),
+                FlowKind::Port(PortName(p)) => format!("port:{p}"),
+                FlowKind::Web => "web".to_owned(),
             };
-            if !machine_ids.contains(&chat.id) || !machine_ids.contains(parent) {
-                continue;
-            }
-            let from = format!("chat:{parent}");
-            let to = format!("chat:{}", chat.id);
-            let from_label = chat_labels
-                .get(parent)
-                .map(|(n, _, _)| n.clone())
-                .unwrap_or_else(|| parent.to_owned());
-            let to_label = chat_labels
-                .get(chat.id.as_str())
-                .map(|(n, _, _)| n.clone())
-                .unwrap_or_else(|| chat.id.clone());
+            let backpressure = match &flow.to {
+                Endpoint::Chat(ChatId(id)) => pending_by_chat.get(id).copied().unwrap_or(0),
+                _ => 0,
+            };
             belt_map
-                .entry((from.clone(), to.clone(), "spawn".into()))
+                .entry((from.clone(), to.clone(), kind.clone()))
+                .and_modify(|existing| {
+                    existing.count = existing.count.max(flow.count.0);
+                    existing.backpressure = existing.backpressure.max(backpressure);
+                })
                 .or_insert(Belt {
                     from,
                     from_label,
-                    from_kind: "chat".into(),
+                    from_kind,
                     to,
                     to_label,
-                    to_kind: "chat".into(),
-                    kind: "spawn".into(),
-                    count: 1,
-                    backpressure: pending_by_chat.get(&chat.id).copied().unwrap_or(0),
+                    to_kind,
+                    kind,
+                    count: flow.count.0,
+                    backpressure,
                 });
         }
+    }
 
-        // Real operational signals: power overload, cooling accounts, pending approvals, pending questions.
-        if power.satisfaction_pct < 100 {
-            signals.push(Signal {
-                severity: "warn",
-                kind: "power_shortage",
-                target: "node".into(),
-                message: format!(
-                    "Slot saturation: {} running, {} queued across {} parallel slots ({}% satisfaction).",
-                    power.slots_in_use, power.queued_runs, power.slots_capacity, power.satisfaction_pct
-                ),
-                href: "/?view=agents".into(),
+    for chat in state.chats.iter() {
+        let Some(parent) = chat.parent_chat.as_deref() else {
+            continue;
+        };
+        if !machine_ids.contains(&chat.id) || !machine_ids.contains(parent) {
+            continue;
+        }
+        let from = format!("chat:{parent}");
+        let to = format!("chat:{}", chat.id);
+        let from_label = chat_labels
+            .get(parent)
+            .map(|(n, _, _)| n.clone())
+            .unwrap_or_else(|| parent.to_owned());
+        let to_label = chat_labels
+            .get(chat.id.as_str())
+            .map(|(n, _, _)| n.clone())
+            .unwrap_or_else(|| chat.id.clone());
+        belt_map
+            .entry((from.clone(), to.clone(), "spawn".into()))
+            .or_insert(Belt {
+                from,
+                from_label,
+                from_kind: "chat".into(),
+                to,
+                to_label,
+                to_kind: "chat".into(),
+                kind: "spawn".into(),
+                count: 1,
+                backpressure: pending_by_chat.get(&chat.id).copied().unwrap_or(0),
             });
-        }
-        for cooling in state.runtime.account_status.all() {
-            signals.push(Signal {
-                severity: "warn",
-                kind: "account_cooling",
-                target: format!("{}:{}", cooling.backend.id(), cooling.name.as_str()),
-                message: format!(
-                    "Provider account {}:{} is cooling down after rate limiting.",
-                    cooling.backend.id(),
-                    cooling.name.as_str()
-                ),
-                href: "/?view=providers".into(),
-            });
-        }
-        let mut seen_pending = HashSet::new();
-        for chat_id in crate::bots::pending_chats(state) {
-            if seen_pending.insert(chat_id) {
-                let name = chat_labels.get(chat_id).map(|(n, _, _)| n.as_str()).unwrap_or(chat_id);
-                signals.push(Signal {
-                    severity: "info",
-                    kind: "bot_approval",
-                    target: chat_id.to_owned(),
-                    message: format!("Bot approval waiting in {name}."),
-                    href: format!("/dm/{chat_id}"),
-                });
-            }
-        }
-        let pending_grants = state.grants.waiting().count();
-        if pending_grants > 0 {
+    }
+
+    // Real operational signals: power overload, cooling accounts, pending approvals, pending questions.
+    if power.satisfaction_pct < 100 {
+        signals.push(Signal {
+            severity: "warn",
+            kind: "power_shortage",
+            target: "node".into(),
+            message: format!(
+                "Slot saturation: {} running, {} queued across {} parallel slots ({}% satisfaction).",
+                power.slots_in_use, power.queued_runs, power.slots_capacity, power.satisfaction_pct
+            ),
+            href: "/?view=agents".into(),
+        });
+    }
+    for cooling in state.runtime.account_status.all() {
+        signals.push(Signal {
+            severity: "warn",
+            kind: "account_cooling",
+            target: format!("{}:{}", cooling.backend.id(), cooling.name.as_str()),
+            message: format!(
+                "Provider account {}:{} is cooling down after rate limiting.",
+                cooling.backend.id(),
+                cooling.name.as_str()
+            ),
+            href: "/?view=providers".into(),
+        });
+    }
+    let mut seen_pending = HashSet::new();
+    for chat_id in crate::bots::pending_chats(state) {
+        if seen_pending.insert(chat_id) {
+            let name = chat_labels.get(chat_id).map(|(n, _, _)| n.as_str()).unwrap_or(chat_id);
             signals.push(Signal {
                 severity: "info",
-                kind: "pending_grants",
-                target: "authority".into(),
-                message: format!("{pending_grants} capability grant request(s) waiting for operator approval."),
-                href: "/?view=authority".into(),
+                kind: "bot_approval",
+                target: chat_id.to_owned(),
+                message: format!("Bot approval waiting in {name}."),
+                href: format!("/dm/{chat_id}"),
             });
         }
+    }
+    let pending_grants = state.grants.waiting().count();
+    if pending_grants > 0 {
+        signals.push(Signal {
+            severity: "info",
+            kind: "pending_grants",
+            target: "authority".into(),
+            message: format!("{pending_grants} capability grant request(s) waiting for operator approval."),
+            href: "/?view=authority".into(),
+        });
+    }
 
-        Graph {
-            power,
-            machines,
-            belts: belt_map.into_values().collect(),
-            signals,
-        }
+    Graph {
+        power,
+        machines,
+        belts: belt_map.into_values().collect(),
+        signals,
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

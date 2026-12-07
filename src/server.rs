@@ -36,7 +36,13 @@ pub(crate) fn serve(spawner: &Spawner, addr: &str, policy: routes::Policy) -> st
     let scores = scores::supervise(state.clone(), spawner);
     println!(
         "control · http://{addr}{} · run control open in another terminal to sign in",
-        if policy.headless { " (headless API)" } else if policy.allow_lan { " (LAN)" } else { "" }
+        if policy.headless {
+            " (headless API)"
+        } else if policy.allow_lan {
+            " (LAN)"
+        } else {
+            ""
+        }
     );
     let policy = Arc::new(policy);
     let mut requests = socket::Requests::new(spawner.clone());

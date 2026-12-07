@@ -60,10 +60,7 @@ pub fn serve(spawner: &Spawner, config: Config) -> io::Result<()> {
     })?;
     let client = Arc::new(build_client(&config.remote)?);
     let config = Arc::new(config);
-    println!(
-        "control web · http://{} -> {}",
-        config.listen, config.remote
-    );
+    println!("control web · http://{} -> {}", config.listen, config.remote);
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -106,7 +103,9 @@ fn read_head(stream: &mut TcpStream, data: &mut Vec<u8>, deadline: Instant) -> O
             return Some(start + pos + 4);
         }
         scanned = data.len();
-        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())?;
         let _ = stream.set_read_timeout(Some(left.min(Duration::from_secs(3))));
         match stream.read(&mut buf) {
             Ok(0) | Err(_) => return None,
@@ -293,7 +292,10 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
         }
     }
     let resp_body = response.bytes().unwrap_or_default();
-    out_head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", resp_body.len()));
+    out_head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        resp_body.len()
+    ));
     let _ = stream.write_all(out_head.as_bytes());
     let _ = stream.write_all(&resp_body);
     let _ = stream.flush();
@@ -305,11 +307,12 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     CONFIG
         .get_or_init(|| {
             let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .expect("safe TLS versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .expect("safe TLS versions")
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
             Arc::new(config)
         })
         .clone()

@@ -54,10 +54,7 @@ impl GlobalFlags {
 }
 
 fn print_json(value: &Value) -> io::Result<()> {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).map_err(io::Error::other)?
-    );
+    println!("{}", serde_json::to_string_pretty(value).map_err(io::Error::other)?);
     Ok(())
 }
 
@@ -193,9 +190,10 @@ pub fn run(args: &[String]) -> io::Result<()> {
             let text = std::fs::read_to_string(file)?;
             let blueprint: Value = serde_json::from_str(&text)
                 .map_err(|err| io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
-            let result = global
-                .connect()?
-                .tool("control.factory.apply", json!({"dry_run": dry_run, "blueprint": blueprint}))?;
+            let result = global.connect()?.tool(
+                "control.factory.apply",
+                json!({"dry_run": dry_run, "blueprint": blueprint}),
+            )?;
             print_json(&result)
         }
         Some("--help" | "help") => {
@@ -462,7 +460,9 @@ fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             while i < args.len() {
                 match args[i].as_str() {
                     "--chat" => {
-                        let value = args.get(i + 1).ok_or_else(|| io::Error::other("Expected chat ID after --chat"))?;
+                        let value = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other("Expected chat ID after --chat"))?;
                         body.insert("chat".into(), json!(value));
                         i += 2;
                     }
@@ -471,7 +471,9 @@ fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                         i += 1;
                     }
                     "--answer" => {
-                        let value = args.get(i + 1).ok_or_else(|| io::Error::other("Expected text after --answer"))?;
+                        let value = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other("Expected text after --answer"))?;
                         body.insert("answer".into(), json!(value));
                         i += 2;
                     }
@@ -500,7 +502,10 @@ fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             let value = args
                 .get(2)
                 .ok_or_else(|| io::Error::other("Usage: control bots priority|threshold CHAT_ID VALUE"))?;
-            Ok(("control.bot.manage", json!({"id": id, "action": action, "value": value})))
+            Ok((
+                "control.bot.manage",
+                json!({"id": id, "action": action, "value": value}),
+            ))
         }
         _ => Err(io::Error::other(
             "Usage: control bots list | pause|resume|stop ID | priority|threshold ID VALUE",
@@ -589,7 +594,11 @@ fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     match args.first().map(String::as_str) {
         None | Some("list") => {
             let mut body = serde_json::Map::new();
-            let mut i = if args.first().is_some_and(|s| s == "list") { 1 } else { 0 };
+            let mut i = if args.first().is_some_and(|s| s == "list") {
+                1
+            } else {
+                0
+            };
             while i < args.len() {
                 match args[i].as_str() {
                     "--chat" => {
@@ -611,7 +620,11 @@ fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                         body.insert("limit".into(), json!(v));
                         i += 2;
                     }
-                    _ => return Err(io::Error::other("Usage: control runs list [--chat ID] [--status S] [--limit N]")),
+                    _ => {
+                        return Err(io::Error::other(
+                            "Usage: control runs list [--chat ID] [--status S] [--limit N]",
+                        ));
+                    }
                 }
             }
             Ok(("control.runs.list", Value::Object(body)))
@@ -720,10 +733,7 @@ chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its un
 
 enum ToolCommand<'a> {
     Discover(ToolDiscovery<'a>),
-    Call {
-        name: &'a str,
-        arguments: Value,
-    },
+    Call { name: &'a str, arguments: Value },
 }
 impl<'a> ToolCommand<'a> {
     fn parse(args: &'a [String]) -> io::Result<Self> {

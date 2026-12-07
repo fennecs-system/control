@@ -90,7 +90,10 @@ fn thin_cli_subcommands_map_to_canonical_mcp_tools() {
     );
     assert_eq!(
         parse_limits_command(&words(&["set", "--max-parallel", "6", "--steps", "48"])).unwrap(),
-        ("control.limits.set", json!({"max_parallel_runs":6,"local_agent_steps":48}))
+        (
+            "control.limits.set",
+            json!({"max_parallel_runs":6,"local_agent_steps":48})
+        )
     );
 }
 
@@ -101,8 +104,7 @@ fn mcp_stdio_parses_scopes_and_server_flags() {
         crate::mcp_stdio::Scope::Chat
     );
     assert_eq!(
-        crate::mcp_stdio::parse_args(&words(&["--scope", "operator", "--server", "http://127.0.0.1:8080"]))
-            .unwrap(),
+        crate::mcp_stdio::parse_args(&words(&["--scope", "operator", "--server", "http://127.0.0.1:8080"])).unwrap(),
         (
             crate::mcp_stdio::Scope::Operator,
             None,

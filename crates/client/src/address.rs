@@ -68,10 +68,7 @@ pub fn is_private_lan_ip(ip: IpAddr) -> bool {
 
 fn is_private_lan_v4(v4: Ipv4Addr) -> bool {
     let [a, b, _, _] = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || (a == 100 && (64..=127).contains(&b))
+    v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (64..=127).contains(&b))
 }
 
 fn is_private_lan_v6(v6: Ipv6Addr) -> bool {

@@ -116,16 +116,17 @@ impl Policy {
             return true;
         }
         let path = target.split_once('?').map_or(target, |(p, _)| p);
-        matches!(path, "/mcp" | "/events" | "/health" | "/health/build" | "/secrets/value")
-            || path.starts_with("/unlock/")
+        matches!(
+            path,
+            "/mcp" | "/events" | "/health" | "/health/build" | "/secrets/value"
+        ) || path.starts_with("/unlock/")
             || access.sealed(method, target)
     }
 }
 
 fn strip_port(host: &str) -> &str {
     if let Some(rest) = host.strip_prefix('[') {
-        rest.split_once(']')
-            .map_or(host, |(inner, _)| inner)
+        rest.split_once(']').map_or(host, |(inner, _)| inner)
     } else {
         match host.rsplit_once(':') {
             Some((name, port)) if port.parse::<u16>().is_ok() => name,

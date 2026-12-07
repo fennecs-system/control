@@ -97,11 +97,12 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     CONFIG
         .get_or_init(|| {
             let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .expect("safe TLS versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .expect("safe TLS versions")
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
             Arc::new(config)
         })
         .clone()
@@ -225,7 +226,14 @@ fn receive(
     online: &AtomicBool,
     changed: &Changes,
 ) -> io::Result<()> {
-    receive_address(&ServerAddress::Loopback(address), request, connection, stop, online, changed)
+    receive_address(
+        &ServerAddress::Loopback(address),
+        request,
+        connection,
+        stop,
+        online,
+        changed,
+    )
 }
 
 #[cfg(test)]

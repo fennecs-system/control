@@ -29,23 +29,50 @@ pub(crate) fn render_with_content(
             )
         })
     });
-    let content = supplied.or_else(|| if view == "monitor" { Some(usage::render(state)) } else if view == "agents" { Some(bots::page(state, &graveyard::Query::default())) } else { state.runtime.render(view,lens) }).or_else(|| state.collective.render(view, channel)).unwrap_or_else(|| match view {
-        "models" => providers::Page::of(&state.runtime).render(),
-        "providers" => providers::AccountPage::of(&state.runtime, providers::accounts::now()).render(),
-        "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
-        "session" => chat::render(state,channel).unwrap_or_else(escape),
-        "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
-        "editor" | "knowledge" => knowledge::Page::of(&state.documents,&state.collective,if view=="editor"{knowledge::Request::edit("scratchpad")}else{knowledge::Request::default()}).with_folders(&state.note_folders).render(),
-        "knowledge-page" => channel.to_owned(),
-        "rooms" => rooms::render(state,channel),
-        "lenses" => lens_library::render(lens_library::Sources::of(state),if lens=="none"{"engineering"}else{lens},None,None,false),
-        "lens-page" => channel.to_owned(),
-        "persona-page" => channel.to_owned(),
-        "personas" => personas::render(state, "lead", None, None),
-        "nodes" => NODES.into(),
-        // Unknown views (including the retired Overview) show the Usage page.
-        _ => usage::render(state),
-    });
+    let content = supplied
+        .or_else(|| {
+            if view == "monitor" {
+                Some(usage::render(state))
+            } else if view == "agents" {
+                Some(bots::page(state, &graveyard::Query::default()))
+            } else {
+                state.runtime.render(view, lens)
+            }
+        })
+        .or_else(|| state.collective.render(view, channel))
+        .unwrap_or_else(|| match view {
+            "models" => providers::Page::of(&state.runtime).render(),
+            "providers" => providers::AccountPage::of(&state.runtime, providers::accounts::now()).render(),
+            "tools" => tool_catalog::render(state, if channel == "general" { "" } else { channel }),
+            "session" => chat::render(state, channel).unwrap_or_else(escape),
+            "session-list" | "history" | "artifact-page" | "browser" | "tool-page" => channel.to_owned(),
+            "editor" | "knowledge" => knowledge::Page::of(
+                &state.documents,
+                &state.collective,
+                if view == "editor" {
+                    knowledge::Request::edit("scratchpad")
+                } else {
+                    knowledge::Request::default()
+                },
+            )
+            .with_folders(&state.note_folders)
+            .render(),
+            "knowledge-page" => channel.to_owned(),
+            "rooms" => rooms::render(state, channel),
+            "lenses" => lens_library::render(
+                lens_library::Sources::of(state),
+                if lens == "none" { "engineering" } else { lens },
+                None,
+                None,
+                false,
+            ),
+            "lens-page" => channel.to_owned(),
+            "persona-page" => channel.to_owned(),
+            "personas" => personas::render(state, "lead", None, None),
+            "nodes" => NODES.into(),
+            // Unknown views (including the retired Overview) show the Usage page.
+            _ => usage::render(state),
+        });
     shell(view, &content)
 }
 /// The page frame around content an internal route already rendered. It reads

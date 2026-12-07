@@ -10,7 +10,10 @@ use std::process::Command;
 /// depends on another, on a client or on the root.
 const UPPER: [(&str, &[&str]); 11] = [
     ("control", &[]),
-    ("control-client", &["control", "control-web", "control-tui", "control-discord"]),
+    (
+        "control-client",
+        &["control", "control-web", "control-tui", "control-discord"],
+    ),
     ("control-web", &["control"]),
     ("control-tui", &["control"]),
     ("control-discord", &["control"]),

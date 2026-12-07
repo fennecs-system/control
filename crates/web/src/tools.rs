@@ -10,8 +10,14 @@ pub struct SearchHit<'a> {
 
 pub enum ToolOutcome<'a> {
     None,
-    Rust { status: &'a str, output: &'a str },
-    Search { provider: &'a str, hits: Vec<SearchHit<'a>> },
+    Rust {
+        status: &'a str,
+        output: &'a str,
+    },
+    Search {
+        provider: &'a str,
+        hits: Vec<SearchHit<'a>>,
+    },
     Error(&'a str),
 }
 

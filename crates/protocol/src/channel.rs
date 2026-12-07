@@ -1,5 +1,8 @@
 //! Channel settings (`channels.json`), UTC date formatting, and Markdown splitting.
-use crate::{chats, operator::{self, Kind}};
+use crate::{
+    chats,
+    operator::{self, Kind},
+};
 use serde::{Deserialize, Serialize};
 
 /// One channel's settings in `channels.json`. Forwarding is opt-in: absent

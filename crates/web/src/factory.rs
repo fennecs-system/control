@@ -85,9 +85,7 @@ fn compact_tokens(n: u64) -> String {
 }
 
 fn valid_chat_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 pub fn render_page(graph: &Graph, search: &str) -> String {

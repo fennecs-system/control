@@ -62,9 +62,7 @@ fn knowledge_save_creates_and_updates_with_revision_check() {
     assert_eq!(state.documents.len(), 1);
 
     // Updating without base_revision is refused.
-    assert!(
-        knowledge_save(&mut state, &json!({"name": "Architecture", "body": "Overwrite"})).is_err()
-    );
+    assert!(knowledge_save(&mut state, &json!({"name": "Architecture", "body": "Overwrite"})).is_err());
 
     // Updating with current base_revision succeeds and bumps revision.
     let (updated, _) = knowledge_save(
@@ -81,8 +79,8 @@ fn limits_set_validates_bounds_and_updates_runtime() {
     let mut state = State::default();
     assert!(limits_set(&mut state, &json!({"max_parallel_runs": 0})).is_err());
     assert!(limits_set(&mut state, &json!({"max_parallel_runs": 999})).is_err());
-    let (updated, _) = limits_set(&mut state, &json!({"max_parallel_runs": 6, "local_agent_steps": 48}))
-        .expect("valid limits");
+    let (updated, _) =
+        limits_set(&mut state, &json!({"max_parallel_runs": 6, "local_agent_steps": 48})).expect("valid limits");
     assert_eq!(updated["max_parallel_runs"], 6);
     assert_eq!(updated["local_agent_steps"], 48);
     assert_eq!(state.runtime.execution.max_parallel_runs, 6);

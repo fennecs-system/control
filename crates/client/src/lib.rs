@@ -18,8 +18,8 @@ pub mod integrations;
 pub mod operator;
 pub mod updates;
 pub use address::ServerAddress;
-pub use control_protocol::PortDecision;
 use control_context::github;
+pub use control_protocol::PortDecision;
 pub struct Hive {
     client: Client,
     address: ServerAddress,
@@ -273,8 +273,8 @@ impl Hive {
         let mut cookie = HeaderValue::from_str(&format!("control_operator={token}"))
             .map_err(|_| failure("Invalid operator credential."))?;
         cookie.set_sensitive(true);
-        let mut bearer = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| failure("Invalid operator credential."))?;
+        let mut bearer =
+            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| failure("Invalid operator credential."))?;
         bearer.set_sensitive(true);
         let mut hive = Self {
             client: operator_client(address, cookie.clone(), Some(bearer))?,

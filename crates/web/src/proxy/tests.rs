@@ -104,7 +104,10 @@ fn proxy_forwards_authenticated_requests_and_streams_sse() {
     sse_browser.write_all(sse_req.as_bytes()).unwrap();
     let mut sse_reply = String::new();
     sse_browser.read_to_string(&mut sse_reply).unwrap();
-    assert!(sse_reply.contains("text/event-stream") && sse_reply.contains("data: changed"), "{sse_reply}");
+    assert!(
+        sse_reply.contains("text/event-stream") && sse_reply.contains("data: changed"),
+        "{sse_reply}"
+    );
 
     proxy_thread.join().unwrap();
     remote_thread.join().unwrap();
@@ -112,5 +115,11 @@ fn proxy_forwards_authenticated_requests_and_streams_sse() {
 
 #[test]
 fn proxy_rejects_non_loopback_listen_address() {
-    assert!(Config::load("0.0.0.0:8081", ServerAddress::Loopback("127.0.0.1:8080".parse().unwrap())).is_err());
+    assert!(
+        Config::load(
+            "0.0.0.0:8081",
+            ServerAddress::Loopback("127.0.0.1:8080".parse().unwrap())
+        )
+        .is_err()
+    );
 }

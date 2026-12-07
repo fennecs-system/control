@@ -4,8 +4,8 @@
 //! only one page of rows is formatted. `GET /bots/graveyard` returns the next
 //! page as an HTML fragment the client appends on Load more; without the
 //! client the same cursor is a link.
-use crate::runtime::RunStatus;
 use crate::State;
+use crate::runtime::RunStatus;
 use control_web::graveyard as view;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

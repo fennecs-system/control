@@ -956,9 +956,7 @@ fn operator_fixture() -> State {
     state
         .collective
         .request_access("network.read", "example.org", "Docs <fetch>", "human");
-    state
-        .collective
-        .request_access("tool.access", "jq", "Parse", "judge");
+    state.collective.request_access("tool.access", "jq", "Parse", "judge");
     state
         .collective
         .decide_access(Some(1), crate::collective::RequestStatus::Denied);

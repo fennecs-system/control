@@ -333,7 +333,10 @@ pub(crate) fn knowledge_graph(state: &State) -> Value {
 pub(crate) fn runs_list(state: &State, arguments: &Value) -> Result<Value, &'static str> {
     let chat = arguments["chat"].as_str().filter(|s| !s.is_empty());
     let status = arguments["status"].as_str().filter(|s| !s.is_empty());
-    let limit = arguments["limit"].as_u64().map(|n| n.clamp(1, 200) as usize).unwrap_or(30);
+    let limit = arguments["limit"]
+        .as_u64()
+        .map(|n| n.clamp(1, 200) as usize)
+        .unwrap_or(30);
     let runs: Vec<Value> = state
         .runtime
         .runs
@@ -441,9 +444,8 @@ pub(crate) fn gate_decide_unlocked(
                     }))
                 }
                 "dismiss" | "deny" | "reject" => {
-                    let message =
-                        crate::projects::dismiss_operator(shared, chat, request, crate::storage::submit)
-                            .map_err(|e| e.to_string())?;
+                    let message = crate::projects::dismiss_operator(shared, chat, request, crate::storage::submit)
+                        .map_err(|e| e.to_string())?;
                     Ok(json!({
                         "ok": true,
                         "kind": "folder",

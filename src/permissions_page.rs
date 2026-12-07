@@ -104,13 +104,15 @@ impl Page {
         }
         let borrowed: Vec<_> = cards
             .iter()
-            .map(|(kind, heading, body, chat_id, chat_title)| control_web::permissions::PendingCard {
-                kind,
-                heading,
-                body,
-                chat_id,
-                chat_title,
-            })
+            .map(
+                |(kind, heading, body, chat_id, chat_title)| control_web::permissions::PendingCard {
+                    kind,
+                    heading,
+                    body,
+                    chat_id,
+                    chat_title,
+                },
+            )
             .collect();
         control_web::permissions::render_activity_and_waiting(&running_html, &borrowed)
     }

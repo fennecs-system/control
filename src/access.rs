@@ -89,7 +89,11 @@ impl Access {
             .lines()
             .filter_map(|l| l.split_once(':'))
             .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-            .filter_map(|(_, v)| v.trim().strip_prefix("Bearer ").or_else(|| v.trim().strip_prefix("bearer ")))
+            .filter_map(|(_, v)| {
+                v.trim()
+                    .strip_prefix("Bearer ")
+                    .or_else(|| v.trim().strip_prefix("bearer "))
+            })
             .any(|token| equal(token.trim(), &self.session))
     }
     pub fn gate(&self, stream: &mut impl Write, method: &str, target: &str, header: &str) -> bool {

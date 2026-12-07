@@ -3119,13 +3119,9 @@ fn http_with_save(
             &format!("Location: /dm/{chat}\r\n"),
             control_http::Policy::Page,
         ),
-        (Ok(()), None) => crate::server::routes::Response::built(
-            "204 No Content",
-            "text/plain",
-            b"",
-            "",
-            control_http::Policy::Page,
-        ),
+        (Ok(()), None) => {
+            crate::server::routes::Response::built("204 No Content", "text/plain", b"", "", control_http::Policy::Page)
+        }
         (Err(error), back) => crate::server::routes::Response::built(
             "400 Bad Request",
             "text/html; charset=utf-8",

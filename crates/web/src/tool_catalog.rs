@@ -34,9 +34,7 @@ pub fn render(query: &str, words: &[String], lens: &LensFilter) -> String {
             entry.mcp_names.iter().map(|m| m.name).collect::<Vec<_>>().join(" ")
         )
         .to_lowercase();
-        if !words.iter().all(|word| haystack.contains(word))
-            || selected.is_some_and(|ids| !ids.contains(entry.name))
-        {
+        if !words.iter().all(|word| haystack.contains(word)) || selected.is_some_and(|ids| !ids.contains(entry.name)) {
             continue;
         }
         count += 1;
