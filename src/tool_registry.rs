@@ -169,7 +169,8 @@ fn session_definitions() -> Vec<Value> {
                     },
                     "required": ["id"],
                     "additionalProperties": false
-                }
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
             },
             {
                 "name": "control.state.prune",
@@ -185,7 +186,8 @@ fn session_definitions() -> Vec<Value> {
                         "dry_run": {"type": "boolean", "default": false}
                     },
                     "additionalProperties": false
-                }
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
             },
             {
                 "name": "control.lenses.list",

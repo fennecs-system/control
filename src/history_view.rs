@@ -856,7 +856,7 @@ fn render_row(texts: &Texts, row: &DmRow, filter: &Filter) -> String {
     };
     let delete_form = if row.chat.is_some() && row.active == 0 {
         format!(
-            "<form class='decision-form history-delete' method='post' action='/dm/{}/delete'><input type='hidden' name='from' value='history'><button>Delete DM</button></form>",
+            "<details class='history-delete'><summary>Delete DM</summary><form class='decision-form' method='post' action='/dm/{}/delete'><input type='hidden' name='from' value='history'><button>Confirm delete</button></form></details>",
             escape(id)
         )
     } else {

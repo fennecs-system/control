@@ -112,7 +112,12 @@ fn prune_disk_removes_unreferenced_runs_artifacts_and_checkpoints_without_touchi
     fs::write(root.join("recovery/stale-rec/candidate.json"), b"{}").unwrap();
     fs::write(root.join("watches/stale-watch/spool.log"), b"log").unwrap();
     fs::write(root.join("history/c-dead.jsonl"), b"dead").unwrap();
+    fs::write(root.join("history/_runs.jsonl"), b"unscoped").unwrap();
     fs::write(root.join("history/runs/000000000000-06.jsonl"), b"archive").unwrap();
+    fs::write(root.join("context-traces/contexts.jsonl"), b"traces").unwrap();
+    fs::write(root.join("summaries/sum-1.json"), b"summary").unwrap();
+    fs::create_dir_all(root.join("projects/checkpoints/.pending-1")).unwrap();
+    fs::write(root.join("projects/checkpoints/.pending-1/partial.ex"), b"tmp").unwrap();
     fs::write(root.join("state.json"), b"{\"documents\":[]}").unwrap();
     fs::write(root.join("secrets.key"), b"key").unwrap();
     fs::write(root.join("node-id"), b"node").unwrap();
@@ -159,14 +164,59 @@ fn prune_disk_removes_unreferenced_runs_artifacts_and_checkpoints_without_touchi
     assert!(root.join("artifacts/kept-art/manifest.json").exists());
     assert!(!root.join("projects/checkpoints/old-cp").exists());
     assert!(root.join("projects/checkpoints/head-cp/code.ex").exists());
+    assert!(
+        root.join("projects/checkpoints/.pending-1/partial.ex").exists(),
+        "in-flight staged checkpoints must never be pruned"
+    );
     assert!(!root.join("projects/grants/old-grant").exists());
     assert!(root.join("projects/grants/live-grant/seed.txt").exists());
     assert!(!root.join("history/c-dead.jsonl").exists());
-    // Protected files & archive directory remain untouched.
+    // Protected files, append-only logs & archive directory remain untouched.
+    assert!(root.join("history/_runs.jsonl").exists());
     assert!(root.join("history/runs/000000000000-06.jsonl").exists());
+    assert!(root.join("context-traces/contexts.jsonl").exists());
+    assert!(root.join("summaries/sum-1.json").exists());
     assert!(root.join("state.json").exists());
     assert!(root.join("secrets.key").exists());
     assert!(root.join("node-id").exists());
 
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn delete_finished_chats_preserves_pending_imports_and_append_only_room_posts() {
+    let mut state = State::default();
+    let pending_chat = crate::chat::create(&mut state);
+    state.chats[0].project = Some(crate::projects::Project {
+        path: "/tmp/pending-repo".into(),
+        pending: true,
+        ..Default::default()
+    });
+    let done = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &done, "Old turn", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.collective.posts.push(
+        crate::rooms::Post {
+            room: "ops".into(),
+            chat: Some(done.clone()),
+            run: None,
+            key: "post-1".into(),
+            text: "append-only post".into(),
+            delivery: crate::rooms::Delivery::Record,
+        }
+        .into(),
+    );
+
+    let summary = delete_finished_chats(&mut state);
+    assert_eq!(summary.deleted_chats, 1);
+    assert_eq!(state.chats.len(), 1);
+    assert_eq!(
+        state.chats[0].id, pending_chat,
+        "pending project import chat must be preserved"
+    );
+    assert_eq!(
+        state.collective.posts.len(),
+        1,
+        "append-only room posts must keep stable indices"
+    );
 }

@@ -482,7 +482,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 |s| stage.save(s),
             );
             match committed {
-                Ok(()) => {
+                Ok(_) => {
                     if s.runtime.notice.starts_with(SAVE_NOTICE) {
                         s.runtime.notice.clear();
                     }
@@ -500,10 +500,14 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                 eprintln!("Worker result not committed: state unavailable; inspect artifacts before restarting.");
                 return;
             }
-            Ok((Ok(()), saved)) => {
+            Ok((Ok(reclaim), saved)) => {
                 if saved.is_ok() {
-                    reclaim_attempt_workspace(&attempt, &workspace_id);
-                    reclaim_superseded_checkpoint(&state, &attempt);
+                    if reclaim.workspace {
+                        reclaim_attempt_workspace(&workspace_id);
+                    }
+                    if reclaim.superseded_checkpoint {
+                        reclaim_superseded_checkpoint(&state, &attempt);
+                    }
                 }
                 break;
             }
@@ -522,18 +526,16 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
     }
 }
 const SAVE_NOTICE: &str = "Could not save a run result:";
-/// Deletes disposable `runs/<workspace_id>/{workspace,baseline}` once an
-/// attempt's authoritative outputs (checkpoint, artifact, or recovery) are
-/// durably stored elsewhere, or the attempt was read-only. If neither
-/// publication nor recovery succeeded, retains the workspace for inspection.
-fn reclaim_attempt_workspace(attempt: &crate::usage::Attempt, workspace_id: &str) {
-    let safely_stored = attempt.review_only
-        || attempt.project_checkpoint.is_some()
-        || attempt.artifact.is_some()
-        || attempt.recovery.as_ref().is_some_and(|r| r.captured);
-    if !safely_stored {
-        return;
-    }
+/// Reclaim actions authorized by a durable `commit`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CommitReclaim {
+    workspace: bool,
+    superseded_checkpoint: bool,
+}
+/// Deletes disposable `runs/<workspace_id>/{workspace,baseline}` once `commit`
+/// confirms the attempt's authoritative outputs are durably stored elsewhere
+/// (or the attempt was read-only and not interrupted for inspection).
+fn reclaim_attempt_workspace(workspace_id: &str) {
     let Ok(workspace) = runtime::workspace(workspace_id) else {
         return;
     };
@@ -579,12 +581,12 @@ fn commit(
     mut outcome: Result<String, (control_agent::Status, String)>,
     stopping: bool,
     save: impl FnOnce(&mut State) -> std::io::Result<()>,
-) -> Result<(), ()> {
+) -> Result<CommitReclaim, ()> {
     let Some(run) = s.runtime.runs.get(id) else {
-        return Ok(());
+        return Ok(CommitReclaim::default());
     };
     if !crate::lifecycle::current(run, &attempt) {
-        return Ok(());
+        return Ok(CommitReclaim::default());
     }
     if stopping && !matches!(&outcome, Err((control_agent::Status::Interrupted, _))) {
         outcome = Err((control_agent::Status::Interrupted, "Control stopped during this attempt. Its workspace and diagnostics are retained; the previous published checkpoint is unchanged. Retry explicitly after restart.".into()));
@@ -750,6 +752,17 @@ fn commit(
             },
         ),
     };
+    let reclaim = CommitReclaim {
+        workspace: !stopping
+            && status != RunStatus::Interrupted
+            && (published_project.is_some()
+                || published.is_some()
+                || attempt.review_only
+                || attempt.recovery.as_ref().is_some_and(|r| r.captured)
+                || (status == RunStatus::Waiting
+                    && (attempt.project_checkpoint.is_some() || attempt.artifact.is_some()))),
+        superseded_checkpoint: !stopping && published_project.is_some(),
+    };
     let previous_status = std::mem::replace(&mut r.status, status.clone());
     let previous_result = std::mem::replace(&mut *r.result, result);
     // A turn cut off before its handoff leaves a host-written note so the
@@ -853,7 +866,7 @@ fn commit(
         }
         return Err(());
     }
-    Ok(())
+    Ok(reclaim)
 }
 #[cfg(test)]
 pub(crate) fn checkpoint_next(

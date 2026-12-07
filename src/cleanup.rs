@@ -14,6 +14,8 @@ use std::{collections::HashSet, fs, io, path::Path};
 pub struct DeleteSummary {
     pub deleted_chats: usize,
     pub deleted_runs: usize,
+    #[serde(skip)]
+    pub deleted_archived_runs: usize,
     pub chat_ids: Vec<String>,
 }
 
@@ -47,6 +49,44 @@ pub(crate) struct Referenced {
     pub watches: HashSet<String>,
 }
 
+fn collect_project_refs(
+    project: &crate::projects::Project,
+    grants: &mut HashSet<String>,
+    checkpoints: &mut HashSet<String>,
+) {
+    let mut current = Some(project);
+    let mut depth = 0usize;
+    while let Some(proj) = current {
+        if let Some(grant) = &proj.grant {
+            grants.insert(grant.clone());
+        }
+        if let Some(head) = &proj.head {
+            checkpoints.insert(head.clone());
+        }
+        depth += 1;
+        if depth >= 16 {
+            break;
+        }
+        current = proj.previous.as_deref();
+    }
+}
+
+fn project_references_checkpoint(project: &crate::projects::Project, checkpoint_id: &str) -> bool {
+    let mut current = Some(project);
+    let mut depth = 0usize;
+    while let Some(proj) = current {
+        if proj.head.as_deref() == Some(checkpoint_id) {
+            return true;
+        }
+        depth += 1;
+        if depth >= 16 {
+            break;
+        }
+        current = proj.previous.as_deref();
+    }
+    false
+}
+
 impl Referenced {
     pub(crate) fn of(state: &State) -> Self {
         let mut refs = Self {
@@ -61,18 +101,32 @@ impl Referenced {
         };
         for chat in &state.chats {
             refs.chats.insert(chat.id.clone());
-            if let Some(project) = &chat.project {
-                if let Some(grant) = &project.grant {
-                    refs.grants.insert(grant.clone());
-                }
-                if let Some(head) = &project.head {
-                    refs.checkpoints.insert(head.clone());
-                }
+            if let Some(workspace) = &chat.workspace {
+                refs.artifacts.insert(workspace.clone());
             }
+            if let Some(improve) = &chat.improve_workspace {
+                refs.artifacts.insert(improve.clone());
+            }
+            if let Some(project) = &chat.project {
+                collect_project_refs(project, &mut refs.grants, &mut refs.checkpoints);
+            }
+        }
+        for pub_entry in &state.github_publications {
+            refs.artifacts.insert(pub_entry.artifact.clone());
         }
         for run in state.runtime.runs.iter() {
             refs.runs.insert(run.id().as_str().to_owned());
             let active = !run.status.is_finished();
+            let resumable = run.status.is_resumable();
+            if let Some(cont) = run.continuation.as_deref() {
+                refs.checkpoints.insert(cont.checkpoint.clone());
+                if let Some(base) = &cont.project_base {
+                    refs.checkpoints.insert(base.clone());
+                }
+                if let Some(parent) = &cont.published_parent {
+                    refs.artifacts.insert(parent.clone());
+                }
+            }
             for attempt in &run.attempts {
                 if let Some(artifact) = &attempt.artifact {
                     refs.artifacts.insert(artifact.clone());
@@ -86,7 +140,10 @@ impl Referenced {
                 if let Some(project) = &attempt.project {
                     refs.grants.insert(project.clone());
                 }
-                if active {
+                if let Some(base) = &attempt.project_base {
+                    refs.checkpoints.insert(base.clone());
+                }
+                if active || resumable {
                     if let Some(parent) = &attempt.project_parent {
                         refs.checkpoints.insert(parent.clone());
                     }
@@ -100,6 +157,9 @@ impl Referenced {
                     }
                     if let Some(base) = &recovery.base {
                         refs.artifacts.insert(base.clone());
+                    }
+                    if let Some(proj) = &recovery.project {
+                        refs.grants.insert(proj.clone());
                     }
                     if let Some(project_base) = &recovery.project_base {
                         refs.checkpoints.insert(project_base.clone());
@@ -124,17 +184,29 @@ impl Referenced {
 }
 
 /// Whether `checkpoint_id` is still referenced by any live chat head, active
-/// run, or recovery candidate. Used after a turn advances `project.head`.
+/// run, continuation, or recovery candidate. Used after a turn advances `project.head`.
 pub(crate) fn checkpoint_referenced(state: &State, checkpoint_id: &str) -> bool {
     for chat in &state.chats {
-        if chat.project.as_ref().and_then(|p| p.head.as_deref()) == Some(checkpoint_id) {
+        if chat
+            .project
+            .as_ref()
+            .is_some_and(|p| project_references_checkpoint(p, checkpoint_id))
+        {
             return true;
         }
     }
     for run in state.runtime.runs.iter() {
-        let active = !run.status.is_finished();
+        if let Some(cont) = run.continuation.as_deref()
+            && (cont.checkpoint == checkpoint_id || cont.project_base.as_deref() == Some(checkpoint_id))
+        {
+            return true;
+        }
+        let active_or_resumable = !run.status.is_finished() || run.status.is_resumable();
         for attempt in &run.attempts {
-            if active
+            if attempt.project_base.as_deref() == Some(checkpoint_id) {
+                return true;
+            }
+            if active_or_resumable
                 && (attempt.project_parent.as_deref() == Some(checkpoint_id)
                     || attempt.project_checkpoint.as_deref() == Some(checkpoint_id))
             {
@@ -211,15 +283,24 @@ fn remove_chats(state: &mut State, ids: &HashSet<String>, also_finished_orphan_r
 
     let surviving_chats: HashSet<String> = state.chats.iter().map(|c| c.id.clone()).collect();
     let before_runs = state.runtime.runs.len();
+    let mut deleted_archived_runs = 0usize;
     let kept_runs: Vec<_> = std::mem::take(&mut state.runtime.runs)
         .into_runs()
-        .filter(|run| match run.chat_id.as_deref() {
-            Some(chat) if ids.contains(chat) => false,
-            Some(chat) if also_finished_orphan_runs && run.status.is_finished() && !surviving_chats.contains(chat) => {
-                false
+        .filter(|run| {
+            let keep = match run.chat_id.as_deref() {
+                Some(chat) if ids.contains(chat) => false,
+                Some(chat)
+                    if also_finished_orphan_runs && run.status.is_finished() && !surviving_chats.contains(chat) =>
+                {
+                    false
+                }
+                None if also_finished_orphan_runs && run.status.is_finished() => false,
+                _ => true,
+            };
+            if !keep && run.archived() {
+                deleted_archived_runs += 1;
             }
-            None if also_finished_orphan_runs && run.status.is_finished() => false,
-            _ => true,
+            keep
         })
         .collect();
     let deleted_runs = before_runs.saturating_sub(kept_runs.len());
@@ -234,10 +315,9 @@ fn remove_chats(state: &mut State, ids: &HashSet<String>, also_finished_orphan_r
     state.ports.retain(|p| !ids.contains(&p.chat));
     state.web_grants.retain(|g| !ids.contains(g.chat()));
     state.agent_messages.retain(|m| !ids.contains(&m.chat));
-    state
-        .collective
-        .posts
-        .retain(|p| p.chat.as_deref().is_none_or(|c| !ids.contains(c)));
+    // Never remove entries from the middle of append-only `collective.posts`:
+    // surviving room watchers and bot cursors index into `posts` by position.
+    state.collective.room_watches.retain(|w| !ids.contains(&w.chat));
     state.collective.claims.retain(|c| !ids.contains(&c.owner));
 
     // Also drop compaction chat opt-ins/opt-outs for deleted chats.
@@ -247,6 +327,7 @@ fn remove_chats(state: &mut State, ids: &HashSet<String>, also_finished_orphan_r
     DeleteSummary {
         deleted_chats,
         deleted_runs,
+        deleted_archived_runs,
         chat_ids: removed_ids,
     }
 }
@@ -277,6 +358,20 @@ pub(crate) fn delete_finished_chats(state: &mut State) -> DeleteSummary {
     for service in state.services.iter() {
         if service.resource.phase.reserves_capacity() {
             busy_roots.insert(lineage.team_root(service.resource.owner.chat.as_str()).to_owned());
+        }
+    }
+    // Preserve armed/sleeping bots, scheduled tasks, live watches, and pending folder imports.
+    for chat in state.chats.iter() {
+        if crate::bots::defined(state, &chat.id)
+            || chat.scheduled_task.is_some()
+            || chat.project.as_ref().is_some_and(|p| p.pending)
+        {
+            busy_roots.insert(lineage.team_root(&chat.id).to_owned());
+        }
+    }
+    for watch in state.watches.iter() {
+        if watch.active() {
+            busy_roots.insert(lineage.team_root(&watch.chat).to_owned());
         }
     }
     let removable: HashSet<String> = state
@@ -311,12 +406,12 @@ fn dir_bytes(path: &Path) -> u64 {
     total
 }
 
-fn remove_entry(path: &Path, dry_run: bool) -> u64 {
+fn remove_entry(path: &Path, dry_run: bool) -> Option<u64> {
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return None;
     };
     if meta.file_type().is_symlink() {
-        return 0;
+        return None;
     }
     let bytes = dir_bytes(path);
     if !dry_run {
@@ -326,7 +421,7 @@ fn remove_entry(path: &Path, dry_run: bool) -> u64 {
             let _ = fs::remove_file(path);
         }
     }
-    bytes
+    Some(bytes)
 }
 
 fn prune_dir(directory: &Path, keep: impl Fn(&str) -> bool, dry_run: bool) -> (usize, u64) {
@@ -343,28 +438,42 @@ fn prune_dir(directory: &Path, keep: impl Fn(&str) -> bool, dry_run: bool) -> (u
         if keep(name) {
             continue;
         }
-        bytes = bytes.saturating_add(remove_entry(&entry.path(), dry_run));
-        removed += 1;
+        if let Some(reclaimed) = remove_entry(&entry.path(), dry_run) {
+            bytes = bytes.saturating_add(reclaimed);
+            removed += 1;
+        }
     }
     (removed, bytes)
 }
 
 /// Prunes unreferenced files under the managed run/chat subdirectories of
-/// `state_dir`. Never touches state files, credentials, knowledge, or images.
+/// `state_dir`. Never touches state files, shared journals (`contexts.jsonl`,
+/// `summaries/`), credentials, knowledge, or images.
+#[cfg(test)]
 pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> PruneReport {
     let refs = Referenced::of(state);
+    prune_disk_refs_in(state_dir, &refs, dry_run)
+}
+
+pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: bool) -> PruneReport {
     let mut report = PruneReport {
         dry_run,
         ..Default::default()
     };
+    // Staging `.pending-*` directories belong to live in-flight workers or folder imports.
+    let in_flight = |name: &str| name.starts_with(".pending-");
 
-    let (count, bytes) = prune_dir(&state_dir.join("runs"), |name| refs.workspaces.contains(name), dry_run);
+    let (count, bytes) = prune_dir(
+        &state_dir.join("runs"),
+        |name| in_flight(name) || refs.workspaces.contains(name),
+        dry_run,
+    );
     report.run_dirs_removed = count;
     report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
 
     let (count, bytes) = prune_dir(
         &state_dir.join("artifacts"),
-        |name| refs.artifacts.contains(name),
+        |name| in_flight(name) || refs.artifacts.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.artifacts_removed = count;
@@ -372,7 +481,7 @@ pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> P
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/checkpoints"),
-        |name| refs.checkpoints.contains(name),
+        |name| in_flight(name) || refs.checkpoints.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.checkpoints_removed = count;
@@ -380,7 +489,7 @@ pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> P
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/grants"),
-        |name| refs.grants.contains(name),
+        |name| in_flight(name) || refs.grants.contains(name),
         dry_run,
     );
     report.grants_removed = count;
@@ -388,63 +497,50 @@ pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> P
 
     let (count, bytes) = prune_dir(
         &state_dir.join("recovery"),
-        |name| refs.recovery.contains(name),
+        |name| in_flight(name) || refs.recovery.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.recovery_removed = count;
     report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
 
-    let (count, bytes) = prune_dir(&state_dir.join("watches"), |name| refs.watches.contains(name), dry_run);
+    let (count, bytes) = prune_dir(
+        &state_dir.join("watches"),
+        |name| in_flight(name) || refs.watches.contains(name),
+        dry_run,
+    );
     report.watches_removed = count;
     report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
 
-    // Per-chat history files (`history/<chat_id>*`), keeping `history/runs` (managed by archive).
+    // Per-chat history files (`history/<chat_id>.*`), keeping `history/runs`
+    // (managed by archive) and shared `history/_runs.jsonl`.
     let (count, bytes) = prune_dir(
         &state_dir.join("history"),
         |name| {
-            name == "runs"
-                || refs
-                    .chats
-                    .iter()
-                    .any(|chat| name == chat || name.starts_with(&format!("{chat}.")))
+            let stem = name.split('.').next().unwrap_or(name);
+            name == "runs" || stem == "_runs" || refs.chats.contains(stem)
         },
         dry_run,
     );
     report.history_removed = count;
     report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
 
-    // Context traces and summaries belong to chats or runs; keep anything matching a surviving chat/run.
-    let (count, bytes) = prune_dir(
-        &state_dir.join("context-traces"),
-        |name| {
-            let stem = name.split('.').next().unwrap_or(name);
-            refs.runs.contains(stem) || refs.workspaces.contains(stem) || refs.runs.iter().any(|r| name.starts_with(r))
-        },
-        dry_run,
-    );
-    report.traces_removed = count;
-    report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
-
-    let (count, bytes) = prune_dir(
-        &state_dir.join("summaries"),
-        |name| {
-            let stem = name.split('.').next().unwrap_or(name);
-            refs.chats.contains(stem)
-        },
-        dry_run,
-    );
-    report.summaries_removed = count;
-    report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
-
+    // Shared `context-traces/contexts.jsonl` and content-addressed `summaries/`
+    // are intentionally preserved so live journals and compaction caches never break.
     report
 }
 
-pub(crate) fn prune_disk(state: &State, dry_run: bool) -> io::Result<PruneReport> {
+pub(crate) fn prune_disk_refs(refs: &Referenced, dry_run: bool) -> io::Result<PruneReport> {
     let dir = crate::config::state_directory().map_err(io::Error::other)?;
-    Ok(prune_disk_in(&dir, state, dry_run))
+    Ok(prune_disk_refs_in(&dir, refs, dry_run))
 }
 
-/// Operator MCP tool `control.chat.delete`.
+pub(crate) fn prune_disk(state: &State, dry_run: bool) -> io::Result<PruneReport> {
+    let refs = Referenced::of(state);
+    prune_disk_refs(&refs, dry_run)
+}
+
+/// Operator MCP tool `control.chat.delete` (state-only fallback for in-process callers;
+/// HTTP `/mcp` routes through `delete_store` to prune disk outside the lock).
 pub(crate) fn delete_tool(
     state: &mut State,
     arguments: &Value,
@@ -468,22 +564,18 @@ pub(crate) fn delete_tool(
         *state = snapshot;
         return Err("Could not save chat deletion to disk.");
     }
-    let disk = if cfg!(test) {
-        PruneReport::default()
-    } else {
-        prune_disk(state, false).unwrap_or_default()
-    };
     Ok(json!({
         "deleted": true,
         "id": input.id,
         "deleted_chats": summary.deleted_chats,
         "deleted_runs": summary.deleted_runs,
         "chat_ids": summary.chat_ids,
-        "disk": disk,
+        "disk": PruneReport::default(),
     }))
 }
 
-/// Operator MCP tool `control.state.prune`.
+/// Operator MCP tool `control.state.prune` (state-only fallback for in-process callers;
+/// HTTP `/mcp` routes through `prune_store` to prune disk outside the lock).
 pub(crate) fn prune_tool(
     state: &mut State,
     arguments: &Value,
@@ -508,16 +600,12 @@ pub(crate) fn prune_tool(
         if input.dry_run {
             let mut preview = state.clone();
             deleted = delete_finished_chats(&mut preview);
-            let mut report = if cfg!(test) {
-                PruneReport {
-                    dry_run: true,
-                    ..Default::default()
-                }
-            } else {
-                prune_disk(&preview, true).unwrap_or_default()
+            let report = PruneReport {
+                dry_run: true,
+                deleted_chats: deleted.deleted_chats,
+                deleted_runs: deleted.deleted_runs,
+                ..Default::default()
             };
-            report.deleted_chats = deleted.deleted_chats;
-            report.deleted_runs = deleted.deleted_runs;
             return Ok(serde_json::to_value(report).expect("prune report serializes"));
         }
         let snapshot = state.clone();
@@ -527,21 +615,18 @@ pub(crate) fn prune_tool(
             return Err("Could not save pruned state to disk.");
         }
     }
-    let mut report = if cfg!(test) {
-        PruneReport {
-            dry_run: input.dry_run,
-            ..Default::default()
-        }
-    } else {
-        prune_disk(state, input.dry_run).unwrap_or_default()
+    let report = PruneReport {
+        dry_run: input.dry_run,
+        deleted_chats: deleted.deleted_chats,
+        deleted_runs: deleted.deleted_runs,
+        ..Default::default()
     };
-    report.deleted_chats = deleted.deleted_chats;
-    report.deleted_runs = deleted.deleted_runs;
     Ok(serde_json::to_value(report).expect("prune report serializes"))
 }
 
-/// Store-level operator delete: mutates and compacts under lock, then reclaims
-/// orphaned disk files outside the state lock.
+/// Store-level operator delete: mutates and saves under lock (capturing only
+/// lightweight `Referenced` IDs, never holding a `State` clone across disk I/O),
+/// then reclaims orphaned disk files outside the state lock.
 pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Result<Value, &'static str> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -555,11 +640,11 @@ pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Re
     }
     let input: Input =
         serde_json::from_value(arguments.clone()).map_err(|_| "Expected chat id and optional include_children.")?;
-    let (summary, after) = store
+    let (summary, refs) = store
         .write(|state| {
             let snapshot = state.clone();
             let summary = delete_chat(state, &input.id, input.include_children)?;
-            let saved = if summary.deleted_runs > 0 {
+            let saved = if summary.deleted_archived_runs > 0 {
                 crate::storage::compact_reset_archive(state)
             } else {
                 crate::storage::save(state)
@@ -568,13 +653,13 @@ pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Re
                 *state = snapshot;
                 return Err("Could not save chat deletion to disk.");
             }
-            Ok((summary, state.clone()))
+            Ok((summary, Referenced::of(state)))
         })
         .map_err(|_| "State unavailable")??;
     let disk = if cfg!(test) {
         PruneReport::default()
     } else {
-        prune_disk(&after, false).unwrap_or_default()
+        prune_disk_refs(&refs, false).unwrap_or_default()
     };
     Ok(json!({
         "deleted": true,
@@ -587,6 +672,7 @@ pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Re
 }
 
 /// Store-level operator prune: optionally deletes finished chats under lock,
+/// computes lightweight `Referenced` IDs without pinning a `State` clone,
 /// then reclaims orphaned disk files outside the state lock.
 pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Result<Value, &'static str> {
     #[derive(Deserialize, Default)]
@@ -603,12 +689,12 @@ pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Res
         serde_json::from_value(arguments.clone())
             .map_err(|_| "Expected optional delete_finished_chats and dry_run booleans.")?
     };
-    let (deleted, after) = if input.delete_finished_chats && !input.dry_run {
+    let (deleted, refs) = if input.delete_finished_chats && !input.dry_run {
         store
             .write(|state| {
                 let snapshot = state.clone();
                 let deleted = delete_finished_chats(state);
-                let saved = if deleted.deleted_runs > 0 {
+                let saved = if deleted.deleted_archived_runs > 0 {
                     crate::storage::compact_reset_archive(state)
                 } else {
                     crate::storage::save(state)
@@ -617,16 +703,17 @@ pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Res
                     *state = snapshot;
                     return Err("Could not save pruned state to disk.");
                 }
-                Ok((deleted, state.clone()))
+                Ok((deleted, Referenced::of(state)))
             })
             .map_err(|_| "State unavailable")??
     } else if input.delete_finished_chats && input.dry_run {
         let mut preview = store.read(Clone::clone).map_err(|_| "State unavailable")?;
         let deleted = delete_finished_chats(&mut preview);
-        (deleted, preview)
+        let refs = Referenced::of(&preview);
+        (deleted, refs)
     } else {
-        let snapshot = store.read(Clone::clone).map_err(|_| "State unavailable")?;
-        (DeleteSummary::default(), snapshot)
+        let refs = store.read(Referenced::of).map_err(|_| "State unavailable")?;
+        (DeleteSummary::default(), refs)
     };
     let mut report = if cfg!(test) {
         PruneReport {
@@ -634,11 +721,21 @@ pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Res
             ..Default::default()
         }
     } else {
-        prune_disk(&after, input.dry_run).unwrap_or_default()
+        prune_disk_refs(&refs, input.dry_run).unwrap_or_default()
     };
     report.deleted_chats = deleted.deleted_chats;
     report.deleted_runs = deleted.deleted_runs;
     Ok(serde_json::to_value(report).expect("prune report serializes"))
+}
+
+fn server_unreachable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::NotFound
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::UnexpectedEof
+    )
 }
 
 /// CLI `control prune [--delete-chats] [--dry-run]`: calls the running server
@@ -663,11 +760,15 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
         "delete_finished_chats": delete_finished,
         "dry_run": dry_run,
     });
-    if let Ok(mut hive) = control_client::Hive::connect_configured()
-        && let Ok(value) = hive.tool("control.state.prune", payload.clone())
-    {
-        println!("{}", serde_json::to_string_pretty(&value).map_err(io::Error::other)?);
-        return Ok(());
+    if let Ok(mut hive) = control_client::Hive::connect_configured() {
+        match hive.tool("control.state.prune", payload) {
+            Ok(value) => {
+                println!("{}", serde_json::to_string_pretty(&value).map_err(io::Error::other)?);
+                return Ok(());
+            }
+            Err(error) if !server_unreachable(&error) => return Err(error),
+            Err(_) => {}
+        }
     }
     // Offline fallback when server is stopped (acquires exclusive state.lock).
     let _lock = crate::storage::lock()?;
@@ -683,7 +784,11 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
             return Ok(());
         }
         let d = delete_finished_chats(&mut state);
-        crate::storage::compact_reset_archive(&mut state)?;
+        if d.deleted_archived_runs > 0 {
+            crate::storage::compact_reset_archive(&mut state)?;
+        } else {
+            crate::storage::save(&mut state)?;
+        }
         d
     } else {
         DeleteSummary::default()
@@ -704,16 +809,24 @@ pub fn cli_chat(args: &[String]) -> io::Result<()> {
                 .ok_or_else(|| io::Error::other("Usage: control chat delete <CHAT_ID> [--keep-children]"))?;
             let include_children = !args[2..].iter().any(|a| a == "--keep-children");
             let payload = json!({"id": id, "include_children": include_children});
-            if let Ok(mut hive) = control_client::Hive::connect_configured()
-                && let Ok(value) = hive.tool("control.chat.delete", payload)
-            {
-                println!("{}", serde_json::to_string_pretty(&value).map_err(io::Error::other)?);
-                return Ok(());
+            if let Ok(mut hive) = control_client::Hive::connect_configured() {
+                match hive.tool("control.chat.delete", payload) {
+                    Ok(value) => {
+                        println!("{}", serde_json::to_string_pretty(&value).map_err(io::Error::other)?);
+                        return Ok(());
+                    }
+                    Err(error) if !server_unreachable(&error) => return Err(error),
+                    Err(_) => {}
+                }
             }
             let _lock = crate::storage::lock()?;
             let mut state = crate::storage::load()?;
             let summary = delete_chat(&mut state, id, include_children).map_err(io::Error::other)?;
-            crate::storage::compact_reset_archive(&mut state)?;
+            if summary.deleted_archived_runs > 0 {
+                crate::storage::compact_reset_archive(&mut state)?;
+            } else {
+                crate::storage::save(&mut state)?;
+            }
             let disk = prune_disk(&state, false)?;
             println!(
                 "{}",

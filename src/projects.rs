@@ -781,10 +781,13 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
             return Err(io::Error::other("Project directory depth exceeds 64"));
         }
         fs::DirBuilder::new().mode(0o700).create(destination)?;
-        #[cfg(target_os = "macos")]
-        let destination_fd = fs::File::open(destination)?;
         let mut names = crate::artifacts::directory_names(source, None)?;
         names.sort();
+        // Process regular files before recursing into subdirectories so the
+        // per-directory clone fd is closed before descending (bounding open fds).
+        #[cfg(target_os = "macos")]
+        let mut destination_fd: Option<fs::File> = None;
+        let mut subdirs: Vec<(std::ffi::OsString, fs::File, bool)> = Vec::new();
         for name in names {
             if name == "." || name == ".." {
                 continue;
@@ -806,26 +809,22 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
             let info = input.metadata()?;
             let target = destination.join(&name);
             if info.is_dir() {
-                walk(
-                    &input,
-                    &target,
-                    metadata,
-                    depth + 1,
-                    git_metadata || matches!(label, ".git" | ".control-git"),
-                    durability,
-                )?;
+                let child_git = git_metadata || matches!(label, ".git" | ".control-git");
+                subdirs.push((name, input, child_git));
             } else if info.is_file() {
                 #[cfg(target_os = "macos")]
                 {
                     use std::os::fd::AsRawFd;
                     use std::os::unix::ffi::OsStrExt;
+                    let dir_fd = match &destination_fd {
+                        Some(fd) => fd,
+                        None => destination_fd.insert(fs::File::open(destination)?),
+                    };
                     let name = std::ffi::CString::new(name.as_bytes())
                         .map_err(|_| io::Error::other("Invalid project filename"))?;
                     // APFS copy-on-write keeps project turns cheap without sharing
                     // writable inodes or following source paths a second time.
-                    if unsafe { libc::fclonefileat(input.as_raw_fd(), destination_fd.as_raw_fd(), name.as_ptr(), 0) }
-                        == 0
-                    {
+                    if unsafe { libc::fclonefileat(input.as_raw_fd(), dir_fd.as_raw_fd(), name.as_ptr(), 0) } == 0 {
                         fs::set_permissions(
                             &target,
                             fs::Permissions::from_mode(0o600 | (info.permissions().mode() & 0o111)),
@@ -850,7 +849,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                 let cloned = {
                     use std::os::fd::AsRawFd;
                     // FICLONE: instant CoW reflink on btrfs/XFS/bcachefs; falls back to copy on ext4.
-                    const FICLONE: libc::c_ulong = 0x4004_9409;
+                    const FICLONE: libc::Ioctl = 0x4004_9409 as libc::Ioctl;
                     unsafe { libc::ioctl(output.as_raw_fd(), FICLONE, input.as_raw_fd()) == 0 }
                 };
                 #[cfg(not(target_os = "linux"))]
@@ -871,6 +870,18 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                     "Project contains a socket, device or other special file",
                 ));
             }
+        }
+        #[cfg(target_os = "macos")]
+        drop(destination_fd);
+        for (name, input, child_git) in subdirs {
+            walk(
+                &input,
+                &destination.join(&name),
+                metadata,
+                depth + 1,
+                child_git,
+                durability,
+            )?;
         }
         if durability == Durability::Checkpoint {
             crate::artifacts::fsync_file(&fs::File::open(destination)?)?;
@@ -1028,8 +1039,22 @@ fn prepare_in(root: &Path, attempt: &crate::usage::Attempt, workspace: &Path) ->
             .parent()
             .ok_or_else(|| io::Error::other("Missing project workspace parent"))?,
     )?;
-    // The captured source is already durable and immutable, so only the writable
-    // attempt workspace needs a CoW working copy.
+    // The captured source is already validated, symlink-free, and durable, so
+    // an APFS whole-directory clonefile gives an O(1) CoW working copy in one
+    // syscall before falling back to file-by-file CoW/copy.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // `CLONE_NOFOLLOW` from `<sys/clonefile.h>` (0x0001): never follow symlinks.
+        const CLONE_NOFOLLOW: u32 = 0x0001;
+        if let (Ok(src), Ok(dst)) = (
+            std::ffi::CString::new(source.as_os_str().as_bytes()),
+            std::ffi::CString::new(workspace.as_os_str().as_bytes()),
+        ) && unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), CLONE_NOFOLLOW) } == 0
+        {
+            return Ok(());
+        }
+    }
     copy_tree_with(&source, workspace, true, Durability::WorkingCopy)
 }
 /// Removes an unreferenced project checkpoint directory after callers verify no
