@@ -214,6 +214,7 @@ dependencies = [
  "control-secrets",
  "control-tui",
  "control-url-names",
+ "control-web",
  "libc",
  "reqwest",
  "ring",
@@ -295,6 +296,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -552,6 +554,18 @@ dependencies = [
 [[package]]
 name = "control-url-names"
 version = "0.1.0"
+
+[[package]]
+name = "control-web"
+version = "0.1.0"
+dependencies = [
+ "control-client",
+ "control-effect",
+ "control-http",
+ "reqwest",
+ "rustls",
+ "webpki-roots 1.0.12",
+]
 
 [[package]]
 name = "convert_case"

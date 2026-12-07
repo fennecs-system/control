@@ -75,13 +75,22 @@ impl Access {
         method == "GET" && self.render.open(target.split('?').next().unwrap_or(target)).is_some()
     }
     fn authorized(&self, header: &str) -> bool {
-        header
+        let cookie_ok = header
             .lines()
             .filter_map(|l| l.split_once(':'))
             .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
             .flat_map(|(_, v)| v.split(';'))
             .filter_map(|c| c.trim().split_once('='))
-            .any(|(name, value)| name == "control_operator" && equal(value, &self.session))
+            .any(|(name, value)| name == "control_operator" && equal(value, &self.session));
+        if cookie_ok {
+            return true;
+        }
+        header
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .filter_map(|(_, v)| v.trim().strip_prefix("Bearer ").or_else(|| v.trim().strip_prefix("bearer ")))
+            .any(|token| equal(token.trim(), &self.session))
     }
     pub fn gate(&self, stream: &mut impl Write, method: &str, target: &str, header: &str) -> bool {
         if method == "GET" && target == "/health/build" {

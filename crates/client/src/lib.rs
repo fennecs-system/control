@@ -2,7 +2,7 @@
 use reqwest::{
     Url,
     blocking::Client,
-    header::{ACCEPT, COOKIE, HeaderMap, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, COOKIE, HeaderMap, HeaderValue},
 };
 use serde_json::{Value, json};
 use std::{
@@ -72,9 +72,12 @@ fn rejection(status: u16, body: &str) -> String {
 /// redirect, so the credential reaches only the configured origin; an `https`
 /// address refuses plain HTTP; TLS certificates are always verified (the
 /// builder's default, never relaxed here).
-fn operator_client(address: &ServerAddress, cookie: HeaderValue) -> io::Result<Client> {
+fn operator_client(address: &ServerAddress, cookie: HeaderValue, bearer: Option<HeaderValue>) -> io::Result<Client> {
     let mut headers = HeaderMap::new();
     headers.insert(COOKIE, cookie);
+    if let Some(bearer) = bearer {
+        headers.insert(AUTHORIZATION, bearer);
+    }
     headers.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
     headers.insert("mcp-protocol-version", HeaderValue::from_static(VERSION));
     Client::builder()
@@ -237,11 +240,12 @@ impl Hive {
             .to_owned())
     }
 
-    /// The configured server ([`ServerAddress::configured`]).
-    pub fn connect_configured() -> io::Result<Self> {
-        Self::connect(&ServerAddress::configured()?)
+    pub fn address(&self) -> &ServerAddress {
+        &self.address
     }
-    pub fn connect(address: &ServerAddress) -> io::Result<Self> {
+    /// Loads the local operator session token from `CONTROL_OPERATOR_FILE` or
+    /// the node state directory, checking private `0600` file permissions.
+    pub fn load_operator_token() -> io::Result<String> {
         let path = std::env::var_os("CONTROL_OPERATOR_FILE")
             .map(std::path::PathBuf::from)
             .map(Ok)
@@ -258,11 +262,22 @@ impl Hive {
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(failure("Invalid operator credential."));
         }
+        Ok(token)
+    }
+    /// The configured server ([`ServerAddress::configured`]).
+    pub fn connect_configured() -> io::Result<Self> {
+        Self::connect(&ServerAddress::configured()?)
+    }
+    pub fn connect(address: &ServerAddress) -> io::Result<Self> {
+        let token = Self::load_operator_token()?;
         let mut cookie = HeaderValue::from_str(&format!("control_operator={token}"))
             .map_err(|_| failure("Invalid operator credential."))?;
         cookie.set_sensitive(true);
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| failure("Invalid operator credential."))?;
+        bearer.set_sensitive(true);
         let mut hive = Self {
-            client: operator_client(address, cookie.clone())?,
+            client: operator_client(address, cookie.clone(), Some(bearer))?,
             address: address.clone(),
             endpoint: address.origin().join("mcp").unwrap().to_string(),
             next: AtomicU64::new(0),

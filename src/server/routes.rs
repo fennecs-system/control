@@ -63,26 +63,97 @@ impl Response {
     }
 }
 
+/// Network admission and surface policy for `control serve`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Policy {
+    /// Permit private LAN / Tailscale CGNAT / `.local` Host and Origin headers.
+    pub(crate) allow_lan: bool,
+    /// Explicit additional allowed `Origin` values (e.g. `https://studio.ts.net`).
+    pub(crate) allowed_origins: Vec<String>,
+    /// Serve only API / machine endpoints (`/mcp`, `/events`, `/health`,
+    /// `/secrets/value`, `/unlock`, sealed artifact paths), refusing HTML UI routes.
+    pub(crate) headless: bool,
+}
+impl Policy {
+    #[cfg(test)]
+    pub(crate) fn loopback() -> Self {
+        Self::default()
+    }
+    pub(crate) fn allows_host(&self, host: &str) -> bool {
+        let local_host = ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+            host == *name
+                || host
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with(':') && rest[1..].parse::<u16>().is_ok())
+        });
+        if local_host {
+            return true;
+        }
+        let host_only = strip_port(host);
+        if self.allow_lan && control_client::address::is_private_lan_host(host_only) {
+            return true;
+        }
+        self.allowed_origins.iter().any(|origin| {
+            origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))
+                .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+        })
+    }
+    pub(crate) fn allows_origin(&self, host: &str, origin: &str, sealed: bool) -> bool {
+        if origin == format!("http://{host}") || (origin == "null" && sealed) {
+            return true;
+        }
+        if self.allow_lan && origin == format!("https://{host}") {
+            return true;
+        }
+        self.allowed_origins
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(origin))
+    }
+    pub(crate) fn allows_target(&self, method: &str, target: &str, access: &access::Access) -> bool {
+        if !self.headless {
+            return true;
+        }
+        let path = target.split_once('?').map_or(target, |(p, _)| p);
+        matches!(path, "/mcp" | "/events" | "/health" | "/health/build" | "/secrets/value")
+            || path.starts_with("/unlock/")
+            || access.sealed(method, target)
+    }
+}
+
+fn strip_port(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']')
+            .map_or(host, |(inner, _)| inner)
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, port)) if port.parse::<u16>().is_ok() => name,
+            _ => host,
+        }
+    }
+}
+
 /// Checks a request's head before its body is read: the loopback host and
 /// origin, operator access, and the body's declared length.
+#[cfg(test)]
 pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission {
+    admit_with(request, access, &Policy::loopback())
+}
+
+/// [`admit`] parameterized by [`Policy`] (loopback by default, or opt-in
+/// private LAN / TLS-proxy origins / headless API-only mode).
+pub(crate) fn admit_with(request: &Request<'_>, access: &access::Access, policy: &Policy) -> Admission {
     let Request { header, method, target } = *request;
-    // This service is local-only until an authenticated remote access layer exists.
     let host = host(header);
-    let local_host = ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
-        host == *name
-            || host
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(':') && rest[1..].parse::<u16>().is_ok())
-    });
     let origin = header
         .lines()
         .filter_map(|l| l.split_once(':'))
         .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
         .map(|(_, v)| v.trim());
     let mut answer = Vec::new();
-    let own = |v: &str| v == format!("http://{host}") || (v == "null" && access.sealed(method, target));
-    if !local_host || origin.is_some_and(|v| !own(v)) {
+    let sealed = access.sealed(method, target);
+    if !policy.allows_host(host) || origin.is_some_and(|v| !policy.allows_origin(host, v, sealed)) {
         let _ = control_http::respond(
             &mut answer,
             "403 Forbidden",
@@ -94,6 +165,17 @@ pub(crate) fn admit(request: &Request<'_>, access: &access::Access) -> Admission
         return Admission::Answer(answer);
     }
     if access.gate(&mut answer, method, target, header) {
+        return Admission::Answer(answer);
+    }
+    if !policy.allows_target(method, target, access) {
+        let _ = control_http::respond(
+            &mut answer,
+            "404 Not Found",
+            "text/plain",
+            b"Control backend is running in headless API mode. Connect with `control web` or `control tui`.\n",
+            "",
+            control_http::Policy::Page,
+        );
         return Admission::Answer(answer);
     }
     if method == "GET" && target == "/events" {

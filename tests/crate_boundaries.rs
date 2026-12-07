@@ -8,9 +8,10 @@ use std::process::Command;
 /// Each client-side crate, agent backend crate (and the root) with the only
 /// crates that may depend on it. Only the root links a backend, so no backend
 /// depends on another, on a client or on the root.
-const UPPER: [(&str, &[&str]); 10] = [
+const UPPER: [(&str, &[&str]); 11] = [
     ("control", &[]),
-    ("control-client", &["control", "control-tui", "control-discord"]),
+    ("control-client", &["control", "control-web", "control-tui", "control-discord"]),
+    ("control-web", &["control"]),
     ("control-tui", &["control"]),
     ("control-discord", &["control"]),
     ("control-codex", &["control"]),
@@ -104,6 +105,7 @@ fn leaf_crates_and_clients_do_not_depend_upwards() {
         "control",
         "control-protocol",
         "control-client",
+        "control-web",
         "control-delivery",
         "control-diff",
         "control-url-names",

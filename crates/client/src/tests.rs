@@ -196,7 +196,7 @@ fn the_credential_never_follows_a_redirect_to_another_origin() {
         .unwrap();
         head
     });
-    let client = operator_client(&address, secret_cookie()).unwrap();
+    let client = operator_client(&address, secret_cookie(), None).unwrap();
     let response = client
         .post(address.origin().join("mcp").unwrap())
         .body("{}")
@@ -222,7 +222,7 @@ fn an_https_address_never_sends_the_credential_over_plain_http() {
     let plain = TcpListener::bind("127.0.0.1:0").unwrap();
     plain.set_nonblocking(true).unwrap();
     let address = parse("https://127.0.0.1:8443").unwrap();
-    let client = operator_client(&address, secret_cookie()).unwrap();
+    let client = operator_client(&address, secret_cookie(), None).unwrap();
     let url = format!("http://{}/mcp", plain.local_addr().unwrap());
     assert!(client.post(url).body("{}").send().is_err());
     std::thread::sleep(Duration::from_millis(100));
@@ -260,7 +260,7 @@ fn tls_certificates_are_verified() {
         let read = rustls::Stream::new(&mut connection, &mut tcp).read_to_end(&mut plaintext);
         (read.is_ok(), plaintext)
     });
-    let client = operator_client(&address, secret_cookie()).unwrap();
+    let client = operator_client(&address, secret_cookie(), None).unwrap();
     let refused = client.post(address.origin().join("mcp").unwrap()).body("{}").send();
     assert!(refused.is_err(), "an untrusted certificate must fail the request");
     let (completed, plaintext) = server.join().unwrap();
@@ -284,4 +284,38 @@ fn refused_requests_say_why_without_echoing_html() {
         rejection(400, &"x".repeat(500)).len(),
         "Control rejected the request (HTTP 400): ".len() + 200
     );
+}
+
+#[test]
+fn private_lan_http_requires_opt_in_and_never_allows_public_ips() {
+    // Plain HTTP to LAN is refused without opt-in.
+    assert!("http://192.168.1.50:8080".parse::<ServerAddress>().is_err());
+    assert!("http://mac-studio.local:8080".parse::<ServerAddress>().is_err());
+    assert!("http://100.80.1.2:8080".parse::<ServerAddress>().is_err());
+
+    // With opt-in, RFC1918, Tailscale CGNAT, and .local mDNS parse as Lan.
+    for ok in [
+        "http://192.168.1.50:8080",
+        "http://10.0.0.12:8080",
+        "http://172.16.4.9:8080",
+        "http://100.80.1.2:8080",
+        "http://mac-studio.local:8080",
+    ] {
+        let parsed = ServerAddress::parse_with_lan(ok, true).expect(ok);
+        assert!(matches!(parsed, ServerAddress::Lan { .. }), "{ok} -> {parsed:?}");
+    }
+
+    // Even with opt-in, public IPs and public domains MUST still require HTTPS.
+    for public in [
+        "http://8.8.8.8:8080",
+        "http://1.1.1.1:8080",
+        "http://example.com:8080",
+        "http://evil.local.example.com:8080",
+    ] {
+        assert_eq!(
+            ServerAddress::parse_with_lan(public, true),
+            Err(AddressError::PlainHttpOffLoopback),
+            "public host {public} must never allow plain HTTP"
+        );
+    }
 }

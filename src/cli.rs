@@ -15,6 +15,7 @@ use std::io;
 #[derive(Debug, Default, PartialEq, Eq)]
 struct GlobalFlags {
     server: Option<String>,
+    allow_lan: bool,
 }
 impl GlobalFlags {
     fn extract(args: &[String]) -> io::Result<(Self, &[String])> {
@@ -29,16 +30,20 @@ impl GlobalFlags {
                     flags.server = Some(value.clone());
                     rest = &rest[2..];
                 }
+                "--allow-lan" => {
+                    flags.allow_lan = true;
+                    rest = &rest[1..];
+                }
                 _ => break,
             }
         }
         Ok((flags, rest))
     }
     fn address(&self) -> io::Result<Option<ServerAddress>> {
-        self.server
-            .as_deref()
-            .map(|flag| ServerAddress::resolve(Some(flag)))
-            .transpose()
+        if self.server.is_none() && !self.allow_lan {
+            return Ok(None);
+        }
+        ServerAddress::resolve_with_lan(self.server.as_deref(), self.allow_lan).map(Some)
     }
     fn connect(&self) -> io::Result<Hive> {
         match self.address()? {
@@ -205,6 +210,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 "This server build excludes the terminal UI; use a Control build with the tui feature.",
             ))
         }
+        Some("web") => {
+            let (listen, remote_flag, allow_lan) = parse_web_command(tail)?;
+            let remote = ServerAddress::resolve_with_lan(
+                remote_flag.or(global.server.as_deref()),
+                allow_lan || global.allow_lan,
+            )?;
+            let cfg = control_web::proxy::Config::load(listen, remote)?;
+            control_web::proxy::serve(&spawner, cfg)
+        }
+        Some("auth") => run_auth(tail, global.allow_lan),
         Some("config") => run_config(tail),
         Some("--check-worker") => {
             storage::initialize()?;
@@ -226,20 +241,160 @@ pub fn run(args: &[String]) -> io::Result<()> {
             result.map_err(io::Error::other)
         }
         None | Some("serve") => {
-            let addr = config::server_addr();
-            let socket: std::net::SocketAddr = addr.parse().map_err(|_| {
-                io::Error::other(format!(
-                    "CONTROL_ADDR must be a loopback IP:port, such as 127.0.0.1:8080; got {addr:?}"
-                ))
-            })?;
-            if !socket.ip().is_loopback() {
-                return Err(io::Error::other(
-                    "Control currently requires a loopback bind address.",
-                ));
-            }
-            server::serve(&spawner, &addr)
+            let (addr, policy) = parse_serve_command(tail, global.allow_lan)?;
+            server::serve(&spawner, &addr, policy)
         }
         Some(_) => Err(io::Error::other("Unknown command. Use control --help.")),
+    }
+}
+
+fn parse_serve_command(args: &[String], global_allow_lan: bool) -> io::Result<(String, server::routes::Policy)> {
+    let mut addr = config::server_addr();
+    let mut allow_lan = global_allow_lan || ServerAddress::lan_env_enabled();
+    let mut headless = false;
+    let mut allowed_origins: Vec<String> = std::env::var("CONTROL_ALLOWED_ORIGINS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--listen" => {
+                addr = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected IP:port after --listen"))?
+                    .clone();
+                i += 2;
+            }
+            "--allow-lan" => {
+                allow_lan = true;
+                i += 1;
+            }
+            "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--allowed-origin" => {
+                let origin = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected origin URL after --allowed-origin"))?;
+                allowed_origins.push(origin.clone());
+                i += 2;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Usage: control serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]",
+                ));
+            }
+        }
+    }
+    let socket: std::net::SocketAddr = addr.parse().map_err(|_| {
+        io::Error::other(format!(
+            "CONTROL_ADDR / --listen must be an IP:port, such as 127.0.0.1:8080; got {addr:?}"
+        ))
+    })?;
+    let ip = socket.ip();
+    let valid_bind = if allow_lan {
+        ip.is_loopback() || ip.is_unspecified() || control_client::address::is_private_lan_ip(ip)
+    } else {
+        ip.is_loopback()
+    };
+    if !valid_bind {
+        return Err(io::Error::other(if allow_lan {
+            "Refusing to bind plain HTTP to a public IP address. Bind to loopback, a private LAN IP, or 0.0.0.0 on a private network."
+        } else {
+            "Control requires a loopback bind address by default. Pass --allow-lan (or CONTROL_ALLOW_LAN=1) to serve on a private local network."
+        }));
+    }
+    Ok((
+        addr,
+        server::routes::Policy {
+            allow_lan,
+            allowed_origins,
+            headless,
+        },
+    ))
+}
+
+fn parse_web_command(args: &[String]) -> io::Result<(&str, Option<&str>, bool)> {
+    let mut listen = "127.0.0.1:8081";
+    let mut server: Option<&str> = None;
+    let mut allow_lan = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--listen" => {
+                listen = args
+                    .get(i + 1)
+                    .map(String::as_str)
+                    .ok_or_else(|| io::Error::other("Expected IP:port after --listen"))?;
+                i += 2;
+            }
+            "--server" => {
+                server = Some(
+                    args.get(i + 1)
+                        .map(String::as_str)
+                        .ok_or_else(|| io::Error::other("Expected server origin after --server"))?,
+                );
+                i += 2;
+            }
+            "--allow-lan" => {
+                allow_lan = true;
+                i += 1;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Usage: control web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]",
+                ));
+            }
+        }
+    }
+    Ok((listen, server, allow_lan))
+}
+
+fn run_auth(args: &[String], global_allow_lan: bool) -> io::Result<()> {
+    match args.first().map(String::as_str) {
+        Some("connect") => {
+            let origin = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control auth connect ORIGIN [--allow-lan]"))?;
+            let allow_lan = global_allow_lan || args.iter().any(|a| a == "--allow-lan");
+            let parsed = ServerAddress::parse_with_lan(origin, allow_lan).map_err(io::Error::other)?;
+            let mut token = String::new();
+            std::io::stdin().read_line(&mut token)?;
+            let token = token.trim();
+            if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(io::Error::other(
+                    "Expected a 64-character hex operator session token on stdin.",
+                ));
+            }
+            config::write_private(control_client::address::CONFIG_FILE, parsed.to_string().as_bytes())
+                .map_err(io::Error::other)?;
+            storage::initialize()?;
+            let path = config::state("operator-session").map_err(io::Error::other)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            use std::io::Write as _;
+            let mut file = options.open(path)?;
+            file.write_all(token.as_bytes())?;
+            file.sync_all()?;
+            println!("Configured remote Control backend: {parsed}");
+            Ok(())
+        }
+        _ => Err(io::Error::other(
+            "Usage: control auth connect ORIGIN [--allow-lan] < operator-session",
+        )),
     }
 }
 
@@ -522,9 +677,11 @@ fn parse_limits_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn print_help() {
     println!(
-        "control [--server ORIGIN] [serve | tui | mcp | status | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
-serve: local web/MCP server on CONTROL_ADDR (default 127.0.0.1:8080)\n\
-tui: Rust terminal client\n\
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
+serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
+web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
+auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
+tui [--server ORIGIN] [--allow-lan]: Rust terminal client\n\
 mcp [--scope read|chat|operator] [--root DIRECTORY] [--server ORIGIN]: stdio MCP bridge (--chat aliases --scope chat)\n\
 status: JSON snapshot of chats, bots, gates, runs, limits and accounts\n\
 gate list | decide KIND REQUEST [DECISION] [--chat ID] [--loopback] [--answer TEXT]: inspect or decide operator gates\n\

@@ -111,3 +111,51 @@ fn mcp_stdio_parses_scopes_and_server_flags() {
     );
     assert!(crate::mcp_stdio::parse_args(&words(&["--scope", "invalid"])).is_err());
 }
+
+#[test]
+fn serve_policy_enforces_loopback_by_default_and_allows_private_lan_opt_in() {
+    assert!(parse_serve_command(&words(&["--listen", "0.0.0.0:8080"]), false).is_err());
+    assert!(parse_serve_command(&words(&["--listen", "8.8.8.8:8080", "--allow-lan"]), false).is_err());
+    let (addr, policy) = parse_serve_command(
+        &words(&[
+            "--listen",
+            "0.0.0.0:8080",
+            "--allow-lan",
+            "--headless",
+            "--allowed-origin",
+            "https://studio.ts.net",
+        ]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(addr, "0.0.0.0:8080");
+    assert!(policy.allow_lan);
+    assert!(policy.headless);
+    assert_eq!(policy.allowed_origins, vec!["https://studio.ts.net"]);
+    assert!(policy.allows_host("192.168.1.50:8080"));
+    assert!(policy.allows_host("mac-studio.local:8080"));
+    assert!(!policy.allows_host("evil.example.com:8080"));
+    assert!(policy.allows_origin("192.168.1.50:8080", "http://192.168.1.50:8080", false));
+    assert!(policy.allows_origin("studio.ts.net", "https://studio.ts.net", false));
+
+    let access = crate::access::Access::for_tests(&"a".repeat(64));
+    assert!(policy.allows_target("POST", "/mcp", &access));
+    assert!(policy.allows_target("GET", "/events", &access));
+    assert!(policy.allows_target("GET", "/health", &access));
+    assert!(!policy.allows_target("GET", "/", &access));
+}
+
+#[test]
+fn web_command_parses_listen_server_and_lan_flags() {
+    let args = words(&[
+        "--listen",
+        "127.0.0.1:9000",
+        "--server",
+        "http://192.168.1.50:8080",
+        "--allow-lan",
+    ]);
+    let (listen, server, allow_lan) = parse_web_command(&args).unwrap();
+    assert_eq!(listen, "127.0.0.1:9000");
+    assert_eq!(server, Some("http://192.168.1.50:8080"));
+    assert!(allow_lan);
+}
