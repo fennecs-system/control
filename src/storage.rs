@@ -95,7 +95,6 @@ pub fn load() -> io::Result<State> {
     crate::history::recover(&state)?;
     crate::history::hydrate_text(&mut state)?;
     crate::turn_context::recover(&state)?;
-    changed |= crate::knowledge::migrate(&mut state);
     changed |= state.lens_library.merge_defaults();
     changed |= state.personas.merge_defaults();
     changed |= interrupt_active(&mut state);
@@ -149,6 +148,8 @@ fn recover(directory: &Path, data: Vec<u8>) -> io::Result<(State, Option<Recover
         schema: Schema,
         #[serde(rename = "_archive", default)]
         archive: archive::Archive,
+        #[serde(default)]
+        note: Option<String>,
     }
     let identity: Identity = serde_json::from_slice(&data).map_err(io::Error::other)?;
     let mut log = FileJournal::open(&directory.join(LOG))?;
@@ -177,7 +178,9 @@ fn recover(directory: &Path, data: Vec<u8>) -> io::Result<(State, Option<Recover
             );
         }
     }
-    let clean = identity.schema == ours && found.as_ref().is_some_and(|(_, patches)| patches.is_empty());
+    let clean = identity.schema == ours
+        && identity.note.is_none()
+        && found.as_ref().is_some_and(|(_, patches)| patches.is_empty());
     let (mut state, archived) = if clean || (found.is_none() && identity.schema == ours) {
         (
             serde_json::from_slice(&data).map_err(io::Error::other)?,

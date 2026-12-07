@@ -11,31 +11,29 @@ const PROCESSES: usize = 20;
 const BUDGET: Duration = Duration::from_secs(3);
 
 /// `spawner` starts the engine reads the live view waits on within its budget.
-pub fn http(
-    stream: &mut impl std::io::Write,
+pub(crate) fn http(
     shared: &Store,
     spawner: &Spawner,
     method: &str,
     path: &str,
     body: &[u8],
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     if path == "/tools/services/live" {
         let body = if method == "GET" {
             live(shared, spawner)
         } else {
             Err(fail("Use GET"))
         };
-        let _ = match body {
-            Ok(body) => control_http::respond(
-                stream,
+        let response = match body {
+            Ok(body) => Response::built(
                 "200 OK",
                 "application/json",
                 body.as_bytes(),
                 "",
                 control_http::Policy::Page,
             ),
-            Err(error) => control_http::respond(
-                stream,
+            Err(error) => Response::built(
                 "400 Bad Request",
                 "text/plain",
                 error.to_string().as_bytes(),
@@ -43,10 +41,10 @@ pub fn http(
                 control_http::Policy::Page,
             ),
         };
-        return true;
+        return Some(response);
     }
     if path != "/tools/services" {
-        return false;
+        return None;
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
     let return_chat = fields.get("return_chat").filter(|id| crate::chat::valid_id(id));
@@ -71,9 +69,8 @@ pub fn http(
             .map(|()| None),
         _ => Err(fail("Use GET or POST")),
     };
-    let _ = match result {
-        Ok(Some(page)) => control_http::respond(
-            stream,
+    let response = match result {
+        Ok(Some(page)) => Response::built(
             "200 OK",
             "text/html; charset=utf-8",
             page.as_bytes(),
@@ -82,8 +79,7 @@ pub fn http(
         ),
         Ok(None) => {
             let anchor = shared.read(|state| fragment(state, &place)).unwrap_or_default();
-            control_http::respond(
-                stream,
+            Response::built(
                 "303 See Other",
                 "text/plain",
                 b"",
@@ -91,8 +87,7 @@ pub fn http(
                 control_http::Policy::Page,
             )
         }
-        Err(error) => control_http::respond(
-            stream,
+        Err(error) => Response::built(
             "400 Bad Request",
             "text/html; charset=utf-8",
             crate::error_page(&error.to_string(), &back).as_bytes(),
@@ -100,7 +95,7 @@ pub fn http(
             control_http::Policy::Page,
         ),
     };
-    true
+    Some(response)
 }
 
 /// The operator's stop: the same transition an owning agent's stop makes. Ports

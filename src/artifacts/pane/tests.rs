@@ -564,9 +564,8 @@ fn a_render_path_opens_only_with_its_seal_and_only_its_outputs_files() {
     }
     // A sealed path is only ever a GET.
     let access = crate::access::Access::for_tests(SESSION);
-    let mut sink = Vec::new();
-    assert!(access.gate(&mut sink, "POST", &format!("{base}index.html"), ""));
-    assert!(!access.gate(&mut sink, "GET", &format!("{base}index.html"), ""));
+    assert!(access.gate("POST", &format!("{base}index.html"), "").is_some());
+    assert!(access.gate("GET", &format!("{base}index.html"), "").is_none());
     // With a valid seal, only files this chat published under this output,
     // with or without the cookie.
     let refused = [

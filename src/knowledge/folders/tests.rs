@@ -83,16 +83,16 @@ fn proposals_and_editor_saves_keep_empty_groups_when_the_last_note_moves() {
 #[test]
 fn empty_folders_and_ancestors_survive_reload_and_share_web_and_mcp() {
     let mut state = crate::State::default();
-    let mut response = Vec::new();
-    assert!(crate::knowledge::handle(
-        &mut response,
+    let response = crate::knowledge::handle(
         &mut state,
         |_: &mut crate::State| Ok(()),
         "POST",
         "/knowledge/folders/new",
         &crate::fields(""),
-        b"folder=Research+%26+Games%2F%3Cdraft%3E"
-    ));
+        b"folder=Research+%26+Games%2F%3Cdraft%3E",
+    )
+    .unwrap()
+    .into_bytes();
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 303"));
     let mut loaded: crate::State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     assert!(loaded.documents.is_empty());

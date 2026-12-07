@@ -648,16 +648,17 @@ fn live_folder_approval_errors_and_multiple_named_worktrees() {
             .unwrap()
             .request
             .clone();
-        let (mut response, mut effects) = (Vec::new(), Vec::new());
-        assert!(http(
-            &mut response,
+        let mut effects = Vec::new();
+        let response = http(
             &shared,
             "POST",
             &format!("/dm/{id}/project"),
             "",
             format!("request={request}&approve=yes").as_bytes(),
             &mut effects,
-        ));
+        )
+        .unwrap()
+        .into_bytes();
         let spawner = crate::test_support::threads();
         effects.into_iter().for_each(|effect| {
             let _ = spawner.run(effect);
@@ -785,17 +786,10 @@ impl Drop for Held {
     }
 }
 fn exchange(shared: &Store, method: &str, path: &str, query: &str, body: &str, save: Submit) -> String {
-    let (mut response, mut effects) = (Vec::new(), Vec::new());
-    assert!(http_in(
-        &mut response,
-        shared,
-        method,
-        path,
-        query,
-        body.as_bytes(),
-        save,
-        &mut effects,
-    ));
+    let mut effects = Vec::new();
+    let response = http_in(shared, method, path, query, body.as_bytes(), save, &mut effects)
+        .unwrap()
+        .into_bytes();
     // As the socket edge does: the reply first, then the work it asked for.
     let spawner = crate::test_support::threads();
     effects.into_iter().for_each(|effect| {
@@ -1763,18 +1757,11 @@ fn approval_returns_the_import_as_a_job_and_a_refused_start_is_shown_for_retry()
     let shared = crate::store::Store::new(initial);
     let page = format!("/dm/{id}/project");
     let request = pending_request(&shared);
-    let (mut response, mut effects) = (Vec::new(), Vec::new());
+    let mut effects = Vec::new();
     let body = format!("request={request}&approve=yes");
-    assert!(http_in(
-        &mut response,
-        &shared,
-        "POST",
-        &page,
-        "",
-        body.as_bytes(),
-        durable,
-        &mut effects
-    ));
+    let response = http_in(&shared, "POST", &page, "", body.as_bytes(), durable, &mut effects)
+        .unwrap()
+        .into_bytes();
     // The reply is decided before anything starts: it promises a started import.
     assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 303"));
     assert_eq!(effects.len(), 1);

@@ -661,12 +661,6 @@ fn write_routes_match_their_pinned_bytes() {
         ),
         ("write_room_rejected", "/room", "", "channel=nowhere&message=Lost"),
         (
-            "write_spawn",
-            "/spawn",
-            "",
-            "objective=Pinned+spawn&provider=Self-hosted",
-        ),
-        (
             "write_chat_send",
             "/dm/c-100-2/messages",
             "",
@@ -960,8 +954,10 @@ fn operator_fixture() -> State {
     state
         .collective
         .decide_access(Some(1), crate::collective::RequestStatus::Denied);
-    *state.note = "Notes link [[Plan]] & <more>".into();
-    crate::knowledge::migrate(&mut state);
+    state.documents.insert(
+        0,
+        crate::knowledge::Document::scratchpad("Notes link [[Plan]] & <more>").into(),
+    );
     state
 }
 

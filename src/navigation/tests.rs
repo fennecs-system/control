@@ -118,16 +118,9 @@ fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
     assert_eq!(location("view=hub").as_deref(), Some("/?view=monitor"));
     assert_eq!(location("view=overview").as_deref(), Some("/?view=monitor"));
     assert_eq!(location("view=monitor"), None);
-    let mut response = Vec::new();
-    assert!(crate::session_http::handle(
-        &mut response,
-        &mut state,
-        "GET",
-        "/dms?new=1",
-        "none",
-        "",
-        &[]
-    ));
+    let response = crate::session_http::handle(&mut state, "GET", "/dms?new=1", "none", "", &[])
+        .unwrap()
+        .into_bytes();
     let landing = String::from_utf8(response).unwrap();
     assert!(landing.contains("<h2>New DM</h2>") && landing.contains("id='chat-list-new'"));
     assert!(

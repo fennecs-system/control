@@ -206,10 +206,11 @@ fn a_reply_that_showed_a_pending_change_waits_until_it_is_durable() {
             String::from_utf8(reply).unwrap()
         });
         // Routes that read state their own way (MCP, bots, ports, ...) answer
-        // through a gated stream, which waits before its first byte.
+        // through `gated_response`, which waits for the newest released change.
         let gated = scope.spawn(|| {
-            let mut reply = Vec::new();
-            std::io::Write::write_all(&mut crate::store::Gated::new(&mut reply, &store), b"ok").unwrap();
+            let reply =
+                crate::server::routes::gated_response(&store, crate::server::routes::Response::Built(b"ok".to_vec()));
+            assert_eq!(reply.into_bytes(), b"ok");
             replied_gated.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(Duration::from_millis(50));

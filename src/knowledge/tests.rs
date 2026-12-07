@@ -11,21 +11,19 @@ fn fields(id: &str, title: &str, body: &str, rev: u64) -> HashMap<String, String
     .collect()
 }
 #[test]
-fn legacy_draft_is_preserved_and_migration_is_idempotent() {
-    let mut s = State {
-        note: String::from("  Original draft\n[[other]]\n").into(),
-        saved: true.into(),
-        ..Default::default()
-    };
-    migrate(&mut s);
-    migrate(&mut s);
+fn scratchpad_document_round_trips_through_state_json() {
+    let body = "  Original draft\n[[other]]\n";
+    let mut s = State::default();
+    let mut doc = Document::scratchpad(body);
+    doc.revision = 1;
+    s.documents.push(doc.into());
     assert_eq!(s.documents.len(), 1);
-    assert_eq!(s.documents[0].body, *s.note);
+    assert_eq!(s.documents[0].body, body);
     assert_eq!(s.documents[0].revision, 1);
     assert!(s.documents[0].saved_at.is_none());
     let bytes = serde_json::to_vec(&s).unwrap();
     let loaded: State = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(loaded.documents[0].body, *s.note);
+    assert_eq!(loaded.documents[0].body, body);
 }
 #[test]
 fn saves_are_durable_or_rolled_back_and_detect_stale_edits() {
@@ -112,16 +110,9 @@ fn graph_uses_real_links_and_escapes_notes() {
 fn refused_save_response_bytes_are_pinned() {
     let mut state = State::default();
     state.documents.retain(|d| d.id != "scratchpad");
-    let mut out = Vec::new();
-    assert!(handle(
-        &mut out,
-        &mut state,
-        crate::storage::save,
-        "POST",
-        "/save",
-        &HashMap::new(),
-        b""
-    ));
+    let out = handle(&mut state, crate::storage::save, "POST", "/save", &HashMap::new(), b"")
+        .unwrap()
+        .into_bytes();
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 17\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\nNo draft to save."

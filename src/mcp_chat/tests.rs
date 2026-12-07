@@ -1091,20 +1091,20 @@ fn chat_goal_sends_one_goal_command_and_shows_refusals() {
 
 /// Knowledge → Review's form, as the operator posts it.
 fn operator_review(state: &mut crate::State, id: &str, decision: &str) -> String {
-    let mut out = Vec::new();
     let body = format!(
         "id={}&decision={decision}&response=json",
         id.trim_start_matches("claim:")
     );
-    assert!(crate::knowledge::handle(
-        &mut out,
+    let out = crate::knowledge::handle(
         state,
         crate::storage::save,
         "POST",
         "/review",
         &Default::default(),
-        body.as_bytes()
-    ));
+        body.as_bytes(),
+    )
+    .unwrap()
+    .into_bytes();
     String::from_utf8(out).unwrap()
 }
 fn proposed_id(text: &str) -> String {

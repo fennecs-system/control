@@ -348,13 +348,10 @@ fn perform(next: Next) -> io::Result<Value> {
     }
 }
 
-pub(crate) fn http(stream: &mut impl std::io::Write, state: &Store, method: &str, path: &str, query: &str) -> bool {
-    let Some(chat) = path
+pub(crate) fn http(state: &Store, method: &str, path: &str, query: &str) -> Option<crate::server::routes::Response> {
+    let chat = path
         .strip_prefix("/dm/")
-        .and_then(|p| p.strip_suffix("/compaction/read"))
-    else {
-        return false;
-    };
+        .and_then(|p| p.strip_suffix("/compaction/read"))?;
     let result = (|| {
         if method != "GET" {
             return Err(io::Error::other("Read-only endpoint"));
@@ -398,15 +395,13 @@ pub(crate) fn http(stream: &mut impl std::io::Write, state: &Store, method: &str
         Ok(value) => ("200 OK", page(chat, &value)),
         Err(error) => ("400 Bad Request", crate::escape(&error.to_string())),
     };
-    let _ = control_http::respond(
-        stream,
+    Some(crate::server::routes::Response::built(
         status,
         "text/html; charset=utf-8",
         body.as_bytes(),
         "",
         control_http::Policy::Page,
-    );
-    true
+    ))
 }
 
 fn page(chat: &str, value: &Value) -> String {

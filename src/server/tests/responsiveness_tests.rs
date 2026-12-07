@@ -6,11 +6,8 @@ use std::io::Write;
 #[test]
 fn page_assembly_preserves_literal_template_and_demo_text_in_documents() {
     let text = "{{tools}} DEMO AGENTS 3 sources · 2 tools {{title}} {{lens}} {{content}}";
-    let mut state = State {
-        note: String::from(text).into(),
-        ..Default::default()
-    };
-    knowledge::migrate(&mut state);
+    let mut state = State::default();
+    state.documents.push(knowledge::Document::scratchpad(text).into());
     let page = render(&state, "editor", "engineering", "general");
     assert!(page.contains(text), "Document text was rewritten by page assembly");
     assert_eq!(state.documents[0].body, text);
@@ -33,7 +30,9 @@ fn socket_writes_release_state_even_when_the_client_stalls_or_disconnects() {
     // The socket writes the reply once it is built, so after the state is released.
     let reply = state_reply(&state, |response, state, _| {
         state.runtime.notice = "committed".into();
-        session_http::handle(response, state, "GET", "/dms", "none", "", b"");
+        if let Some(reply) = session_http::handle(state, "GET", "/dms", "none", "", b"") {
+            *response = reply.into_bytes();
+        }
     });
     let _ = DisconnectedClient(&state).write_all(&reply);
     assert_eq!(state.guard().unwrap().runtime.notice, "committed");

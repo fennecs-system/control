@@ -71,8 +71,8 @@ impl Sink for Dying {
 
 /// Save `n` of the child's fixed sequence.
 fn step(state: &mut State, n: usize) {
-    *state.note = format!("save {n}");
-    state.messages.push(format!("message {n}"));
+    *state.collective.notice = format!("save {n}");
+    state.discord_seen.push(format!("message {n}"));
 }
 fn record(directory: &Path, name: &str, n: usize) {
     let mut file = fs::OpenOptions::new()
@@ -169,7 +169,7 @@ fn crash_and_recover(test: &str, released: bool) {
         let (applied, acknowledged) = (recorded(&directory, "applied"), recorded(&directory, "acknowledged"));
         let (state, _) = recover(&directory, read_checkpoint(&directory).unwrap().unwrap()).unwrap();
         archives().lock().unwrap().remove(&directory);
-        let recovered = state.messages.len();
+        let recovered = state.discord_seen.len();
         let mut expected = State::default();
         (1..=recovered).for_each(|n| step(&mut expected, n));
         assert!(

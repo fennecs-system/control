@@ -96,29 +96,26 @@ impl Access {
             })
             .any(|token| equal(token.trim(), &self.session))
     }
-    pub fn gate(&self, stream: &mut impl Write, method: &str, target: &str, header: &str) -> bool {
+    pub(crate) fn gate(&self, method: &str, target: &str, header: &str) -> Option<crate::server::routes::Response> {
+        use crate::server::routes::Response;
         if method == "GET" && target == "/health/build" {
             let body = serde_json::to_string(&crate::build_info::current()).expect("Build metadata is serializable");
-            let _ = control_http::respond(
-                stream,
+            return Some(Response::built(
                 "200 OK",
                 "application/json",
                 body.as_bytes(),
                 "",
                 control_http::Policy::Access,
-            );
-            return true;
+            ));
         }
         if method == "GET" && target == "/health" {
-            let _ = control_http::respond(
-                stream,
+            return Some(Response::built(
                 "200 OK",
                 "text/plain",
                 b"Control is running.",
                 "",
                 control_http::Policy::Access,
-            );
-            return true;
+            ));
         }
         if method == "GET"
             && let Some(rest) = target.strip_prefix("/unlock")
@@ -138,9 +135,8 @@ impl Access {
                         && fs::remove_file(path).is_ok()
                 })
             });
-            if unlocked {
-                let _ = control_http::respond(
-                    stream,
+            return Some(if unlocked {
+                Response::built(
                     "303 See Other",
                     "text/plain",
                     b"",
@@ -149,32 +145,26 @@ impl Access {
                         self.session
                     ),
                     control_http::Policy::Access,
-                );
+                )
             } else if self.authorized(header) {
                 // A used or stale link from a browser that is already signed in.
-                let _ = control_http::respond(
-                    stream,
+                Response::built(
                     "303 See Other",
                     "text/plain",
                     b"",
                     &format!("Location: {destination}\r\n"),
                     control_http::Policy::Access,
-                );
+                )
             } else {
-                denied(
-                    stream,
-                    "This sign-in link was already used or has expired. Links work once.",
-                );
-            }
-            return true;
+                denied("This sign-in link was already used or has expired. Links work once.")
+            });
         }
         // A rendered artifact runs in an opaque origin that sends no cookie;
         // its sealed path is the grant, and opens only that output's files.
         if self.authorized(header) || self.sealed(method, target) || sign_in_callback(method, target) {
-            return false;
+            return None;
         }
-        denied(stream, "");
-        true
+        Some(denied(""))
     }
 }
 /// The one route outside the operator cookie: Google sends the browser back
@@ -184,13 +174,13 @@ impl Access {
 fn sign_in_callback(method: &str, target: &str) -> bool {
     method == "GET" && target.split_once('?').map_or(target, |(path, _)| path) == crate::google_connect::CALLBACK
 }
-fn denied(stream: &mut impl Write, reason: &str) {
+fn denied(reason: &str) -> crate::server::routes::Response {
     let reason = if reason.is_empty() {
         String::new()
     } else {
         format!("<p>{reason}</p>")
     };
-    let _ = control_http::respond(stream, "401 Unauthorized", "text/html; charset=utf-8", format!("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><title>Control / operator access</title></head><body><h1>Operator access required</h1>{reason}<p>On this laptop, run <code>control open</code> to open an authenticated browser session.</p><p>Discord users and worker containers cannot obtain operator access from the website.</p></body></html>").as_bytes(), "", control_http::Policy::Access);
+    crate::server::routes::Response::built("401 Unauthorized", "text/html; charset=utf-8", format!("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><title>Control / operator access</title></head><body><h1>Operator access required</h1>{reason}<p>On this laptop, run <code>control open</code> to open an authenticated browser session.</p><p>Discord users and worker containers cannot obtain operator access from the website.</p></body></html>").as_bytes(), "", control_http::Policy::Access)
 }
 fn sign_in_link() -> io::Result<String> {
     crate::storage::initialize()?;

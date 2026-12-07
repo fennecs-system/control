@@ -1641,29 +1641,18 @@ pub(crate) fn approve_operator(
     }
 }
 
-pub fn http(
-    stream: &mut impl Write,
+pub(crate) fn http(
     shared: &Store,
     method: &str,
     path: &str,
     query: &str,
     body: &[u8],
     effects: &mut Vec<Start>,
-) -> bool {
-    http_in(
-        stream,
-        shared,
-        method,
-        path,
-        query,
-        body,
-        crate::storage::submit,
-        effects,
-    )
+) -> Option<crate::server::routes::Response> {
+    http_in(shared, method, path, query, body, crate::storage::submit, effects)
 }
 #[allow(clippy::too_many_arguments)]
 fn http_in(
-    stream: &mut impl Write,
     shared: &Store,
     method: &str,
     path: &str,
@@ -1671,22 +1660,21 @@ fn http_in(
     body: &[u8],
     save: Submit,
     effects: &mut Vec<Start>,
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     if let Some(id) = path
         .strip_prefix("/dm/")
         .and_then(|p| p.strip_suffix("/preview/stop"))
         .filter(|id| crate::chat::valid_id(id))
     {
         if method != "POST" {
-            let _ = control_http::respond(
-                stream,
+            return Some(Response::built(
                 "405 Method Not Allowed",
                 "text/plain",
                 b"",
                 "",
                 control_http::Policy::Restricted,
-            );
-            return true;
+            ));
         }
         let fields = crate::fields(&String::from_utf8_lossy(body));
         let result = crate::previews::stop(shared, id, fields.get("id").map(String::as_str).unwrap_or(""));
@@ -1694,23 +1682,18 @@ fn http_in(
             Ok(()) => ("303 See Other", String::new()),
             Err(error) => ("400 Bad Request", crate::escape(&error.to_string())),
         };
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             status,
             "text/plain",
             text.as_bytes(),
             &format!("Location: /dm/{id}\r\n"),
             control_http::Policy::Restricted,
-        );
-        return true;
+        ));
     }
-    let Some(id) = path
+    let id = path
         .strip_prefix("/dm/")
         .and_then(|p| p.strip_suffix("/project"))
-        .filter(|id| crate::chat::valid_id(id))
-    else {
-        return false;
-    };
+        .filter(|id| crate::chat::valid_id(id))?;
     // The approval page polls an import by its request nonce (`p-<hex>`).
     let watched = query
         .split('&')
@@ -1839,51 +1822,42 @@ fn http_in(
             Ok(_) => ("200 OK", json!({"ok":true})),
             Err(error) => ("400 Bad Request", json!({"error":error.to_string()})),
         };
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             status,
             "application/json",
             value.to_string().as_bytes(),
             "",
             control_http::Policy::Page,
-        );
-        return true;
+        ));
     }
-    match result {
-        Ok(Reply::Accepted | Reply::Dismissed(_)) => {}
-        Ok(Reply::Page(body)) => {
-            let _ = control_http::respond(
-                stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                body.as_bytes(),
-                "",
-                control_http::Policy::RestrictedEmbedded,
-            );
-        }
-        Ok(Reply::Redirect(location)) => {
-            let _ = control_http::respond(
-                stream,
-                "303 See Other",
-                "text/plain",
-                b"",
-                &format!("Location: {location}\r\n"),
-                control_http::Policy::Restricted,
-            );
-        }
+    let response = match result {
+        Ok(Reply::Accepted | Reply::Dismissed(_)) => Response::Built(Vec::new()),
+        Ok(Reply::Page(body)) => Response::built(
+            "200 OK",
+            "text/html; charset=utf-8",
+            body.as_bytes(),
+            "",
+            control_http::Policy::RestrictedEmbedded,
+        ),
+        Ok(Reply::Redirect(location)) => Response::built(
+            "303 See Other",
+            "text/plain",
+            b"",
+            &format!("Location: {location}\r\n"),
+            control_http::Policy::Restricted,
+        ),
         Err(error) => {
             let body = crate::error_page(&error.to_string(), &format!("/dm/{id}/project"));
-            let _ = control_http::respond(
-                stream,
+            Response::built(
                 "400 Bad Request",
                 "text/html; charset=utf-8",
                 body.as_bytes(),
                 "",
                 control_http::Policy::Restricted,
-            );
+            )
         }
-    }
-    true
+    };
+    Some(response)
 }
 
 #[cfg(test)]

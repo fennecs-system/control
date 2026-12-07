@@ -94,17 +94,18 @@ fn fifteen_turn_conversations_workload() {
     for _ in 0..conversations {
         let id = crate::chat::create(&mut state);
         for turn in 0..15 {
-            let mut out = Vec::new();
             let body = format!("message=Turn+{turn}%3A+keep+building+the+house+and+report+progress");
-            assert!(measure(&mut stages[0], || super::handle(
-                &mut out,
-                &mut state,
-                "POST",
-                &format!("/dm/{id}/messages"),
-                "engineering",
-                "Accept: application/json\r\n",
-                body.as_bytes()
-            )));
+            assert!(
+                measure(&mut stages[0], || super::handle(
+                    &mut state,
+                    "POST",
+                    &format!("/dm/{id}/messages"),
+                    "engineering",
+                    "Accept: application/json\r\n",
+                    body.as_bytes()
+                ))
+                .is_some()
+            );
             let run = state
                 .runtime
                 .runs
@@ -129,21 +130,22 @@ fn fifteen_turn_conversations_workload() {
             measure(&mut stages[1], || crate::history::archive_run(run)).unwrap();
             measure(&mut stages[2], || crate::storage::save(&mut state)).unwrap();
             for (stage, page) in ["transcript", ""].into_iter().enumerate() {
-                out.clear();
                 let target = if page.is_empty() {
                     format!("/dm/{id}")
                 } else {
                     format!("/dm/{id}/{page}")
                 };
-                assert!(measure(&mut stages[stage + 3], || super::handle(
-                    &mut out,
-                    &mut state,
-                    "GET",
-                    &target,
-                    "engineering",
-                    "",
-                    b""
-                )));
+                assert!(
+                    measure(&mut stages[stage + 3], || super::handle(
+                        &mut state,
+                        "GET",
+                        &target,
+                        "engineering",
+                        "",
+                        b""
+                    ))
+                    .is_some()
+                );
             }
         }
     }
@@ -169,8 +171,7 @@ fn memory_tree_has_one_address_and_the_old_ones_are_renamed() {
     let mut state = crate::State::default();
     let id = crate::chat::create(&mut state);
     let get = |state: &mut crate::State, path: &str| {
-        let mut response = Vec::new();
-        handle(&mut response, state, "GET", path, "none", "", &[]);
+        let response = handle(state, "GET", path, "none", "", &[]).unwrap().into_bytes();
         String::from_utf8(response).unwrap()
     };
     for old in [format!("/chat/{id}/compaction"), format!("/dm/{id}/compaction")] {
@@ -190,8 +191,9 @@ fn memory_tree_has_one_address_and_the_old_ones_are_renamed() {
 fn returning_to_chat_remembers_only_an_existing_authorized_conversation() {
     let mut state = crate::State::default();
     let id = crate::chat::create(&mut state);
-    let mut response = Vec::new();
-    handle(&mut response, &mut state, "GET", &format!("/dm/{id}"), "none", "", &[]);
+    let response = handle(&mut state, "GET", &format!("/dm/{id}"), "none", "", &[])
+        .unwrap()
+        .into_bytes();
     assert!(
         String::from_utf8(response)
             .unwrap()
@@ -201,8 +203,9 @@ fn returning_to_chat_remembers_only_an_existing_authorized_conversation() {
             ))
     );
     let cookie = format!("Cookie: control_recent_chat={id}\r\n");
-    let mut response = Vec::new();
-    handle(&mut response, &mut state, "GET", "/dms", "none", &cookie, &[]);
+    let response = handle(&mut state, "GET", "/dms", "none", &cookie, &[])
+        .unwrap()
+        .into_bytes();
     assert!(
         String::from_utf8(response)
             .unwrap()
@@ -210,12 +213,14 @@ fn returning_to_chat_remembers_only_an_existing_authorized_conversation() {
             .contains(&format!("location: /dm/{id}"))
     );
     for path in ["/dms?new=1", "/dms?discuss=tools", "/dms?improve=1"] {
-        let mut response = Vec::new();
-        handle(&mut response, &mut state, "GET", path, "none", &cookie, &[]);
+        let response = handle(&mut state, "GET", path, "none", &cookie, &[])
+            .unwrap()
+            .into_bytes();
         assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 200 OK"));
     }
-    let mut response = Vec::new();
-    handle(&mut response, &mut state, "GET", "/dms?new=1", "none", &cookie, &[]);
+    let response = handle(&mut state, "GET", "/dms?new=1", "none", &cookie, &[])
+        .unwrap()
+        .into_bytes();
     let page = String::from_utf8(response).unwrap();
     assert!(
         page.contains("name='room'")
@@ -230,8 +235,9 @@ fn returning_to_chat_remembers_only_an_existing_authorized_conversation() {
         "Cookie: control_recent_chat=c-missing\r\n",
         "Cookie: control_recent_chat=../../tools\r\n",
     ] {
-        let mut response = Vec::new();
-        handle(&mut response, &mut state, "GET", "/dms", "none", header, &[]);
+        let response = handle(&mut state, "GET", "/dms", "none", header, &[])
+            .unwrap()
+            .into_bytes();
         assert!(
             !String::from_utf8(response)
                 .unwrap()
@@ -251,8 +257,9 @@ fn conversations_panel_is_rendered_from_the_remembered_cookie() {
             ("Cookie: control_conversations=open'><script>\r\n", false),
             ("Cookie: lens=x; control_conversations=open\r\n", true),
         ] {
-            let mut response = Vec::new();
-            handle(&mut response, &mut state, "GET", &target, "none", cookie, &[]);
+            let response = handle(&mut state, "GET", &target, "none", cookie, &[])
+                .unwrap()
+                .into_bytes();
             let page = String::from_utf8(response).unwrap();
             assert_eq!(
                 page.matches("<details class='conversation-toggle").count(),
@@ -286,16 +293,16 @@ fn web_folder_picker_is_opt_in_and_bare_open_only_navigates() {
             .contains("project-picker")
     );
     let before = serde_json::to_vec(&state).unwrap();
-    let mut response = Vec::new();
-    assert!(handle(
-        &mut response,
+    let response = handle(
         &mut state,
         "POST",
         &format!("/dm/{id}/messages"),
         "",
         "engineering",
-        b"message=%2Fopen"
-    ));
+        b"message=%2Fopen",
+    )
+    .unwrap()
+    .into_bytes();
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 303 See Other\r\n"));
     assert!(
@@ -554,8 +561,7 @@ fn browser_fixture(case: BrowserCase) {
                         crate::store::scripted::quick,
                     );
                     let stage = crate::store::scripted::stage(&writer);
-                    crate::ports::http_with_save(
-                        &mut stream,
+                    if let Some(response) = crate::ports::http_with_save(
                         &served,
                         &crate::test_support::threads(),
                         &method,
@@ -568,7 +574,9 @@ fn browser_fixture(case: BrowserCase) {
                                 stage(state, staging)
                             }
                         },
-                    );
+                    ) {
+                        let _ = crate::server::socket::write(&mut stream, &response);
+                    }
                 });
             } else if path.contains("/transcript") && fail.load(Ordering::Relaxed) {
                 let _ = stream
@@ -577,8 +585,7 @@ fn browser_fixture(case: BrowserCase) {
                 let id = path.trim_start_matches("/dm/").trim_end_matches("/messages");
                 let fields = crate::fields(&String::from_utf8_lossy(&body));
                 let mut state = served.guard().unwrap();
-                send_message(
-                    &mut stream,
+                let response = send_message(
                     &mut state,
                     id,
                     "engineering",
@@ -592,6 +599,7 @@ fn browser_fixture(case: BrowserCase) {
                         }
                     },
                 );
+                let _ = crate::server::socket::write(&mut stream, &response);
                 for run in state.runtime.runs.iter_mut() {
                     if run.chat_id.as_deref() == Some(id) && run.status == RunStatus::Queued {
                         run.status = RunStatus::Completed;
@@ -608,16 +616,15 @@ fn browser_fixture(case: BrowserCase) {
                     "",
                     control_http::Policy::Embedded,
                 );
-            } else {
-                crate::session_http::handle(
-                    &mut stream,
-                    &mut served.guard().unwrap(),
-                    &method,
-                    &path,
-                    "engineering",
-                    &headers,
-                    &body,
-                );
+            } else if let Some(response) = crate::session_http::handle(
+                &mut served.guard().unwrap(),
+                &method,
+                &path,
+                "engineering",
+                &headers,
+                &body,
+            ) {
+                let _ = crate::server::socket::write(&mut stream, &response);
             }
         }
     });
@@ -1801,63 +1808,59 @@ fn asynchronous_send_commits_before_ack_and_preserves_native_navigation() {
     let id = chat::create(&mut state);
     let fields = crate::fields("message=hello&composition=1&lens=research");
     let before = serde_json::to_vec(&state).unwrap();
-    let mut response = Vec::new();
-    send_message(
-        &mut response,
+    let response = send_message(
         &mut state,
         &id,
         "engineering",
         "Accept: application/json",
         &fields,
         |_: &mut crate::State| Err(std::io::Error::other("disk full")),
-    );
+    )
+    .into_bytes();
     assert_eq!(serde_json::to_vec(&state).unwrap(), before);
     assert!(
         String::from_utf8(response)
             .unwrap()
             .contains("\"error\":\"Could not save the chat")
     );
-    let mut response = Vec::new();
-    send_message(
-        &mut response,
+    let response = send_message(
         &mut state,
         &id,
         "engineering",
         "Accept: application/json",
         &fields,
         |_: &mut crate::State| Ok(()),
-    );
+    )
+    .into_bytes();
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     assert!(!response.contains("Location:"));
     assert!(response.contains("application/json"));
     assert_eq!(state.chats[0].messages.len(), 1);
-    let mut response = Vec::new();
-    send_message(
-        &mut response,
+    let response = send_message(
         &mut state,
         &id,
         "engineering",
         "",
         &crate::fields("message=%2Fopen"),
         |_: &mut crate::State| panic!("Picker navigation must not save"),
-    );
+    )
+    .into_bytes();
     assert!(
         String::from_utf8(response)
             .unwrap()
             .to_ascii_lowercase()
             .contains(&format!("location: /dm/{id}/project"))
     );
-    let mut response = Vec::new();
-    send_message(
-        &mut response,
+    let response = send_message(
         &mut state,
         &id,
         "engineering",
         "",
         &crate::fields("message=%2Fcancel"),
         |_: &mut crate::State| Ok(()),
-    );
+    )
+    .into_bytes();
     assert!(
         String::from_utf8(response)
             .unwrap()
@@ -1875,37 +1878,23 @@ fn long_form_messages_checkpoint_completely_or_restore_the_draft() {
     for header in ["", "Accept: application/json\r\n"] {
         let mut state = State::default();
         let id = chat::create(&mut state);
-        let mut response = Vec::new();
-        send_message(
-            &mut response,
-            &mut state,
-            &id,
-            "none",
-            header,
-            &fields,
-            |saved: &mut crate::State| {
-                let restored: State = serde_json::from_slice(&serde_json::to_vec(saved)?).unwrap();
-                assert_eq!(restored.chats[0].messages[0].text, text);
-                assert_eq!(restored.runtime.runs[0].objective.as_str(), text);
-                Ok(())
-            },
-        );
+        let response = send_message(&mut state, &id, "none", header, &fields, |saved: &mut crate::State| {
+            let restored: State = serde_json::from_slice(&serde_json::to_vec(saved)?).unwrap();
+            assert_eq!(restored.chats[0].messages[0].text, text);
+            assert_eq!(restored.runtime.runs[0].objective.as_str(), text);
+            Ok(())
+        })
+        .into_bytes();
         assert!(String::from_utf8(response).unwrap().starts_with(if header.is_empty() {
             "HTTP/1.1 303"
         } else {
             "HTTP/1.1 200"
         }));
         let before = serde_json::to_vec(&state).unwrap();
-        let mut response = Vec::new();
-        send_message(
-            &mut response,
-            &mut state,
-            &id,
-            "none",
-            header,
-            &fields,
-            |_: &mut crate::State| Err(std::io::Error::other("fixture disk full")),
-        );
+        let response = send_message(&mut state, &id, "none", header, &fields, |_: &mut crate::State| {
+            Err(std::io::Error::other("fixture disk full"))
+        })
+        .into_bytes();
         let response = String::from_utf8(response).unwrap();
         assert!(response.starts_with("HTTP/1.1 400"));
         if header.is_empty() {
@@ -1944,16 +1933,16 @@ fn failed_design_answer_checkpoint_restores_question_and_does_not_resume() {
 #[test]
 fn rejected_first_message_creates_no_chat_and_keeps_the_escaped_draft() {
     let mut state = State::default();
-    let mut response = Vec::new();
-    assert!(handle(
-        &mut response,
+    let response = handle(
         &mut state,
         "POST",
         "/dms",
         "none",
         "",
-        b"message=%2Fanswer+%3Cb%3Edraft"
-    ));
+        b"message=%2Fanswer+%3Cb%3Edraft",
+    )
+    .unwrap()
+    .into_bytes();
     let response = String::from_utf8(response).unwrap();
     assert!(state.chats.is_empty() && state.runtime.runs.is_empty());
     assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
@@ -2158,11 +2147,9 @@ fn chat_route_response_bytes_are_pinned() {
     const CHAT: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-src 'none'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'\r\n";
     let mut state = State::default();
     let mut get = |target: &str| {
-        let mut response = Vec::new();
-        assert!(
-            handle(&mut response, &mut state, "GET", target, "none", "", &[]),
-            "{target}"
-        );
+        let response = handle(&mut state, "GET", target, "none", "", &[])
+            .unwrap_or_else(|| panic!("{target}"))
+            .into_bytes();
         String::from_utf8(response).unwrap()
     };
     assert_eq!(
