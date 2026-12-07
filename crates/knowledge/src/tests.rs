@@ -198,3 +198,268 @@ fn markdown_reads_a_safe_subset_into_typed_blocks() {
     assert_eq!(blocks("```\nunclosed"), [Block::Code("unclosed".into())]);
     assert!(blocks("").is_empty());
 }
+
+#[test]
+fn front_matter_parses_typed_relations_in_all_yaml_forms() {
+    let body = "\
+---
+description: \"Deployment policy v2\"
+type: project
+supersedes: Policy-v1.md
+depends_on: [\"Auth.md\", 'Vault', [[Logging|logs]], Auth]
+contradicts:
+  - Legacy-Auth
+  - \"[[Direct-Secrets]]\"
+metadata:
+  verified_by:
+    - Audit-2026
+  applies_to: [prod, staging, ]
+---
+
+Body mentions [[Runtime]] and [[Auth]].";
+
+    let note = Note::parse(body);
+    assert_eq!(note.description, Some("Deployment policy v2"));
+    assert_eq!(note.kind, Some(Kind::Project));
+    assert!(note.front_matter);
+    assert_eq!(note.content, "Body mentions [[Runtime]] and [[Auth]].");
+
+    let rels = note::relations(body);
+    assert_eq!(
+        rels,
+        vec![
+            Relation {
+                kind: EdgeKind::Supersedes,
+                target: name("policy-v1"),
+            },
+            Relation {
+                kind: EdgeKind::DependsOn,
+                target: name("auth"),
+            },
+            Relation {
+                kind: EdgeKind::DependsOn,
+                target: name("vault"),
+            },
+            Relation {
+                kind: EdgeKind::DependsOn,
+                target: name("logging"),
+            },
+            Relation {
+                kind: EdgeKind::Contradicts,
+                target: name("legacy-auth"),
+            },
+            Relation {
+                kind: EdgeKind::Contradicts,
+                target: name("direct-secrets"),
+            },
+            Relation {
+                kind: EdgeKind::VerifiedBy,
+                target: name("audit-2026"),
+            },
+            Relation {
+                kind: EdgeKind::AppliesTo,
+                target: name("prod"),
+            },
+            Relation {
+                kind: EdgeKind::AppliesTo,
+                target: name("staging"),
+            },
+        ]
+    );
+
+    // Empty lists, null/tilde values, and notes without frontmatter produce no relations.
+    let empty_fm = "---\ndepends_on: []\nsupersedes: null\ncontradicts: ~\nverified_by:\napplies_to:\n---\nBody";
+    assert!(note::relations(empty_fm).is_empty());
+    assert!(note::relations("Plain note [[Alpha]]").is_empty());
+
+    // EdgeKind parse/as_str round-trips all 6 variants.
+    for kind in EdgeKind::ALL {
+        assert_eq!(EdgeKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(EdgeKind::parse("unknown"), None);
+    assert_eq!(EdgeKind::from_frontmatter_key("link"), None);
+    assert_eq!(EdgeKind::from_frontmatter_key("depends_on"), Some(EdgeKind::DependsOn));
+}
+
+#[test]
+fn graph_neighbors_bounded_bfs_handles_direction_depth_clamping_and_kind_filters() {
+    use graph::{Edge, Graph, NeighborNode};
+
+    // Chain: N0 -> N1 (depends_on) -> N2 (verified_by) -> N3 (applies_to) -> N4 (link)
+    // Incoming to N0: N5 -> N0 (supersedes)
+    let entries = [
+        entry("N0.md", "---\ndepends_on: N1\n---\nAlso [[N1]]"),
+        entry("N1.md", "---\nverified_by: N2\n---\n"),
+        entry("N2.md", "---\napplies_to: N3\n---\n"),
+        entry("N3.md", "See [[N4]]"),
+        entry("N4.md", "Leaf"),
+        entry("N5.md", "---\nsupersedes: N0\n---\nReplacement"),
+    ];
+    let g = Graph::of(&entries);
+
+    // Depth 0 clamps to 1: includes N0 (0), N1 (1, outgoing), N5 (1, incoming).
+    let d0 = g.neighbors("n0", 0, None).unwrap();
+    assert_eq!(d0.root, 0);
+    assert_eq!(d0.depth, 1);
+    assert_eq!(
+        d0.nodes,
+        vec![
+            NeighborNode { index: 0, distance: 0 },
+            NeighborNode { index: 1, distance: 1 },
+            NeighborNode { index: 5, distance: 1 },
+        ]
+    );
+    assert_eq!(
+        d0.edges,
+        vec![
+            Edge {
+                from: 0,
+                to: 1,
+                kind: EdgeKind::Link,
+            },
+            Edge {
+                from: 0,
+                to: 1,
+                kind: EdgeKind::DependsOn,
+            },
+            Edge {
+                from: 5,
+                to: 0,
+                kind: EdgeKind::Supersedes,
+            },
+        ]
+    );
+
+    // Depth 99 clamps to 3: reaches N3 (distance 3), stops before N4 (distance 4).
+    let d99 = g.neighbors("N0.md", 99, None).unwrap();
+    assert_eq!(d99.depth, 3);
+    assert_eq!(
+        d99.nodes.iter().map(|n| (n.index, n.distance)).collect::<Vec<_>>(),
+        vec![(0, 0), (1, 1), (5, 1), (2, 2), (3, 3)]
+    );
+
+    // Kind filter restricts both traversal and returned edges.
+    let only_supersedes = g.neighbors("n0", 3, Some(&[EdgeKind::Supersedes])).unwrap();
+    assert_eq!(
+        only_supersedes.nodes,
+        vec![
+            NeighborNode { index: 0, distance: 0 },
+            NeighborNode { index: 5, distance: 1 },
+        ]
+    );
+    assert_eq!(
+        only_supersedes.edges,
+        vec![Edge {
+            from: 5,
+            to: 0,
+            kind: EdgeKind::Supersedes,
+        }]
+    );
+
+    assert_eq!(g.neighbors("does-not-exist", 1, None), None);
+}
+
+#[test]
+fn graph_subgraph_expands_from_seeds_clamps_max_nodes_and_induces_edges() {
+    use graph::{Edge, Graph};
+
+    let entries = [
+        entry("A.md", "---\ndepends_on: [B, C]\n---\n"),
+        entry("B.md", "---\nverified_by: C\n---\n[[D]]"),
+        entry("C.md", "No out links"),
+        entry("D.md", "Leaf"),
+        entry("Island.md", "Alone"),
+    ];
+    let g = Graph::of(&entries);
+
+    // Bounded to 3 nodes from seed A: picks A, B, C; induces A->B, A->C, and B->C; truncated because D is excluded.
+    let sub = g.subgraph(&["A".into(), "Missing".into()], 3);
+    assert_eq!(sub.seeds, vec![0]);
+    assert_eq!(sub.missing_seeds, vec!["Missing".to_owned()]);
+    assert_eq!(sub.max_nodes, 3);
+    assert!(sub.truncated);
+    assert_eq!(sub.nodes, vec![0, 1, 2]);
+    assert_eq!(
+        sub.edges,
+        vec![
+            Edge {
+                from: 0,
+                to: 1,
+                kind: EdgeKind::DependsOn,
+            },
+            Edge {
+                from: 0,
+                to: 2,
+                kind: EdgeKind::DependsOn,
+            },
+            Edge {
+                from: 1,
+                to: 2,
+                kind: EdgeKind::VerifiedBy,
+            },
+        ]
+    );
+
+    // max_nodes 0 clamps to 1; max_nodes 999 clamps to 100.
+    let clamped_low = g.subgraph(&["A".into(), "Island".into()], 0);
+    assert_eq!(clamped_low.max_nodes, 1);
+    assert_eq!(clamped_low.nodes, vec![0]);
+    assert!(clamped_low.truncated);
+
+    let full = g.subgraph(&["A".into(), "Island".into()], 999);
+    assert_eq!(full.max_nodes, 100);
+    assert!(!full.truncated);
+    assert_eq!(full.nodes, vec![0, 4, 1, 2, 3]);
+}
+
+#[test]
+fn graph_stale_reports_superseded_contradictions_and_unresolved_targets_deterministically() {
+    use graph::{Graph, StaleNote, StaleReason};
+
+    let entries = [
+        entry("Old.md", "References [[GhostLink]]"),
+        entry("New.md", "---\nsupersedes: Old\ndepends_on: MissingDep\n---\nCurrent"),
+        entry("ClaimA.md", "---\ncontradicts: ClaimB\n---\n"),
+        entry("ClaimB.md", "Healthy body"),
+        entry("Clean.md", "---\nverified_by: New\n---\nAll good"),
+    ];
+    let g = Graph::of(&entries);
+    let report = g.stale();
+    assert_eq!(report, g.stale(), "staleness report must be deterministic");
+    assert_eq!(
+        report.notes,
+        vec![
+            StaleNote {
+                index: 0,
+                reasons: vec![
+                    StaleReason::Superseded { by: 1 },
+                    StaleReason::UnresolvedTarget {
+                        edge_kind: EdgeKind::Link,
+                        target: name("ghostlink"),
+                    },
+                ],
+            },
+            StaleNote {
+                index: 1,
+                reasons: vec![StaleReason::UnresolvedTarget {
+                    edge_kind: EdgeKind::DependsOn,
+                    target: name("missingdep"),
+                }],
+            },
+            StaleNote {
+                index: 2,
+                reasons: vec![StaleReason::Contradiction {
+                    other: 3,
+                    outgoing: true,
+                }],
+            },
+            StaleNote {
+                index: 3,
+                reasons: vec![StaleReason::Contradiction {
+                    other: 2,
+                    outgoing: false,
+                }],
+            },
+        ]
+    );
+}

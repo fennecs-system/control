@@ -13,7 +13,7 @@ pub mod note;
 pub mod search;
 
 pub use folder::Folder;
-pub use note::{Kind, Link, Name, Note};
+pub use note::{EdgeKind, Kind, Link, Name, Note, Relation};
 pub use search::{Hit, Query};
 use std::collections::HashMap;
 
@@ -33,12 +33,22 @@ pub enum Target {
     Unresolved(Name),
 }
 
-/// The entries' names and links, each parsed and resolved once.
+/// A typed outgoing reference (body `[[wikilink]]` or frontmatter relation),
+/// resolved against an [`Index`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedTarget {
+    pub kind: EdgeKind,
+    pub target: Target,
+}
+
+/// The entries' names, `[[links]]`, and typed frontmatter relations, each
+/// parsed and resolved once.
 #[derive(Debug)]
 pub struct Index {
     names: Vec<Option<Name>>,
     positions: HashMap<Name, usize>,
     links: Vec<Vec<Target>>,
+    relations: Vec<Vec<TypedTarget>>,
     backlinks: Vec<Vec<usize>>,
 }
 impl Index {
@@ -50,16 +60,29 @@ impl Index {
                 positions.entry(name.clone()).or_insert(index);
             }
         }
+        let resolve = |target: Name| {
+            positions
+                .get(&target)
+                .copied()
+                .map_or(Target::Unresolved(target), Target::Entry)
+        };
         let links: Vec<Vec<Target>> = entries
             .iter()
             .map(|entry| {
                 note::links(Note::parse(entry.body).content)
                     .into_iter()
-                    .map(|link| {
-                        positions
-                            .get(&link.target)
-                            .copied()
-                            .map_or(Target::Unresolved(link.target), Target::Entry)
+                    .map(|link| resolve(link.target))
+                    .collect()
+            })
+            .collect();
+        let relations: Vec<Vec<TypedTarget>> = entries
+            .iter()
+            .map(|entry| {
+                note::relations(entry.body)
+                    .into_iter()
+                    .map(|rel| TypedTarget {
+                        kind: rel.kind,
+                        target: resolve(rel.target),
                     })
                     .collect()
             })
@@ -78,6 +101,7 @@ impl Index {
             names,
             positions,
             links,
+            relations,
             backlinks,
         }
     }
@@ -87,13 +111,33 @@ impl Index {
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
+    /// The normalized name of entry `index`, if its title is non-empty.
+    pub fn name(&self, index: usize) -> Option<&Name> {
+        self.names.get(index).and_then(Option::as_ref)
+    }
     /// The entry with this name.
     pub fn find(&self, name: &Name) -> Option<usize> {
         self.positions.get(name).copied()
     }
-    /// Entry `index`'s links, in the order they first appear.
+    /// Entry `index`'s `[[wikilinks]]`, in the order they first appear.
     pub fn links(&self, index: usize) -> &[Target] {
         self.links.get(index).map_or(&[], Vec::as_slice)
+    }
+    /// Entry `index`'s typed frontmatter relations, in the order they first appear.
+    pub fn relations(&self, index: usize) -> &[TypedTarget] {
+        self.relations.get(index).map_or(&[], Vec::as_slice)
+    }
+    /// All outgoing typed references from entry `index` (`[[wikilinks]]` as
+    /// [`EdgeKind::Link`] followed by typed frontmatter relations).
+    pub fn outgoing(&self, index: usize) -> impl Iterator<Item = TypedTarget> + '_ {
+        self.links(index)
+            .iter()
+            .cloned()
+            .map(|target| TypedTarget {
+                kind: EdgeKind::Link,
+                target,
+            })
+            .chain(self.relations(index).iter().cloned())
     }
     /// The entries that link to entry `index`, in entry order.
     pub fn backlinks(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
@@ -109,11 +153,21 @@ impl Index {
             },
         }
     }
-    /// Resolved links between distinct entries.
+    /// Resolved `[[wikilink]]` edges between distinct entries.
     pub fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.links.iter().enumerate().flat_map(|(from, links)| {
             links.iter().filter_map(move |target| match target {
                 Target::Entry(to) if *to != from => Some((from, *to)),
+                Target::Entry(_) | Target::Unresolved(_) => None,
+            })
+        })
+    }
+    /// Resolved directed typed edges (both `[[wikilinks]]` and frontmatter
+    /// relations) between distinct entries.
+    pub fn typed_edges(&self) -> impl Iterator<Item = (usize, usize, EdgeKind)> + '_ {
+        (0..self.names.len()).flat_map(move |from| {
+            self.outgoing(from).filter_map(move |typed| match typed.target {
+                Target::Entry(to) if to != from => Some((from, to, typed.kind)),
                 Target::Entry(_) | Target::Unresolved(_) => None,
             })
         })

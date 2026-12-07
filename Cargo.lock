@@ -467,6 +467,9 @@ dependencies = [
 [[package]]
 name = "control-knowledge"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "control-local"

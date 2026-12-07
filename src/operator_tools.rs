@@ -9,7 +9,10 @@ use crate::State;
 use crate::application::effects::Effects;
 use crate::store::{Save, Store};
 use control_effect::spawn::{Spawner, Start};
-use control_knowledge::{Index, Kind, Note, Target};
+use control_knowledge::{
+    EdgeKind, Kind, Note,
+    graph::{Graph, StaleReason},
+};
 use serde_json::{Value, json};
 use std::io;
 
@@ -119,7 +122,54 @@ pub(crate) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "control.knowledge.graph",
-            "description": "Return the knowledge graph as structured JSON: nodes, resolved directed edges, unresolved links, and orphan notes.",
+            "description": "Return the knowledge graph as structured JSON: nodes, resolved directed typed edges, unresolved links/relations, and orphan notes.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.knowledge.neighbors",
+            "description": "Traverse the knowledge graph via bounded BFS (depth 1-3) from a target note, returning the root node, discovered neighbors, and connecting directed typed edges (both outgoing and incoming).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                    "kinds": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["link", "supersedes", "depends_on", "contradicts", "verified_by", "applies_to"]
+                        },
+                        "maxItems": 6
+                    }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.knowledge.subgraph",
+            "description": "Extract a bounded induced subgraph (up to 100 nodes) expanding from one or more seed notes, returning all selected nodes and directed typed edges among them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "seeds": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 512}
+                    },
+                    "max_nodes": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}
+                },
+                "required": ["seeds"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.knowledge.stale",
+            "description": "Return a deterministic staleness report of knowledge notes that are superseded, involved in contradictions, or carry unresolved wikilinks or typed frontmatter targets.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
@@ -301,51 +351,75 @@ pub(crate) fn room_plan(state: &State, arguments: &Value) -> Result<Value, &'sta
     Ok(crate::rooms::plan::plan(state, room))
 }
 
+fn knowledge_node_json(state: &State, graph: &Graph, at: usize) -> Value {
+    let doc = &state.documents[at];
+    let note = Note::parse(&doc.body);
+    json!({
+        "id": doc.id,
+        "title": doc.title,
+        "type": note.kind.map(Kind::as_str),
+        "description": note.description,
+        "folder": doc.folder,
+        "revision": doc.revision,
+        "updated": doc.saved_at,
+        "out_links": graph.out_degree(at),
+        "backlinks": graph.in_degree(at),
+    })
+}
+
+fn resolve_knowledge_target(state: &State, graph: &Graph, raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let id_candidate = trimmed.strip_prefix("document:").unwrap_or(trimmed);
+    if let Some(at) = state.documents.iter().position(|doc| doc.id == id_candidate) {
+        return Some(at);
+    }
+    if let Some((folder, leaf)) = trimmed.rsplit_once('/') {
+        let at = graph.resolve(leaf)?;
+        let doc = &state.documents[at];
+        let actual_folder = doc
+            .folder
+            .as_deref()
+            .unwrap_or_else(|| crate::knowledge::folders::kind_path(Note::parse(&doc.body).kind));
+        return (actual_folder == folder).then_some(at);
+    }
+    graph.resolve(trimmed)
+}
+
 pub(crate) fn knowledge_graph(state: &State) -> Value {
     let entries = crate::knowledge::entries(&state.documents);
-    let index = Index::of(&entries);
-    let mut nodes = Vec::with_capacity(state.documents.len());
-    let mut edges = Vec::new();
-    let mut unresolved = Vec::new();
-    let mut orphans = Vec::new();
-
-    for (at, doc) in state.documents.iter().enumerate() {
-        let note = Note::parse(&doc.body);
-        let links = index.links(at);
-        let backlink_count = index.backlinks(at).count();
-        let mut resolved_out = 0usize;
-        for target in links {
-            match target {
-                Target::Entry(to) => {
-                    resolved_out += 1;
-                    edges.push(json!({
-                        "from": doc.id,
-                        "to": state.documents[*to].id,
-                    }));
-                }
-                Target::Unresolved(name) => {
-                    unresolved.push(json!({
-                        "from": doc.id,
-                        "target": name.as_str(),
-                    }));
-                }
-            }
-        }
-        if resolved_out == 0 && backlink_count == 0 {
-            orphans.push(doc.id.clone());
-        }
-        nodes.push(json!({
-            "id": doc.id,
-            "title": doc.title,
-            "type": note.kind.map(Kind::as_str),
-            "description": note.description,
-            "folder": doc.folder,
-            "revision": doc.revision,
-            "updated": doc.saved_at,
-            "out_links": resolved_out,
-            "backlinks": backlink_count,
-        }));
-    }
+    let graph = Graph::of(&entries);
+    let nodes: Vec<Value> = (0..state.documents.len())
+        .map(|at| knowledge_node_json(state, &graph, at))
+        .collect();
+    let edges: Vec<Value> = graph
+        .edges()
+        .iter()
+        .map(|edge| {
+            json!({
+                "from": state.documents[edge.from].id,
+                "to": state.documents[edge.to].id,
+                "kind": edge.kind,
+            })
+        })
+        .collect();
+    let unresolved: Vec<Value> = graph
+        .unresolved()
+        .iter()
+        .map(|missing| {
+            json!({
+                "from": state.documents[missing.from].id,
+                "target": missing.target.as_str(),
+                "kind": missing.kind,
+            })
+        })
+        .collect();
+    let orphans: Vec<String> = (0..state.documents.len())
+        .filter(|&at| graph.is_orphan(at))
+        .map(|at| state.documents[at].id.clone())
+        .collect();
 
     json!({
         "node_count": nodes.len(),
@@ -354,6 +428,195 @@ pub(crate) fn knowledge_graph(state: &State) -> Value {
         "edges": edges,
         "unresolved": unresolved,
         "orphans": orphans,
+    })
+}
+
+pub(crate) fn knowledge_neighbors(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    let target = arguments["target"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 512)
+        .ok_or("Missing or invalid target note.")?;
+    let depth = match arguments.get("depth") {
+        None | Some(Value::Null) => 1usize,
+        Some(v) => v
+            .as_u64()
+            .ok_or("Depth must be a positive integer.")?
+            .min(usize::MAX as u64) as usize,
+    };
+    let kinds: Option<Vec<EdgeKind>> = match arguments.get("kinds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            if items.len() > EdgeKind::ALL.len() {
+                return Err("Too many edge kinds.");
+            }
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item.as_str().ok_or("Edge kind must be a string.")?;
+                let kind = EdgeKind::parse(text).ok_or(
+                    "Unknown edge kind. Use link, supersedes, depends_on, contradicts, verified_by, or applies_to.",
+                )?;
+                if !parsed.contains(&kind) {
+                    parsed.push(kind);
+                }
+            }
+            Some(parsed)
+        }
+        Some(_) => return Err("kinds must be an array of edge kind names."),
+    };
+
+    let entries = crate::knowledge::entries(&state.documents);
+    let graph = Graph::of(&entries);
+    let root = resolve_knowledge_target(state, &graph, target).ok_or("Knowledge note not found.")?;
+    let neighborhood = graph
+        .neighbors_at(root, depth, kinds.as_deref())
+        .ok_or("Knowledge note not found.")?;
+
+    let root_node = knowledge_node_json(state, &graph, neighborhood.root);
+    let nodes: Vec<Value> = neighborhood
+        .nodes
+        .iter()
+        .map(|node| {
+            let mut item = knowledge_node_json(state, &graph, node.index);
+            item["distance"] = json!(node.distance);
+            item
+        })
+        .collect();
+    let edges: Vec<Value> = neighborhood
+        .edges
+        .iter()
+        .map(|edge| {
+            json!({
+                "from": state.documents[edge.from].id,
+                "to": state.documents[edge.to].id,
+                "kind": edge.kind,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "root": root_node,
+        "depth": neighborhood.depth,
+        "kinds": kinds,
+        "node_count": nodes.len(),
+        "edge_count": edges.len(),
+        "nodes": nodes,
+        "edges": edges,
+    }))
+}
+
+pub(crate) fn knowledge_subgraph(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    let raw_seeds = arguments
+        .get("seeds")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty() && items.len() <= 100)
+        .ok_or("Provide 1 to 100 seed notes.")?;
+    let mut seed_texts = Vec::with_capacity(raw_seeds.len());
+    for item in raw_seeds {
+        let seed = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 512)
+            .ok_or("Each seed must be a non-empty note name or ID.")?;
+        seed_texts.push(seed);
+    }
+    let max_nodes = match arguments.get("max_nodes") {
+        None | Some(Value::Null) => 25usize,
+        Some(v) => v
+            .as_u64()
+            .ok_or("max_nodes must be a positive integer.")?
+            .min(usize::MAX as u64) as usize,
+    };
+
+    let entries = crate::knowledge::entries(&state.documents);
+    let graph = Graph::of(&entries);
+    let mut resolved = Vec::new();
+    let mut missing = Vec::new();
+    for seed in seed_texts {
+        match resolve_knowledge_target(state, &graph, seed) {
+            Some(at) => resolved.push(at),
+            None => missing.push(seed.to_owned()),
+        }
+    }
+    let sub = graph.subgraph_at(&resolved, max_nodes, missing);
+    let seeds: Vec<&str> = sub.seeds.iter().map(|&at| state.documents[at].id.as_str()).collect();
+    let nodes: Vec<Value> = sub
+        .nodes
+        .iter()
+        .map(|&at| knowledge_node_json(state, &graph, at))
+        .collect();
+    let edges: Vec<Value> = sub
+        .edges
+        .iter()
+        .map(|edge| {
+            json!({
+                "from": state.documents[edge.from].id,
+                "to": state.documents[edge.to].id,
+                "kind": edge.kind,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "seeds": seeds,
+        "missing_seeds": sub.missing_seeds,
+        "max_nodes": sub.max_nodes,
+        "truncated": sub.truncated,
+        "node_count": nodes.len(),
+        "edge_count": edges.len(),
+        "nodes": nodes,
+        "edges": edges,
+    }))
+}
+
+pub(crate) fn knowledge_stale(state: &State) -> Value {
+    let entries = crate::knowledge::entries(&state.documents);
+    let graph = Graph::of(&entries);
+    let report = graph.stale();
+    let notes: Vec<Value> = report
+        .notes
+        .iter()
+        .map(|item| {
+            let doc = &state.documents[item.index];
+            let note = Note::parse(&doc.body);
+            let reasons: Vec<Value> = item
+                .reasons
+                .iter()
+                .map(|reason| match reason {
+                    StaleReason::Superseded { by } => json!({
+                        "kind": "superseded",
+                        "by_id": state.documents[*by].id,
+                        "by_title": state.documents[*by].title,
+                    }),
+                    StaleReason::Contradiction { other, outgoing } => json!({
+                        "kind": "contradiction",
+                        "direction": if *outgoing { "outgoing" } else { "incoming" },
+                        "other_id": state.documents[*other].id,
+                        "other_title": state.documents[*other].title,
+                    }),
+                    StaleReason::UnresolvedTarget { edge_kind, target } => json!({
+                        "kind": "unresolved_target",
+                        "edge_kind": edge_kind,
+                        "target": target.as_str(),
+                    }),
+                })
+                .collect();
+            json!({
+                "id": doc.id,
+                "title": doc.title,
+                "type": note.kind.map(Kind::as_str),
+                "folder": doc.folder,
+                "revision": doc.revision,
+                "updated": doc.saved_at,
+                "reasons": reasons,
+            })
+        })
+        .collect();
+
+    json!({
+        "stale_count": notes.len(),
+        "total_notes": state.documents.len(),
+        "notes": notes,
     })
 }
 
