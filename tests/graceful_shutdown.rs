@@ -144,11 +144,50 @@ fn printed_browser_link_is_private_single_use_and_needs_no_browser_opener() {
     assert!(
         cookie.starts_with("control_operator=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict")
     );
+    let setup_url = format!("http://{addr}/desktop-setup");
+    let status_url = format!("{setup_url}/status");
+    for url in [&setup_url, &status_url] {
+        assert_eq!(
+            client.get(url).send().unwrap().status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+    }
+    let setup = |url: &str| {
+        client
+            .get(url)
+            .header(reqwest::header::COOKIE, cookie.split(';').next().unwrap())
+            .send()
+            .unwrap_or_else(|_| panic!("desktop setup request failed"))
+    };
+    let status_path = fixture.0.join("state/desktop-setup-status");
+    fs::write(&status_path, "building\n").unwrap();
+    fs::set_permissions(&status_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let progress = setup(&setup_url);
+    assert_eq!(progress.status(), reqwest::StatusCode::OK);
+    assert!(!progress.headers().contains_key("refresh"));
+    let page = progress.text().unwrap();
+    assert!(page.contains("data-desktop-setup=\"/desktop-setup/status\""));
+    assert!(page.contains("Preparing worker images"));
+    assert_eq!(setup(&status_url).text().unwrap(), "building");
+    fs::write(&status_path, "ready\n").unwrap();
+    assert_eq!(setup(&status_url).text().unwrap(), "ready");
+    let ready = setup(&setup_url);
+    assert_eq!(ready.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(ready.headers()[reqwest::header::LOCATION], "/?view=providers");
     assert!(!unlock_path.exists());
     assert_eq!(redeem(first.clone()).status(), reqwest::StatusCode::UNAUTHORIZED);
-    let second = link();
+    let mut second = link();
     assert!(first != second, "each invocation must generate a fresh link");
-    assert_eq!(redeem(second).status(), reqwest::StatusCode::SEE_OTHER);
+    second.set_query(Some("desktop-setup=1"));
+    let response = redeem(second);
+    assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[reqwest::header::LOCATION], "/desktop-setup");
+
+    let mut third = link();
+    third.set_query(Some("next=https://outside.example"));
+    let response = redeem(third);
+    assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[reqwest::header::LOCATION], "/");
 }
 
 #[test]

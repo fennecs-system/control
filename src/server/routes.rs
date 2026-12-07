@@ -280,6 +280,9 @@ pub(crate) fn respond(
     if tools_http::handle(&mut out, state.integrations(), spawner, method, target, body) {
         return Response::Built(out);
     }
+    if let Some(response) = crate::desktop_setup::http(method, path) {
+        return response;
+    }
     if let Some(response) =
         crate::provider_sign_in::http(state.integrations().provider_sign_ins(), spawner, method, target, body)
     {

@@ -1,0 +1,123 @@
+:root {
+    color-scheme: dark;
+    background: #121019;
+    color: #f1eafd;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    min-height: 100svh;
+    margin: 0;
+    padding: 2rem 1.25rem;
+    background: radial-gradient(ellipse at 50% 42%, #241a38 0%, #121019 62%);
+}
+
+.setup {
+    width: min(100%, 30rem);
+    text-align: center;
+}
+
+.setup-logo {
+    position: relative;
+    width: 120px;
+    height: 120px;
+    margin: 0 auto 2rem;
+    border-radius: 23px;
+    background: linear-gradient(#29203c, #1c1628);
+    box-shadow: inset 0 0 0 1px #483662, 0 8px 32px #100b20;
+}
+
+.setup-pixels,
+.setup-pulse {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+}
+
+/* Both layers sit on the same 8px grid. Crossings join the corners to the center. */
+.setup-pixels {
+    top: 17px;
+    left: 17px;
+    color: #9271c1;
+    background: currentColor;
+    box-shadow:
+        8px 0, 16px 0, 64px 0, 72px 0, 80px 0,
+        0 8px, 16px 8px, 64px 8px, 80px 8px,
+        0 16px, 8px 16px, 16px 16px, 24px 16px, 32px 16px, 40px 16px,
+        48px 16px, 56px 16px, 64px 16px, 72px 16px, 80px 16px,
+        16px 24px, 64px 24px, 16px 32px, 64px 32px, 16px 40px, 64px 40px,
+        16px 48px, 64px 48px, 16px 56px, 64px 56px,
+        0 64px, 8px 64px, 16px 64px, 24px 64px, 32px 64px, 40px 64px,
+        48px 64px, 56px 64px, 64px 64px, 72px 64px, 80px 64px,
+        0 72px, 16px 72px, 64px 72px, 80px 72px,
+        0 80px, 8px 80px, 16px 80px, 64px 80px, 72px 80px, 80px 80px;
+}
+
+@supports (offset-path: path("M 0 0 H 8")) {
+    .setup-pulse {
+        inset: 0 auto auto 0;
+        offset-path: path("M 36 36 H 20 V 20 H 36 V 36 H 84 V 20 H 100 V 36 H 84 V 84 H 100 V 100 H 84 V 84 H 36 V 100 H 20 V 84 H 36 Z");
+        offset-rotate: 0deg;
+        background: #bc9af3;
+        animation: setup-trace 3.36s steps(56, end) infinite;
+    }
+    .setup-pulse:nth-of-type(3) { animation-delay: -60ms; background: #d1b4fa; }
+    .setup-pulse:nth-of-type(4) { animation-delay: -120ms; background: #e6d0ff; }
+    .setup-pulse:nth-of-type(5) {
+        animation-delay: -180ms;
+        background: #f5e8ff;
+        box-shadow: 0 0 9px #d7a8ff;
+    }
+}
+
+@keyframes setup-trace {
+    to { offset-distance: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .setup-pulse { display: none; }
+}
+
+h1 {
+    margin: 0 0 1.25rem;
+    font-size: clamp(1.875rem, 7vw, 2.75rem);
+    line-height: 1.1;
+    letter-spacing: -0.045em;
+}
+
+h2 {
+    margin: 0;
+    color: #d8b9fa;
+    font: 600 0.875rem ui-monospace, monospace;
+}
+
+p {
+    max-width: 29rem;
+    margin: 0.75rem auto 0;
+    color: #c4b7d2;
+    line-height: 1.55;
+}
+
+.setup-check {
+    display: inline-block;
+    margin-top: 1.25rem;
+    padding: 0.45rem;
+    color: #d8b9fa;
+    font-size: 0.875rem;
+    text-underline-offset: 0.2em;
+}
+
+[data-message],
+[data-phase="failed"] :is(.setup-progress, .setup-pulse, .setup-check) {
+    display: none;
+}
+
+[data-phase="starting-docker"] [data-message="starting-docker"],
+[data-phase="building"] [data-message="building"],
+[data-phase="failed"] [data-message="failed"] {
+    display: block;
+}

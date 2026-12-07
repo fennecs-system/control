@@ -1,0 +1,37 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 5833
+Cache-Control: no-store
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: same-origin
+Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'
+
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="dark"><meta name="darkreader-lock"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Control</title><link rel="stylesheet" href="/style.css"><link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>
+<body>
+<div class="shell">
+  <header><div class="header-left">
+    <details class="sidebar-toggle" open>
+      <summary class="panel-toggle" aria-label="Workspace sidebar" aria-controls="workspace-sidebar" title="Toggle workspace sidebar"><span class="panel-icon" aria-hidden="true"></span></summary>
+      <aside class="sidebar" id="workspace-sidebar">
+        <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">⌘</span>CONTROL<span class="version">/ 0.1</span></a>
+        <div class="workspace"><span class="dot"></span><div>Local workspace<small>control.local</small></div></div>
+        <div class="nav-label">WORKSPACE</div>
+        <nav class="workspace-navigation" aria-label="Workspace"><a href='/dms'><span aria-hidden='true'>⌁</span><span>DMs</span></a><a href='/?view=agents'><span aria-hidden='true'>⬡</span><span>Bots</span></a><a href='/knowledge'><span aria-hidden='true'>▤</span><span>Knowledge</span></a><a href='/?view=rooms'><span aria-hidden='true'>#</span><span>Rooms</span></a><a href='/?view=tools'><span aria-hidden='true'>⊞</span><span>Tools</span></a><a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a><a href='/personas'><span aria-hidden='true'>◇</span><span>Personas</span></a><a href='/?view=monitor'><span aria-hidden='true'>▥</span><span>Usage</span></a><a href='/?view=manage' aria-current='location'><span aria-hidden='true'>⚙</span><span>Manage</span></a></nav>
+        <div class="sidebar-bottom"><div class="profile"><span class="avatar">OP</span><div>Operator<small>Local access</small></div></div></div>
+      </aside>
+    </details>
+    <button type="button" class="panel-toggle workspace-menu-toggle" popovertarget="workspace-menu" aria-label="Open workspace menu" title="Open workspace menu"><span class="panel-icon" aria-hidden="true"></span></button>
+    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context">Manage<span class='slash' aria-hidden='true'>/</span>Providers</span></div><div class="header-right"><a class='discuss-page' href='/dms?discuss=providers'>Discuss design ↗</a><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
+  <div class="body-grid with-section-nav"><aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'><a href='/?view=nodes'>Nodes</a><a href='/?view=authority'>Permissions</a><a href='/?view=models'>Models</a><a href='/?view=providers' aria-current='page'>Providers</a><a href='/?view=discord-access'>Discord access</a><a href='/?view=integrations'>Integrations</a></nav></aside><main><div class='providers-page provider-sign-in'><p><a href='/?view=providers'>← Providers</a></p><h2>Add an API key</h2><section id='api-key' class='provider-section'><p class='provider-description'>Use an API key to run Codex or Claude Code. Usage is billed to the key owner.</p><form class='provider-credentials' method='post' action='/providers/api-key'><label>Run turns with<select name='provider'><option value='codex'>OpenAI / Codex</option><option value='claude' selected>Anthropic / Claude Code</option></select></label><label>Account nickname<input placeholder='work' name='account' value='' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><div class='provider-actions'><button class='primary' name='action' value='key'>Save API key</button></div></form></section></div><div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
+</div>
+<aside class="workspace-menu" id="workspace-menu" popover>
+  <div class="workspace-menu-bar">
+    <button type="button" class="panel-toggle" popovertarget="workspace-menu" popovertargetaction="hide" aria-label="Close workspace menu" title="Close workspace menu" autofocus><span class="panel-icon" aria-hidden="true"></span></button>
+    <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">⌘</span>CONTROL</a>
+  </div>
+  <nav class="workspace-navigation" aria-label="Workspace"><a href='/dms'><span aria-hidden='true'>⌁</span><span>DMs</span></a><a href='/?view=agents'><span aria-hidden='true'>⬡</span><span>Bots</span></a><a href='/knowledge'><span aria-hidden='true'>▤</span><span>Knowledge</span></a><a href='/?view=rooms'><span aria-hidden='true'>#</span><span>Rooms</span></a><a href='/?view=tools'><span aria-hidden='true'>⊞</span><span>Tools</span></a><a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a><a href='/personas'><span aria-hidden='true'>◇</span><span>Personas</span></a><a href='/?view=monitor'><span aria-hidden='true'>▥</span><span>Usage</span></a><a href='/?view=manage' aria-current='location'><span aria-hidden='true'>⚙</span><span>Manage</span></a></nav>
+<aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'><a href='/?view=nodes'>Nodes</a><a href='/?view=authority'>Permissions</a><a href='/?view=models'>Models</a><a href='/?view=providers' aria-current='page'>Providers</a><a href='/?view=discord-access'>Discord access</a><a href='/?view=integrations'>Integrations</a></nav></aside>
+</aside>
+</body></html>

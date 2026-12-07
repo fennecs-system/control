@@ -3,6 +3,7 @@ use std::net::TcpStream;
 #[test]
 fn open_options_preserve_default_browser_and_reject_ambiguous_flags() {
     assert_eq!(open_mode(&[]).unwrap(), OpenMode::Browser);
+    assert_eq!(open_mode(&["--desktop-setup".into()]).unwrap(), OpenMode::DesktopSetup);
     assert_eq!(open_mode(&["--link".into()]).unwrap(), OpenMode::Link);
     assert_eq!(open_mode(&["--help".into()]).unwrap(), OpenMode::Help);
     assert!(open_mode(&["--link".into(), "extra".into()]).is_err());
