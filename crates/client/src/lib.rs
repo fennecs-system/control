@@ -6,7 +6,7 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs, io,
+    io,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -14,6 +14,7 @@ const VERSION: &str = control_mcp::LATEST;
 pub mod address;
 pub mod channel;
 pub mod chats;
+pub mod credentials;
 pub mod integrations;
 pub mod operator;
 pub mod updates;
@@ -243,33 +244,17 @@ impl Hive {
     pub fn address(&self) -> &ServerAddress {
         &self.address
     }
-    /// Loads the local operator session token from `CONTROL_OPERATOR_FILE` or
-    /// the node state directory, checking private `0600` file permissions.
-    pub fn load_operator_token() -> io::Result<String> {
-        let path = std::env::var_os("CONTROL_OPERATOR_FILE")
-            .map(std::path::PathBuf::from)
-            .map(Ok)
-            .unwrap_or_else(|| control_config::state("operator-session"))
-            .map_err(failure)?;
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|_| failure("Start the server first: control serve, then control open."))?;
-        use std::os::unix::fs::PermissionsExt;
-        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-            return Err(failure("Operator credential must be a private regular file."));
-        }
-        // Only this application consumes the local operator credential. It is never printed or placed in a URL.
-        let token = fs::read_to_string(path).map_err(|_| failure("Cannot load operator credential."))?;
-        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(failure("Invalid operator credential."));
-        }
-        Ok(token)
+    /// Loads the operator session token for `address` (from `CONTROL_OPERATOR_FILE`,
+    /// per-origin `client-sessions.json`, or—for loopback only—local `state/operator-session`).
+    pub fn load_operator_token_for(address: &ServerAddress) -> io::Result<String> {
+        credentials::load_for(address)
     }
     /// The configured server ([`ServerAddress::configured`]).
     pub fn connect_configured() -> io::Result<Self> {
         Self::connect(&ServerAddress::configured()?)
     }
     pub fn connect(address: &ServerAddress) -> io::Result<Self> {
-        let token = Self::load_operator_token()?;
+        let token = Self::load_operator_token_for(address)?;
         let mut cookie = HeaderValue::from_str(&format!("control_operator={token}"))
             .map_err(|_| failure("Invalid operator credential."))?;
         cookie.set_sensitive(true);

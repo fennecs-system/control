@@ -356,6 +356,29 @@ fn parse_web_command(args: &[String]) -> io::Result<(&str, Option<&str>, bool)> 
     Ok((listen, server, allow_lan))
 }
 
+fn connect_auth_in(
+    config_dir: &std::path::Path,
+    origin: &str,
+    allow_lan: bool,
+    token: &str,
+) -> io::Result<ServerAddress> {
+    let parsed = ServerAddress::parse_with_lan(origin, allow_lan).map_err(io::Error::other)?;
+    let token = token.trim();
+    if !control_client::credentials::valid_token(token) {
+        return Err(io::Error::other(
+            "Expected a 64-character hex operator session token on stdin.",
+        ));
+    }
+    control_client::credentials::save_in(config_dir, &parsed, token)?;
+    config::write_in(
+        config_dir,
+        control_client::address::CONFIG_FILE,
+        parsed.to_string().as_bytes(),
+    )
+    .map_err(io::Error::other)?;
+    Ok(parsed)
+}
+
 fn run_auth(args: &[String], global_allow_lan: bool) -> io::Result<()> {
     match args.first().map(String::as_str) {
         Some("connect") => {
@@ -363,30 +386,10 @@ fn run_auth(args: &[String], global_allow_lan: bool) -> io::Result<()> {
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control auth connect ORIGIN [--allow-lan]"))?;
             let allow_lan = global_allow_lan || args.iter().any(|a| a == "--allow-lan");
-            let parsed = ServerAddress::parse_with_lan(origin, allow_lan).map_err(io::Error::other)?;
             let mut token = String::new();
             std::io::stdin().read_line(&mut token)?;
-            let token = token.trim();
-            if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(io::Error::other(
-                    "Expected a 64-character hex operator session token on stdin.",
-                ));
-            }
-            config::write_private(control_client::address::CONFIG_FILE, parsed.to_string().as_bytes())
-                .map_err(io::Error::other)?;
-            storage::initialize()?;
-            let path = config::state("operator-session").map_err(io::Error::other)?;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            use std::io::Write as _;
-            let mut file = options.open(path)?;
-            file.write_all(token.as_bytes())?;
-            file.sync_all()?;
+            let dir = config::directory().map_err(io::Error::other)?;
+            let parsed = connect_auth_in(&dir, origin, allow_lan, &token)?;
             println!("Configured remote Control backend: {parsed}");
             Ok(())
         }

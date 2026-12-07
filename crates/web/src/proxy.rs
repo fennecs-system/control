@@ -1,9 +1,18 @@
 //! Standalone local Web frontend (`control web --server ORIGIN`).
 //!
 //! Runs a loopback-only HTTP server on the client machine that serves the
-//! Control Web UI in your local browser while authenticating every request to
-//! a remote Control backend (same-network LAN HTTP or verified HTTPS) and
-//! relaying live SSE `/events` streams.
+//! Control Web UI in your local browser while authenticating privileged
+//! requests to a remote Control backend (same-network LAN HTTP or verified
+//! HTTPS) and relaying live SSE `/events` streams.
+//!
+//! Trust boundary:
+//! - Every privileged request (HTTP and SSE `/events`) requires a local
+//!   browser operator session (`control_web_session`, `HttpOnly; SameSite=Strict`)
+//!   minted via the proxy's single-use `/unlock/<token>` link.
+//! - Opaque browser origins (`Origin: null`) are accepted ONLY for sealed
+//!   artifact reads (`GET /dm/<chat>/artifacts/render/<64-hex>/<output>/<file>`),
+//!   are forwarded with `Origin: null` verbatim (never rewritten to the backend's
+//!   origin), and never receive the remote operator credential.
 use control_client::{Hive, ServerAddress, address::Host};
 use control_effect::spawn::{Kind, Spawner};
 use reqwest::{
@@ -12,14 +21,112 @@ use reqwest::{
     header::{AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue},
 };
 use std::{
+    fs::File,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 const MAX_HEADER: usize = 65_536;
 const MAX_BODY: usize = 8 * 1024 * 1024;
+const LOCAL_COOKIE_NAME: &str = "control_web_session";
+const ARTIFACT_RENDER_ROUTE: &str = "/artifacts/render/";
+
+fn random_hex_token() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes().zip(b.bytes()).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn valid_hex_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether a request targets a sealed artifact render read
+/// (`GET /dm/<chat>/artifacts/render/<64-hex-seal>/<output>/<file>`).
+/// Such pages run in a sandboxed opaque origin (`Origin: null`, no cookies)
+/// and are authenticated by the backend solely via the HMAC seal in the path.
+pub(crate) fn is_sealed_artifact_read(method: &str, target: &str) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    let path = target.split_once('?').map_or(target, |(p, _)| p);
+    let Some((chat, rest)) = path
+        .strip_prefix("/dm/")
+        .and_then(|s| s.split_once(ARTIFACT_RENDER_ROUTE))
+    else {
+        return false;
+    };
+    let mut parts = rest.splitn(3, '/');
+    let (Some(seal), Some(output), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    valid_id(chat)
+        && valid_hex_token(seal)
+        && valid_id(output)
+        && !file.is_empty()
+        && !file.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
+/// Local browser operator session state for one running `control web` instance.
+#[derive(Debug)]
+pub struct LocalAuth {
+    session: String,
+    unlock: Mutex<Option<String>>,
+}
+
+impl LocalAuth {
+    /// Generates a fresh in-memory local session cookie and a single-use unlock token.
+    pub fn generate() -> io::Result<Self> {
+        Ok(Self {
+            session: random_hex_token()?,
+            unlock: Mutex::new(Some(random_hex_token()?)),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixed(session: &str, unlock: &str) -> Self {
+        Self {
+            session: session.to_owned(),
+            unlock: Mutex::new(Some(unlock.to_owned())),
+        }
+    }
+
+    /// Returns the single-use unlock token if not yet redeemed.
+    pub fn unlock_token(&self) -> Option<String> {
+        self.unlock.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn authorized(&self, cookie_value: Option<&str>) -> bool {
+        cookie_value.is_some_and(|v| constant_time_eq(v, &self.session))
+    }
+
+    fn redeem_unlock(&self, candidate: &str) -> bool {
+        if !valid_hex_token(candidate) {
+            return false;
+        }
+        let mut guard = self.unlock.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = guard
+            .as_deref()
+            .is_some_and(|expected| constant_time_eq(candidate, expected));
+        if matches {
+            *guard = None;
+        }
+        matches
+    }
+}
 
 /// Configuration for the standalone local Web frontend.
 #[derive(Clone, Debug)]
@@ -27,11 +134,12 @@ pub struct Config {
     pub listen: SocketAddr,
     pub remote: ServerAddress,
     pub token: String,
+    pub auth: Arc<LocalAuth>,
 }
 
 impl Config {
-    /// Load the local operator token and build a validated loopback listener
-    /// config targeting `remote`.
+    /// Load the per-origin operator token for `remote`, generate a local
+    /// browser session gate, and build a validated loopback listener config.
     pub fn load(listen: &str, remote: ServerAddress) -> io::Result<Self> {
         let listen: SocketAddr = listen
             .parse()
@@ -41,8 +149,14 @@ impl Config {
                 "The local web frontend listens only on loopback (e.g. 127.0.0.1:8081).",
             ));
         }
-        let token = Hive::load_operator_token()?;
-        Ok(Self { listen, remote, token })
+        let token = Hive::load_operator_token_for(&remote)?;
+        let auth = Arc::new(LocalAuth::generate()?);
+        Ok(Self {
+            listen,
+            remote,
+            token,
+            auth,
+        })
     }
 }
 
@@ -61,6 +175,12 @@ pub fn serve(spawner: &Spawner, config: Config) -> io::Result<()> {
     let client = Arc::new(build_client(&config.remote)?);
     let config = Arc::new(config);
     println!("control web · http://{} -> {}", config.listen, config.remote);
+    if let Some(unlock) = config.auth.unlock_token() {
+        println!(
+            "Open once in your browser to sign in: http://{}/unlock/{unlock}",
+            config.listen
+        );
+    }
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -117,6 +237,57 @@ fn read_head(stream: &mut TcpStream, data: &mut Vec<u8>, deadline: Instant) -> O
     }
 }
 
+enum BodyLength {
+    Length(usize),
+    Chunked,
+    Invalid,
+}
+
+fn parse_body_length(head: &str) -> BodyLength {
+    let mut has_te = false;
+    let mut lengths: Vec<&str> = Vec::new();
+    for line in head.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_te = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            lengths.push(value);
+        }
+    }
+    if has_te {
+        return BodyLength::Chunked;
+    }
+    match lengths.as_slice() {
+        [] => BodyLength::Length(0),
+        [first, rest @ ..] if rest.iter().all(|v| v == first) && first.bytes().all(|b| b.is_ascii_digit()) => {
+            first.parse().map_or(BodyLength::Invalid, BodyLength::Length)
+        }
+        _ => BodyLength::Invalid,
+    }
+}
+
+fn respond_denied(stream: &mut TcpStream, reason: &str) {
+    let detail = if reason.is_empty() {
+        String::new()
+    } else {
+        format!("<p>{}</p>", crate::html::escape(reason))
+    };
+    let body = format!(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><title>Control / operator access</title></head><body><h1>Operator access required</h1>{detail}<p>Open the single-use sign-in link printed by <code>control web</code>.</p></body></html>"
+    );
+    let _ = control_http::respond(
+        stream,
+        "401 Unauthorized",
+        "text/html; charset=utf-8",
+        body.as_bytes(),
+        "",
+        control_http::Policy::Access,
+    );
+}
+
 /// Handles one local browser TCP connection against the configured remote backend.
 pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: &Config) -> io::Result<()> {
     let _ = stream.set_nodelay(true);
@@ -144,7 +315,7 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
 
     let mut host = "";
     let mut origin: Option<&str> = None;
-    let mut content_length: usize = 0;
+    let mut local_session_cookie: Option<&str> = None;
     let mut forward_headers: Vec<(&str, &str)> = Vec::new();
     let mut browser_cookies: Vec<&str> = Vec::new();
 
@@ -157,13 +328,19 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
             host = value;
         } else if name.eq_ignore_ascii_case("origin") {
             origin = Some(value);
-        } else if name.eq_ignore_ascii_case("content-length") {
-            content_length = value.parse().unwrap_or(usize::MAX);
         } else if name.eq_ignore_ascii_case("cookie") {
             for part in value.split(';').map(str::trim).filter(|c| !c.is_empty()) {
-                if !part.starts_with("control_operator=") {
-                    browser_cookies.push(part);
+                if let Some((cookie_name, cookie_val)) = part.split_once('=') {
+                    let cookie_name = cookie_name.trim();
+                    if cookie_name == LOCAL_COOKIE_NAME {
+                        local_session_cookie = Some(cookie_val.trim());
+                        continue;
+                    }
+                    if cookie_name == "control_operator" {
+                        continue;
+                    }
                 }
+                browser_cookies.push(part);
             }
         } else if matches!(
             name.to_ascii_lowercase().as_str(),
@@ -173,7 +350,17 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
         }
     }
 
-    if !is_loopback_host(host) || origin.is_some_and(|v| v != format!("http://{host}") && v != "null") {
+    let sealed_read = is_sealed_artifact_read(method_str, target);
+    let expected_origin = format!("http://{host}");
+    let origin_allowed = match origin {
+        None => true,
+        Some(v) if v == expected_origin => true,
+        // Match the backend's trust boundary: opaque origins (`Origin: null`)
+        // are allowed ONLY for sealed artifact reads, never for privileged requests.
+        Some("null") => sealed_read,
+        Some(_) => false,
+    };
+    if !is_loopback_host(host) || !origin_allowed {
         let _ = control_http::respond(
             &mut stream,
             "403 Forbidden",
@@ -185,17 +372,98 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
         return Ok(());
     }
 
-    if content_length > MAX_BODY {
+    // Local liveness check (never touches backend or credentials).
+    if method_str == "GET" && target == "/health" {
         let _ = control_http::respond(
             &mut stream,
-            "413 Payload Too Large",
+            "200 OK",
             "text/plain",
-            b"Request body too large\n",
+            b"Control web frontend is running.",
             "",
-            control_http::Policy::Page,
+            control_http::Policy::Access,
         );
         return Ok(());
     }
+
+    // Local single-use browser unlock route for the proxy itself.
+    if method_str == "GET"
+        && let Some(rest) = target.strip_prefix("/unlock/")
+    {
+        let path_token = rest.split_once('?').map_or(rest, |(p, _)| p);
+        if config.auth.redeem_unlock(path_token) {
+            let _ = control_http::respond(
+                &mut stream,
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!(
+                    "Location: /\r\nSet-Cookie: {LOCAL_COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict\r\n",
+                    config.auth.session
+                ),
+                control_http::Policy::Access,
+            );
+        } else if config.auth.authorized(local_session_cookie) {
+            let _ = control_http::respond(
+                &mut stream,
+                "303 See Other",
+                "text/plain",
+                b"",
+                "Location: /\r\n",
+                control_http::Policy::Access,
+            );
+        } else {
+            respond_denied(
+                &mut stream,
+                "This sign-in link was already used or has expired. Restart control web for a new link.",
+            );
+        }
+        return Ok(());
+    }
+
+    // Require a valid local operator session for every privileged request.
+    // Sealed artifact reads are explicitly unauthenticated (backend verifies the HMAC seal).
+    let locally_authorized = config.auth.authorized(local_session_cookie);
+    if !sealed_read && !locally_authorized {
+        respond_denied(&mut stream, "");
+        return Ok(());
+    }
+
+    let content_length = match parse_body_length(&head) {
+        BodyLength::Length(n) if n <= MAX_BODY => n,
+        BodyLength::Length(_) => {
+            let _ = control_http::respond(
+                &mut stream,
+                "413 Content Too Large",
+                "text/plain",
+                b"Request body too large\n",
+                "",
+                control_http::Policy::Page,
+            );
+            return Ok(());
+        }
+        BodyLength::Chunked => {
+            let _ = control_http::respond(
+                &mut stream,
+                "411 Length Required",
+                "text/plain",
+                b"Send a fixed Content-Length.\n",
+                "",
+                control_http::Policy::Page,
+            );
+            return Ok(());
+        }
+        BodyLength::Invalid => {
+            let _ = control_http::respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"Invalid Content-Length.\n",
+                "",
+                control_http::Policy::Page,
+            );
+            return Ok(());
+        }
+    };
 
     if method_str == "GET" && target == "/events" {
         return relay_sse(&mut stream, config);
@@ -232,23 +500,40 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
 
     let url = format!("{}{target}", config.remote);
     let mut headers = HeaderMap::new();
-    let mut cookie_value = format!("control_operator={}", config.token);
-    for c in browser_cookies {
-        cookie_value.push_str("; ");
-        cookie_value.push_str(c);
-    }
-    if let Ok(mut hv) = HeaderValue::from_str(&cookie_value) {
-        hv.set_sensitive(true);
-        headers.insert(COOKIE, hv);
-    }
-    if let Ok(mut hv) = HeaderValue::from_str(&format!("Bearer {}", config.token)) {
-        hv.set_sensitive(true);
-        headers.insert(AUTHORIZATION, hv);
-    }
-    if origin.is_some()
-        && let Ok(hv) = HeaderValue::from_str(&config.remote.to_string())
-    {
-        headers.insert(HeaderName::from_static("origin"), hv);
+    if sealed_read {
+        // Never attach operator credentials to a sealed artifact read, and
+        // preserve opaque `Origin: null` verbatim so the backend enforces its
+        // own sealed-origin rules.
+        if let Some(raw_origin) = origin {
+            let forwarded = if raw_origin == expected_origin {
+                config.remote.to_string()
+            } else {
+                raw_origin.to_owned()
+            };
+            if let Ok(hv) = HeaderValue::from_str(&forwarded) {
+                headers.insert(HeaderName::from_static("origin"), hv);
+            }
+        }
+    } else {
+        // Privileged request already verified `locally_authorized` and non-null same-origin.
+        let mut cookie_value = format!("control_operator={}", config.token);
+        for c in browser_cookies {
+            cookie_value.push_str("; ");
+            cookie_value.push_str(c);
+        }
+        if let Ok(mut hv) = HeaderValue::from_str(&cookie_value) {
+            hv.set_sensitive(true);
+            headers.insert(COOKIE, hv);
+        }
+        if let Ok(mut hv) = HeaderValue::from_str(&format!("Bearer {}", config.token)) {
+            hv.set_sensitive(true);
+            headers.insert(AUTHORIZATION, hv);
+        }
+        if origin == Some(expected_origin.as_str())
+            && let Ok(hv) = HeaderValue::from_str(&config.remote.to_string())
+        {
+            headers.insert(HeaderName::from_static("origin"), hv);
+        }
     }
     for (name, value) in forward_headers {
         if let (Ok(k), Ok(v)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
@@ -284,8 +569,10 @@ pub(crate) fn handle_connection(mut stream: TcpStream, client: &Client, config: 
             continue;
         }
         if let Ok(val) = value.to_str() {
-            // Never leak the remote operator cookie into local browser storage if the remote sends one.
-            if lower == "set-cookie" && val.starts_with("control_operator=") {
+            // Never leak the remote operator cookie or let the remote overwrite the local session cookie.
+            if lower == "set-cookie"
+                && (val.starts_with("control_operator=") || val.starts_with(&format!("{LOCAL_COOKIE_NAME}=")))
+            {
                 continue;
             }
             out_head.push_str(&format!("{}: {val}\r\n", name.as_str()));

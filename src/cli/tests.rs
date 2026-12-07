@@ -161,3 +161,40 @@ fn web_command_parses_listen_server_and_lan_flags() {
     assert_eq!(server, Some("http://192.168.1.50:8080"));
     assert!(allow_lan);
 }
+
+#[test]
+fn auth_connect_stores_remote_credential_by_origin_without_touching_local_session() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let root = crate::test_support::scratch("auth-connect");
+    let config_dir = root.join("config");
+    let state_dir = root.join("state");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&state_dir)
+        .unwrap();
+
+    let local_session_path = state_dir.join("operator-session");
+    let local_token = "1".repeat(64);
+    std::fs::write(&local_session_path, &local_token).unwrap();
+    std::fs::set_permissions(&local_session_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let remote_token = "f".repeat(64);
+    let parsed = connect_auth_in(&config_dir, "http://192.168.1.50:8080", true, &remote_token).unwrap();
+    assert_eq!(parsed.to_string(), "http://192.168.1.50:8080");
+
+    // Local node's operator-session is completely untouched.
+    assert_eq!(std::fs::read_to_string(&local_session_path).unwrap(), local_token);
+
+    // Remote origin resolves its own saved credential; local loopback resolves local_token.
+    assert_eq!(
+        control_client::credentials::load_for_in(None, &config_dir, Some(&local_session_path), &parsed).unwrap(),
+        remote_token
+    );
+    let loopback = ServerAddress::Loopback("127.0.0.1:8080".parse().unwrap());
+    assert_eq!(
+        control_client::credentials::load_for_in(None, &config_dir, Some(&local_session_path), &loopback).unwrap(),
+        local_token
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
