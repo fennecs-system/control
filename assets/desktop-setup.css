@@ -60,7 +60,8 @@ body {
 @supports (offset-path: path("M 0 0 H 8")) {
     .setup-pulse {
         inset: 0 auto auto 0;
-        offset-path: path("M 36 36 H 20 V 20 H 36 V 36 H 84 V 20 H 100 V 36 H 84 V 84 H 100 V 100 H 84 V 84 H 36 V 100 H 20 V 84 H 36 Z");
+        /* Unicursal ⌘ trace: straight through every crossing, looping cleanly around each corner. */
+        offset-path: path("M 20 36 H 100 V 20 H 84 V 100 H 100 V 84 H 20 V 100 H 36 V 20 H 20 Z");
         offset-rotate: 0deg;
         background: #bc9af3;
         animation: setup-trace 3.36s steps(56, end) infinite;

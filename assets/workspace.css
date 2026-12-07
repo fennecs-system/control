@@ -3,7 +3,7 @@
 .advisor-note{margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-left:3px solid var(--cyan);border-radius:4px;background:var(--panel);color:var(--text);max-width:85%}.transcript .advisor-note p{font-size:14px}.transcript .advisor-note .advisor-note-label{margin:0 0 4px;font-size:11px;letter-spacing:.6px;color:var(--cyan)}.transcript .eyebrow{font-size:10px}.transcript p{font-size:15px;line-height:1.6;margin:4px 0 0}
 .lens-name-row{display:grid;grid-template-columns:1fr 1fr;gap:16px}.lens-definition fieldset{border:0;border-top:1px solid var(--line);padding:18px 0;margin:12px 0}.lens-definition legend{font-size:13px;color:var(--muted);padding-right:14px}.library-choices{display:flex;flex-wrap:wrap;gap:8px}.library-choice{display:flex;align-items:center;gap:8px;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;cursor:pointer}.library-choice:has(input:checked){border-color:#b5a0ff77;color:var(--purple);background:#b5a0ff0a}.library-choice input{width:auto;margin:0;accent-color:var(--purple)}.lens-definition textarea{font:inherit;line-height:1.7}.resolved-context{margin-top:28px;border-top:1px solid var(--line);padding-top:20px}.resolved-context summary{cursor:pointer;color:var(--muted)}.resolved-context h3{margin-top:18px}.resolved-tags{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}.resolved-tags a{font-size:12px;border:1px solid var(--line);border-radius:20px;padding:5px 10px;color:var(--purple)}.note-files small,.resolved-tags small{color:var(--muted)}
 @media(max-width:700px){.session-view main{padding:16px;height:calc(100dvh - 73px)}.conversation-empty h1{font-size:23px}.lens-name-row{grid-template-columns:1fr}.conversation-heading{gap:10px}.conversation-heading>h2{max-width:55%}}
-@media(max-width:580px){.session-view{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.session-view>.sidebar{flex-shrink:0}.session-view>.shell{display:flex;flex-direction:column;flex:1;min-height:0}.session-view header{flex-shrink:0}.session-view .body-grid{display:flex;flex-direction:column;flex:1;min-height:0}.session-view main{flex:1;min-height:0;height:auto;margin:0}}
+@media(max-width:580px){.session-view{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.session-view>.shell{display:flex;flex-direction:column;flex:1;min-height:0}.session-view header{flex-shrink:0}.session-view .body-grid{display:flex;flex-direction:column;flex:1;min-height:0}.session-view main{flex:1;min-height:0;height:auto;margin:0}}
 .transcript p:first-child{margin-top:0}.message-status{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}.attempt-status{color:var(--faint-purple)}.attempt-status span[title]{cursor:help}
 .run-activity { margin: 8px 0 16px; color: var(--muted, #85858f); font-size: 13px; }
 .command-activity { margin: 6px 0; border-left: 2px solid #393244; padding-left: 10px; }
@@ -135,16 +135,23 @@
 .drawer-toolbar button{padding:4px 8px;border:1px solid var(--line);background:transparent;color:var(--muted);font:inherit;font-size:12px}
 .drawer-toolbar button:hover,.drawer-toolbar button[aria-pressed=true]{color:var(--purple);border-color:#b5a0ff55;background:#b5a0ff0a}
 .session-view:has([name=chat-drawer][open][data-expanded]){--focus-composer-height:88px;overflow:hidden}
-.session-view:has([name=chat-drawer][open][data-expanded])>.sidebar,
-.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header,
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell{margin-inline-start:0}
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header{position:fixed;inset:6px auto auto 6px;z-index:102;height:auto;padding:0;border:0;background:none}
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header .header-left>:not(.workspace-menu-toggle),
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header .header-right,
 .session-view:has([name=chat-drawer][open][data-expanded]) .conversation-toggle{display:none}
+.session-view:has([name=chat-drawer][open][data-expanded])>.shell>header .workspace-menu-toggle{display:inline-flex}
 .session-view:has([name=chat-drawer][open][data-expanded]) .conversation-heading>:not([open][data-expanded]),
 .session-view:has([name=chat-drawer][open][data-expanded]) .chat-transcript{visibility:hidden}
 [name=chat-drawer][open][data-expanded] .artifact-drawer{position:fixed;inset:0 0 var(--focus-composer-height);width:auto;border:0;box-shadow:none;z-index:100;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr);gap:4px;padding:6px}
 [name=chat-drawer][open][data-expanded] .drawer-toolbar{grid-column:2;grid-row:1;align-items:center}
-[name=chat-drawer][open][data-expanded] .artifact-pane-files{grid-column:1;grid-row:1;display:flex;gap:8px;align-items:center;min-width:0;max-height:38px;white-space:nowrap;overflow:auto}
+[name=chat-drawer][open][data-expanded] .artifact-pane-files{grid-column:1;grid-row:1;display:flex;gap:8px;align-items:center;min-width:0;max-height:38px;margin-inline-start:40px;white-space:nowrap;overflow:auto}
 [name=chat-drawer][open][data-expanded] .artifact-pane-files p{margin:0}
 [name=chat-drawer][open][data-expanded] .artifact-pane-files button{width:auto;flex:0 0 auto;white-space:nowrap}
+@media(max-width:580px){
+  [name=chat-drawer][open][data-expanded] .artifact-drawer{grid-template-rows:minmax(44px,auto) minmax(0,1fr)}
+  [name=chat-drawer][open][data-expanded] .artifact-pane-files{margin-inline-start:50px}
+}
 [name=chat-drawer][open][data-expanded] .artifact-pane-view{grid-column:1/-1;grid-row:2;min-width:0;min-height:0;padding-top:4px;gap:4px}
 [name=chat-drawer][open][data-expanded] .artifact-pane-view>h3{display:none}
 [name=chat-drawer][open][data-expanded] .preview-pane-view{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr);gap:4px}
