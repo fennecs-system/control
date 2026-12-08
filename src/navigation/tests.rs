@@ -59,11 +59,13 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
     assert!(super::primary("knowledge-page").contains("href='/knowledge' aria-current='page'"));
     let chat = crate::render(&state, "session-list", "none", "");
     let landing = crate::chat::landing(&state, "none", None);
-    assert!(landing.contains("<details class='conversation-toggle'>"));
-    assert!(!landing.contains("conversation-toggle' open"));
-    assert!(landing.contains("href='/dms?new=1' aria-current='page'"));
+    assert!(!landing.contains("<details class='conversation-toggle"));
+    assert!(!landing.contains("conversation-heading"));
     assert!(chat.contains("chat-workspace"));
     assert!(chat.contains("class='sidebar-new-dm' href='/dms?new=1' aria-current='page'"));
+    assert!(chat.contains(
+        "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>New DM</span></span>"
+    ));
     assert!(!super::primary("session-list").contains("href='/dms'"));
 }
 #[test]
@@ -126,10 +128,18 @@ fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
         .unwrap()
         .into_bytes();
     let landing = String::from_utf8(response).unwrap();
-    assert!(landing.contains("<h2>New DM</h2>") && landing.contains("id='chat-list-new'"));
     assert!(
-        landing.contains("href='/dms?new=1' aria-current='page'>+ New DM</a>"),
-        "The DM picker stays beside the composer"
+        landing.contains(
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>New DM</span></span>"
+        ) && landing.contains("id='chat-list-new'")
+    );
+    assert!(
+        landing.contains("class='sidebar-new-dm' href='/dms?new=1' aria-current='page'"),
+        "The sidebar keeps + New DM active beside the composer"
+    );
+    assert!(
+        !landing.contains("<details class='conversation-toggle"),
+        "Redundant DM picker button must not appear on the New DM page"
     );
     for view in ["monitor", "hub", "no-such-view"] {
         let usage = crate::render(&state, view, "none", "general");
@@ -149,6 +159,22 @@ fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
 #[test]
 fn breadcrumbs_and_integration_subpages_stay_consistent_and_clickable() {
     assert_eq!(super::heading("agents"), "<span>Bots</span>");
+    assert_eq!(super::heading("session"), "<span>DM</span>");
+    assert_eq!(
+        super::heading("session-list"),
+        "<a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>New DM</span>"
+    );
+    assert_eq!(
+        super::dm_heading("Ebony"),
+        "<a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>Ebony</span>"
+    );
+    let escaped = super::dm_heading("<script>&'\"");
+    assert!(
+        escaped.starts_with("<a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>")
+            && !escaped.contains("<script>")
+            && escaped.contains("&lt;script&gt;&amp;"),
+        "DM breadcrumb title must be HTML-escaped: {escaped}"
+    );
     assert_eq!(
         super::heading("factory"),
         "<a href='/?view=agents'>Bots</a><span class='slash' aria-hidden='true'>/</span><span>Factory</span>"
@@ -233,8 +259,8 @@ fn sidebar_dms_prioritizes_attention_then_running_then_recent_and_keeps_active_v
         "Fills up to RECENT_LIMIT (8) root DMs when fewer than 8 are active"
     );
     assert!(
-        rendered.contains("<a class='sidebar-dms-all' href='/bots/history'>All DMs ↗</a>"),
-        "Shows All DMs link when more root DMs exist"
+        rendered.contains("<a class='sidebar-dms-all' href='/bots/history'>View all DMs</a>"),
+        "Shows View all DMs button when more root DMs exist"
     );
     // Ordering: Attention (ids[3] newer than ids[1]) -> Running (ids[2]) -> newest idle -> active older root (ids[0]).
     let pos = |id: &str| {
@@ -449,8 +475,13 @@ fn sidebar_dms_escapes_titles_and_route_validates_active_query() {
         "Invalid ?active= is ignored rather than reflected"
     );
 
-    let new_reply = fetch("/sidebar/dms?new=1");
-    assert!(new_reply.contains("class='sidebar-new-dm' href='/dms?new=1' aria-current='page'"));
+    let plain_reply = fetch("/sidebar/dms");
+    assert!(plain_reply.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(
+        !plain_reply.contains("sidebar-new-dm"),
+        "+ New DM lives pinned above workspace navigation, outside the SSE fragment"
+    );
+    assert!(plain_reply.contains(&format!("href='/dm/{id}'")));
 }
 
 #[test]
@@ -482,6 +513,28 @@ fn brand_has_no_version_suffix_and_header_has_no_duplicate_new_dm_button() {
         html.matches("data-sidebar-dms").count(),
         2,
         "Both desktop sidebar and mobile workspace menu carry live sidebar DMs"
+    );
+    // Sidebar vertical order: brand -> + New DM -> workspace navigation -> live DMs -> operator footer.
+    let sidebar = header
+        .split_once("id=\"workspace-sidebar\">")
+        .and_then(|(_, rest)| rest.split_once("</aside>"))
+        .unwrap()
+        .0;
+    let pos = |needle: &str| sidebar.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+    assert!(
+        pos("class=\"brand\"") < pos("class='sidebar-new-dm'")
+            && pos("class='sidebar-new-dm'") < pos("class=\"workspace-navigation\"")
+            && pos("class=\"workspace-navigation\"") < pos("data-sidebar-dms")
+            && pos("data-sidebar-dms") < pos("class=\"sidebar-bottom\""),
+        "Desktop sidebar must order brand -> New DM -> workspace nav -> live DMs -> footer: {sidebar}"
+    );
+    let mobile = html.split_once("id=\"workspace-menu\"").unwrap().1;
+    let mpos = |needle: &str| mobile.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+    assert!(
+        mpos("class=\"brand\"") < mpos("class='sidebar-new-dm'")
+            && mpos("class='sidebar-new-dm'") < mpos("class=\"workspace-navigation\"")
+            && mpos("class=\"workspace-navigation\"") < mpos("data-sidebar-dms"),
+        "Mobile workspace menu must match desktop sidebar vertical order: {mobile}"
     );
 }
 

@@ -103,6 +103,7 @@ fn private_entry_errors_never_reflect_the_body() {
         "/secrets/value?name=INVALID",
         b"CANARY-private-value",
         crate::Sidebar::Open,
+        crate::navigation::SidebarDms::empty,
     )
     .unwrap();
     let crate::server::routes::Response::Built(bytes) = response else {

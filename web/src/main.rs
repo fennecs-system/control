@@ -334,7 +334,7 @@ fn attach_submission(composer: &Rc<Composer>) -> Result<(), JsValue> {
                 target.selected.set(None);
                 target.dismissed.set(true);
                 let _ = target.refresh();
-                if let Ok(Some(title)) = target.document.query_selector(".conversation-heading h2") {
+                if let Ok(Some(title)) = target.document.query_selector(".header-context > span:last-child") {
                     title.set_text_content(value["title"].as_str());
                 }
                 if let Ok(Some(heading)) = target.document.query_selector(".conversation-heading") {
@@ -345,13 +345,10 @@ fn attach_submission(composer: &Rc<Composer>) -> Result<(), JsValue> {
                         && let Ok(mode) = target.document.create_element("span")
                     {
                         let _ = mode.set_attribute("class", "chat-command active-command");
+                        let _ = mode.set_attribute("title", "Use /improve off to return to regular chat");
                         mode.set_text_content(Some("/improve"));
-                        let after_title = heading
-                            .query_selector("h2")
-                            .ok()
-                            .flatten()
-                            .and_then(|title| title.next_sibling());
-                        let _ = heading.insert_before(&mode, after_title.as_ref());
+                        let first = heading.first_child();
+                        let _ = heading.insert_before(&mode, first.as_ref());
                     }
                 }
                 if let Ok(Some(frame)) = target.document.query_selector("iframe.chat-transcript")
@@ -1068,7 +1065,6 @@ fn attach_navigation(document: &web_sys::Document) -> Result<(), JsValue> {
 /// so live fragment refreshes never drop keyboard focus.
 #[derive(Debug, PartialEq, Eq)]
 enum FocusedSidebarItem {
-    NewDm,
     AllDms,
     Link(String),
     BranchSummary(String),
@@ -1087,9 +1083,6 @@ fn classify_sidebar_focus(
     }
     if tag_name.eq_ignore_ascii_case("A") {
         let has = |token: &str| class_list.split_whitespace().any(|c| c == token);
-        if has("sidebar-new-dm") {
-            return Some(FocusedSidebarItem::NewDm);
-        }
         if has("sidebar-dms-all") {
             return Some(FocusedSidebarItem::AllDms);
         }
@@ -1118,7 +1111,6 @@ fn capture_sidebar_focus(document: &web_sys::Document, slot: &web_sys::Element) 
 
 fn restore_sidebar_focus(slot: &web_sys::Element, focused: &FocusedSidebarItem) {
     let target = match focused {
-        FocusedSidebarItem::NewDm => slot.query_selector("a.sidebar-new-dm").ok().flatten(),
         FocusedSidebarItem::AllDms => slot.query_selector("a.sidebar-dms-all").ok().flatten(),
         FocusedSidebarItem::Link(href) => slot.query_selector_all("a.sidebar-dm-link").ok().and_then(|nodes| {
             (0..nodes.length())
@@ -1148,9 +1140,6 @@ fn sidebar_dms_url(pathname: &str) -> String {
         if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return format!("/sidebar/dms?active={id}");
         }
-    }
-    if pathname == "/dms" {
-        return "/sidebar/dms?new=1".to_owned();
     }
     "/sidebar/dms".to_owned()
 }
@@ -1256,15 +1245,9 @@ fn attach_sidebar_dms(document: &web_sys::Document) -> Result<(), JsValue> {
                         continue;
                     }
                     let focused = capture_sidebar_focus(&target, &slot);
-                    let old_scroll = slot
-                        .query_selector(".sidebar-dm-list")
-                        .ok()
-                        .flatten()
-                        .map_or(0, |list| list.scroll_top());
+                    let old_scroll = slot.scroll_top();
                     slot.set_inner_html(&incoming.inner_html());
-                    if let Ok(Some(list)) = slot.query_selector(".sidebar-dm-list") {
-                        list.set_scroll_top(old_scroll);
-                    }
+                    slot.set_scroll_top(old_scroll);
                     if let Some(focused) = focused.as_ref() {
                         restore_sidebar_focus(&slot, focused);
                     }

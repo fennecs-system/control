@@ -105,8 +105,15 @@ fn vault_view_opens_setup_when_uninitialized_and_omits_add_button() {
 #[test]
 fn post_secrets_unlock_redirects_and_handles_unavailable_vault() {
     let missing = NodeSecrets::at(None, Duration::from_secs(900));
-    let Response::Built(err_bytes) = http(&missing, "POST", "/secrets/unlock", b"", crate::Sidebar::Open).unwrap()
-    else {
+    let Response::Built(err_bytes) = http(
+        &missing,
+        "POST",
+        "/secrets/unlock",
+        b"",
+        crate::Sidebar::Open,
+        crate::navigation::SidebarDms::empty,
+    )
+    .unwrap() else {
         panic!("expected built response");
     };
     let err_text = String::from_utf8(err_bytes).unwrap();
@@ -122,8 +129,15 @@ fn post_secrets_unlock_redirects_and_handles_unavailable_vault() {
     let mut rng = control_secrets::system_rng();
     control_secrets::Store::init(paths.clone(), &root.join("recovery.key"), None, &mut rng).unwrap();
     let secrets = NodeSecrets::at(Some(paths), Duration::from_secs(900));
-    let Response::Built(ok_bytes) = http(&secrets, "POST", "/secrets/unlock", b"", crate::Sidebar::Open).unwrap()
-    else {
+    let Response::Built(ok_bytes) = http(
+        &secrets,
+        "POST",
+        "/secrets/unlock",
+        b"",
+        crate::Sidebar::Open,
+        crate::navigation::SidebarDms::empty,
+    )
+    .unwrap() else {
         panic!("expected built response");
     };
     let ok_text = String::from_utf8(ok_bytes).unwrap();
@@ -148,7 +162,15 @@ fn post_secrets_unlock_redirects_and_handles_unavailable_vault() {
             &mut rng,
         )
         .unwrap();
-    let Response::Built(page_bytes) = http(&secrets, "GET", "/secrets", b"", crate::Sidebar::Open).unwrap() else {
+    let Response::Built(page_bytes) = http(
+        &secrets,
+        "GET",
+        "/secrets",
+        b"",
+        crate::Sidebar::Open,
+        crate::navigation::SidebarDms::empty,
+    )
+    .unwrap() else {
         panic!("expected built response");
     };
     let page_text = String::from_utf8(page_bytes).unwrap();
@@ -174,4 +196,26 @@ fn return_location_maps_known_integration_pages_only() {
         Some("/discord?ok=token_saved")
     );
     assert_eq!(return_location(&crate::fields("return=https://evil.example")), None);
+}
+
+#[test]
+fn vault_page_route_preserves_recent_dms_in_sidebar() {
+    let mut state = crate::State::default();
+    let ebony = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Ebony".into());
+    let store = crate::store::Store::new(state);
+    let access = crate::access::Access::for_tests("vault-dms-session");
+    let spawner = crate::test_support::threads();
+    let header = "GET /secrets HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nCookie: control_operator=vault-dms-session\r\n";
+    let req = crate::server::routes::Request::parse(header);
+    let mut effects = Vec::new();
+    let response = String::from_utf8(
+        crate::server::routes::respond(&req, b"", &store, &access, &spawner, &mut effects).into_bytes(),
+    )
+    .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(
+        response.contains(&format!("<a class='sidebar-dm-link' href='/dm/{ebony}' title='Ebony'>")),
+        "GET /secrets must keep recent DMs visible in the workspace sidebar"
+    );
 }

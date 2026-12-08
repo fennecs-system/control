@@ -972,7 +972,16 @@ fn chats_show_callsigns_and_every_client_sees_the_same_rename() {
     let rows = control_client::chats::entries(rows.as_array().unwrap());
     assert_eq!(rows[0].title, "player1");
     assert_eq!(detail(&state, &chat).unwrap()["title"], "player1");
-    assert!(render(&state, &chat).unwrap().contains("<h2>player1</h2>"));
+    assert_eq!(
+        Page::of(&state.chats, &state.scores, &state.lens_library, &chat)
+            .unwrap()
+            .title(),
+        "player1"
+    );
+    assert!(
+        crate::render(&state, "session", "none", &chat)
+            .contains("<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>player1</span></span>")
+    );
     assert!(
         crate::navigation::Picker::of(&state.chats, &chat)
             .render()

@@ -11,6 +11,7 @@ fn refused_method_response_bytes_are_pinned() {
         "/tools/search",
         b"",
         crate::Sidebar::Open,
+        crate::navigation::SidebarDms::empty,
     )
     .expect("matched /tools/search");
     let mut bytes = Vec::new();

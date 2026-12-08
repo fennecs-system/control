@@ -247,31 +247,45 @@ fn returning_to_chat_remembers_only_an_existing_authorized_conversation() {
     }
 }
 #[test]
-fn conversations_panel_is_rendered_from_the_remembered_cookie() {
+fn dm_pages_render_escaped_topbar_breadcrumb_without_picker_button() {
     let mut state = State::default();
-    let id = chat::create(&mut state);
-    for target in [format!("/dm/{id}"), "/dms?new=1".into()] {
-        for (cookie, open) in [
-            ("", false),
-            ("Cookie: control_conversations=closed\r\n", false),
-            ("Cookie: control_conversations=open'><script>\r\n", false),
-            ("Cookie: lens=x; control_conversations=open\r\n", true),
+    let ebony = chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Ebony <script>&\"1\"".into());
+    let bract = chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Bract".into());
+
+    for (target, expected_crumb) in [
+        (
+            format!("/dm/{ebony}"),
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>Ebony &lt;script&gt;&amp;&quot;1&quot;</span></span>",
+        ),
+        (
+            format!("/dm/{bract}"),
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>Bract</span></span>",
+        ),
+        (
+            "/dms?new=1".to_owned(),
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>New DM</span></span>",
+        ),
+    ] {
+        for cookie in [
+            "",
+            "Cookie: control_conversations=closed\r\n",
+            "Cookie: lens=x; control_conversations=open\r\n",
         ] {
             let response = handle(&mut state, "GET", &target, "none", cookie, &[])
                 .unwrap()
                 .into_bytes();
             let page = String::from_utf8(response).unwrap();
-            assert_eq!(
-                page.matches("<details class='conversation-toggle").count(),
-                1,
-                "{target}"
+            assert!(
+                !page.contains("<details class='conversation-toggle"),
+                "DM and New DM pages must not render the redundant picker button: {target} {cookie}"
             );
-            assert_eq!(
-                page.contains("<details class='conversation-toggle' open>"),
-                open,
-                "{target} {cookie}"
+            assert!(
+                page.contains(expected_crumb),
+                "Top bar must carry escaped DM breadcrumb {expected_crumb} on {target}"
             );
-            assert!(!page.contains("<script>"));
+            assert!(!page.contains("<script>"), "Title must be HTML-escaped on {target}");
         }
     }
 }
@@ -791,17 +805,6 @@ fn browser_fixture(case: BrowserCase) {
             .document_previews
             .push(doc);
         b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
-        let navigation = b.element(".conversation-toggle>summary");
-        b.post(&format!("/element/{navigation}/click"), json!({}));
-        let heading = b.element(".conversation-navigation>h2");
-        let first = b.element(".conversation-navigation nav>a");
-        let heading_rect = b.get(&format!("/element/{heading}/rect"));
-        let first_rect = b.get(&format!("/element/{first}/rect"));
-        assert!(
-            first_rect["y"].as_f64().unwrap() - heading_rect["y"].as_f64().unwrap() < 80.0,
-            "DM list must begin directly below its heading"
-        );
-        b.post(&format!("/element/{navigation}/click"), json!({}));
         let preview = b.element("details[data-previews]>summary");
         b.post(&format!("/element/{preview}/click"), json!({}));
         b.wait("Document preview fixture");
@@ -999,8 +1002,6 @@ fn browser_fixture(case: BrowserCase) {
         b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
         let input = b.element("textarea[data-enter-sends=true]");
         b.post(&format!("/element/{input}/value"), json!({"text":"Keep this draft"}));
-        let dms = b.element(".conversation-toggle>summary");
-        b.post(&format!("/element/{dms}/click"), json!({}));
         let artifacts = b.element("[data-artifacts]>summary");
         b.post(&format!("/element/{artifacts}/click"), json!({}));
         let file = b.element("[data-artifact-files] button");
@@ -1024,8 +1025,6 @@ fn browser_fixture(case: BrowserCase) {
                 rect["x"].as_f64().unwrap() < 20.0 && rect["width"].as_f64().unwrap() > viewport - 24.0,
                 "Expanded preview must fill viewport width"
             );
-            let hidden = b.element(".conversation-toggle");
-            assert_eq!(b.get(&format!("/element/{hidden}/displayed")), false);
         }
         if let Ok(path) = std::env::var("CONTROL_QA_FOCUS_SCREENSHOT") {
             use base64::Engine;
@@ -1040,8 +1039,6 @@ fn browser_fixture(case: BrowserCase) {
         b.post("/window/rect", json!({"width":1280,"height":900}));
         b.post(&format!("/element/{expand}/click"), json!({}));
         assert_eq!(b.get(&format!("/element/{input}/property/value")), "Keep this draft");
-        let shown = b.element(".conversation-toggle");
-        assert_eq!(b.get(&format!("/element/{shown}/displayed")), true);
         let original = b.get("/window");
         let tab = b.post("/window/new", json!({"type":"tab"}));
         b.post("/window", json!({"handle":tab["handle"]}));
@@ -1259,83 +1256,37 @@ fn browser_fixture(case: BrowserCase) {
         parent
     };
     b.post("/url", json!({"url":format!("{server}/dm/{child}")}));
-    let menu = b.element(".conversation-toggle");
-    assert_eq!(
-        b.get(&format!("/element/{menu}/property/open")),
-        false,
-        "A new browser tab starts with the picker closed"
-    );
     let fresh_input = b.element("textarea[data-enter-sends=true]");
-    let toggle = b.element(".conversation-toggle > summary");
-    b.post(&format!("/element/{toggle}/click"), json!({}));
     assert!(
         !b.post(
             "/elements",
-            json!({"using":"css selector","value":".conversation-branch[open]"})
+            json!({"using":"css selector","value":".sidebar-dm-branch[open]"})
         )
         .as_array()
         .unwrap()
         .is_empty(),
-        "The active child's parent must be expanded"
+        "The active child's parent must be expanded in the sidebar"
     );
-    for width in [1280, 720] {
-        b.post("/window/rect", json!({"width":width,"height":900}));
-        let new_chat = b.element(".conversation-navigation nav > a:first-child");
-        assert!(
-            b.get(&format!("/element/{new_chat}/rect"))["height"].as_f64().unwrap() >= 32.0,
-            "New chat must retain its height beside a long expanded team"
-        );
-        let nav = b.element(".conversation-navigation nav");
-        assert!(
-            b.get(&format!("/element/{nav}/property/scrollHeight"))
-                .as_i64()
-                .unwrap()
-                > b.get(&format!("/element/{nav}/property/clientHeight"))
-                    .as_i64()
-                    .unwrap(),
-            "The team list must scroll instead of squeezing controls"
-        );
-        let row = b.element(&format!(".conversation-navigation a[href='/dm/{child}']"));
-        let row = b.get(&format!("/element/{row}/rect"));
-        let nav = b.get(&format!("/element/{nav}/rect"));
-        assert_eq!(
-            row["x"], nav["x"],
-            "The active child's highlight spans the picker, including its indentation"
-        );
-        assert!((row["width"].as_f64().unwrap() - nav["width"].as_f64().unwrap()).abs() < 1.0);
-    }
     b.post("/window/rect", json!({"width":1280,"height":900}));
     {
         let mut state = state.lock().unwrap();
         crate::chat::create(&mut state);
-        state.chats.last_mut().unwrap().title = "Live recent thread".into();
+        state.chats.last_mut().unwrap().name = Some("Live recent thread".into());
     }
     b.wait("Live recent thread");
     assert_eq!(
         b.get(&format!("/element/{fresh_input}/name")),
         "textarea",
-        "Refreshing the disclosed picker must not reload chat"
+        "Refreshing the live sidebar must not reload chat"
     );
     for id in [&parent, &child] {
-        let link = b.element(&format!(".conversation-navigation a[href='/dm/{id}']"));
+        let link = b.element(&format!(".sidebar-dms a[href='/dm/{id}']"));
         b.post(&format!("/element/{link}/click"), json!({}));
         b.element("textarea[data-enter-sends=true]");
-        let menu = b.element(".conversation-toggle");
-        assert_eq!(
-            b.get(&format!("/element/{menu}/property/open")),
-            true,
-            "Following parent/child links must preserve the open picker"
-        );
     }
-    let new_chat = b.element(".conversation-navigation nav > a[href='/dms?new=1']");
+    let new_chat = b.element("#workspace-sidebar a.sidebar-new-dm");
     b.post(&format!("/element/{new_chat}/click"), json!({}));
     b.element("textarea[data-enter-sends=true]");
-    let menu = b.element(".conversation-toggle");
-    assert_eq!(
-        b.get(&format!("/element/{menu}/property/open")),
-        true,
-        "New chat pages without a transcript must also restore the picker"
-    );
     assert!(
         b.post(
             "/elements",
@@ -1344,16 +1295,6 @@ fn browser_fixture(case: BrowserCase) {
         .as_array()
         .unwrap()
         .is_empty()
-    );
-    let toggle = b.element(".conversation-toggle > summary");
-    b.post(&format!("/element/{toggle}/click"), json!({}));
-    b.post("/refresh", json!({}));
-    b.element("textarea[data-enter-sends=true]");
-    let menu = b.element(".conversation-toggle");
-    assert_eq!(
-        b.get(&format!("/element/{menu}/property/open")),
-        false,
-        "Explicitly closing the picker must survive reload"
     );
     {
         let mut state = state.lock().unwrap();
@@ -1365,14 +1306,6 @@ fn browser_fixture(case: BrowserCase) {
     for path in ["/?view=tools", "/bots/history", "/dms"] {
         b.post("/url", json!({"url":format!("{server}{path}")}));
     }
-    let toggle = b.element(".conversation-toggle > summary");
-    b.post(&format!("/element/{toggle}/click"), json!({}));
-    let newest = b.element("nav[aria-label=DMs] > a[href^='/dm/']");
-    assert_eq!(
-        b.get(&format!("/element/{newest}/text")),
-        "Live recent thread",
-        "Returning through Tools, Runs and Chat must not promote an older background playtest"
-    );
     b.post("/url", json!({"url":format!("{server}/dm/{chat}")}));
     let input = b.element("textarea[data-enter-sends=true]");
     b.post(&format!("/element/{input}/value"), json!({"text":"/op"}));

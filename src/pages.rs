@@ -102,7 +102,12 @@ pub(crate) fn render_with_content(
             _ => usage::render(state),
         });
     let dms = navigation::SidebarDms::of(state, if view == "session" { channel } else { "" });
-    shell_with_dms(view, &content, sidebar, &dms)
+    let heading = if view == "session" && chat::viewable(&state.chats, channel).is_ok() {
+        navigation::dm_heading(&crate::callsigns::name_or_id(&state.chats, channel))
+    } else {
+        navigation::heading(view)
+    };
+    shell_with_heading(view, &heading, &content, sidebar, &dms)
 }
 /// The page frame around content an internal route already rendered. It reads
 /// no state, so such routes need not hold or fake one.
@@ -111,11 +116,23 @@ pub(crate) fn shell(view: &str, content: &str) -> String {
     shell_with(view, content, Sidebar::Open)
 }
 /// [`shell`] with an explicit initial desktop workspace sidebar state.
+#[cfg(test)]
 pub(crate) fn shell_with(view: &str, content: &str, sidebar: Sidebar) -> String {
     shell_with_dms(view, content, sidebar, &navigation::SidebarDms::empty())
 }
 /// [`shell_with`] populated with the live sidebar DMs list.
 pub(crate) fn shell_with_dms(view: &str, content: &str, sidebar: Sidebar, dms: &navigation::SidebarDms) -> String {
+    shell_with_heading(view, &navigation::heading(view), content, sidebar, dms)
+}
+/// [`shell_with_dms`] with an explicit top-bar breadcrumb heading (for example
+/// `DM / Ebony` on `/dm/{id}`).
+pub(crate) fn shell_with_heading(
+    view: &str,
+    heading: &str,
+    content: &str,
+    sidebar: Sidebar,
+    dms: &navigation::SidebarDms,
+) -> String {
     let chat_navigation = matches!(view, "session" | "session-list");
     let template = include_str!("../assets/index.html");
     let frame = match sidebar {
@@ -125,11 +142,12 @@ pub(crate) fn shell_with_dms(view: &str, content: &str, sidebar: Sidebar, dms: &
     frame
         .replace("</head>", "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>")
         .replace("{{page_discussion}}", &chat::discussion_link(view))
-        .replace("{{sidebar_dms}}", &dms.render_for(view == "session-list"))
+        .replace("{{sidebar_new_dm}}", &navigation::new_dm_link(view == "session-list"))
+        .replace("{{sidebar_dms}}", &dms.render())
         .replace("{{navigation}}", &navigation::primary(view))
         .replace("{{section_navigation}}", &navigation::secondary(view))
         .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if matches!(view, "knowledge" | "knowledge-page" | "editor") { "knowledge-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
-        .replace("{{page_title}}", &navigation::heading(view))
+        .replace("{{page_title}}", heading)
         .replace("{{content}}", content)
 }
 /// Views whose `channel` is trusted, pre-rendered HTML from internal routes only.
@@ -510,9 +528,9 @@ pub(crate) struct GoogleView {
 /// Integrations → Google: OAuth client, vault secret, and connection status.
 #[cfg(test)]
 pub(crate) fn google(view: &GoogleView) -> String {
-    google_with(view, Sidebar::Open)
+    google_with(view, Sidebar::Open, &navigation::SidebarDms::empty())
 }
-pub(crate) fn google_with(view: &GoogleView, sidebar: Sidebar) -> String {
+pub(crate) fn google_with(view: &GoogleView, sidebar: Sidebar, dms: &navigation::SidebarDms) -> String {
     use crate::node_secrets::Standing;
     let bar_actions = match view.standing {
         Standing::Unavailable => "<span class='tag'>vault unavailable</span>".to_owned(),
@@ -554,7 +572,7 @@ pub(crate) fn google_with(view: &GoogleView, sidebar: Sidebar) -> String {
     };
     let callback = escape(&view.callback);
     let setup_open = if view.connected == Some(true) { "" } else { " open" };
-    shell_with(
+    shell_with_dms(
         "integrations-google",
         &format!(
             "<div class='vault-topbar'><h2>Google Docs &amp; Sheets</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
@@ -566,10 +584,15 @@ pub(crate) fn google_with(view: &GoogleView, sidebar: Sidebar) -> String {
              </details>"
         ),
         sidebar,
+        dms,
     )
 }
 
-pub(crate) fn google_documents_with(chats: &[(String, String)], sidebar: Sidebar) -> String {
+pub(crate) fn google_documents_with(
+    chats: &[(String, String)],
+    sidebar: Sidebar,
+    dms: &navigation::SidebarDms,
+) -> String {
     let options: String = chats
         .iter()
         .map(|(id, title)| format!("<option value='{}'>{}</option>", escape(id), escape(title)))
@@ -577,11 +600,12 @@ pub(crate) fn google_documents_with(chats: &[(String, String)], sidebar: Sidebar
     let chat = format!(
         "<label>Conversation<select name='chat_id' required><option value=''>Choose a DM</option>{options}</select></label>"
     );
-    shell_with(
+    shell_with_dms(
         "integrations-google-docs",
         &format!(
             "<h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
         ),
         sidebar,
+        dms,
     )
 }

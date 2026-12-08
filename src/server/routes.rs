@@ -389,7 +389,20 @@ pub(crate) fn respond(
     if let Some(response) = projects::http(state, method, path, query, body, effects) {
         return gated_response(state, response);
     }
-    if let Some(response) = tools_http::http(state.integrations(), spawner, method, target, body, sidebar) {
+    let sidebar_dms = || {
+        state
+            .read(|s| crate::navigation::SidebarDms::of(s, ""))
+            .unwrap_or_else(|_| crate::navigation::SidebarDms::empty())
+    };
+    if let Some(response) = tools_http::http(
+        state.integrations(),
+        spawner,
+        method,
+        target,
+        body,
+        sidebar,
+        sidebar_dms,
+    ) {
         return response;
     }
     if let Some(response) = crate::desktop_setup::http(method, path) {
@@ -402,25 +415,42 @@ pub(crate) fn respond(
         target,
         body,
         sidebar,
+        sidebar_dms,
     ) {
         return response;
     }
-    if let Some(response) = crate::secrets_web::http(state.integrations().secrets(), method, target, body, sidebar) {
+    if let Some(response) = crate::secrets_web::http(
+        state.integrations().secrets(),
+        method,
+        target,
+        body,
+        sidebar,
+        sidebar_dms,
+    ) {
         return response;
     }
-    if let Some(response) = crate::github::web::http(state.integrations().secrets(), method, target, body, sidebar) {
+    if let Some(response) = crate::github::web::http(
+        state.integrations().secrets(),
+        method,
+        target,
+        body,
+        sidebar,
+        sidebar_dms,
+    ) {
         return response;
     }
-    if let Some(response) = crate::runtime::discord_http(method, target, sidebar) {
+    if let Some(response) = crate::runtime::discord_http(method, target, sidebar, sidebar_dms) {
         return response;
     }
     if let Some(response) = crate::operator_integrations::http(state, method, target, body, sidebar) {
         return response;
     }
-    if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body, sidebar) {
+    if let Some(response) =
+        crate::google_connect::http(state.integrations(), method, target, body, sidebar, sidebar_dms)
+    {
         return response;
     }
-    if let Some(response) = browser_ui::http(method, target, body, sidebar) {
+    if let Some(response) = browser_ui::http(method, target, body, sidebar, sidebar_dms) {
         return response;
     }
     if method == "GET" && path.starts_with("/tool-window/") {

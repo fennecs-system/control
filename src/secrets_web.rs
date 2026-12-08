@@ -31,6 +31,7 @@ pub(crate) fn http(
     target: &str,
     body: &[u8],
     sidebar: crate::Sidebar,
+    dms: impl FnOnce() -> crate::navigation::SidebarDms,
 ) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !matches!(path, "/secrets" | "/secrets/value" | "/secrets/unlock") {
@@ -40,7 +41,7 @@ pub(crate) fn http(
         ("GET", "/secrets") => {
             let params = crate::fields(query);
             let just_unlocked = params.get("ok").is_some_and(|v| v == "unlocked");
-            render_page(secrets, None, just_unlocked, "200 OK", sidebar)
+            render_page(secrets, None, just_unlocked, "200 OK", sidebar, &dms())
         }
         ("POST", "/secrets/unlock") => match unlock(secrets) {
             Ok(()) => redirect("/secrets?ok=unlocked"),
@@ -50,6 +51,7 @@ pub(crate) fn http(
                 false,
                 "400 Bad Request",
                 sidebar,
+                &dms(),
             ),
         },
         ("POST", "/secrets/value") => {
@@ -88,7 +90,7 @@ pub(crate) fn http(
                 Ok(message) => ("200 OK", Some(Notice::Ok(message))),
                 Err(error) => ("400 Bad Request", Some(Notice::Error(error.to_string()))),
             };
-            render_page(secrets, notice, false, status, sidebar)
+            render_page(secrets, notice, false, status, sidebar, &dms())
         }
         _ => Response::built(
             "405 Method Not Allowed",
@@ -199,9 +201,9 @@ impl VaultView {
 
     #[cfg(test)]
     pub(crate) fn render(&self) -> String {
-        self.render_with(crate::Sidebar::Open)
+        self.render_with(crate::Sidebar::Open, &crate::navigation::SidebarDms::empty())
     }
-    pub(crate) fn render_with(&self, sidebar: crate::Sidebar) -> String {
+    pub(crate) fn render_with(&self, sidebar: crate::Sidebar, dms: &crate::navigation::SidebarDms) -> String {
         let bar_actions = match self.standing {
             Standing::Locked => {
                 "<span class='tag'>locked</span><form class='vault-unlock-form' method='post' action='/secrets/unlock'><button class='primary'>Unlock</button></form>".to_owned()
@@ -337,7 +339,7 @@ impl VaultView {
              </form></details>\
              </div>"
         );
-        crate::pages::shell_with("secrets", &content, sidebar)
+        crate::pages::shell_with_dms("secrets", &content, sidebar, dms)
     }
 }
 
@@ -357,8 +359,9 @@ fn render_page(
     just_unlocked: bool,
     status: &str,
     sidebar: crate::Sidebar,
+    dms: &crate::navigation::SidebarDms,
 ) -> Response {
-    let body = VaultView::load(secrets, notice, just_unlocked).render_with(sidebar);
+    let body = VaultView::load(secrets, notice, just_unlocked).render_with(sidebar, dms);
     Response::built(
         status,
         "text/html; charset=utf-8",

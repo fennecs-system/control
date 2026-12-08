@@ -66,20 +66,23 @@ Semantic washes:
 ### Breadcrumb Rules (`crates/web/src/navigation.rs`)
 - Every ancestor segment is a clickable `<a>`; the current leaf is a `<span>` in `var(--text)`, separated by `<span class='slash' aria-hidden='true'>/</span>`.
 - Examples:
-  - Top-level: `DMs`, `Bots`, `Knowledge`, `Rooms`, `Tools`, `DNA`, `Personas`, `Usage`
+  - Top-level: `Bots`, `Knowledge`, `Rooms`, `Tools`, `DNA`, `Personas`, `Usage`
+  - DMs: `<a href='/dms'>DM</a> / <Title>` (e.g., `DM / Ebony`, `DM / Bract`), `<a href='/dms'>DM</a> / New DM` on `/dms`
   - Sub-views: `<a href='/?view=agents'>Bots</a> / Factory`, `<a href='/?view=agents'>Bots</a> / History`
   - Manage: `<a href='/?view=manage'>Manage</a> / Vault`, `<a href='/?view=manage'>Manage</a> / Integrations`
   - Integration sub-pages: `<a href='/?view=manage'>Manage</a> / <a href='/?view=integrations'>Integrations</a> / Discord` (same for GitHub, Google, Google / Documents)
 - **No duplicated back-links:** Never render an in-body `← Integrations` crumb when the top header already shows the clickable breadcrumb.
 
 ### Sidebars & State Persistence
-- **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` / `pages::shell_with_dms` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting).
-  - **Brand (`.brand`):** top-left brand is `⌘ CONTROL` (no `/ 0.1` version suffix), matching the mobile popover menu.
-  - **Live DMs section (`.sidebar-dms`):** placed at the top of the left workspace sidebar (and mobile `#workspace-menu`) directly above a hairline border and `<nav class="workspace-navigation">` (which omits a redundant `DMs` tab):
-    - Single `+ New DM` action link (`.sidebar-new-dm`, `aria-current='page'` when on `/dms`).
-    - Compact live tree of root DMs and their nested subagents (`.sidebar-dm-list`): all needs-attention DMs, all running DMs, and recent idle DMs up to 8 total when idle, plus `All DMs ↗` when more exist. Parent DMs with child subagents render as collapsible `<details class='sidebar-dm-branch'>` branches (indented up to 4 levels with a hairline left border, expanded by default when active or when any descendant is running/needs attention, collapsed when idle with a subtle `· N` subagent count and rolled-up live indicators; user-toggled branch state is preserved across live `GET /sidebar/dms` SSE updates).
-    - **Live status indicators:** glowing cyan pixel dot (`.dm-attention-dot`) for needs-attention DMs/subagents and pixelated retro CSS spinner (`.dm-pixel-spinner`, static dot under `prefers-reduced-motion: reduce`) for running/working DMs/subagents.
-- **DM conversation picker (`.conversation-toggle`, `240px`):** persisted via `control_conversations=open|closed` cookie.
+- **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` / `pages::shell_with_dms` / `pages::shell_with_heading` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting). Vertical order (matched in the mobile `#workspace-menu` popover):
+  1. **Brand (`.brand`):** `⌘ CONTROL` (no `/ 0.1` version suffix).
+  2. **`+ New DM` action link (`.sidebar-new-dm`):** fixed directly below the brand (`aria-current='page'` when on `/dms`), outside `[data-sidebar-dms]` so SSE updates never shift or blur it.
+  3. **Workspace navigation (`<nav class="workspace-navigation">`):** fixed `Bots`, `Knowledge`, `Rooms`, `Tools`, `DNA`, `Personas`, `Usage`, `Manage` tabs (omits a redundant `DMs` tab and never jumps when DM branches expand).
+  4. **Hairline divider + Live DMs section (`.sidebar-dms`, `data-sidebar-dms`):** fills remaining vertical space above `OP Operator` with `overflow-y: auto` (hidden when empty):
+     - Compact live tree of root DMs and their nested subagents (`.sidebar-dm-list`): all needs-attention DMs, all running DMs, and recent idle DMs up to 8 total when idle. Parent DMs with child subagents render as collapsible `<details class='sidebar-dm-branch'>` branches (indented up to 4 levels with a hairline left border, expanded by default when active or when any descendant is running/needs attention, collapsed when idle with a subtle `· N` subagent count and rolled-up live indicators; user-toggled branch state is preserved across live `GET /sidebar/dms` SSE updates).
+     - **Live status indicators:** glowing cyan pixel dot (`.dm-attention-dot`) for needs-attention DMs/subagents and pixelated retro CSS spinner (`.dm-pixel-spinner`, static dot under `prefers-reduced-motion: reduce`) for running/working DMs/subagents.
+     - **`View all DMs` button (`.sidebar-dms-all`):** full-width bordered secondary button at the bottom of `.sidebar-dms` linking to `/bots/history` when more DMs exist.
+  5. **Operator footer (`.sidebar-bottom`):** `OP Operator` pinned at bottom.
 - **Manage section nav (`.section-navigation`, `200px`):** shown on all Manage and integration sub-pages; keeps the parent Manage section highlighted (`aria-current`) while viewing sub-pages.
 
 ---
@@ -154,7 +157,8 @@ Rules:
 - Catalog cards use compact CSS grid spacing (`gap: 8px`, zero extra margin on `.record` grid items, direct-page tools surfaced cleanly first).
 
 ### 5.10 DM Workspace & Drawers (`/dm/{id}`)
-- **DM Header (`.conversation-heading`):** keep minimal — `[☰ DMs]  Title  [/improve]   [Artifacts N] [Requests N] [⋯]`.
+- **Top-bar breadcrumb (`.header-context`):** carries `DM / <Title>` (e.g., `DM / Ebony`) on `/dm/{id}` and `DM / New DM` on `/dms`. No redundant `[☰ DMs]` picker button or duplicate `<h2>` inside the chat pane.
+- **DM Header (`.conversation-heading`):** keep minimal — optional `/improve`, scores, and goal on the left; `[Artifacts N] [Requests N] [⋯]` aligned cleanly on the right (omitted entirely on `/dms`).
 - **Overflow menu (`.dm-menu`, `⋯`):** houses secondary DM links (`#room ↗`, `Parent DM ↗`, `Memory Tree ↗`, `Stats ↗`, `All artifacts ↗`), dismissible on outside click or `Escape`.
 - **Unified `Artifacts` drawer (`.chat-artifacts`):** single drawer showing live container previews & Google Docs at the top *only when present* (zero empty placeholder copy), above published files, sharing one viewer and all CSP/origin/sandbox checks.
   - Open on desktop (`> 1100px`): **50% width** of `.conversation` (clean 50/50 split with chat, regardless of sidebar state).

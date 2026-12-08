@@ -4,7 +4,7 @@
 use control_journal::snapshot::Part;
 #[cfg(test)]
 use control_web::navigation::{MANAGE, manage_href};
-pub use control_web::navigation::{bots_toolbar, heading, managed, primary, secondary};
+pub use control_web::navigation::{bots_toolbar, dm_heading, heading, managed, new_dm_link, primary, secondary};
 use std::collections::HashMap;
 
 /// Maximum number of idle/recent root DMs shown in the workspace sidebar when
@@ -15,12 +15,12 @@ const RECENT_LIMIT: usize = 8;
 /// sidebar so titles remain legible in narrow sidebars.
 const MAX_SIDEBAR_DEPTH: usize = 4;
 
-/// Live root DMs and their nested subagent trees shown at the top of the left
-/// workspace sidebar above the workspace navigation tabs.
+/// Live root DMs and their nested subagent trees shown in the left workspace
+/// sidebar below the workspace navigation tabs.
 ///
 /// [`SidebarDms::of`] copies raw per-chat metadata out of one state read lock
 /// without reading policy files from disk or pre-baking tree topology.
-/// [`SidebarDms::render_for`] authorizes actors off-lock (matching
+/// [`SidebarDms::render`] authorizes actors off-lock (matching
 /// `chat::Waiting::authorized`), rebuilds the authorized conversation forest via
 /// `conversations::forest` (filter-before-topology), and then computes rollups,
 /// priority order, and default branch expansion.
@@ -48,8 +48,7 @@ struct SidebarDmRow {
     current: bool,
 }
 impl SidebarDms {
-    /// Empty projection for stateless routes so they stay 100% lock-free while
-    /// still rendering the `+ New DM` button cleanly.
+    /// Empty projection for stateless routes so they stay 100% lock-free.
     pub(crate) fn empty() -> Self {
         Self {
             texts: crate::texts::Texts::with_capacity(0, 0),
@@ -108,15 +107,8 @@ impl SidebarDms {
             .collect();
         Self { texts, candidates }
     }
-    #[cfg(test)]
     pub(crate) fn render(&self) -> String {
-        self.render_for(false)
-    }
-    pub(crate) fn render_for(&self, new_dm: bool) -> String {
-        let new_current = if new_dm { " aria-current='page'" } else { "" };
-        let mut html = format!(
-            "<a class='sidebar-new-dm' href='/dms?new=1'{new_current}><svg width='14' height='14' viewBox='0 0 16 16' fill='none' aria-hidden='true'><path d='M8 3v10M3 8h10' stroke='currentColor' stroke-width='1.5' stroke-linecap='round'/></svg><span>New DM</span></a>"
-        );
+        let mut html = String::new();
         if self.candidates.is_empty() {
             return html;
         }
@@ -299,7 +291,7 @@ impl SidebarDms {
             html.push_str("</li></ul>");
         }
         if more {
-            html.push_str("<a class='sidebar-dms-all' href='/bots/history'>All DMs ↗</a>");
+            html.push_str("<a class='sidebar-dms-all' href='/bots/history'>View all DMs</a>");
         }
         html
     }
@@ -307,7 +299,6 @@ impl SidebarDms {
 /// Query parameters for `GET /sidebar/dms`.
 pub(crate) struct SidebarDmsRequest {
     pub active: String,
-    pub new_dm: bool,
 }
 impl SidebarDmsRequest {
     pub(crate) fn of(query: &HashMap<String, String>) -> Self {
@@ -317,18 +308,17 @@ impl SidebarDmsRequest {
             .filter(|id| crate::chat::valid_id(id))
             .unwrap_or("")
             .to_owned();
-        let new_dm = active.is_empty() && query.get("new").is_some_and(|v| v == "1");
-        Self { active, new_dm }
+        Self { active }
     }
 }
 /// `GET /sidebar/dms`: live sidebar DMs fragment rendered after the read lock
 /// is released.
-pub(crate) const SIDEBAR_DMS: crate::Read<SidebarDmsRequest, (SidebarDms, bool)> = crate::Read {
-    view: |state, request| (SidebarDms::of(state, &request.active), request.new_dm),
-    render: |(dms, new_dm)| crate::Reply {
+pub(crate) const SIDEBAR_DMS: crate::Read<SidebarDmsRequest, SidebarDms> = crate::Read {
+    view: |state, request| SidebarDms::of(state, &request.active),
+    render: |dms| crate::Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",
-        body: dms.render_for(new_dm),
+        body: dms.render(),
         extra: String::new(),
         policy: control_http::Policy::Embedded,
     },
@@ -448,13 +438,6 @@ impl Picker {
         };
         format!(
             "<aside class='section-navigation conversation-navigation'><h2>DMs</h2><nav aria-label='DMs'>{links}</nav>{controls}</aside>"
-        )
-    }
-    /// The picker behind the DMs toggle at the top of a chat page.
-    pub fn button(&self) -> String {
-        format!(
-            "<details class='conversation-toggle'><summary aria-label='DMs' title='DMs'>☰ <span>DMs</span></summary>{}</details>",
-            self.render()
         )
     }
 }
