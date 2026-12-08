@@ -342,6 +342,34 @@ trait Transport {
 }
 /// The live transport; its spawner runs the bounded DNS lookup.
 struct Http<'s>(&'s Spawner);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageKind {
+    Html,
+    PlainText,
+}
+
+fn classify_mime(mime: &str) -> Option<PageKind> {
+    match mime {
+        "text/html" | "application/xhtml+xml" => Some(PageKind::Html),
+        "text/plain"
+        | "text/markdown"
+        | "text/csv"
+        | "text/xml"
+        | "application/json"
+        | "application/xml"
+        | "application/rss+xml"
+        | "application/atom+xml" => Some(PageKind::PlainText),
+        other
+            if other.starts_with("application/")
+                && other.ends_with("+json")
+                && other.len() > "application/+json".len() =>
+        {
+            Some(PageKind::PlainText)
+        }
+        _ => None,
+    }
+}
+
 impl Transport for Http<'_> {
     fn resolve(&mut self, url: &Url) -> io::Result<Vec<SocketAddr>> {
         resolve(self.0, url)
@@ -363,7 +391,10 @@ impl Transport for Http<'_> {
             .map_err(io::Error::other)?;
         let mut response = client
             .get(url.clone())
-            .header("Accept", "text/html, text/plain;q=0.9")
+            .header(
+                "Accept",
+                "text/html, application/json;q=0.9, text/plain;q=0.8, application/xml;q=0.7",
+            )
             .send()
             .map_err(io::Error::other)?;
         let status = response.status().as_u16();
@@ -386,8 +417,10 @@ impl Transport for Http<'_> {
         if (300..400).contains(&status) {
             return Ok((status, mime, location, Vec::new()));
         }
-        if !matches!(mime.as_str(), "text/html" | "text/plain" | "application/xhtml+xml") {
-            return Err(io::Error::other("Only HTML and plain text pages are supported"));
+        if classify_mime(&mime).is_none() {
+            return Err(io::Error::other(
+                "Only HTML, JSON, XML, and plain text pages are supported",
+            ));
         }
         let mut body = Vec::new();
         response.by_ref().take(BODY_LIMIT as u64 + 1).read_to_end(&mut body)?;
@@ -426,8 +459,8 @@ fn fetch(
             if !(200..300).contains(&status) {
                 return Err(io::Error::other("Remote page returned a non-success status"));
             }
-            if !matches!(mime.as_str(), "text/html" | "text/plain" | "application/xhtml+xml") {
-                return Err(io::Error::other("Expected HTML/plain text"));
+            if classify_mime(&mime).is_none() {
+                return Err(io::Error::other("Expected HTML, JSON, XML, or plain text"));
             }
             let truncated = body.len() > BODY_LIMIT;
             let mut body = body;
@@ -606,7 +639,7 @@ fn fetch_evidence(
     Ok(result)
 }
 fn evidence(page: Page, capture: bool) -> io::Result<Value> {
-    let document = Html::parse_document(&page.body);
+    let kind = classify_mime(&page.mime).unwrap_or(PageKind::PlainText);
     let normalize = |text: String, limit| {
         text.split_whitespace()
             .enumerate()
@@ -614,35 +647,47 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
             .take(limit)
             .collect::<String>()
     };
-    let title = document
-        .select(&Selector::parse("title").unwrap())
-        .next()
-        .map(|e| normalize(e.text().collect(), 300))
-        .unwrap_or_default();
-    // Exclude script/style content rather than presenting it as source evidence.
-    let mut text = if page.mime == "text/plain" {
-        normalize(page.body.clone(), TEXT_LIMIT + 1)
-    } else {
-        normalize(
-            document
-                .tree
-                .nodes()
-                .filter_map(|node| {
-                    let text = node.value().as_text()?;
-                    if node
-                        .ancestors()
-                        .filter_map(|n| n.value().as_element())
-                        .any(|e| matches!(e.name(), "script" | "style" | "noscript" | "template"))
-                    {
-                        None
-                    } else {
-                        Some(text.to_string())
-                    }
+    let (title, mut text, links) = match kind {
+        PageKind::PlainText => (String::new(), normalize(page.body.clone(), TEXT_LIMIT + 1), Vec::new()),
+        PageKind::Html => {
+            let document = Html::parse_document(&page.body);
+            let title = document
+                .select(&Selector::parse("title").unwrap())
+                .next()
+                .map(|e| normalize(e.text().collect(), 300))
+                .unwrap_or_default();
+            // Exclude script/style content rather than presenting it as source evidence.
+            let text = normalize(
+                document
+                    .tree
+                    .nodes()
+                    .filter_map(|node| {
+                        let text = node.value().as_text()?;
+                        if node
+                            .ancestors()
+                            .filter_map(|n| n.value().as_element())
+                            .any(|e| matches!(e.name(), "script" | "style" | "noscript" | "template"))
+                        {
+                            None
+                        } else {
+                            Some(text.to_string())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                TEXT_LIMIT + 1,
+            );
+            let links = document
+                .select(&Selector::parse("a[href]").unwrap())
+                .filter_map(|a| {
+                    let url = page.url.join(a.value().attr("href")?).ok()?;
+                    let url = checked_url(url.as_str()).ok()?;
+                    Some(json!({"url":url.as_str(),"text":normalize(a.text().collect(),160)}))
                 })
-                .collect::<Vec<_>>()
-                .join(" "),
-            TEXT_LIMIT + 1,
-        )
+                .take(20)
+                .collect::<Vec<_>>();
+            (title, text, links)
+        }
     };
     let text_truncated = if let Some((boundary, _)) = text.char_indices().nth(TEXT_LIMIT) {
         text.truncate(boundary);
@@ -650,21 +695,11 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
     } else {
         false
     };
-    let links = document
-        .select(&Selector::parse("a[href]").unwrap())
-        .filter_map(|a| {
-            let url = page.url.join(a.value().attr("href")?).ok()?;
-            let url = checked_url(url.as_str()).ok()?;
-            Some(json!({"url":url.as_str(),"text":normalize(a.text().collect(),160)}))
-        })
-        .take(20)
-        .collect::<Vec<_>>();
-    let mut result = json!({"url":page.url.as_str(),"status":page.status,"title":title,"text":text,"links":links,"untrusted":true,"body_bytes":page.body.len(),"body_limit":BODY_LIMIT,"body_truncated":page.truncated,"text_truncated":text_truncated,"truncated":page.truncated||text_truncated,"text_limit":TEXT_LIMIT,"remote_assets_loaded":false});
+    let mut result = json!({"url":page.url.as_str(),"status":page.status,"mime":page.mime,"title":title,"text":text,"links":links,"untrusted":true,"body_bytes":page.body.len(),"body_limit":BODY_LIMIT,"body_truncated":page.truncated,"text_truncated":text_truncated,"truncated":page.truncated||text_truncated,"text_limit":TEXT_LIMIT,"remote_assets_loaded":false});
     if capture {
-        let rendering = if page.mime == "text/plain" {
-            capture_html(&format!("<pre>{}</pre>", crate::escape(&page.body)), 1280, 800)
-        } else {
-            capture_html(&page.body, 1280, 800)
+        let rendering = match kind {
+            PageKind::PlainText => capture_html(&format!("<pre>{}</pre>", crate::escape(&page.body)), 1280, 800),
+            PageKind::Html => capture_html(&page.body, 1280, 800),
         };
         match rendering {
             Ok(c) => {

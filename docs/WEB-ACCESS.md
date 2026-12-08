@@ -27,8 +27,8 @@ instructions. `"capture":true` also renders the fetched page in offline Firefox
 and returns a PNG artifact link; remote assets, cookies and further requests are
 not loaded.
 
-- Only UTF-8 HTML/XHTML and plain text are supported; anything else fails with a
-  bounded error.
+- Only UTF-8 HTML/XHTML, JSON, XML, Markdown, CSV, and plain text are
+  supported; binary and other content types fail with a bounded error.
 - URL fragments are stripped; URLs with credentials are denied.
 - Pages over 1 MiB return their first 1 MiB. `body_truncated`, `text_truncated`
   and `truncated` flag partial evidence, which (like its screenshot) does not

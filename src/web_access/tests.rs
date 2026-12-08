@@ -403,3 +403,40 @@ fn resolve_runs_on_the_spawner_and_a_refused_lookup_frees_its_slot() {
         vec![SocketAddr::from(([127, 0, 0, 1], 8081))]
     );
 }
+#[test]
+fn structured_text_formats_are_accepted_and_binary_or_unsafe_types_rejected() {
+    for mime in [
+        "application/json",
+        "application/problem+json",
+        "application/xml",
+        "application/rss+xml",
+        "application/atom+xml",
+        "text/xml",
+        "text/markdown",
+        "text/csv",
+    ] {
+        let body = b"{\"id\":42,\"title\":\"<script>literal</script>\"}".to_vec();
+        let mut transport = Fixture::new(vec![(200, mime.into(), None, body)]);
+        let page = fetch(&mut transport, "https://api.example.com/item/42.json", |_| Ok(())).unwrap();
+        let result = evidence(page, false).unwrap();
+        assert_eq!(result["mime"], mime);
+        assert_eq!(result["title"], "");
+        assert_eq!(result["links"], json!([]));
+        assert_eq!(result["text"], "{\"id\":42,\"title\":\"<script>literal</script>\"}");
+    }
+    for rejected in [
+        "",
+        "application/octet-stream",
+        "application/pdf",
+        "application/javascript",
+        "application/+json",
+        "image/png",
+        "image/svg+xml",
+    ] {
+        let mut transport = Fixture::new(vec![(200, rejected.into(), None, b"data".to_vec())]);
+        assert!(
+            fetch(&mut transport, "https://api.example.com/blob", |_| Ok(())).is_err(),
+            "{rejected} must be rejected"
+        );
+    }
+}
