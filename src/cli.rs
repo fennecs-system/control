@@ -593,6 +593,14 @@ fn parse_knowledge_command(args: &[String]) -> io::Result<(&'static str, Value)>
     match args.first().map(String::as_str) {
         None | Some("list") => Ok(("control.knowledge.list", json!({}))),
         Some("graph") => Ok(("control.knowledge.graph", json!({}))),
+        Some("neighbors") => parse_knowledge_neighbors(args.get(1..).unwrap_or(&[])),
+        Some("subgraph") => parse_knowledge_subgraph(args.get(1..).unwrap_or(&[])),
+        Some("stale") => {
+            if args.len() > 1 {
+                return Err(io::Error::other("Usage: control knowledge stale"));
+            }
+            Ok(("control.knowledge.stale", json!({})))
+        }
         Some("search") => {
             let query = args.get(1..).unwrap_or(&[]).join(" ");
             if query.trim().is_empty() {
@@ -608,9 +616,112 @@ fn parse_knowledge_command(args: &[String]) -> io::Result<(&'static str, Value)>
         }
         Some("save") => parse_knowledge_save(args.get(1..).unwrap_or(&[])),
         _ => Err(io::Error::other(
-            "Usage: control knowledge list | graph | search QUERY | read NAME | save NAME [--type T] [--folder F] [--description D] [--base-revision N] [--body TEXT]",
+            "Usage: control knowledge list | graph | neighbors TARGET [--depth N] [--kind KIND]... | subgraph SEED... [--max-nodes N] | stale | search QUERY | read NAME | save NAME [--type T] [--folder F] [--description D] [--base-revision N] [--body TEXT]",
         )),
     }
+}
+
+fn parse_knowledge_neighbors(args: &[String]) -> io::Result<(&'static str, Value)> {
+    let mut target: Option<String> = None;
+    let mut depth: Option<u64> = None;
+    let mut kinds: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--depth" => {
+                let value: u64 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected depth (1..=3)"))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Depth must be a positive integer"))?;
+                if value == 0 {
+                    return Err(io::Error::other("Depth must be a positive integer"));
+                }
+                depth = Some(value);
+                i += 2;
+            }
+            "--kind" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other("Expected edge kind"))?;
+                let parsed = control_knowledge::EdgeKind::parse(raw).ok_or_else(|| {
+                    io::Error::other(
+                        "Unknown edge kind. Use link, supersedes, depends_on, contradicts, verified_by, or applies_to.",
+                    )
+                })?;
+                let label = parsed.as_str().to_owned();
+                if !kinds.contains(&label) {
+                    kinds.push(label);
+                }
+                i += 2;
+            }
+            flag if flag.starts_with("--") => {
+                return Err(io::Error::other(
+                    "Usage: control knowledge neighbors TARGET [--depth N] [--kind KIND]...",
+                ));
+            }
+            positional => {
+                if target.is_some() {
+                    return Err(io::Error::other(
+                        "Usage: control knowledge neighbors TARGET [--depth N] [--kind KIND]...",
+                    ));
+                }
+                target = Some(positional.to_owned());
+                i += 1;
+            }
+        }
+    }
+    let target = target
+        .ok_or_else(|| io::Error::other("Usage: control knowledge neighbors TARGET [--depth N] [--kind KIND]..."))?;
+    let mut map = serde_json::Map::new();
+    map.insert("target".into(), json!(target));
+    if let Some(d) = depth {
+        map.insert("depth".into(), json!(d));
+    }
+    if !kinds.is_empty() {
+        map.insert("kinds".into(), json!(kinds));
+    }
+    Ok(("control.knowledge.neighbors", Value::Object(map)))
+}
+
+fn parse_knowledge_subgraph(args: &[String]) -> io::Result<(&'static str, Value)> {
+    let mut seeds: Vec<String> = Vec::new();
+    let mut max_nodes: Option<u64> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--max-nodes" => {
+                let value: u64 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other("Expected max node count (1..=100)"))?
+                    .parse()
+                    .map_err(|_| io::Error::other("max-nodes must be a positive integer"))?;
+                if value == 0 {
+                    return Err(io::Error::other("max-nodes must be a positive integer"));
+                }
+                max_nodes = Some(value);
+                i += 2;
+            }
+            flag if flag.starts_with("--") => {
+                return Err(io::Error::other(
+                    "Usage: control knowledge subgraph SEED... [--max-nodes N]",
+                ));
+            }
+            positional => {
+                seeds.push(positional.to_owned());
+                i += 1;
+            }
+        }
+    }
+    if seeds.is_empty() {
+        return Err(io::Error::other(
+            "Usage: control knowledge subgraph SEED... [--max-nodes N]",
+        ));
+    }
+    let mut map = serde_json::Map::new();
+    map.insert("seeds".into(), json!(seeds));
+    if let Some(limit) = max_nodes {
+        map.insert("max_nodes".into(), json!(limit));
+    }
+    Ok(("control.knowledge.subgraph", Value::Object(map)))
 }
 
 fn parse_knowledge_save(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -871,7 +982,7 @@ usage [--window 1h|24h|7d|30d|all] [--chat ID] [--provider NAME]: token and atte
 gate list | decide KIND REQUEST [DECISION] [--chat ID] [--loopback] [--answer TEXT]: inspect or decide operator gates\n\
 bots list | pause|resume|stop ID | priority|threshold ID VALUE: inspect or manage bots\n\
 rooms list | read ROOM | post ROOM MSG | claims ROOM | plan ROOM | release ROOM KEY REV: inspect and coordinate rooms\n\
-knowledge list | graph | search QUERY | read NAME | save NAME [--body TEXT]: inspect and save knowledge notes and JSON graph\n\
+knowledge list | graph | neighbors TARGET [--depth N] [--kind KIND]... | subgraph SEED... [--max-nodes N] | stale | search QUERY | read NAME | save NAME [--body TEXT]: inspect, query and save knowledge notes and typed graph\n\
 runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID: inspect and control runs\n\
 limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\n\
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\

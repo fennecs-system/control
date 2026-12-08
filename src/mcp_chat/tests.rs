@@ -1276,6 +1276,9 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
             "control.knowledge.folder.create",
             "control.knowledge.move",
             "control.knowledge.graph",
+            "control.knowledge.neighbors",
+            "control.knowledge.subgraph",
+            "control.knowledge.stale",
             "control.knowledge.save",
         ]
     );

@@ -1,8 +1,11 @@
-//! A note's name, its front matter (Obsidian properties) and its `[[links]]`.
+//! A note's name, its front matter (Obsidian properties), typed frontmatter
+//! relationships, and its `[[links]]`.
 
 /// A note's name as links and lookups match it: trimmed, lowercase, without
 /// a trailing `.md`. Never empty.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct Name(String);
 impl Name {
     pub fn of(text: &str) -> Option<Self> {
@@ -117,6 +120,132 @@ pub fn compose(description: Option<&str>, kind: Option<Kind>, content: &str) -> 
 fn quote(text: &str) -> String {
     let line = text.replace(['\n', '\r'], " ");
     format!("\"{}\"", line.replace('"', "'"))
+}
+
+/// The semantic kind of a directed edge between two knowledge notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum EdgeKind {
+    /// Body `[[wikilink]]`.
+    Link,
+    /// Frontmatter `supersedes`: this note replaces an older note.
+    Supersedes,
+    /// Frontmatter `depends_on`: this note relies on another note.
+    DependsOn,
+    /// Frontmatter `contradicts`: this note conflicts with another note.
+    Contradicts,
+    /// Frontmatter `verified_by`: this note is checked or evidenced by another note.
+    VerifiedBy,
+    /// Frontmatter `applies_to`: this note scopes or applies to another note.
+    AppliesTo,
+}
+impl EdgeKind {
+    pub const ALL: [Self; 6] = [
+        Self::Link,
+        Self::Supersedes,
+        Self::DependsOn,
+        Self::Contradicts,
+        Self::VerifiedBy,
+        Self::AppliesTo,
+    ];
+    pub const FRONTMATTER: [Self; 5] = [
+        Self::Supersedes,
+        Self::DependsOn,
+        Self::Contradicts,
+        Self::VerifiedBy,
+        Self::AppliesTo,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Link => "link",
+            Self::Supersedes => "supersedes",
+            Self::DependsOn => "depends_on",
+            Self::Contradicts => "contradicts",
+            Self::VerifiedBy => "verified_by",
+            Self::AppliesTo => "applies_to",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        let needle = text.trim();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str().eq_ignore_ascii_case(needle))
+    }
+    pub fn from_frontmatter_key(key: &str) -> Option<Self> {
+        let needle = key.trim();
+        Self::FRONTMATTER.into_iter().find(|kind| kind.as_str() == needle)
+    }
+}
+
+/// One typed relationship parsed from front matter (`supersedes`, `depends_on`,
+/// `contradicts`, `verified_by`, or `applies_to`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Relation {
+    pub kind: EdgeKind,
+    pub target: Name,
+}
+
+/// Distinct typed frontmatter relationships in `body`, in the order they first
+/// appear. Supports single values (`supersedes: old-note`), inline lists
+/// (`depends_on: [a, b]`), and multiline YAML dash lists (`- a`).
+pub fn relations(body: &str) -> Vec<Relation> {
+    let Some((matter, _)) = split(body) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut active_list: Option<EdgeKind> = None;
+
+    for raw_line in matter.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(kind) = active_list {
+            if let Some(item) = trimmed.strip_prefix("- ").or_else(|| (trimmed == "-").then_some("")) {
+                if let Some(target) = parse_target(item) {
+                    found = crate::distinct(found, Relation { kind, target });
+                }
+                continue;
+            }
+            active_list = None;
+        }
+        let Some((raw_key, raw_value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let Some(kind) = EdgeKind::from_frontmatter_key(raw_key) else {
+            continue;
+        };
+        let value = raw_value.trim();
+        if value.is_empty() || value.starts_with('#') {
+            active_list = Some(kind);
+        } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            for item in inner.split(',') {
+                if let Some(target) = parse_target(item) {
+                    found = crate::distinct(found, Relation { kind, target });
+                }
+            }
+        } else if let Some(target) = parse_target(value) {
+            found = crate::distinct(found, Relation { kind, target });
+        }
+    }
+    found
+}
+
+fn parse_target(raw: &str) -> Option<Name> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || matches!(trimmed, "null" | "~") {
+        return None;
+    }
+    let unquoted = unquote(trimmed).trim();
+    if unquoted.is_empty() {
+        return None;
+    }
+    let inner = unquoted
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+        .unwrap_or(unquoted);
+    inner.split(['|', '#']).next().and_then(Name::of)
 }
 
 /// One `[[target]]`, `[[target|label]]` or `[[target#heading]]` link.

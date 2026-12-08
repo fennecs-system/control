@@ -945,6 +945,9 @@
     "Policy { name: \"control.room.claim.release\", route: Room, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control.room.plan\", route: Room, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.knowledge.graph\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.knowledge.neighbors\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.knowledge.subgraph\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.knowledge.stale\", route: Knowledge, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.knowledge.save\", route: Knowledge, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control.runs.list\", route: Chat, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.run.cancel\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
@@ -977,7 +980,7 @@
     "Tool { name: \"design.ask\", execution: \"local Rust / durable task pause\", surface: \"chat / TUI / Discord\", available: true, title: \"Design decision\", description: \"Agent question · pauses for your answer\", href: None, aliases: \"architecture options recommendation\", mcp_names: [Mcp { name: \"control_design_ask\", phrase: \"ask the user; pauses task\", core: 2, judge: Denied, brief: \"Ask the user a consequential choice (scope, new access, giving up, irreversible); 2-4 options. Pauses the task: stop after asking.\" }] }",
     "Tool { name: \"artifacts.read\", execution: \"local Rust / published files\", surface: \"chat viewer / MCP\", available: true, title: \"Artifacts\", description: \"Published files · read only\", href: None, aliases: \"files outputs viewer\", mcp_names: [Mcp { name: \"control.artifacts.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.artifact.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"context.inspect\", execution: \"pure Rust\", surface: \"embedded window / WASM\", available: true, title: \"Context inspector\", description: \"Pure context preview\", href: Some(\"/tool-window/\"), aliases: \"wasm lens context\", mcp_names: [] }",
-    "Tool { name: \"knowledge.propose\", execution: \"local Rust server\", surface: \"MCP / operator review\", available: true, title: \"Knowledge\", description: \"Notes, folders and evidence\", href: Some(\"/knowledge\"), aliases: \"notes files folders directories\", mcp_names: [Mcp { name: \"control.knowledge.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.lookup\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.proposals\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.propose\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.folders\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.folder.create\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.move\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.graph\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.save\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_knowledge_search\", phrase: \"search documents\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_read\", phrase: \"read a document\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_lookup\", phrase: \"find a note and its backlinks\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_propose\", phrase: \"propose for review\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"knowledge.propose\", execution: \"local Rust server\", surface: \"MCP / operator review\", available: true, title: \"Knowledge\", description: \"Notes, folders and evidence\", href: Some(\"/knowledge\"), aliases: \"notes files folders directories\", mcp_names: [Mcp { name: \"control.knowledge.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.lookup\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.proposals\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.propose\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.folders\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.folder.create\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.move\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.graph\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.neighbors\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.subgraph\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.stale\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.knowledge.save\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_knowledge_search\", phrase: \"search documents\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_read\", phrase: \"read a document\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_lookup\", phrase: \"find a note and its backlinks\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_knowledge_propose\", phrase: \"propose for review\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"packages.reuse\", execution: \"local Rust / node Git store / per-attempt copy\", surface: \"lens / worker MCP / operator CLI\", available: true, title: \"Tool packages\", description: \"Operator-admitted reusable tools · lens opt-in\", href: None, aliases: \"tool package reuse version client library install\", mcp_names: [Mcp { name: \"control.packages.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.package.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.package.import\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.package.revoke\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_packages_search\", phrase: \"search packages\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_package_read\", phrase: \"read one\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"repo.read\", execution: \"Codex container\", surface: \"artifact viewer\", available: false, title: \"Repository read\", description: \"Planned\", href: None, aliases: \"\", mcp_names: [] }",
     "Tool { name: \"repo.patch\", execution: \"Codex container\", surface: \"patch review\", available: false, title: \"Repository patch\", description: \"Planned\", href: None, aliases: \"\", mcp_names: [] }",
@@ -3316,13 +3319,102 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Return the knowledge graph as structured JSON: nodes, resolved directed edges, unresolved links, and orphan notes.",
+      "description": "Return the knowledge graph as structured JSON: nodes, resolved directed typed edges, unresolved links/relations, and orphan notes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
         "type": "object"
       },
       "name": "control.knowledge.graph"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Traverse the knowledge graph via bounded BFS (depth 1-3) from a target note, returning the root node, discovered neighbors, and connecting directed typed edges (both outgoing and incoming).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "depth": {
+            "default": 1,
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kinds": {
+            "items": {
+              "enum": [
+                "link",
+                "supersedes",
+                "depends_on",
+                "contradicts",
+                "verified_by",
+                "applies_to"
+              ],
+              "type": "string"
+            },
+            "maxItems": 6,
+            "type": "array"
+          },
+          "target": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "control.knowledge.neighbors"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Extract a bounded induced subgraph (up to 100 nodes) expanding from one or more seed notes, returning all selected nodes and directed typed edges among them.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "max_nodes": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "seeds": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "seeds"
+        ],
+        "type": "object"
+      },
+      "name": "control.knowledge.subgraph"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Return a deterministic staleness report of knowledge notes that are superseded, involved in contradictions, or carry unresolved wikilinks or typed frontmatter targets.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "control.knowledge.stale"
     },
     {
       "annotations": {
@@ -3677,6 +3769,9 @@
     "control.room.claim.release",
     "control.room.plan",
     "control.knowledge.graph",
+    "control.knowledge.neighbors",
+    "control.knowledge.subgraph",
+    "control.knowledge.stale",
     "control.knowledge.save",
     "control.runs.list",
     "control.run.cancel",

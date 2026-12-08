@@ -288,3 +288,47 @@ fn github_dispatch_and_models_list_cli_parsers_map_to_canonical_mcp_tools() {
         assert!(parse_github_dispatch_command(&words(&bad)).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
+    assert_eq!(
+        parse_knowledge_command(&words(&[
+            "neighbors",
+            "Auth",
+            "--depth",
+            "2",
+            "--kind",
+            "depends_on",
+            "--kind",
+            "supersedes",
+        ]))
+        .unwrap(),
+        (
+            "control.knowledge.neighbors",
+            json!({"target": "Auth", "depth": 2, "kinds": ["depends_on", "supersedes"]})
+        )
+    );
+    assert_eq!(
+        parse_knowledge_command(&words(&["neighbors", "Auth"])).unwrap(),
+        ("control.knowledge.neighbors", json!({"target": "Auth"}))
+    );
+    assert!(parse_knowledge_command(&words(&["neighbors"])).is_err());
+    assert!(parse_knowledge_command(&words(&["neighbors", "Auth", "--depth", "0"])).is_err());
+    assert!(parse_knowledge_command(&words(&["neighbors", "Auth", "--kind", "invalid"])).is_err());
+
+    assert_eq!(
+        parse_knowledge_command(&words(&["subgraph", "Auth", "Audit", "--max-nodes", "15"])).unwrap(),
+        (
+            "control.knowledge.subgraph",
+            json!({"seeds": ["Auth", "Audit"], "max_nodes": 15})
+        )
+    );
+    assert!(parse_knowledge_command(&words(&["subgraph"])).is_err());
+    assert!(parse_knowledge_command(&words(&["subgraph", "Auth", "--max-nodes", "0"])).is_err());
+
+    assert_eq!(
+        parse_knowledge_command(&words(&["stale"])).unwrap(),
+        ("control.knowledge.stale", json!({}))
+    );
+    assert!(parse_knowledge_command(&words(&["stale", "extra"])).is_err());
+}

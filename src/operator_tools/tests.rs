@@ -40,9 +40,144 @@ fn knowledge_graph_reports_nodes_edges_unresolved_and_orphans() {
     let graph = knowledge_graph(&state);
     assert_eq!(graph["node_count"], 3);
     assert_eq!(graph["edge_count"], 1);
-    assert_eq!(graph["edges"][0], json!({"from": "doc-1", "to": "doc-2"}));
-    assert_eq!(graph["unresolved"][0], json!({"from": "doc-1", "target": "ghost"}));
+    assert_eq!(
+        graph["edges"][0],
+        json!({"from": "doc-1", "to": "doc-2", "kind": "link"})
+    );
+    assert_eq!(
+        graph["unresolved"][0],
+        json!({"from": "doc-1", "target": "ghost", "kind": "link"})
+    );
     assert_eq!(graph["orphans"], json!(["doc-3"]));
+}
+
+#[test]
+fn knowledge_typed_graph_neighbors_subgraph_and_stale_projections() {
+    let mut state = State::default();
+    let docs = [
+        ("doc-1", "OldPolicy.md", "See [[GhostLink]].", None),
+        (
+            "doc-2",
+            "NewPolicy.md",
+            "---\ntype: project\nsupersedes: OldPolicy\ndepends_on: [Auth, MissingDep]\n---\nUpdated policy.",
+            Some("governance"),
+        ),
+        (
+            "doc-3",
+            "Auth.md",
+            "---\ncontradicts: LegacyAuth\nverified_by:\n  - Audit\n---\nAuth notes.",
+            None,
+        ),
+        ("doc-4", "LegacyAuth.md", "Legacy auth.", None),
+        (
+            "doc-5",
+            "Audit.md",
+            "---\napplies_to: NewPolicy\n---\nAudit report.",
+            None,
+        ),
+    ];
+    for (id, title, body, folder) in docs {
+        state.documents.push(
+            crate::knowledge::Document {
+                id: id.into(),
+                title: title.into(),
+                body: body.into(),
+                revision: 1,
+                saved_at: Some(100),
+                folder: folder.map(str::to_owned),
+            }
+            .into(),
+        );
+    }
+
+    // 1. control.knowledge.graph includes typed edges and unresolved typed targets, and no orphans here.
+    let g = knowledge_graph(&state);
+    assert_eq!(g["node_count"], 5);
+    assert_eq!(g["edge_count"], 5);
+    assert_eq!(g["orphans"], json!([]));
+    assert!(
+        g["edges"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"from": "doc-2", "to": "doc-1", "kind": "supersedes"}))
+    );
+    assert!(
+        g["edges"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"from": "doc-2", "to": "doc-3", "kind": "depends_on"}))
+    );
+    assert!(
+        g["unresolved"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"from": "doc-2", "target": "missingdep", "kind": "depends_on"}))
+    );
+
+    // 2. control.knowledge.neighbors resolves by folder path, ID, or name and supports kind filtering.
+    let nb = knowledge_neighbors(
+        &state,
+        &json!({"target": "governance/NewPolicy", "depth": 1, "kinds": ["supersedes", "applies_to"]}),
+    )
+    .expect("neighbors succeeds");
+    assert_eq!(nb["root"]["id"], "doc-2");
+    assert_eq!(nb["depth"], 1);
+    assert_eq!(nb["node_count"], 3);
+    assert_eq!(nb["edge_count"], 2);
+    assert!(
+        nb["edges"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"from": "doc-5", "to": "doc-2", "kind": "applies_to"}))
+    );
+
+    let nb_by_id = knowledge_neighbors(&state, &json!({"target": "doc-3", "depth": 2})).unwrap();
+    assert_eq!(nb_by_id["root"]["id"], "doc-3");
+    assert_eq!(nb_by_id["depth"], 2);
+    assert!(nb_by_id["node_count"].as_u64().unwrap() >= 4);
+
+    assert!(knowledge_neighbors(&state, &json!({"target": "Unknown"})).is_err());
+    assert!(knowledge_neighbors(&state, &json!({"target": "Auth", "kinds": ["bogus"]})).is_err());
+
+    // 3. control.knowledge.subgraph expands from seeds with bounded max_nodes and tracks missing_seeds.
+    let sub = knowledge_subgraph(&state, &json!({"seeds": ["doc-2", "NoSuchNote"], "max_nodes": 3})).unwrap();
+    assert_eq!(sub["seeds"], json!(["doc-2"]));
+    assert_eq!(sub["missing_seeds"], json!(["NoSuchNote"]));
+    assert_eq!(sub["node_count"], 3);
+    assert_eq!(sub["truncated"], true);
+    assert!(knowledge_subgraph(&state, &json!({"seeds": []})).is_err());
+
+    // 4. control.knowledge.stale reports superseded, contradiction (both sides), and unresolved targets.
+    let stale = knowledge_stale(&state);
+    assert_eq!(stale["total_notes"], 5);
+    assert_eq!(stale["stale_count"], 4);
+    let stale_ids: Vec<&str> = stale["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert_eq!(stale_ids, vec!["doc-1", "doc-2", "doc-3", "doc-4"]);
+    assert_eq!(stale["notes"][0]["reasons"][0]["kind"], "superseded");
+    assert_eq!(stale["notes"][0]["reasons"][0]["by_id"], "doc-2");
+    assert_eq!(stale["notes"][0]["reasons"][1]["kind"], "unresolved_target");
+    assert_eq!(stale["notes"][0]["reasons"][1]["edge_kind"], "link");
+    assert_eq!(stale["notes"][1]["reasons"][0]["edge_kind"], "depends_on");
+    assert_eq!(stale["notes"][2]["reasons"][0]["kind"], "contradiction");
+    assert_eq!(stale["notes"][2]["reasons"][0]["direction"], "outgoing");
+    assert_eq!(stale["notes"][3]["reasons"][0]["kind"], "contradiction");
+    assert_eq!(stale["notes"][3]["reasons"][0]["direction"], "incoming");
+
+    // 5. ReadTool routes all three new tools under lock-free read snapshots.
+    for (name, args) in [
+        ("control.knowledge.neighbors", json!({"target": "Auth"})),
+        ("control.knowledge.subgraph", json!({"seeds": ["Auth"]})),
+        ("control.knowledge.stale", json!({})),
+    ] {
+        let tool = crate::session_http::reads::ReadTool::of(name, &args).expect("registered read tool");
+        let val = tool.view(&state).unwrap().value().unwrap();
+        assert!(val.is_object(), "{name} should return JSON object");
+    }
 }
 
 #[test]
