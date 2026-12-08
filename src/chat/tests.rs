@@ -316,7 +316,12 @@ fn explicit_spawn_inherits_snapshot_without_workspace_authority_or_recursion() {
             .render()
             .contains("target='_top'>Agent conversation")
     );
-    assert!(render(&state, &child.id).unwrap().contains("Parent DM"));
+    assert!(
+        Page::of(&state, &child.id)
+            .unwrap()
+            .header_controls()
+            .contains("Parent DM")
+    );
     let restored: State = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert_eq!(restored.chats[1].parent_chat, child.parent_chat);
     assert_eq!(restored.chats[1].fork_context, child.fork_context);
@@ -972,12 +977,7 @@ fn chats_show_callsigns_and_every_client_sees_the_same_rename() {
     let rows = control_client::chats::entries(rows.as_array().unwrap());
     assert_eq!(rows[0].title, "player1");
     assert_eq!(detail(&state, &chat).unwrap()["title"], "player1");
-    assert_eq!(
-        Page::of(&state.chats, &state.scores, &state.lens_library, &chat)
-            .unwrap()
-            .title(),
-        "player1"
-    );
+    assert_eq!(Page::of(&state, &chat).unwrap().title(), "player1");
     assert!(
         crate::render(&state, "session", "none", &chat)
             .contains("<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>player1</span></span>")
@@ -1506,4 +1506,89 @@ fn subagents_ignore_colliding_chat_ids_from_other_actors() {
     assert!(html.contains("Own Worker"), "{html}");
     assert!(!html.contains("Foreign Secret"), "foreign actor title leaked: {html}");
     assert_eq!(html.matches("class='subagent-row ").count(), 1, "{html}");
+}
+
+#[test]
+fn dm_page_places_right_sidebar_toggle_in_header_and_leaves_heading_empty() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    let page = crate::render(&state, "session", "none", &chat);
+    let header_end = page.find("</header>").expect("header closing tag");
+    let header = &page[..header_end];
+    let body = &page[header_end..];
+
+    assert!(
+        header.contains(&format!(
+            "<details class='dm-panel-toggle' data-artifacts='/dm/{chat}/artifacts' data-previews='/dm/{chat}/previews'>"
+        )),
+        "right panel toggle must live in the header and stay closed by default"
+    );
+    assert!(
+        !header.contains("<details open class='dm-panel-toggle'")
+            && !header.contains("<details class='dm-panel-toggle' open"),
+        "right panel must start collapsed on initial render"
+    );
+    assert!(
+        header.contains("<span class='panel-icon panel-icon-right' aria-hidden='true'></span>"),
+        "right panel toggle must mirror the left sidebar split-pane icon"
+    );
+    assert!(
+        header.contains("<span class='dm-panel-badge request-count' aria-live='polite'></span>"),
+        "right panel toggle must carry a pending-request badge"
+    );
+    assert!(
+        header.contains("<aside class='dm-right-sidebar' id='dm-right-sidebar' aria-label='Artifacts and requests'>"),
+        "full-height right sidebar must house unified Artifacts and Requests views"
+    );
+    assert!(
+        header.contains("data-panel-tab='artifacts'") && header.contains("data-panel-tab='requests'"),
+        "right sidebar must expose both Artifacts and Requests tabs"
+    );
+    assert!(
+        header.contains("<details class='dm-menu'>"),
+        "DM overflow menu belongs in the header alongside the right-panel toggle"
+    );
+    assert!(
+        body.contains("<div class='conversation-heading'></div>"),
+        "regular DMs keep the in-body heading empty so the transcript claims full vertical space"
+    );
+    assert!(
+        !body.contains("chat-artifacts") && !body.contains("chat-requests"),
+        "old inline top-of-chat drawer buttons must not steal vertical space"
+    );
+}
+
+#[test]
+fn dm_page_auto_opens_requests_sidebar_when_pending_requests_exist() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    crate::projects::request(
+        &mut state,
+        &chat,
+        "/tmp/demo-project",
+        crate::projects::Requester::Agent { run: None },
+    )
+    .unwrap();
+    assert_eq!(Requests::of(&state, &chat).unwrap().count(), 1);
+
+    let page = crate::render(&state, "session", "none", &chat);
+    let header_end = page.find("</header>").expect("header closing tag");
+    let header = &page[..header_end];
+
+    assert!(
+        header.contains("<details class='dm-panel-toggle' open data-has-requests "),
+        "pending requests must auto-open the unified right sidebar on Requests: {header}"
+    );
+    assert!(
+        header.contains("<span class='dm-panel-badge request-count' aria-live='polite'>1</span>"),
+        "toggle button must display the server-seeded pending request count immediately"
+    );
+    assert!(
+        header.contains("id='dm-tab-artifacts' name='dm-panel-tab' value='artifacts'>"),
+        "Artifacts tab must not be checked when pending requests exist"
+    );
+    assert!(
+        header.contains("id='dm-tab-requests' name='dm-panel-tab' value='requests' checked>"),
+        "Requests tab must be pre-checked server-side before the Requests iframe loads"
+    );
 }

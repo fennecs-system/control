@@ -1723,7 +1723,7 @@ impl Waiting {
 }
 /// The chat page from one consistent read of state.
 pub fn render(state: &State, id: &str) -> Result<String, &'static str> {
-    Page::of(&state.chats, &state.scores, &state.lens_library, id).map(|page| page.render())
+    Page::of(state, id).map(|page| page.render())
 }
 /// What the DM page shows, copied out of state so it renders after the state
 /// lock is released. Errors are the not-found and not-authorized refusals.
@@ -1740,18 +1740,15 @@ pub struct Page {
     goal: Option<(String, String)>,
     genes: crate::texts::Texts,
     selected: Vec<String>,
+    pending_requests: usize,
 }
 impl Page {
-    pub fn of(
-        chats: &[Part<Session>],
-        scores: &[crate::scores::Probe],
-        library: &control_context::Library,
-        id: &str,
-    ) -> Result<Self, &'static str> {
-        let session = viewable(chats, id)?;
+    pub fn of(state: &State, id: &str) -> Result<Self, &'static str> {
+        let session = viewable(&state.chats, id)?;
+        let pending_requests = Requests::of(state, id)?.count();
         Ok(Self {
             id: id.to_owned(),
-            title: crate::callsigns::name_or_id(chats, id).into_owned(),
+            title: crate::callsigns::name_or_id(&state.chats, id).into_owned(),
             room: session.room.clone().filter(|r| crate::rooms::valid(r)),
             parent: session.parent_chat.clone().filter(|parent| valid_id(parent)),
             improve: session.improve_mode,
@@ -1760,19 +1757,22 @@ impl Page {
                 identity::authorize(&session.actor, Action::Task).is_ok(),
                 identity::authorize(&session.actor, Action::Improve).is_ok(),
             ),
-            scores: crate::scores::summaries(scores, id),
+            scores: crate::scores::summaries(&state.scores, id),
             goal: session
                 .goal
                 .as_deref()
                 .map(|goal| (goal.summary(), goal.condition().to_owned())),
-            genes: crate::lens_library::names(library),
+            genes: crate::lens_library::names(&state.lens_library),
             selected: selected_lenses(session),
+            pending_requests,
         })
     }
     pub fn title(&self) -> &str {
         &self.title
     }
-    pub fn render(&self) -> String {
+    /// Top-right DM chrome for `.header-right`: overflow menu (`⋯`) and the
+    /// full-height Artifacts & Requests right-hand sidebar toggle (`[  | . ]`).
+    pub fn header_controls(&self) -> String {
         let id = &self.id;
         let mut menu_links = String::new();
         if let Some(r) = self.room.as_deref() {
@@ -1786,6 +1786,28 @@ impl Page {
             crate::compaction::memory_url(id),
             crate::usage::chat_stats_url(id)
         ));
+        let panel_open = if self.pending_requests > 0 { " open" } else { "" };
+        let has_requests = if self.pending_requests > 0 {
+            " data-has-requests"
+        } else {
+            ""
+        };
+        let request_badge = if self.pending_requests > 0 {
+            self.pending_requests.to_string()
+        } else {
+            String::new()
+        };
+        let (artifacts_checked, requests_checked) = if self.pending_requests > 0 {
+            ("", " checked")
+        } else {
+            (" checked", "")
+        };
+        format!(
+            "<details class='dm-menu'><summary aria-label='More options' title='More options'>⋯</summary><div class='dm-menu-panel' role='menu'>{menu_links}</div></details><details class='dm-panel-toggle'{panel_open}{has_requests} data-artifacts='/dm/{id}/artifacts' data-previews='/dm/{id}/previews'><summary class='panel-toggle dm-panel-summary' aria-label='Artifacts and requests' aria-controls='dm-right-sidebar' title='Toggle artifacts and requests'><span class='panel-icon panel-icon-right' aria-hidden='true'></span><span class='dm-panel-badge request-count' aria-live='polite'>{request_badge}</span></summary><aside class='dm-right-sidebar' id='dm-right-sidebar' aria-label='Artifacts and requests'><input type='radio' class='dm-panel-radio' id='dm-tab-artifacts' name='dm-panel-tab' value='artifacts'{artifacts_checked}><input type='radio' class='dm-panel-radio' id='dm-tab-requests' name='dm-panel-tab' value='requests'{requests_checked}><div class='dm-panel-header'><div class='tabs' role='group' aria-label='DM panel'><label for='dm-tab-artifacts' data-panel-tab='artifacts'>Artifacts <span class='artifact-count' aria-live='polite'></span></label><label for='dm-tab-requests' data-panel-tab='requests'>Requests <span class='request-count' aria-live='polite'>{request_badge}</span></label></div><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close aria-label='Close panel' title='Close panel'>Close</button></div></div><div class='dm-panel-body dm-panel-artifacts artifact-drawer'><div class='artifact-pane-files'><div class='artifact-preview-list' data-preview-list></div><div class='artifact-file-list' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></div><div class='dm-panel-body dm-panel-requests request-drawer'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></div></aside></details>"
+        )
+    }
+    pub fn render(&self) -> String {
+        let id = &self.id;
         let mode = if self.improve {
             "<span class='chat-command active-command' title='Use /improve off to return to regular chat'>/improve</span>"
         } else {
@@ -1793,7 +1815,7 @@ impl Page {
         };
         let queue_checked = if self.queue_mode { " checked" } else { "" };
         format!(
-            "<section class='conversation'><div class='conversation-heading'>{mode}{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts' data-previews='/dm/{id}/previews'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files'><div class='artifact-preview-list' data-preview-list></div><div class='artifact-file-list' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details><details class='dm-menu'><summary aria-label='More options' title='More options'>⋯</summary><div class='dm-menu-panel' role='menu'>{menu_links}</div></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
+            "<section class='conversation'><div class='conversation-heading'>{mode}{}{}</div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
             crate::scores::line(&self.scores),
             self.goal.as_ref().map_or(String::new(), |(summary, condition)| format!(
                 "<p class='muted tiny chat-goal' title='{}'>{}</p>",
@@ -1868,14 +1890,18 @@ impl Requests {
             grants: team_grants(&state.chats, &state.grants, id),
         })
     }
-    /// The panel, with each question's age at `now`.
-    pub(crate) fn render(&self, now: crate::design::UnixSeconds) -> String {
-        let count = self.questions.len()
+    /// Total pending decisions across all request kinds in this DM.
+    pub(crate) fn count(&self) -> usize {
+        self.questions.len()
             + self.folders.len()
             + self.ports.len()
             + self.bots.len()
             + self.knowledge.len()
-            + self.grants.len();
+            + self.grants.len()
+    }
+    /// The panel, with each question's age at `now`.
+    pub(crate) fn render(&self, now: crate::design::UnixSeconds) -> String {
+        let count = self.count();
         let mut html = format!(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'></head><body class='requests-panel' data-request-count='{count}'>"
         );

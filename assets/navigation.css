@@ -1,16 +1,18 @@
 /* Two-level navigation: workspace | manage section | content. */
-:root{--workspace-sidebar-width:238px;--workspace-header-height:73px}
+:root{--workspace-sidebar-width:238px;--workspace-header-height:73px;--dm-panel-width:clamp(360px,38vw,560px)}
 .shell:has(.sidebar-toggle[open]){margin-inline-start:var(--workspace-sidebar-width)}
+.shell:has(.dm-panel-toggle[open]){margin-inline-end:var(--dm-panel-width)}
 .shell>header{position:sticky;top:0;z-index:8;background:var(--bg);padding:0 38px}
 .header-left,.header-right{display:flex;align-items:center;gap:16px;min-width:0}
-.sidebar-toggle{flex-shrink:0}
+.sidebar-toggle,.dm-panel-toggle{flex-shrink:0}
 .panel-toggle{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--muted);list-style:none;cursor:pointer}
 button.panel-toggle{padding:0;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--muted)}
 .panel-toggle::-webkit-details-marker{display:none}
-.panel-toggle:hover,.panel-toggle:focus-visible,button.panel-toggle:hover,button.panel-toggle:focus-visible,.sidebar-toggle[open]>.panel-toggle{color:var(--purple);border-color:transparent;background:#b5a0ff14}
+.panel-toggle:hover,.panel-toggle:focus-visible,button.panel-toggle:hover,button.panel-toggle:focus-visible,.sidebar-toggle[open]>.panel-toggle,.dm-panel-toggle[open]>.panel-toggle{color:var(--purple);border-color:transparent;background:#b5a0ff14}
 .panel-toggle:focus-visible{outline:2px solid var(--purple);outline-offset:2px}
 .panel-icon{position:relative;flex-shrink:0;width:16px;height:13px;border:1px solid currentColor;border-radius:2px}
 .panel-icon::before{content:"";position:absolute;inset:0 auto 0 4px;border-inline-start:1px solid currentColor}
+.panel-icon-right::before{inset:0 4px 0 auto;border-inline-start:0;border-inline-end:1px solid currentColor}
 .workspace-menu-toggle{display:none}
 .workspace-menu[popover]{position:fixed;inset:0 auto 0 0;width:min(var(--workspace-sidebar-width),100%);height:100dvh;max-width:none;max-height:none;margin:0;padding:0 16px 16px;border:0;border-inline-end:1px solid var(--line);overflow:auto;overscroll-behavior:contain;background:var(--panel);color:var(--text)}
 .workspace-menu[popover]:popover-open{display:flex;flex-direction:column}
@@ -27,6 +29,7 @@ button.panel-toggle{padding:0;border:1px solid transparent;border-radius:4px;bac
 .header-context .slash{margin:0 8px;flex-shrink:0}
 .header-right{flex-shrink:0;letter-spacing:0}
 .header-right:empty{display:none}
+.session-view .header-right{gap:10px}
 .header-right>a{display:inline-flex;align-items:center;gap:7px;min-height:30px;line-height:20px;white-space:nowrap}
 .node-link{display:flex;align-items:center;gap:10px;min-height:28px;margin-top:4px;padding:4px 10px;border:1px solid transparent;border-radius:4px;color:var(--muted);font-size:12.5px;line-height:1.4;white-space:nowrap}
 .node-link:hover,.node-link:focus-visible{color:var(--cyan);background:#8cdacb0c;border-color:#8cdacb30}
@@ -93,6 +96,7 @@ button.panel-toggle{padding:0;border:1px solid transparent;border-radius:4px;bac
 .workspace-menu>.section-navigation nav{flex-direction:column;overflow:visible}
 .with-section-nav>main{min-width:0;margin:0 auto}
 @media(max-width:1150px){:root{--workspace-sidebar-width:200px}.body-grid.with-section-nav{grid-template-columns:180px minmax(0,1fr)}.section-navigation{padding:24px 10px}}
+@media(max-width:1100px){.shell:has(.dm-panel-toggle[open]){margin-inline-end:0}}
 @media(max-width:930px){
   .body-grid.with-section-nav{grid-template-columns:minmax(0,1fr)}
   .section-navigation{position:static;min-height:0;max-height:none;border-right:0;border-bottom:1px solid var(--line);padding:16px 20px;min-width:0}
@@ -110,8 +114,8 @@ button.panel-toggle{padding:0;border:1px solid transparent;border-radius:4px;bac
   .workspace-menu .sidebar-dms{--dm-row-pad-x:0px;--dm-icon-w:44px;--dm-icon-gap:0px}
   .workspace-menu .sidebar-dm-children{--dm-row-pad-x:0px;--dm-icon-w:44px;--dm-icon-gap:0px;margin-left:22px;padding-left:6px}
   .workspace-menu .sidebar-dm-branch>summary::before{flex:0 0 44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
-  .workspace-menu-toggle,.workspace-menu-bar>.panel-toggle,.workspace-navigation a,.workspace-menu .section-navigation nav a,.workspace-menu .sidebar-new-dm,.workspace-menu .sidebar-dm-link,.workspace-menu .sidebar-dm-branch>summary,.workspace-menu .sidebar-dm-branch>summary>.sidebar-dm-link,.workspace-menu .sidebar-dms-all,.workspace-menu .node-link{min-height:44px}
-  .workspace-menu-toggle,.workspace-menu-bar>.panel-toggle{min-width:44px}
+  .workspace-menu-toggle,.workspace-menu-bar>.panel-toggle,.dm-panel-toggle>.panel-toggle,.dm-menu>summary,.workspace-navigation a,.workspace-menu .section-navigation nav a,.workspace-menu .sidebar-new-dm,.workspace-menu .sidebar-dm-link,.workspace-menu .sidebar-dm-branch>summary,.workspace-menu .sidebar-dm-branch>summary>.sidebar-dm-link,.workspace-menu .sidebar-dms-all,.workspace-menu .node-link{min-height:44px}
+  .workspace-menu-toggle,.workspace-menu-bar>.panel-toggle,.dm-panel-toggle>.panel-toggle,.dm-menu>summary{min-width:44px}
   .workspace-menu .section-navigation nav a{display:flex;align-items:center}
   html:has(.workspace-menu:popover-open){overflow:hidden}
   body:has(.workspace-menu:popover-open)>.shell{visibility:hidden}
@@ -188,7 +192,6 @@ button.panel-toggle{padding:0;border:1px solid transparent;border-radius:4px;bac
 .history-dm .history-controls{margin:6px 0 10px 34px}
 @media(max-width:860px){.history-head{display:none}.history-dm>summary{grid-template-columns:minmax(0,1fr) auto;row-gap:2px}.dm-who,.dm-when,.dm-count{grid-column:1}.dm-tokens{grid-column:2;grid-row:1}.dm-open{grid-column:2}.history-turn{grid-template-columns:minmax(0,1fr) auto;row-gap:1px}.turn-what,.turn-model{grid-column:1/3}.turn-tokens,.turn-time{text-align:left}}
 .session-view .chat-workspace>main{height:100%;min-height:0;margin:0 auto}
-.session-view .chat-workspace>main:has([name=chat-drawer][open]){max-width:none;width:100%}
 .conversation-heading>h2{max-width:100%}
 @media(max-width:930px){
   .chat-workspace:has(.conversation-toggle[open]){padding-left:0}

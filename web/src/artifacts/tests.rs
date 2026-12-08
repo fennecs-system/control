@@ -17,21 +17,3 @@ fn pages_render_sandboxed_without_same_origin_or_a_referrer() {
     assert_eq!(attributes[1], ("referrerpolicy", "no-referrer"));
     assert!(attributes.iter().all(|(_, value)| !value.contains("allow-same-origin")));
 }
-
-#[test]
-fn only_added_files_open_the_drawer_and_never_over_another() {
-    assert!(!opens(None, 3, false), "a DM opened with files only shows the count");
-    assert!(opens(Some(0), 2, false), "a turn's first files open it");
-    assert!(opens(Some(2), 3, false));
-    assert!(!opens(Some(3), 3, false), "an edit to existing files does not");
-    assert!(!opens(Some(3), 1, false));
-    assert!(!opens(Some(0), 2, true), "an open Requests drawer stays open");
-}
-
-#[test]
-fn artifact_badge_combines_published_files_and_previews() {
-    assert_eq!(drawer::badge_text(0, 0), None);
-    assert_eq!(drawer::badge_text(2, 0).as_deref(), Some("2"));
-    assert_eq!(drawer::badge_text(0, 1).as_deref(), Some("1"));
-    assert_eq!(drawer::badge_text(2, 3).as_deref(), Some("5"));
-}

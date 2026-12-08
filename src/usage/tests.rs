@@ -546,15 +546,13 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
             .starts_with("HTTP/1.1 404 Not Found\r\n")
     );
 
-    // DM header links to /dm/{id}/stats next to Memory Tree.
-    let page = crate::chat::Page::of(&state.chats, &state.scores, &state.lens_library, &parent)
-        .unwrap()
-        .render();
+    // DM header overflow menu links to /dm/{id}/stats next to Memory Tree.
+    let controls = crate::chat::Page::of(&state, &parent).unwrap().header_controls();
     assert!(
-        page.contains(&format!(
+        controls.contains(&format!(
             "<a href='/dm/{parent}/memory'>Memory Tree ↗</a><a href='/dm/{parent}/stats'>Stats ↗</a>"
         )),
-        "{page}"
+        "{controls}"
     );
 
     // `/stats` slash command answers in-chat without queuing a run and rejects extra args.

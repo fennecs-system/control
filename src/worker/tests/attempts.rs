@@ -525,12 +525,10 @@ fn a_chat_turns_committed_workspace_is_listed_in_the_artifact_pane() {
         listing.artifact.as_deref().unwrap()
     );
     assert!(transcript.contains(&marked), "the transcript names the new output");
-    let page = crate::chat::Page::of(&finished.state.chats, &[], &control_context::Library::default(), &chat)
-        .unwrap()
-        .render();
+    let controls = crate::chat::Page::of(&finished.state, &chat).unwrap().header_controls();
     assert!(
-        page.contains("<summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary>"),
-        "the Artifacts toggle has room for the count"
+        controls.contains("Artifacts <span class='artifact-count' aria-live='polite'></span>"),
+        "the Artifacts tab inside the right sidebar has room for the count"
     );
 }
 

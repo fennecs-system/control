@@ -31,6 +31,269 @@ struct Reading {
     queued: Cell<bool>,
 }
 
+/// Breakpoint (in CSS pixels) at or below which `.dm-right-sidebar` overlays
+/// the DM shell instead of docking beside it (matches `@media(max-width:1100px)`).
+pub(crate) const OVERLAY_MAX_WIDTH: f64 = 1100.0;
+
+/// Which section of the unified DM right-hand sidebar is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelTab {
+    Artifacts,
+    Requests,
+}
+
+/// Whether a count update for either feed (Artifacts or Requests) should open
+/// the unified right sidebar: only when items increased from a previously
+/// recorded count while the panel is closed (never steals focus when already
+/// open).
+pub(crate) fn should_open_on_increase(previous: Option<usize>, current: usize, panel_open: bool) -> bool {
+    !panel_open && previous.is_some_and(|previous| current > previous)
+}
+
+/// Whether a pending-request count reading should open the unified right
+/// sidebar to Requests:
+/// - On the first reading (`previous.is_none()`): opens automatically whenever
+///   pending requests exist (`current > 0`), unless the operator already closed
+///   the panel in this page view (`user_closed`).
+/// - On subsequent readings (`previous.is_some()`): delegates to
+///   [`should_open_on_increase`] so once closed, it stays closed while the same
+///   requests remain pending and only re-opens when a new request arrives.
+pub(crate) fn should_open_for_requests(
+    previous: Option<usize>,
+    current: usize,
+    panel_open: bool,
+    user_closed: bool,
+) -> bool {
+    if panel_open {
+        return false;
+    }
+    match previous {
+        None => current > 0 && !user_closed,
+        Some(_) => should_open_on_increase(previous, current, panel_open),
+    }
+}
+
+/// Whether an initial pending-request reading pre-selects the Requests tab so
+/// opening the closed right sidebar lands directly on pending decisions.
+pub(crate) fn should_preselect_requests(
+    previous: Option<usize>,
+    current: usize,
+    panel_open: bool,
+    tab_chosen: bool,
+) -> bool {
+    previous.is_none() && current > 0 && !panel_open && !tab_chosen
+}
+
+/// Text shown in pending-request badges, or empty when nothing is pending.
+pub(crate) fn request_badge_text(current: usize) -> Option<String> {
+    (current > 0).then(|| current.to_string())
+}
+
+/// Whether the viewport width puts `.dm-right-sidebar` into overlay mode.
+pub(crate) fn is_overlay_width(viewport_width: f64) -> bool {
+    viewport_width <= OVERLAY_MAX_WIDTH
+}
+
+/// Whether covered shell controls behind the right sidebar should be marked
+/// `inert` so keyboard focus cannot escape into obscured header/chat controls.
+/// Focus mode (`expanded`) leaves the shell un-inert so the pinned live
+/// composer and top-left workspace menu button remain interactive.
+pub(crate) fn should_mark_shell_inert(panel_open: bool, overlay: bool, expanded: bool) -> bool {
+    panel_open && overlay && !expanded
+}
+
+/// Resulting `(expanded, shell_inert)` state after switching to `tab`.
+/// Switching from expanded Artifacts to Requests clears focus mode and
+/// immediately restores `inert` on covered shell controls in overlay mode.
+pub(crate) fn tab_switch_state(tab: PanelTab, expanded: bool, panel_open: bool, overlay: bool) -> (bool, bool) {
+    let next_expanded = match tab {
+        PanelTab::Artifacts => expanded,
+        PanelTab::Requests => false,
+    };
+    (
+        next_expanded,
+        should_mark_shell_inert(panel_open, overlay, next_expanded),
+    )
+}
+
+/// Whether keyboard focus should move into `.dm-right-sidebar` when covered
+/// shell regions become `inert` (opening in overlay mode, resizing into
+/// overlay mode while open, or leaving expanded mode for Requests in overlay).
+pub(crate) fn should_focus_overlay_panel(inert: bool, focus_inside_sidebar: bool) -> bool {
+    inert && !focus_inside_sidebar
+}
+
+/// Whether pressing `Escape` should close the right sidebar and return focus
+/// to its toggle button. Never steals `Escape` from an open `.dm-menu` or from
+/// the chat composer when the panel is docked on desktop.
+pub(crate) fn should_close_on_escape(
+    panel_open: bool,
+    overlay: bool,
+    focus_inside_panel: bool,
+    dm_menu_open: bool,
+) -> bool {
+    panel_open && !dm_menu_open && (overlay || focus_inside_panel)
+}
+
+fn current_overlay_mode() -> bool {
+    web_sys::window()
+        .and_then(|window| window.inner_width().ok())
+        .and_then(|width| width.as_f64())
+        .is_some_and(is_overlay_width)
+}
+
+/// Switches the DM right-hand sidebar to `tab` when its radio input is present.
+pub(crate) fn select_tab(details: &web_sys::Element, tab: PanelTab) {
+    let selector = match tab {
+        PanelTab::Artifacts => "#dm-tab-artifacts",
+        PanelTab::Requests => "#dm-tab-requests",
+    };
+    if let Ok(Some(radio)) = details.query_selector(selector)
+        && let Ok(input) = radio.dyn_into::<web_sys::HtmlInputElement>()
+    {
+        input.set_checked(true);
+    }
+}
+
+/// Exits full-viewport focus mode on `details` and resets its Expand button.
+fn clear_expanded(details: &web_sys::Element) {
+    if !details.has_attribute("data-expanded") {
+        return;
+    }
+    let _ = details.remove_attribute("data-expanded");
+    if let Ok(Some(expand)) = details.query_selector("[data-drawer-expand]") {
+        let _ = expand.set_attribute("aria-pressed", "false");
+        expand.set_text_content(Some("Expand"));
+    }
+}
+
+/// Moves keyboard focus into `.dm-right-sidebar` whenever the covered shell
+/// becomes `inert` while focus is still outside the sidebar.
+fn focus_overlay_panel(document: &web_sys::Document, panel: &web_sys::HtmlDetailsElement, inert: bool) {
+    if let Ok(Some(sidebar)) = panel.query_selector(".dm-right-sidebar") {
+        let focus_inside = document
+            .active_element()
+            .is_some_and(|active| sidebar.contains(Some(&active)));
+        if should_focus_overlay_panel(inert, focus_inside)
+            && let Ok(Some(target)) = sidebar.query_selector("[data-drawer-close]")
+            && let Ok(control) = target.dyn_into::<web_sys::HtmlElement>()
+        {
+            let _ = control.focus();
+        }
+    }
+}
+
+/// Applies `inert` to covered shell regions outside `.dm-right-sidebar`, and
+/// moves focus into the sidebar if the active element was just covered.
+fn apply_overlay_inert(document: &web_sys::Document, panel: &web_sys::HtmlDetailsElement, inert: bool) {
+    if !panel.matches(".dm-panel-toggle").unwrap_or(false) {
+        return;
+    }
+    let selector = ".shell > .body-grid, .shell > header > .header-left, .shell > header > .header-right > :not(.dm-panel-toggle), .dm-panel-toggle > summary.panel-toggle";
+    if let Ok(nodes) = document.query_selector_all(selector) {
+        for index in 0..nodes.length() {
+            if let Some(element) = nodes
+                .item(index)
+                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+            {
+                if inert {
+                    let _ = element.set_attribute("inert", "");
+                } else {
+                    let _ = element.remove_attribute("inert");
+                }
+            }
+        }
+    }
+    focus_overlay_panel(document, panel, inert);
+}
+
+/// Marks covered shell regions `inert` while the right sidebar is open as an
+/// overlay (`<= 1100px`), and clears `inert` when closed, docked, or expanded.
+fn sync_overlay_inert(document: &web_sys::Document, panel: &web_sys::HtmlDetailsElement) {
+    apply_overlay_inert(
+        document,
+        panel,
+        should_mark_shell_inert(
+            panel.open(),
+            current_overlay_mode(),
+            panel.has_attribute("data-expanded"),
+        ),
+    );
+}
+
+/// Closes `panel`, restores shell interactivity (`inert` cleared first), and
+/// returns keyboard focus cleanly to `.dm-panel-toggle > summary.panel-toggle`.
+fn close_and_return_focus(document: &web_sys::Document, panel: &web_sys::HtmlDetailsElement) {
+    let _ = panel.set_attribute("data-user-closed", "");
+    clear_expanded(panel);
+    panel.set_open(false);
+    sync_overlay_inert(document, panel);
+    if let Ok(Some(summary)) = panel.query_selector("summary.panel-toggle")
+        && let Ok(control) = summary.dyn_into::<web_sys::HtmlElement>()
+    {
+        let _ = control.focus();
+    }
+}
+
+/// Listens for `Escape` on `target` (either the parent document or the
+/// same-origin Requests iframe document) to close `panel` and return focus.
+fn bind_escape_close(
+    target: &web_sys::Document,
+    parent_doc: &web_sys::Document,
+    panel: &web_sys::HtmlDetailsElement,
+    focus_always_inside: bool,
+) -> Result<(), JsValue> {
+    if let Some(root) = target.document_element() {
+        if root.has_attribute("data-dm-panel-escape") {
+            return Ok(());
+        }
+        let _ = root.set_attribute("data-dm-panel-escape", "");
+    }
+    let (doc, panel) = (parent_doc.clone(), panel.clone());
+    let keydown = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+        if event.key() != "Escape" {
+            return;
+        }
+        let dm_menu_open = doc.query_selector(".dm-menu[open]").ok().flatten().is_some();
+        let focus_inside =
+            focus_always_inside || doc.active_element().is_some_and(|active| panel.contains(Some(&active)));
+        if should_close_on_escape(panel.open(), current_overlay_mode(), focus_inside, dm_menu_open) {
+            event.prevent_default();
+            close_and_return_focus(&doc, &panel);
+        }
+    });
+    target.add_event_listener_with_callback("keydown", keydown.as_ref().unchecked_ref())?;
+    keydown.forget();
+    Ok(())
+}
+
+/// Wires `Escape` close on the same-origin Requests iframe's `contentDocument`
+/// both immediately and after any iframe reload, since iframe key events do
+/// not bubble across document boundaries to the parent document.
+fn attach_requests_frame_escape(
+    parent_doc: &web_sys::Document,
+    panel: &web_sys::HtmlDetailsElement,
+) -> Result<(), JsValue> {
+    let Some(frame) = panel
+        .query_selector("iframe.chat-requests-frame")?
+        .and_then(|node| node.dyn_into::<web_sys::HtmlIFrameElement>().ok())
+    else {
+        return Ok(());
+    };
+    if let Some(content_doc) = frame.content_document() {
+        let _ = bind_escape_close(&content_doc, parent_doc, panel, true);
+    }
+    let (doc, panel, loaded_frame) = (parent_doc.clone(), panel.clone(), frame.clone());
+    let loaded = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        if let Some(content_doc) = loaded_frame.content_document() {
+            let _ = bind_escape_close(&content_doc, &doc, &panel, true);
+        }
+    });
+    frame.add_event_listener_with_callback("load", loaded.as_ref().unchecked_ref())?;
+    loaded.forget();
+    Ok(())
+}
+
 /// Calls `opened` each time the drawer in `slots` opens, and returns the
 /// drawer; nothing if the page has none.
 pub(crate) fn attach(
@@ -59,33 +322,86 @@ pub(crate) fn attach(
         reads: Default::default(),
     });
     if let Some(expand) = details.query_selector("[data-drawer-expand]")? {
-        let (panel, button) = (details.clone(), expand.clone());
+        let (doc, panel, button) = (document.clone(), details.clone(), expand.clone());
         let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             let expanded = !panel.has_attribute("data-expanded");
             if expanded {
+                select_tab(&panel, PanelTab::Artifacts);
                 let _ = panel.set_attribute("data-expanded", "");
             } else {
                 let _ = panel.remove_attribute("data-expanded");
             }
             let _ = button.set_attribute("aria-pressed", if expanded { "true" } else { "false" });
             button.set_text_content(Some(if expanded { "Restore" } else { "Expand" }));
+            sync_overlay_inert(&doc, &panel);
         });
         expand.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref())?;
         clicked.forget();
     }
     if let Some(close) = details.query_selector("[data-drawer-close]")? {
-        let panel = details.clone();
-        let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| panel.set_open(false));
+        let (doc, panel) = (document.clone(), details.clone());
+        let clicked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            close_and_return_focus(&doc, &panel);
+        });
         close.add_event_listener_with_callback("click", clicked.as_ref().unchecked_ref())?;
         clicked.forget();
     }
+    if let Ok(radios) = details.query_selector_all("input.dm-panel-radio") {
+        for index in 0..radios.length() {
+            if let Some(radio) = radios
+                .item(index)
+                .and_then(|node| node.dyn_into::<web_sys::HtmlInputElement>().ok())
+            {
+                let (doc, panel, input) = (document.clone(), details.clone(), radio.clone());
+                let changed = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                    let _ = panel.set_attribute("data-tab-chosen", "");
+                    let tab = if input.value() == "requests" {
+                        PanelTab::Requests
+                    } else {
+                        PanelTab::Artifacts
+                    };
+                    let (next_expanded, inert) = tab_switch_state(
+                        tab,
+                        panel.has_attribute("data-expanded"),
+                        panel.open(),
+                        current_overlay_mode(),
+                    );
+                    if !next_expanded {
+                        clear_expanded(&panel);
+                    }
+                    apply_overlay_inert(&doc, &panel, inert);
+                });
+                radio.add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())?;
+                changed.forget();
+            }
+        }
+    }
+    if details.matches(".dm-panel-toggle").unwrap_or(false) {
+        bind_escape_close(document, document, &details, false)?;
+        attach_requests_frame_escape(document, &details)?;
+
+        if let Some(window) = web_sys::window() {
+            let (doc, panel) = (document.clone(), details.clone());
+            let resized = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                sync_overlay_inert(&doc, &panel);
+            });
+            window.add_event_listener_with_callback("resize", resized.as_ref().unchecked_ref())?;
+            resized.forget();
+        }
+    }
+    sync_overlay_inert(document, &details);
     if details.open() {
         opened(&drawer);
     }
-    let (open, shown) = (details.clone(), drawer.clone());
+    let (doc, open, shown) = (document.clone(), details.clone(), drawer.clone());
     let toggled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        sync_overlay_inert(&doc, &open);
         if open.open() {
+            let _ = open.remove_attribute("data-user-closed");
             opened(&shown);
+        } else {
+            let _ = open.set_attribute("data-user-closed", "");
+            clear_expanded(&open);
         }
     });
     details.add_event_listener_with_callback("toggle", toggled.as_ref().unchecked_ref())?;
@@ -283,3 +599,7 @@ pub(crate) fn read(url: &str, done: impl FnOnce(Option<String>) + 'static) {
     request.set_onloadend(Some(finished.unchecked_ref()));
     let _ = request.send();
 }
+
+#[cfg(test)]
+#[path = "drawer/tests.rs"]
+mod tests;

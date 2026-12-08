@@ -175,17 +175,33 @@ fn ui_previews() {
         });
         write(&directory, file, &page);
     }
-    let dm = crate::render(&state, "session", "none", chat)
-        .replace("<body>", "<body class='session-view'>")
-        .replace("<details class='chat-artifacts'", "<details open class='chat-artifacts'")
-        .replace("<div class='artifact-pane-view' data-artifact-view aria-live='polite'></div>", "<div class='artifact-pane-view preview-pane-view' data-artifact-view aria-live='polite'><h3>Project preview</h3><iframe title='Layout fixture' srcdoc='&lt;body style=&quot;background:#17151f;color:#b5a0ff;font:20px monospace;padding:24px&quot;&gt;Project preview&lt;/body&gt;'></iframe></div>");
+    let dm_base = crate::render(&state, "session", "none", chat).replace("<body>", "<body class='session-view'>");
+    write(
+        &directory,
+        "dm_closed_pending.html",
+        &dm_base
+            .replace(
+                "<details class='dm-panel-toggle'",
+                "<details class='dm-panel-toggle' data-has-requests",
+            )
+            .replace(
+                "<span class='dm-panel-badge request-count' aria-live='polite'></span>",
+                "<span class='dm-panel-badge request-count' aria-live='polite'>2</span>",
+            ),
+    );
+    let dm = dm_base
+        .replace("<details class='dm-panel-toggle'", "<details open class='dm-panel-toggle'")
+        .replace(
+            "<div class='artifact-pane-view' data-artifact-view aria-live='polite'></div>",
+            "<div class='artifact-pane-view preview-pane-view' data-artifact-view aria-live='polite'><h3>Project preview</h3><iframe title='Layout fixture' srcdoc='&lt;body style=&quot;background:#17151f;color:#b5a0ff;font:20px monospace;padding:24px&quot;&gt;Project preview&lt;/body&gt;'></iframe></div>",
+        );
     write(&directory, "dm_preview.html", &dm);
     write(
         &directory,
         "dm_preview_expanded.html",
         &dm.replace(
-            "<details open class='chat-artifacts'",
-            "<details open data-expanded class='chat-artifacts'",
+            "<details open class='dm-panel-toggle'",
+            "<details open data-expanded class='dm-panel-toggle'",
         ),
     );
 }
