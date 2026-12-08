@@ -165,6 +165,7 @@ fn worker_stages_deduplicated_origin_grant_refuses_unsafe_urls_and_grants_on_app
                 &chat,
                 &request_id,
                 true,
+                None,
                 &format!("/grant allow {request_id}"),
                 approved_at,
             )
@@ -408,6 +409,7 @@ fn approving_web_origin_grant_wakes_idle_chat_and_skips_duplicate_when_active() 
         &chat,
         &first_id.0,
         true,
+        None,
         &format!("/grant allow {}", first_id.0),
         asked_at + 1,
     )
@@ -467,6 +469,7 @@ fn approving_web_origin_grant_wakes_idle_chat_and_skips_duplicate_when_active() 
         &chat,
         &second_id.0,
         true,
+        None,
         &format!("/grant allow {}", second_id.0),
         asked_at + 3,
     )
@@ -512,6 +515,7 @@ fn approving_web_origin_grant_wakes_idle_chat_and_skips_duplicate_when_active() 
         &chat,
         &third_id.0,
         true,
+        None,
         &format!("/grant allow {}", third_id.0),
         asked_at + 5,
     )
@@ -558,6 +562,7 @@ fn approving_web_origin_grant_wakes_idle_chat_and_skips_duplicate_when_active() 
         &empty_chat,
         &fourth_id.0,
         true,
+        None,
         &format!("/grant allow {}", fourth_id.0),
         asked_at + 7,
     )
@@ -577,4 +582,204 @@ fn approving_web_origin_grant_wakes_idle_chat_and_skips_duplicate_when_active() 
         )
         .is_ok()
     );
+}
+
+#[test]
+fn standing_web_origin_grant_survives_restart_renders_until_revoked_and_revokes() {
+    use crate::store::scripted::{Disk, quick, stage};
+    use control_journal::writer::Writer;
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    let other_chat = crate::chat::create(&mut state);
+    let store = Store::new(state);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
+
+    // 1. POST /tools/browser/access with seconds=-1 issues a standing grant and renders "until revoked".
+    let body = format!("chat={chat}&origin=https%3A%2F%2Fhn.algolia.com&seconds=-1");
+    let reply = http_with(
+        &store,
+        "POST",
+        "/tools/browser/access",
+        body.as_bytes(),
+        crate::Sidebar::Open,
+        stage(&writer),
+    )
+    .unwrap();
+    let crate::server::routes::Response::Built(bytes) = reply else {
+        panic!("expected built HTTP response");
+    };
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(html.starts_with("HTTP/1.1 200 OK"), "{html}");
+    assert!(html.contains("https://hn.algolia.com"), "{html}");
+    assert!(html.contains("until revoked"), "{html}");
+    assert!(html.contains("Standing (until revoked)"), "{html}");
+    assert!(html.contains("Revoke"), "{html}");
+    assert!(
+        !html.contains(&u64::MAX.to_string()),
+        "rendered page must never leak raw u64::MAX: {html}"
+    );
+
+    // 2. Persist and reload across simulated restart; grant survives 30 days later while preserving isolation.
+    let saved = store.read(|state| serde_json::to_vec(state).unwrap()).unwrap();
+    let mut reloaded: State = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(reloaded.web_grants.len(), 1);
+    assert!(reloaded.web_grants[0].is_standing());
+    let issued = reloaded.web_grants[0].issued;
+    let url = Url::parse("https://hn.algolia.com/api/v1/search?tags=front_page").unwrap();
+    let future = issued + 30 * 86_400;
+    assert!(
+        permitted(
+            &reloaded.chats,
+            &reloaded.web_grants,
+            &chat,
+            &Actor::LocalOperator,
+            &url,
+            future
+        )
+        .is_ok()
+    );
+    assert!(
+        permitted(
+            &reloaded.chats,
+            &reloaded.web_grants,
+            &other_chat,
+            &Actor::LocalOperator,
+            &url,
+            future
+        )
+        .is_err()
+    );
+    assert!(
+        permitted(
+            &reloaded.chats,
+            &reloaded.web_grants,
+            &chat,
+            &Actor::Unknown,
+            &url,
+            future
+        )
+        .is_err()
+    );
+    assert!(
+        permitted(
+            &reloaded.chats,
+            &reloaded.web_grants,
+            &chat,
+            &Actor::LocalOperator,
+            &Url::parse("https://example.com/").unwrap(),
+            future
+        )
+        .is_err()
+    );
+
+    // 3. Revoking immediately denies further access.
+    let grant_id = reloaded.web_grants[0].id.clone();
+    let revoke = std::collections::HashMap::from([("revoke".into(), grant_id)]);
+    change_access(&mut reloaded, &revoke, future, |_| Ok(())).unwrap();
+    assert!(reloaded.web_grants.is_empty());
+    assert!(
+        permitted(
+            &reloaded.chats,
+            &reloaded.web_grants,
+            &chat,
+            &Actor::LocalOperator,
+            &url,
+            future
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn grant_allow_standing_command_issues_standing_lease_wakes_chat_and_guards_other_kinds() {
+    use crate::application::effects::Effects;
+    use control_google::{DocumentId, FileId, Mode};
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Run daily HN digest", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+
+    let origin = Origin::try_from("https://hn.algolia.com".to_owned()).unwrap();
+    let asked_at = now();
+    let web_id = control_grants::RequestId("g-web-standing".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin { origin },
+            web_id.clone(),
+            control_grants::UnixSeconds(asked_at),
+        )
+        .unwrap();
+    let doc_id = control_grants::RequestId("g-doc-only".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::Google {
+                file: FileId::Document(DocumentId::try_from("1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd").unwrap()),
+                mode: Mode::Read,
+            },
+            doc_id.clone(),
+            control_grants::UnixSeconds(asked_at),
+        )
+        .unwrap();
+
+    // Web Requests panel shows `Allow standing` for WebOrigin only, never for non-WebOrigin grants.
+    let detail = crate::chat::detail(&state, &chat).unwrap();
+    let pending = detail["pending_grants"].as_array().unwrap();
+    let panel = crate::pages::grant_requests(pending, &chat);
+    assert!(panel.contains("value='/grant allow g-web-standing'"), "{panel}");
+    assert!(
+        panel.contains("value='/grant allow g-web-standing standing'>Allow standing</button>"),
+        "{panel}"
+    );
+    assert!(panel.contains("value='/grant allow g-doc-only'"), "{panel}");
+    assert!(
+        !panel.contains("value='/grant allow g-doc-only standing'"),
+        "non-WebOrigin grant must not render Allow standing: {panel}"
+    );
+
+    // `/grant allow <id> standing` on a non-WebOrigin grant fails closed without deciding it.
+    assert!(
+        crate::chat::send_queued(
+            &mut state,
+            &chat,
+            "/grant allow g-doc-only standing",
+            "web",
+            crate::application::runs::Tx::at(asked_at + 1),
+        )
+        .is_err()
+    );
+    assert!(state.grants.waiting().any(|pending| pending.id == doc_id));
+
+    // `/grant allow <id> standing` on the WebOrigin grant issues a standing lease and wakes the idle chat.
+    let effects = crate::chat::send_queued(
+        &mut state,
+        &chat,
+        "/grant allow g-web-standing standing",
+        "discord",
+        crate::application::runs::Tx::at(asked_at + 2),
+    )
+    .unwrap();
+    assert_eq!(effects, Effects::wake());
+    assert_eq!(state.web_grants.len(), 1);
+    assert!(state.web_grants[0].is_standing());
+    let url = Url::parse("https://hn.algolia.com/api/v1/items/1").unwrap();
+    let future = state.web_grants[0].issued + 30 * 86_400;
+    assert!(
+        permitted(
+            &state.chats,
+            &state.web_grants,
+            &chat,
+            &Actor::LocalOperator,
+            &url,
+            future
+        )
+        .is_ok()
+    );
+    assert_eq!(state.runtime.runs.len(), 2);
+    assert_eq!(state.runtime.runs[1].status, RunStatus::Queued);
 }

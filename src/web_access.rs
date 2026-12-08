@@ -21,6 +21,42 @@ const MAX_GRANTS: usize = 64;
 /// Default web-origin lease duration (15 minutes), matching `/tools/browser/access`.
 pub(crate) const DEFAULT_LEASE_SECONDS: u64 = 900;
 use crate::config::unix_seconds as now;
+
+/// Operator-selected duration for a web-origin grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lease {
+    /// Bounded lease in `1..=3600` seconds.
+    Timed(u64),
+    /// Standing grant valid until explicitly revoked on `/tools/browser`.
+    Standing,
+}
+
+impl Lease {
+    pub(crate) const DEFAULT: Self = Self::Timed(DEFAULT_LEASE_SECONDS);
+
+    /// Parses an integer lease from HTTP form or MCP tool input:
+    /// `-1` = standing (until revoked), `1..=3600` = timed seconds.
+    pub(crate) fn from_seconds(seconds: i64) -> Result<Self, &'static str> {
+        match seconds {
+            -1 => Ok(Self::Standing),
+            1..=3600 => Ok(Self::Timed(seconds as u64)),
+            _ => Err("Lease must be 1–3600 seconds or -1 (standing)"),
+        }
+    }
+
+    /// Computes the persisted `expires` timestamp (`u64::MAX` sentinel for standing).
+    pub(crate) fn expires_from(self, issued: u64) -> Result<u64, &'static str> {
+        match self {
+            Self::Standing if issued < u64::MAX => Ok(u64::MAX),
+            Self::Standing => Err("Invalid lease"),
+            Self::Timed(seconds) if (1..=3600).contains(&seconds) => issued
+                .checked_add(seconds)
+                .filter(|&expires| expires < u64::MAX)
+                .ok_or("Invalid lease"),
+            Self::Timed(_) => Err("Lease must be 1–3600 seconds"),
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Origin(String);
@@ -58,13 +94,16 @@ impl Grant {
     pub(crate) fn chat(&self) -> &str {
         &self.chat
     }
+    pub(crate) fn is_standing(&self) -> bool {
+        self.expires == u64::MAX
+    }
     fn permits(&self, chat: &str, actor: &Actor, url: &Url, time: u64) -> bool {
-        self.chat == chat
-            && &self.actor == actor
-            && time >= self.issued
-            && time < self.expires
-            && self.expires.saturating_sub(self.issued) <= 3600
-            && self.origin.0 == url.origin().ascii_serialization()
+        let lease_valid = if self.is_standing() {
+            self.issued < u64::MAX && time >= self.issued && time < u64::MAX
+        } else {
+            time >= self.issued && time < self.expires && self.expires.saturating_sub(self.issued) <= 3600
+        };
+        self.chat == chat && &self.actor == actor && lease_valid && self.origin.0 == url.origin().ascii_serialization()
     }
 }
 /// Each grant as a connection of its chat to the origin's host, for the Bots
@@ -717,19 +756,15 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
     Ok(result)
 }
 
-/// Grants `origin` to `chat` for [`DEFAULT_LEASE_SECONDS`] when the operator
-/// approves an [`crate::grants::Access::WebOrigin`] request. Uses the same
-/// `state.web_grants` table, TTL bounds, and revocation path as `/tools/browser`.
-pub(crate) fn grant_origin(state: &mut State, chat: &str, origin: Origin, issued: u64) -> Result<(), &'static str> {
-    grant_origin_for(state, chat, origin, issued, DEFAULT_LEASE_SECONDS)
-}
-
-fn grant_origin_for(
+/// Grants `origin` to `chat` for `lease` when the operator approves an
+/// [`crate::grants::Access::WebOrigin`] request or submits `/tools/browser/access`.
+/// Uses the same `state.web_grants` table, lease bounds, and revocation path.
+pub(crate) fn grant_origin(
     state: &mut State,
     chat: &str,
     origin: Origin,
     issued: u64,
-    seconds: u64,
+    lease: Lease,
 ) -> Result<(), &'static str> {
     let actor = state
         .chats
@@ -739,10 +774,7 @@ fn grant_origin_for(
         .actor
         .clone();
     crate::identity::authorize(&actor, crate::identity::Action::Task)?;
-    if !(1..=3600).contains(&seconds) {
-        return Err("Lease must be 1–3600 seconds");
-    }
-    let expires = issued.checked_add(seconds).ok_or("Invalid lease")?;
+    let expires = lease.expires_from(issued)?;
     let mut retained = state
         .web_grants
         .iter()
@@ -794,12 +826,12 @@ fn apply_access(
     } else {
         let chat = fields.get("chat").ok_or_else(|| io::Error::other("Select a chat"))?;
         let origin = Origin::try_from(fields.get("origin").cloned().unwrap_or_default()).map_err(io::Error::other)?;
-        let seconds = fields
+        let lease = fields
             .get("seconds")
-            .and_then(|n| n.parse::<u64>().ok())
-            .filter(|n| (1..=3600).contains(n))
-            .ok_or_else(|| io::Error::other("Lease must be 1–3600 seconds"))?;
-        grant_origin_for(state, chat, origin, issued, seconds).map_err(io::Error::other)?;
+            .and_then(|n| n.parse::<i64>().ok())
+            .ok_or_else(|| io::Error::other("Lease must be 1–3600 seconds or -1 (standing)"))
+            .and_then(|seconds| Lease::from_seconds(seconds).map_err(io::Error::other))?;
+        grant_origin(state, chat, origin, issued, lease).map_err(io::Error::other)?;
     }
     Ok((old, old_grants))
 }
@@ -844,7 +876,11 @@ fn view_access(
             id: g.id.clone(),
             origin: g.origin.0.clone(),
             chat: g.chat.clone(),
-            remaining_seconds: g.expires.saturating_sub(current),
+            lease: if g.is_standing() {
+                control_web::browser::WebGrantLease::Standing
+            } else {
+                control_web::browser::WebGrantLease::Timed(g.expires.saturating_sub(current))
+            },
         })
         .collect::<Vec<_>>();
     (chats, grants)

@@ -942,8 +942,21 @@ fn gate_decide_with_save(
                 "deny" | "reject" | "dismiss" => false,
                 _ => return Err("Decision must be allow or deny.".into()),
             };
+            let lease = match arguments.get("seconds") {
+                None | Some(Value::Null) => None,
+                Some(value) if allow => {
+                    let seconds = value
+                        .as_i64()
+                        .ok_or("Expected integer lease seconds (-1 for standing, or 1–3600).")?;
+                    Some(crate::web_access::Lease::from_seconds(seconds)?)
+                }
+                Some(_) => return Err("Lease seconds only applies when allowing a grant.".into()),
+            };
             let verdict = if allow { "allow" } else { "deny" };
-            let transcript_text = format!("/grant {verdict} {request}");
+            let transcript_text = match (allow, lease) {
+                (true, Some(crate::web_access::Lease::Standing)) => format!("/grant allow {request} standing"),
+                _ => format!("/grant {verdict} {request}"),
+            };
             let (reply, detail) = shared
                 .staged_with(
                     |state, mut stage| {
@@ -960,6 +973,7 @@ fn gate_decide_with_save(
                             chat,
                             request,
                             allow,
+                            lease,
                             &transcript_text,
                             crate::config::unix_seconds(),
                         ) {

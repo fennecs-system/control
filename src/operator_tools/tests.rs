@@ -592,3 +592,111 @@ fn channel_bindings_bind_and_unbind_tools_validate_and_round_trip() {
     assert_eq!(unbound["needs_guild_intents"], false);
     assert_eq!(unbound["count"], 0);
 }
+
+#[test]
+fn gate_decide_grant_supports_standing_and_timed_leases_and_wakes_chat() {
+    use control_google::{DocumentId, FileId, Mode};
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Run daily HN digest", "test").unwrap();
+    state.runtime.runs[0].status = crate::runtime::RunStatus::Completed;
+
+    let hn = crate::web_access::Origin::try_from("https://hn.algolia.com".to_owned()).unwrap();
+    let docs = crate::web_access::Origin::try_from("https://docs.rs".to_owned()).unwrap();
+    let now = crate::config::unix_seconds();
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin { origin: hn },
+            control_grants::RequestId("g-standing".into()),
+            control_grants::UnixSeconds(now),
+        )
+        .unwrap();
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin { origin: docs },
+            control_grants::RequestId("g-timed".into()),
+            control_grants::UnixSeconds(now),
+        )
+        .unwrap();
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::Google {
+                file: FileId::Document(DocumentId::try_from("1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd").unwrap()),
+                mode: Mode::Read,
+            },
+            control_grants::RequestId("g-doc".into()),
+            control_grants::UnixSeconds(now),
+        )
+        .unwrap();
+
+    let store = Store::new(state);
+    let spawner = crate::test_support::threads();
+    let mut effects = Vec::new();
+
+    // Invalid seconds values and seconds on non-WebOrigin grants fail closed without mutating state.
+    for bad in [
+        json!({"kind": "grant", "chat": chat, "request": "g-standing", "decision": "allow", "seconds": 0}),
+        json!({"kind": "grant", "chat": chat, "request": "g-standing", "decision": "allow", "seconds": -2}),
+        json!({"kind": "grant", "chat": chat, "request": "g-standing", "decision": "allow", "seconds": 3601}),
+        json!({"kind": "grant", "chat": chat, "request": "g-standing", "decision": "deny", "seconds": -1}),
+        json!({"kind": "grant", "chat": chat, "request": "g-doc", "decision": "allow", "seconds": -1}),
+    ] {
+        assert!(
+            gate_decide_with_save(&store, &spawner, &bad, &mut effects, crate::store::scripted::durable,).is_err(),
+            "must reject {bad}"
+        );
+    }
+    store
+        .read(|state| {
+            assert!(state.web_grants.is_empty());
+            assert_eq!(state.grants.waiting().count(), 3);
+        })
+        .unwrap();
+
+    // `seconds: -1` issues a standing grant and wakes the waiting idle chat.
+    let standing = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "grant", "chat": chat, "request": "g-standing", "decision": "allow", "seconds": -1}),
+        &mut effects,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
+    assert_eq!(standing["ok"], true);
+    assert_eq!(standing["decision"], "allow");
+    assert!(standing["message"].as_str().unwrap().contains("standing"), "{standing}");
+    store
+        .read(|state| {
+            assert_eq!(state.web_grants.len(), 1);
+            assert!(state.web_grants[0].is_standing());
+            assert_eq!(state.runtime.runs.len(), 2);
+            assert_eq!(state.runtime.runs[1].status, crate::runtime::RunStatus::Queued);
+            assert_eq!(state.chats[0].messages[1].text, "/grant allow g-standing standing");
+        })
+        .unwrap();
+
+    // Explicit timed `seconds: 1800` issues a non-standing timed grant.
+    let timed = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "grant", "chat": chat, "request": "g-timed", "decision": "allow", "seconds": 1800}),
+        &mut effects,
+        crate::store::scripted::durable,
+    )
+    .unwrap();
+    assert_eq!(timed["ok"], true);
+    store
+        .read(|state| {
+            assert_eq!(state.web_grants.len(), 2);
+            assert!(state.web_grants[0].is_standing());
+            assert!(!state.web_grants[1].is_standing());
+        })
+        .unwrap();
+}

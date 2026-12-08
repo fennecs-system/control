@@ -579,15 +579,16 @@ fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate
     }
 }
 
-/// Typed operator grant decision inside a chat, shared by `/grant allow|deny ID`
-/// and `control.gate.decide` (`kind=grant`). Enforces `Action::Task` authority,
-/// checks team-scoped lineage, updates the chat transcript, and returns any
+/// Typed operator grant decision inside a chat, shared by `/grant allow ID [standing]`,
+/// `/grant deny ID`, and `control.gate.decide` (`kind=grant`). Enforces `Action::Task`
+/// authority, checks team-scoped lineage, updates the chat transcript, and returns any
 /// follow-up deployment or wakeup effect.
 pub(crate) fn decide_grant_in_chat(
     state: &mut State,
     chat: &str,
     request: &str,
     allow: bool,
+    lease: Option<crate::web_access::Lease>,
     transcript_text: &str,
     now: u64,
 ) -> Result<(&'static str, Effects), &'static str> {
@@ -597,14 +598,39 @@ pub(crate) fn decide_grant_in_chat(
         .find(|session| session.id == chat)
         .ok_or("Chat not found.")?;
     identity::authorize(&session.actor, Action::Task)?;
+    if let Some(requested_lease) = lease {
+        let lineage = Lineage::of(&state.chats);
+        let team = lineage.team_root(chat);
+        let pending = state
+            .grants
+            .waiting()
+            .find(|pending| pending.id.0 == request && lineage.team_root(&pending.chat.0) == team)
+            .ok_or("No pending grant request with that ID in this conversation.")?;
+        if !allow || !matches!(pending.subject, crate::grants::Access::WebOrigin { .. }) {
+            return Err("Lease duration only applies when allowing a Web origin grant.");
+        }
+        requested_lease.expires_from(now)?;
+    }
+    let grants_before = state.grants.clone();
     let (reply, approved) = {
         let lineage = Lineage::of(&state.chats);
         let team = lineage.team_root(chat);
         crate::grants::decide(&mut state.grants, |c| lineage.team_root(c) == team, request, allow, now)?
     };
-    if let crate::grants::Approved::WebOrigin { chat: target, origin } = &approved {
-        crate::web_access::grant_origin(state, target, origin.clone(), now)?;
-    }
+    let reply = if let crate::grants::Approved::WebOrigin { chat: target, origin } = &approved {
+        let effective = lease.unwrap_or(crate::web_access::Lease::DEFAULT);
+        if let Err(err) = crate::web_access::grant_origin(state, target, origin.clone(), now, effective) {
+            state.grants = grants_before;
+            return Err(err);
+        }
+        if effective == crate::web_access::Lease::Standing {
+            "Granted. Origin approved for standing (until revoked) read-only web fetch."
+        } else {
+            reply
+        }
+    } else {
+        reply
+    };
     let session = state.chats.iter_mut().find(|session| session.id == chat).unwrap();
     session.messages.push(Message {
         speaker: Default::default(),
@@ -836,13 +862,21 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
         return Ok(Effects::none());
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Grant) {
-        let (allow, request_id) = match option.split_whitespace().collect::<Vec<_>>().as_slice() {
-            ["allow", request_id] => (true, *request_id),
-            ["deny", request_id] => (false, *request_id),
-            _ => return Err("Use /grant allow ID or /grant deny ID.".into()),
+        let (allow, request_id, lease) = match option.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["allow", request_id] => (true, *request_id, None),
+            ["allow", request_id, "standing"] => (true, *request_id, Some(crate::web_access::Lease::Standing)),
+            ["deny", request_id] => (false, *request_id, None),
+            _ => return Err("Use /grant allow ID [standing] or /grant deny ID.".into()),
         };
-        let (_, effects) =
-            decide_grant_in_chat(state, id, request_id, allow, text.trim(), crate::config::unix_seconds())?;
+        let (_, effects) = decide_grant_in_chat(
+            state,
+            id,
+            request_id,
+            allow,
+            lease,
+            text.trim(),
+            crate::config::unix_seconds(),
+        )?;
         return Ok(effects);
     }
     if let Some(option) = commands::tail(text.trim(), Kind::Listen) {

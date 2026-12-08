@@ -94,6 +94,7 @@ pub fn reply(kind: Kind, action: &str) -> Option<&'static str> {
     match (kind, action) {
         (Kind::Bot | Kind::Port | Kind::Grant, "allow") => Some("allow"),
         (Kind::Bot | Kind::Port | Kind::Grant, "deny") => Some("deny"),
+        (Kind::Grant, "standing") => Some("allow standing"),
         (Kind::Port, "loopback") => Some("allow --loopback"),
         (Kind::Knowledge, "allow") => Some("accept"),
         (Kind::Knowledge, "deny") => Some("reject"),
@@ -106,6 +107,7 @@ pub fn reply(kind: Kind, action: &str) -> Option<&'static str> {
 pub fn decided(action: &str) -> Settled {
     let (text, severity) = match action {
         "allow" => ("Allowed by you".to_owned(), Severity::Success),
+        "standing" => ("Allowed by you (standing)".to_owned(), Severity::Success),
         "loopback" => ("Allowed by you, including loopback".to_owned(), Severity::Success),
         "deny" => ("Denied by you".to_owned(), Severity::Muted),
         "answer" => ("Answered by you".to_owned(), Severity::Success),
@@ -422,18 +424,26 @@ pub fn request(settings: &Settings, title: &str, link: &str, pending: &Pending<'
                     fields.push((label, clean(value, max, false)));
                 }
             }
+            let is_web_origin = item["kind"].as_str() == Some("Web origin");
+            let mut actions = vec![decide("allow", "Allow", Style::Success)];
+            if is_web_origin {
+                actions.push(decide("standing", "Allow standing", Style::Secondary));
+            }
+            actions.push(decide("deny", "Deny", Style::Secondary));
+            actions.push(open);
+            let hint = if is_web_origin {
+                format!("Or reply allow, allow standing, or deny, or /grant allow {id} [standing]")
+            } else {
+                format!("Or reply allow or deny, or /grant allow {id}")
+            };
             Request {
                 title: format!("{} request", clean(item["kind"].as_str().unwrap_or("Grant"), 60, false)),
                 body: "An agent asks for access. Allowing grants exactly this to that chat.".into(),
                 fields,
                 severity: Severity::Warning,
-                actions: vec![
-                    decide("allow", "Allow", Style::Success),
-                    decide("deny", "Deny", Style::Secondary),
-                    open,
-                ],
+                actions,
                 link: link.into(),
-                hint: format!("Or reply allow or deny, or /grant allow {id}"),
+                hint,
             }
         }
     };

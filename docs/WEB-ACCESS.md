@@ -6,17 +6,23 @@ behalf.
 
 1. Open **Tools → Browser → Web access** (`/tools/browser`).
 2. Select the chat, enter an origin such as `https://example.com`, and choose a
-   lease (default 15 minutes, maximum one hour).
-3. Ask that chat to use `control_web_fetch` with a URL on that origin.
-4. Revoke the grant on the same page when finished.
+   lease: **15 minutes** (default), **1 hour**, or **Standing (until revoked)**
+   for recurring chats and scheduled bots.
+3. Ask that chat to use `control_web_fetch` with a URL on that origin. Calling
+   an unapproved public origin also stages an operator approval request that can
+   be approved as a default 15-minute lease (`/grant allow <id>` or **Allow**)
+   or as a standing lease (`/grant allow <id> standing`, **Allow standing**, or
+   `control.gate.decide` with `seconds: -1`).
+4. Revoke the grant on `/tools/browser` at any time. Standing grants stay active
+   across restarts until explicitly revoked.
 
 Scheme, host and port must all match; a redirect to another origin needs its own
 grant. Grants belong to the chat's captured actor and survive restarts without
-extending their expiry. Agents cannot create or extend grants, and a delegated
-chat needs its own. A grant authorizes only the page broker: it is not a
-container network grant, a general proxy, an authenticated browser session or
-access to local services. Non-HTTP ingress and egress use separate
-[scoped TCP ports](PORTS.md).
+extending timed expiries (standing grants persist until revoked). Agents cannot
+create, extend, or upgrade grants, and a delegated chat needs its own. A grant
+authorizes only the page broker: it is not a container network grant, a general
+proxy, an authenticated browser session or access to local services. Non-HTTP
+ingress and egress use separate [scoped TCP ports](PORTS.md).
 
 ## Tools
 
