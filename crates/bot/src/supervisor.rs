@@ -598,6 +598,10 @@ impl<I: Info> Supervisor<I> {
                 if bot.definition.timer() != timer {
                     bot.timer_due = timer.and_then(|every| now.checked_add(every));
                 }
+                if bot.definition.restart == Restart::Temporary && definition.restart == Restart::Permanent {
+                    bot.rearm = false;
+                    bot.exhausted = false;
+                }
                 bot.definition = definition;
                 bot.generation = generation;
             }

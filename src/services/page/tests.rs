@@ -8,6 +8,7 @@ fn cards_escape_commands_and_show_live_data_only_when_observed() {
         lease_seconds: -1,
         storage_limit_mb: None,
         shape: Some(compute::Shape::Large),
+        reservation: None,
     };
     admit(
         &mut state,
@@ -33,10 +34,14 @@ fn cards_escape_commands_and_show_live_data_only_when_observed() {
         !plain.contains("data-live="),
         "only running services wait for live usage"
     );
-    assert!(plain.contains("<dt>Size</dt><dd><strong>large</strong> <span class='muted'>· 8 GiB RAM · 2 CPUs · 512 processes</span></dd>") && !plain.contains("<table>"));
     assert!(
-        plain.contains("<dt>Image</dt><dd><strong>Lite</strong>"),
-        "the image is its own field, apart from the size"
+        plain.contains("<span class='tag'>large · reserved</span>")
+            && plain.contains("8 GiB RAM · 2 CPUs · 512 processes")
+            && !plain.contains("<table>")
+    );
+    assert!(
+        plain.contains(">Lite</span> (<code>"),
+        "card includes image profile and digest"
     );
     let live = Live {
         stats: Some(control_isolation::Stats {
@@ -63,6 +68,7 @@ fn page_snapshots_keep_escaped_diagnostics() {
         lease_seconds: -1,
         storage_limit_mb: None,
         shape: None,
+        reservation: None,
     };
     admit(
         &mut state,
@@ -136,6 +142,7 @@ fn operators_forget_stopped_services_and_keep_workspaces_of_live_chats() {
                 lease_seconds: -1,
                 storage_limit_mb: None,
                 shape: None,
+                reservation: None,
             },
             "node-a".to_owned().try_into().unwrap(),
             time,
@@ -204,6 +211,7 @@ fn unused_workspace_cleanup_keeps_live_services_and_their_workspaces() {
                 lease_seconds: -1,
                 storage_limit_mb: None,
                 shape: None,
+                reservation: None,
             },
             "node-a".to_owned().try_into().unwrap(),
             time,
@@ -237,6 +245,7 @@ fn chat_command_lists_and_stops_the_team_services() {
                 lease_seconds: -1,
                 storage_limit_mb: None,
                 shape: None,
+                reservation: None,
             },
             "node-a".to_owned().try_into().unwrap(),
             time,
@@ -327,6 +336,7 @@ fn card_actions_return_to_their_card_or_its_neighbour() {
                 lease_seconds: -1,
                 storage_limit_mb: None,
                 shape: None,
+                reservation: None,
             },
             "node-a".to_owned().try_into().unwrap(),
             time,
@@ -394,6 +404,7 @@ fn preview_mixed_images_and_sizes() {
             lease_seconds: -1,
             storage_limit_mb: None,
             shape,
+            reservation: None,
         };
         admit_profile(
             state,
@@ -412,6 +423,12 @@ fn preview_mixed_images_and_sizes() {
     };
     start(
         &mut state,
+        "lite-tiny",
+        Some(compute::Shape::Tiny),
+        crate::worker_profile::Profile::Lite,
+    );
+    start(
+        &mut state,
         "lite-small",
         Some(compute::Shape::Small),
         crate::worker_profile::Profile::Lite,
@@ -423,42 +440,46 @@ fn preview_mixed_images_and_sizes() {
         Some(compute::Shape::Large),
         crate::worker_profile::Profile::Lite,
     );
-    state.services[2].resource.phase = Phase::Stopped(StopReason::Requested);
-    let (sized, default_sized) = (
+    state.services[3].resource.phase = Phase::Stopped(StopReason::Requested);
+    let (tiny, sized, default_sized) = (
         card(&state.services[0].binding_snapshot()),
         card(&state.services[1].binding_snapshot()),
+        card(&state.services[2].binding_snapshot()),
     );
-    assert!(sized.contains("<dt>Image</dt><dd><strong>Lite</strong> <span class='muted'>· Rust, Git"));
-    assert!(
-        sized.contains(
-            "<dt>Size</dt><dd><strong>small</strong> <span class='muted'>· 2 GiB RAM · 1 CPU · 128 processes"
-        )
-    );
-    assert!(default_sized.contains("<dt>Image</dt><dd><strong>Full</strong> <span class='muted'>· Lite plus Nix"));
-    assert!(default_sized.contains(
-        "<dt>Size</dt><dd><strong>image default</strong> <span class='muted'>· 2 GiB RAM · 1 CPU · 128 processes"
-    ));
+    assert!(tiny.contains("<span class='tag'>tiny · spot</span>"));
+    assert!(tiny.contains("256 MiB RAM · 1 CPU · 64 processes"));
+    assert!(sized.contains("<span class='tag'>small · reserved</span>"));
+    assert!(sized.contains("2 GiB RAM · 1 CPU · 128 processes"));
+    assert!(default_sized.contains("<span class='tag'>default · reserved</span>"));
+    assert!(default_sized.contains(">Full</span> (<code>"));
     assert!(!sized.contains(" · </p>"), "no dangling separator after the links");
 
-    let panel = compute_panel(&state.services);
-    let (images, sizes) = (
-        panel.find("<h4>Image · which tools</h4>").unwrap(),
-        panel.find("<h4>Size · how much it may use</h4>").unwrap(),
-    );
-    assert!(images < sizes, "images and sizes are separate tables");
-    let (image_table, size_table) = (&panel[images..sizes], &panel[sizes..]);
-    assert!(
-        image_table.contains("<td><strong>Full</strong></td><td>Lite plus Nix")
-            && image_table.contains("512 MiB RAM · 1 CPU · 64 processes")
-    );
-    assert!(
-        !image_table.contains("<code>small</code>") && size_table.contains("<td><code>small</code></td><td>2 GiB</td>")
-    );
-    assert!(
-        !size_table.split("<h4>Total").next().unwrap().contains("Lite</strong>"),
-        "no image rows among the sizes"
-    );
     let page = render(&crate::store::Store::new(state)).unwrap();
+    // Budget bar and running services appear BEFORE recently stopped and collapsed Resource shapes.
+    let budget_pos = page.find("class='service-budget'").unwrap();
+    let card_pos = page.find("<article class='record service-record'").unwrap();
+    let stopped_pos = page.find("Recently stopped").unwrap();
+    let shapes_pos = page
+        .find("<details class='record vault-details'><summary>Resource shapes</summary>")
+        .unwrap();
+    assert!(
+        budget_pos < card_pos && card_pos < stopped_pos && stopped_pos < shapes_pos,
+        "running services sit at the top ahead of stopped rows and collapsed shapes"
+    );
+    assert!(
+        page.contains("<strong>Reserved:</strong> 4160 MiB / 20 GiB · 2 / 16 CPUs") && page.contains("3 running"),
+        "{page}"
+    );
+    let shapes = &page[shapes_pos..];
+    assert!(shapes.contains("<th>Shape</th><th>RAM cap</th><th>CPU cap</th><th>Default tier</th>"));
+    assert!(shapes.contains("<td><code>tiny</code></td><td>256 MiB</td><td>1</td><td>spot</td>"));
+    assert!(shapes.contains("<td><code>small</code></td><td>2 GiB</td><td>1</td><td>reserved</td>"));
+    assert!(shapes.contains("<td><code>medium</code></td><td>4 GiB</td><td>2</td><td>reserved</td>"));
+    assert!(shapes.contains("<td><code>large</code></td><td>8 GiB</td><td>2</td><td>reserved</td>"));
+    assert!(
+        !page.contains("Image · which tools") && !page.contains("Size · how much it may use"),
+        "legacy prose essays and dual tables are removed"
+    );
     if let Some(path) = std::env::var_os("CONTROL_QA_SERVICES_PREVIEW") {
         let mut page = page.clone();
         for (name, css) in [
@@ -500,6 +521,7 @@ fn state_derived_controls_sit_inside_the_refreshed_region() {
             lease_seconds: -1,
             storage_limit_mb: None,
             shape: None,
+            reservation: None,
         },
         "node-a".to_owned().try_into().unwrap(),
         time,
@@ -568,6 +590,7 @@ fn clean_up_and_stop_act_only_once_durable() {
                 lease_seconds: -1,
                 storage_limit_mb: None,
                 shape: None,
+                reservation: None,
             },
             "node-a".to_owned().try_into().unwrap(),
             time,

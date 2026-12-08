@@ -21,7 +21,8 @@ pub(crate) use address::{for_task, names, team_room};
 mod notifications;
 pub use notifications::{Watch, reconcile};
 pub(crate) use notifications::{
-    continuation_leaf, ensure_inbox, inbox_cursor, listen, listener_status, listening, processed, start_at_edge,
+    continuation_leaf, ensure_inbox, inbox_cursor, listen, listener_status, listening, processed, prune_stale_watches,
+    start_at_edge,
 };
 pub fn valid(room: &str) -> bool {
     address::Address::parse(room).is_some()

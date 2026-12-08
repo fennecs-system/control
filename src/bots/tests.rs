@@ -2582,3 +2582,134 @@ fn a_woken_bot_never_lands_on_an_api_key_through_the_default_but_keeps_an_operat
     let _ = wake(&mut state).unwrap();
     assert_eq!(state.runtime.runs.last().unwrap().target.account.as_str(), "metered");
 }
+
+#[test]
+fn control_bot_request_upgrades_ephemeral_wake_once_bot_and_preserves_watches() {
+    let (mut state, chat) = fixture();
+    // Seed a historical room post before the upgrade to verify StartAt edge behavior.
+    state.collective.posts.push(
+        crate::rooms::Post {
+            room: "general".into(),
+            text: "ancient message".into(),
+            chat: None,
+            run: None,
+            key: String::new(),
+            delivery: Default::default(),
+        }
+        .into(),
+    );
+    // Start a watch and arm the ephemeral one-shot Wake once bot (like control_watch_start).
+    watching(&mut state, &chat, "w-upgrade");
+    assert_eq!(arm_at(&mut state, &chat, Now(0)), Ok(true));
+    assert!(defined(&state, &chat));
+    assert!(!state.bots.persists(&chat));
+    assert!(status(&state, &chat).unwrap().starts_with("Wake once"));
+
+    // Make the chat's latest run active so it can call control_bot_request for itself.
+    let run = &mut state.runtime.runs[0];
+    run.status = RunStatus::Running;
+    run.attempts.push(crate::usage::Attempt {
+        workspace_id: Some("upgrade-attempt".into()),
+        ..Default::default()
+    });
+    let run_id = run.id().as_str().to_owned();
+
+    // (a) Submitting control_bot_request on a chat with a Wake once bot succeeds.
+    let requested = handle(
+        &mut state,
+        &AttemptRef {
+            run: &run_id,
+            generation: "upgrade-attempt",
+            nonce: "req-1",
+        },
+        BotCall::Request {
+            chat_id: chat.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let request_id = requested["request_id"].as_str().unwrap().to_owned();
+    assert_eq!(requested["decision"], "pending");
+
+    // (b1) A second request while the first is pending is still rejected.
+    let dup = handle(
+        &mut state,
+        &AttemptRef {
+            run: &run_id,
+            generation: "upgrade-attempt",
+            nonce: "req-2",
+        },
+        BotCall::Request {
+            chat_id: chat.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| Ok(()),
+    )
+    .unwrap_err();
+    assert!(dup.to_string().contains("already runs a bot or has a pending request"));
+
+    // Operator approves the upgrade: ephemeral bot becomes persistent without losing its watch.
+    decide(&mut state, &request_id, true, Some(&chat), Now(10)).unwrap();
+    assert!(state.bots.persists(&chat));
+    assert!(status(&state, &chat).unwrap().starts_with("Bot ·"));
+    let def = state.bots.supervisor.definitions().find(|d| d.chat.0 == chat).unwrap();
+    assert_eq!(def.restart, Restart::Permanent);
+    assert!(
+        def.sources.contains(&Source::Topic(watch("w-upgrade"))),
+        "active watch must remain subscribed after upgrade"
+    );
+    assert!(
+        def.sources.contains(&Source::Topic(room("general"))),
+        "room source is attached on upgrade"
+    );
+
+    // (b2) Once upgraded to a persistent bot, another control_bot_request is rejected.
+    let again = handle(
+        &mut state,
+        &AttemptRef {
+            run: &run_id,
+            generation: "upgrade-attempt",
+            nonce: "req-3",
+        },
+        BotCall::Request {
+            chat_id: chat.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| Ok(()),
+    )
+    .unwrap_err();
+    assert!(
+        again
+            .to_string()
+            .contains("already runs a bot or has a pending request")
+    );
+
+    // Finish the requesting turn, then verify the upgraded bot does NOT replay the ancient room post,
+    // and DOES wake repeatedly on new watch lines (proving it is truly persistent, not one-shot).
+    state.runtime.runs[0].status = RunStatus::Completed;
+    reconcile_at(&mut state, 20, |_| Ok(())).unwrap();
+    assert!(
+        bot_runs(&state).is_empty(),
+        "historical room posts before upgrade must not wake the upgraded bot"
+    );
+    state.watches[0].observe_for_test(1, None);
+    reconcile_at(&mut state, 30, |_| Ok(())).unwrap();
+    assert_eq!(bot_runs(&state).len(), 1);
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+    reconcile_at(&mut state, 40, |_| Ok(())).unwrap();
+    assert!(
+        state.bots.persists(&chat),
+        "upgraded bot persists after its first watch turn completes"
+    );
+    state.watches[0].observe_for_test(2, None);
+    reconcile_at(&mut state, 40 + COOLDOWN_MS + 1, |_| Ok(())).unwrap();
+    assert_eq!(
+        bot_runs(&state).len(),
+        2,
+        "upgraded bot keeps waking on later watch events"
+    );
+}

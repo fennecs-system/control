@@ -368,3 +368,36 @@ fn prune_store_releases_lock_during_disk_commit_rolls_back_on_refusal_and_skips_
         })
         .unwrap();
 }
+
+#[test]
+fn prune_store_removes_orphaned_room_watches_even_without_deleting_chats() {
+    use crate::store::scripted::{Disk, quick, stage};
+    use control_journal::writer::Writer;
+
+    let mut state = State::default();
+    let keep = crate::chat::create(&mut state);
+    state.chats[0].room = Some("research".into());
+    crate::rooms::ensure_inbox(&mut state, &keep).unwrap();
+
+    let ghost = crate::chat::create(&mut state);
+    state.chats[1].room = Some("research".into());
+    crate::rooms::ensure_inbox(&mut state, &ghost).unwrap();
+    // Simulate a legacy orphaned room watch whose chat is already gone.
+    state.chats.retain(|c| c.id != ghost);
+    assert_eq!(state.collective.room_watches.len(), 2);
+
+    let store = crate::store::Store::new(state);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
+    prune_store_with(
+        &store,
+        &json!({"delete_finished_chats": false, "dry_run": false}),
+        stage(&writer),
+    )
+    .unwrap();
+    store
+        .read(|state| {
+            assert_eq!(state.collective.room_watches.len(), 1);
+            assert_eq!(state.collective.room_watches[0].chat, keep);
+        })
+        .unwrap();
+}

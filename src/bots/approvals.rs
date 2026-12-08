@@ -348,7 +348,7 @@ pub(super) fn handle_with(
                     "That chat listens to its room; it must turn off /listen first",
                 ));
             }
-            if defined(state, &chat_id)
+            if (defined(state, &chat_id) && !state.bots.temporary(&chat_id))
                 || state
                     .bots
                     .approvals
@@ -449,7 +449,7 @@ pub(crate) fn persona_request(
     let room = behaviours.contains(&Behaviour::Room) && linked && !advisor;
     if (every_minutes.is_none() && !room)
         || every_minutes.is_some_and(|m| !(1..=MAX_INTERVAL_MINUTES).contains(&m))
-        || defined(state, chat)
+        || (defined(state, chat) && !state.bots.temporary(chat))
         || state
             .bots
             .approvals

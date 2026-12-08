@@ -31,33 +31,29 @@ impl AttemptTools for Tools {
                 "/workspace: it is a mounted disk volume shared by this chat's new services, retained after ",
                 "container removal and automatically reopened by replacement services. Avoid conflicting writes ",
                 "between same-chat services. /home/agent and other writable-layer files are lost on removal; /tmp ",
-                "is disposable RAM scratch (128 MiB), erased on restart. Optional shape selects small (2 GiB, 1 ",
-                "CPU), medium (4 GiB, 2 CPUs), or large (8 GiB, 2 CPUs), independent of image capabilities. The ",
-                "process limit, threads included, grows with RAM; status reports pids_limit. Omit shape for the ",
-                "image default. The node service budget (memory and CPU, operator-configured; default 20 GiB and ",
-                "8 CPUs x2) bounds how many services run; stopping and fenced services retain reservations until ",
-                "cleanup. Services are not tied to agents or bots: many can share one service (commands run ",
-                "concurrently) or spread across several. No automatic resizing: stop and replace to change shape, ",
-                "reusing this chat's workspace. Leave memory headroom inside the container for application ",
-                "overhead. Optional storage_limit_mb caps only the private writable layer, NOT /workspace; nodes ",
-                "without Docker quota support refuse it at once without reserving anything, so omit it unless ",
-                "needed. A service whose container the engine refuses to create ends Stopped with reason Failed ",
-                "and its diagnostic, releasing its reservation. No attempt files, credentials, network or host ",
-                "mounts. Use a foreground command. Returns a durable handle immediately; inspect status before ",
-                "assuming startup succeeded. Older services keep their captured layout: check status.workspace ",
-                "for retained storage. A retained volume is not a backup against disk loss or explicit volume ",
-                "deletion."
+                "is disposable RAM scratch (128 MiB), erased on restart. Optional shape selects tiny (256 MiB, 1 ",
+                "CPU, default spot), small (2 GiB, 1 CPU), medium (4 GiB, 2 CPUs), or large (8 GiB, 2 CPUs). ",
+                "Optional reservation selects reserved (100% budget weight; default for small/medium/large) or ",
+                "spot (hard cgroup cap, 25% RAM weight min 64 MiB; default for tiny). ",
+                "Process limit grows with RAM (status.pids_limit). Omit shape for the image default. ",
+                "The node service budget (default 20 GiB, 8 CPUs x2) bounds live services; stopping and fenced ",
+                "services keep reservations until cleanup. Many agents/bots may share one service. Stop and ",
+                "replace to resize, reusing /workspace. Optional storage_limit_mb caps only the writable layer, ",
+                "not /workspace (refused if unsupported). Failed starts end Stopped with reason Failed. Offline, ",
+                "no credentials or host mounts; use a foreground command and check status before assuming ready."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "shape": {
                         "type": "string",
-                        "enum": ["small", "medium", "large"],
-                        "description": concat!(
-                            "Optional compute preset. Omit to retain image default limits. control_service_status ",
-                            "{\"detail\":\"node\"} shows presets and remaining node capacity."
-                        )
+                        "enum": ["tiny", "small", "medium", "large"],
+                        "description": "Optional preset; omit for image default. Use control_service_status {\"detail\":\"node\"} for node capacity."
+                    },
+                    "reservation": {
+                        "type": "string",
+                        "enum": ["spot", "reserved"],
+                        "description": "Admission tier: spot (default for tiny; hard cap, 25% RAM weight min 64 MiB) or reserved (default for small/medium/large; 100% weight)."
                     },
                     "command": {"type": "string", "minLength": 1, "maxLength": 16000},
                     "lease_seconds": {

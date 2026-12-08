@@ -208,10 +208,11 @@ fn team_list(state: &State, chat: &str, live: &[&Service]) -> String {
                 crate::callsigns::name_or_id(&state.chats, owner).into_owned()
             };
             format!(
-                "- {} · {} · {} · {owner} · {}",
+                "- {} · {} · {} ({}) · {owner} · {}",
                 service.resource.id.as_str(),
                 service.phase_name(),
                 service.shape_name(),
+                service.reservation().name(),
                 service.label()
             )
         })
@@ -329,28 +330,29 @@ struct Live {
 /// cards, hold no capacity, and old records are dropped automatically.
 fn render(shared: &Store) -> io::Result<String> {
     shared.read(|state| -> io::Result<String> {
-    let services = listed(state);
-    let cards = services.iter().filter(|s| s.live()).map(card).collect::<String>();
-    let compute = compute_panel(&state.services);
-    let empty = if cards.is_empty() {
-        "<p class='muted'>No running services. Agents start them from a DM.</p>"
-    } else {
-        ""
-    };
-    let busy = state
-        .services
-        .iter()
-        .filter(|s| s.live())
-        .map(|s| s.resource.owner.chat.as_str())
-        .collect::<HashSet<_>>();
-    let stopped = stopped_list(&services, &busy);
-    let page = crate::shell(
-        "tool-page",
-        &format!(
-            "<h2>Persistent services</h2><div data-live-src='/tools/services/live' data-live-refresh>{compute}{empty}{cards}{stopped}</div>"
-        ),
-    );
-    Ok(crate::web_assets::with_client(&page))
+        let services = listed(state);
+        let budget = budget_bar(&state.services);
+        let cards = services.iter().filter(|s| s.live()).map(card).collect::<String>();
+        let empty = if cards.is_empty() {
+            "<p class='muted'>No running services. Agents start them from a DM.</p>"
+        } else {
+            ""
+        };
+        let busy = state
+            .services
+            .iter()
+            .filter(|s| s.live())
+            .map(|s| s.resource.owner.chat.as_str())
+            .collect::<HashSet<_>>();
+        let stopped = stopped_list(&services, &busy);
+        let shapes = shapes_details();
+        let page = crate::shell(
+            "tool-page",
+            &format!(
+                "<h2>Persistent services</h2><div data-live-src='/tools/services/live' data-live-refresh>{budget}{empty}{cards}{stopped}{shapes}</div>"
+            ),
+        );
+        Ok(crate::web_assets::with_client(&page))
     })?
 }
 /// Recent stopped services as compact rows. A DM's retained /workspace can be
@@ -372,7 +374,7 @@ fn stopped_list(services: &[Service], busy: &HashSet<&str>) -> String {
         return String::new();
     }
     format!(
-        "<section class='record service-record service-stopped'><h3>Recently stopped</h3><p class='muted'>Stopped services hold no capacity and need no clean-up; older records are dropped automatically. Each DM's /workspace is kept for its next service until you delete it.</p><ul>{rows}</ul><form class='decision-form' method='post' action='/tools/services' data-confirm=\"{CLEANUP_CONFIRM}\"><input type='hidden' name='action' value='cleanup'><button>Delete unused workspaces</button><span class='muted'> Every DM with no running service loses its /workspace.</span></form></section>"
+        "<section class='record service-record service-stopped'><h3>Recently stopped</h3><p class='muted'>Stopped services hold no capacity and need no clean-up. Each DM's /workspace is kept until deleted.</p><ul>{rows}</ul><form class='decision-form' method='post' action='/tools/services' data-confirm=\"{CLEANUP_CONFIRM}\"><input type='hidden' name='action' value='cleanup'><button>Delete unused workspaces</button></form></section>"
     )
 }
 fn listed(state: &State) -> Vec<Service> {
@@ -609,22 +611,21 @@ fn limits_label(limits: compute::Limits, pids: u64) -> String {
     )
 }
 
-fn compute_panel(services: &[Service]) -> String {
-    use crate::worker_profile::Profile;
+fn budget_bar(services: &[Service]) -> String {
     let used = compute::reserved(services);
     let capacity = compute::capacity();
-    let images = [Profile::Lite, Profile::Full]
-        .map(|profile| {
-            let limits = compute::limits(None, profile);
-            format!(
-                "<tr><td><strong>{}</strong></td><td>{}</td><td>{}</td></tr>",
-                profile.label(),
-                profile.toolset(),
-                limits_label(limits, compute::pids_limit(limits.memory_bytes, profile, capacity))
-            )
-        })
-        .join("");
-    let sizes = compute::SHAPES
+    let running = services.iter().filter(|s| s.live()).count();
+    format!(
+        "<div class='service-budget'><span><strong>Reserved:</strong> {} / {} · {} / {} CPUs</span><span class='muted'>{running} running</span></div>",
+        memory_label(used.memory_bytes),
+        memory_label(capacity.memory_bytes),
+        used.cpus,
+        capacity.admitted_cpus(),
+    )
+}
+
+fn shapes_details() -> String {
+    let rows = compute::SHAPES
         .map(|shape| {
             let limits = shape.limits();
             format!(
@@ -632,22 +633,12 @@ fn compute_panel(services: &[Service]) -> String {
                 shape.name(),
                 memory_label(limits.memory_bytes),
                 limits.cpus,
-                compute::pids_limit(limits.memory_bytes, Profile::Lite, capacity)
+                shape.default_reservation().name(),
             )
         })
         .join("");
     format!(
-        "<section class='record service-record'><h3>Service resources</h3><p class='muted'>Each service has an image and a size, chosen separately: any image runs at any size. Ask an agent for a size when it starts a service; bots can share services or run without one.</p><h4>Image · which tools</h4><table><thead><tr><th>Image</th><th>Tools</th><th>Default size</th></tr></thead><tbody>{images}</tbody></table><p class='muted'>The node's pinned worker image decides Lite or Full. Its default size applies only when no size is chosen.</p><h4>Size · how much it may use</h4><table><thead><tr><th>Size</th><th>RAM limit</th><th>CPU limit</th><th>Process limit</th></tr></thead><tbody>{sizes}</tbody></table><p class='muted'>Process limits (threads included) scale at {} per GiB of RAM, up to {}, never below the image default (Lite {}, Full {}). Each service keeps the limits captured when it started.</p><h4>Total service budget</h4><p><strong>RAM limits reserved:</strong> {} of {}<br><strong>CPU limits reserved:</strong> {} of {} CPUs</p><p class='muted'>Totals add the full limits of active services, including idle ones. Containers consume RAM as needed up to their limit. The CPU budget allows {} configured CPUs × {}.</p><p class='muted'>This service budget excludes model inference, model workers and the host. Leave capacity for those separately.</p><p class='muted'>Actual consumption appears as <strong>Live usage</strong> on each running service below. To resize, stop and replace the service in the same DM; its <code>/workspace</code> is retained.</p></section>",
-        capacity.pids_per_gib,
-        capacity.pids_max,
-        Profile::Lite.service_pids(),
-        Profile::Full.service_pids(),
-        memory_label(used.memory_bytes),
-        memory_label(capacity.memory_bytes),
-        used.cpus,
-        capacity.admitted_cpus(),
-        capacity.cpus,
-        capacity.cpu_oversubscription
+        "<details class='record vault-details'><summary>Resource shapes</summary><table><thead><tr><th>Shape</th><th>RAM cap</th><th>CPU cap</th><th>Default tier</th></tr></thead><tbody>{rows}</tbody></table></details>"
     )
 }
 
@@ -727,16 +718,16 @@ fn card(service: &Service) -> String {
     } else {
         String::new()
     };
-    // Image (tools) and size (limits) are independent choices, so each gets its own row.
-    let size = service.shape.map_or("image default", compute::Shape::name);
+    let size = service.shape.map_or("default", compute::Shape::name);
+    let tier = service.reservation().name();
     let limits = limits_label(service.limits(), service.pids_limit());
     format!(
-        "<article class='record service-record' id='{}'><h3><code>{}</code></h3><dl class='service-facts'><dt>Status</dt><dd>{}</dd><dt>Image</dt><dd><strong>{}</strong> <span class='muted'>· {} · <code>{}</code></span></dd><dt>Size</dt><dd><strong>{size}</strong> <span class='muted'>· {limits}</span></dd><dt>Storage</dt><dd>{storage} · {lease}</dd></dl>{links}{live}{diagnostic}{action}</article>",
+        "<article class='record service-record' id='{}'><div class='service-head'><h3><code>{}</code></h3><span class='tag'>{size} · {tier}</span></div><p class='service-meta'><strong>{}</strong> · {limits} · <span title='{}'>{}</span> (<code>{}</code>) · {storage} · {lease}</p>{links}{live}{diagnostic}{action}</article>",
         crate::escape(resource.id.as_str()),
         crate::escape(&command),
         phase(&resource.phase),
-        service.profile.label(),
         service.profile.toolset(),
+        service.profile.label(),
         crate::escape(&image),
     )
 }

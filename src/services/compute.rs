@@ -2,7 +2,10 @@
 //! and the pure resource lifecycle. Admission runs under the State lock.
 use super::*;
 
-pub(super) const GIB: u64 = 1024 * 1024 * 1024;
+pub(super) const MIB: u64 = 1024 * 1024;
+pub(super) const GIB: u64 = 1024 * MIB;
+const SPOT_MIN_MEMORY: u64 = 64 * MIB;
+const SPOT_MEMORY_DIVISOR: u64 = 4;
 /// The service admission budget. Memory is a strict sum of container limits.
 /// CPU limits are caps, not reservations: idle services use little, and excess
 /// demand is throttled rather than killed, so CPU is admitted against
@@ -57,15 +60,60 @@ pub(super) fn capacity() -> Capacity {
 pub(super) fn capacity() -> Capacity {
     Capacity::DEFAULT
 }
-pub(super) const SHAPES: [Shape; 3] = [Shape::Small, Shape::Medium, Shape::Large];
+pub(super) const SHAPES: [Shape; 4] = [Shape::Tiny, Shape::Small, Shape::Medium, Shape::Large];
 
 /// These identifiers have immutable limits; a future preset needs a new name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Shape {
+    Tiny,
     Small,
     Medium,
     Large,
+}
+
+/// How a service's hard container caps count against the node's admission budget.
+/// Both tiers enforce full hard Docker `--memory` and `--cpus` caps on the container.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Reservation {
+    /// Counts 100% of hard memory and CPU caps against the node budget.
+    #[default]
+    Reserved,
+    /// Keeps full hard cgroup caps while charging a lightweight memory weight
+    /// (25%, min 64 MiB) and oversubscribable CPU (0 reserved cores) so mostly-idle
+    /// scripts and pollers pack densely without risking host OOM.
+    Spot,
+}
+
+impl Reservation {
+    pub(super) fn is_reserved(&self) -> bool {
+        *self == Self::Reserved
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Spot => "spot",
+        }
+    }
+    pub(super) fn default_for(shape: Option<Shape>) -> Self {
+        match shape {
+            Some(Shape::Tiny) => Self::Spot,
+            Some(Shape::Small | Shape::Medium | Shape::Large) | None => Self::Reserved,
+        }
+    }
+    /// Admission budget weight for a service with hard container `limits`.
+    pub(super) fn weight(self, limits: Limits) -> Limits {
+        match self {
+            Self::Reserved => limits,
+            Self::Spot => Limits {
+                memory_bytes: (limits.memory_bytes / SPOT_MEMORY_DIVISOR)
+                    .max(SPOT_MIN_MEMORY)
+                    .min(limits.memory_bytes),
+                cpus: 0,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -77,6 +125,10 @@ pub(super) struct Limits {
 impl Shape {
     pub(super) fn limits(self) -> Limits {
         match self {
+            Self::Tiny => Limits {
+                memory_bytes: 256 * MIB,
+                cpus: 1,
+            },
             Self::Small => Limits {
                 memory_bytes: 2 * GIB,
                 cpus: 1,
@@ -93,10 +145,14 @@ impl Shape {
     }
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Tiny => "tiny",
             Self::Small => "small",
             Self::Medium => "medium",
             Self::Large => "large",
         }
+    }
+    pub(super) fn default_reservation(self) -> Reservation {
+        Reservation::default_for(Some(self))
     }
 }
 
@@ -128,10 +184,10 @@ pub(super) fn reserved(services: &[Service]) -> Limits {
             cpus: 0,
         },
         |total, service| {
-            let limits = service.limits();
+            let weight = service.reservation_weight();
             Limits {
-                memory_bytes: total.memory_bytes.saturating_add(limits.memory_bytes),
-                cpus: total.cpus.saturating_add(limits.cpus),
+                memory_bytes: total.memory_bytes.saturating_add(weight.memory_bytes),
+                cpus: total.cpus.saturating_add(weight.cpus),
             }
         },
     )
@@ -172,6 +228,7 @@ pub(super) fn status(services: &[Service]) -> Value {
     let (used, capacity) = (reserved(services), capacity());
     // Shape process limits use the Lite floor; Full images never go below 128.
     json!({"shapes":SHAPES.map(|shape|json!({"shape":shape,"limits":shape.limits(),
+            "default_reservation":shape.default_reservation(),
             "pids_limit":pids_limit(shape.limits().memory_bytes, crate::worker_profile::Profile::Lite, capacity)})),
         "pids":{"per_gib":capacity.pids_per_gib,"max":capacity.pids_max,
             "floor":{"lite":crate::worker_profile::Profile::Lite.service_pids(),"full":crate::worker_profile::Profile::Full.service_pids()}},

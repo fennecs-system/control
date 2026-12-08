@@ -2,6 +2,17 @@ use super::*;
 use crate::services::tests::{admit_fixture, fixture, inspection};
 
 fn request(state: &mut State, run: &str, time: u64, nonce: &str, shape: Option<Shape>) -> io::Result<Value> {
+    request_tiered(state, run, time, nonce, shape, None)
+}
+
+fn request_tiered(
+    state: &mut State,
+    run: &str,
+    time: u64,
+    nonce: &str,
+    shape: Option<Shape>,
+    reservation: Option<Reservation>,
+) -> io::Result<Value> {
     super::super::admit(
         state,
         Request {
@@ -12,6 +23,7 @@ fn request(state: &mut State, run: &str, time: u64, nonce: &str, shape: Option<S
         Input {
             command: "sleep 30".to_owned().try_into().unwrap(),
             shape,
+            reservation,
             lease_seconds: 60,
             storage_limit_mb: None,
         },
@@ -114,6 +126,7 @@ fn five_default_workers_and_an_eight_gib_server_fit_the_pool() {
                 Input {
                     command: "sleep 30".to_owned().try_into().unwrap(),
                     shape: (slot == 5).then_some(Shape::Large),
+                    reservation: None,
                     lease_seconds: 60,
                     storage_limit_mb: None,
                 },
@@ -388,4 +401,109 @@ fn drift_check_accepts_live_services_created_under_the_profile_rule() {
     );
     observed.pids = 512;
     assert!(verify(&legacy, &observed).is_err());
+}
+
+#[test]
+fn tiny_shape_defaults_to_spot_keeps_hard_caps_and_packs_densely() {
+    use crate::worker_profile::Profile::{Full, Lite};
+    let (mut state, run, _, time) = fixture();
+    assert_eq!(
+        Shape::Tiny.limits(),
+        Limits {
+            memory_bytes: 256 * MIB,
+            cpus: 1,
+        }
+    );
+    assert_eq!(Shape::Tiny.default_reservation(), Reservation::Spot);
+    assert_eq!(Shape::Small.default_reservation(), Reservation::Reserved);
+    assert_eq!(
+        pids_limit(Shape::Tiny.limits().memory_bytes, Lite, Capacity::DEFAULT),
+        64
+    );
+    assert_eq!(
+        pids_limit(Shape::Tiny.limits().memory_bytes, Full, Capacity::DEFAULT),
+        128
+    );
+
+    // 40 tiny spot services easily fit inside the default 20 GiB / 8x2 CPU node budget
+    // (40 * 64 MiB = 2.5 GiB reserved memory, 0 reserved CPUs), while each container
+    // still keeps its hard 256 MiB / 1 CPU cgroup cap.
+    for slot in 0..40 {
+        let out = request(&mut state, &run, time, &format!("tiny-{slot}"), Some(Shape::Tiny)).unwrap();
+        assert_eq!(out["shape"], "tiny");
+        assert_eq!(out["reservation"], "spot");
+        assert_eq!(out["limits"]["memory_bytes"], 256 * MIB);
+        assert_eq!(out["limits"]["cpus"], 1);
+    }
+    let cap = &status(&state.services)["capacity"];
+    assert_eq!(cap["reserved"]["memory_bytes"], 40 * 64 * MIB);
+    assert_eq!(cap["reserved"]["cpus"], 0);
+
+    // Hard container limits are still enforced by Docker create/verify.
+    let service = &mut state.services[0];
+    assert_eq!(service.limits(), Shape::Tiny.limits());
+    service.resource.phase = Phase::Creating;
+    let mut observed = inspection(service, &"d".repeat(64));
+    observed.memory = 256 * MIB;
+    observed.cpu = 1_000_000_000;
+    observed.pids = 64;
+    assert!(verify(service, &observed).is_ok());
+    observed.memory = 512 * MIB;
+    assert!(verify(service, &observed).is_err());
+
+    // Persisting and reloading preserves spot reservation.
+    let restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(status(&restored.services), status(&state.services));
+}
+
+#[test]
+fn explicit_spot_and_reserved_overrides_charge_expected_weights_and_reject_mismatched_retries() {
+    let (mut state, run, _, time) = fixture();
+    // Explicit spot on Small: hard 2 GiB / 1 CPU cap, 512 MiB / 0 CPU budget weight.
+    let spot_small = request_tiered(
+        &mut state,
+        &run,
+        time,
+        "spot-small",
+        Some(Shape::Small),
+        Some(Reservation::Spot),
+    )
+    .unwrap();
+    assert_eq!(spot_small["reservation"], "spot");
+    assert_eq!(spot_small["limits"]["memory_bytes"], 2 * GIB);
+    assert_eq!(
+        status(&state.services)["capacity"]["reserved"]["memory_bytes"],
+        512 * MIB
+    );
+    assert_eq!(status(&state.services)["capacity"]["reserved"]["cpus"], 0);
+
+    // Reusing the same nonce with a different reservation tier is rejected.
+    assert!(
+        request_tiered(
+            &mut state,
+            &run,
+            time,
+            "spot-small",
+            Some(Shape::Small),
+            Some(Reservation::Reserved),
+        )
+        .is_err()
+    );
+
+    // Explicit reserved on Tiny: charges full 256 MiB / 1 CPU against the budget.
+    let reserved_tiny = request_tiered(
+        &mut state,
+        &run,
+        time,
+        "reserved-tiny",
+        Some(Shape::Tiny),
+        Some(Reservation::Reserved),
+    )
+    .unwrap();
+    assert_eq!(reserved_tiny["reservation"], "reserved");
+    assert_eq!(
+        status(&state.services)["capacity"]["reserved"]["memory_bytes"],
+        512 * MIB + 256 * MIB
+    );
+    assert_eq!(status(&state.services)["capacity"]["reserved"]["cpus"], 1);
 }

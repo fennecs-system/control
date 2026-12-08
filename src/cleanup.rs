@@ -380,7 +380,9 @@ pub(crate) fn delete_finished_chats(state: &mut State) -> DeleteSummary {
         .filter(|chat| !busy_roots.contains(lineage.team_root(&chat.id)))
         .map(|chat| chat.id.clone())
         .collect();
-    remove_chats(state, &removable, true)
+    let summary = remove_chats(state, &removable, true);
+    crate::rooms::prune_stale_watches(state);
+    summary
 }
 
 /// Recursively sums file sizes without following symlinks (best-effort for reporting).
@@ -596,24 +598,27 @@ pub(crate) fn prune_tool(
             .map_err(|_| "Expected optional delete_finished_chats and dry_run booleans.")?
     };
     let mut deleted = DeleteSummary::default();
-    if input.delete_finished_chats {
-        if input.dry_run {
+    if input.dry_run {
+        if input.delete_finished_chats {
             let mut preview = state.clone();
             deleted = delete_finished_chats(&mut preview);
-            let report = PruneReport {
-                dry_run: true,
-                deleted_chats: deleted.deleted_chats,
-                deleted_runs: deleted.deleted_runs,
-                ..Default::default()
-            };
-            return Ok(serde_json::to_value(report).expect("prune report serializes"));
         }
-        let snapshot = state.clone();
+        let report = PruneReport {
+            dry_run: true,
+            deleted_chats: deleted.deleted_chats,
+            deleted_runs: deleted.deleted_runs,
+            ..Default::default()
+        };
+        return Ok(serde_json::to_value(report).expect("prune report serializes"));
+    }
+    let snapshot = state.clone();
+    if input.delete_finished_chats {
         deleted = delete_finished_chats(state);
-        if save(state).is_err() {
-            *state = snapshot;
-            return Err("Could not save pruned state to disk.");
-        }
+    }
+    let pruned_watches = crate::rooms::prune_stale_watches(state);
+    if (deleted.deleted_chats > 0 || deleted.deleted_runs > 0 || pruned_watches > 0) && save(state).is_err() {
+        *state = snapshot;
+        return Err("Could not save pruned state to disk.");
     }
     let report = PruneReport {
         dry_run: input.dry_run,
@@ -744,13 +749,18 @@ fn prune_store_with(
         serde_json::from_value(arguments.clone())
             .map_err(|_| "Expected optional delete_finished_chats and dry_run booleans.")?
     };
-    let (deleted, refs) = if input.delete_finished_chats && !input.dry_run {
+    let (deleted, refs) = if !input.dry_run {
         let committed = store
             .commit_with(
                 |state, _| {
                     let snapshot = state.clone();
-                    let deleted = delete_finished_chats(state);
-                    if deleted.deleted_chats == 0 && deleted.deleted_runs == 0 {
+                    let deleted = if input.delete_finished_chats {
+                        delete_finished_chats(state)
+                    } else {
+                        DeleteSummary::default()
+                    };
+                    let pruned_watches = crate::rooms::prune_stale_watches(state);
+                    if deleted.deleted_chats == 0 && deleted.deleted_runs == 0 && pruned_watches == 0 {
                         *state = snapshot;
                         return Err(Refusal::Unchanged(Box::new(Referenced::of(state))));
                     }
@@ -777,7 +787,12 @@ fn prune_store_with(
             crate::store::Commit::Refused(Refusal::NeedsArchiveReset, _) => store
                 .write(|state| {
                     let snapshot = state.clone();
-                    let deleted = delete_finished_chats(state);
+                    let deleted = if input.delete_finished_chats {
+                        delete_finished_chats(state)
+                    } else {
+                        DeleteSummary::default()
+                    };
+                    crate::rooms::prune_stale_watches(state);
                     let saved = if deleted.deleted_archived_runs > 0 {
                         crate::storage::compact_reset_archive(state)
                     } else {
@@ -794,7 +809,7 @@ fn prune_store_with(
                 return Err("Could not save pruned state to disk.");
             }
         }
-    } else if input.delete_finished_chats && input.dry_run {
+    } else if input.delete_finished_chats {
         let mut preview = store.read(Clone::clone).map_err(|_| "State unavailable")?;
         let deleted = delete_finished_chats(&mut preview);
         let refs = Referenced::of(&preview);
@@ -861,8 +876,8 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
     // Offline fallback when server is stopped (acquires exclusive state.lock).
     let _lock = crate::storage::lock()?;
     let mut state = crate::storage::load()?;
-    let deleted = if delete_finished {
-        if dry_run {
+    let deleted = if dry_run {
+        if delete_finished {
             let mut preview = state.clone();
             let d = delete_finished_chats(&mut preview);
             let mut report = prune_disk(&preview, true)?;
@@ -871,15 +886,20 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
             println!("{}", serde_json::to_string_pretty(&report).map_err(io::Error::other)?);
             return Ok(());
         }
-        let d = delete_finished_chats(&mut state);
+        DeleteSummary::default()
+    } else {
+        let d = if delete_finished {
+            delete_finished_chats(&mut state)
+        } else {
+            DeleteSummary::default()
+        };
+        let pruned_watches = crate::rooms::prune_stale_watches(&mut state);
         if d.deleted_archived_runs > 0 {
             crate::storage::compact_reset_archive(&mut state)?;
-        } else {
+        } else if d.deleted_chats > 0 || d.deleted_runs > 0 || pruned_watches > 0 {
             crate::storage::save(&mut state)?;
         }
         d
-    } else {
-        DeleteSummary::default()
     };
     let mut report = prune_disk(&state, dry_run)?;
     report.deleted_chats = deleted.deleted_chats;

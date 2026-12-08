@@ -43,6 +43,7 @@ fn live_exec_latency_before_and_after_wake_and_inline_wait() {
             lease_seconds: 600,
             storage_limit_mb: None,
             shape: None,
+            reservation: None,
         },
         node.clone(),
         time,

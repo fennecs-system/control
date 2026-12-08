@@ -250,8 +250,8 @@ pub const TOOLS: [Tool; 39] = [
             w("control_service_start", "start a persistent offline service")
                 .core(WORKERS)
                 .brief(concat!(
-                    "Start a chat-owned offline container that survives turns. Keep ALL task data in /workspace ",
-                    "(persistent); other paths are lost. Foreground command; confirm with control_service_status."
+                    "Start a persistent offline container (shape: tiny/small/medium/large; reservation: spot/reserved). ",
+                    "Keep data in /workspace; check status."
                 )),
             w("control_service_attach", "one service's status, logs"),
             w("control_service_status", "list services and their leases")

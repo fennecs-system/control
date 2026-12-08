@@ -158,22 +158,26 @@ pub(super) fn call(state: &mut State, run_id: &str, name: &str, args: &Value) ->
             state.collective.room_watches.remove(existing.unwrap());
             return Ok(json!({"watching":false}));
         }
-        if existing.is_none() && state.collective.room_watches.len() >= MAX_WATCHES {
-            return Err("Room subscription limit reached (256 chats).");
-        }
-        let watch_index = existing.unwrap_or(state.collective.room_watches.len());
         if existing.is_none() {
+            let chat_id = chat.id.clone();
+            let actor = run.actor.clone();
+            let room_name: String = room.into();
+            prune_stale_watches(state);
+            if state.collective.room_watches.len() >= MAX_WATCHES {
+                return Err("Room subscription limit reached (256 chats).");
+            }
             let cursor = state.collective.posts.len();
             state.collective.room_watches.push(Watch {
-                chat: chat.id.clone(),
-                actor: run.actor.clone(),
-                room: room.into(),
+                chat: chat_id,
+                actor,
+                room: room_name,
                 cursor,
                 wake: None,
                 delivered: None,
                 listener: None,
             });
         }
+        let watch_index = existing.unwrap_or(state.collective.room_watches.len() - 1);
         let watch = &mut state.collective.room_watches[watch_index];
         if let Some(generation) = generation {
             watch.wake = Some(Wake {
@@ -246,6 +250,25 @@ pub(crate) fn continuation_leaf(state: &State, origin: usize) -> Option<usize> {
     room_wakes::continuation_leaf(&state.runtime.runs, origin)
 }
 
+/// Prunes proven orphaned room watches whose chat was deleted or no longer
+/// belongs to `watch.room`. Live chats' watches are never silently evicted.
+pub(crate) fn prune_stale_watches(state: &mut State) -> usize {
+    let before = state.collective.room_watches.len();
+    if before == 0 {
+        return 0;
+    }
+    let live_rooms: HashMap<&str, Option<&str>> = state
+        .chats
+        .iter()
+        .map(|session| (session.id.as_str(), session.room.as_deref()))
+        .collect();
+    state
+        .collective
+        .room_watches
+        .retain(|watch| live_rooms.get(watch.chat.as_str()) == Some(&Some(watch.room.as_str())));
+    before - state.collective.room_watches.len()
+}
+
 /// Gives an agent's chat a durable room inbox from the current position. Idempotent;
 /// chats without a room need none.
 pub(crate) fn ensure_inbox(state: &mut State, chat: &str) -> Result<(), &'static str> {
@@ -265,6 +288,7 @@ pub(crate) fn ensure_inbox(state: &mut State, chat: &str) -> Result<(), &'static
             Err("Room subscription owner or scope changed. Start a new chat.")
         };
     }
+    prune_stale_watches(state);
     if state.collective.room_watches.len() >= MAX_WATCHES {
         return Err("Room subscription limit reached (256 chats).");
     }

@@ -202,8 +202,18 @@ pub(super) fn define(
     if sources.is_empty() {
         return Err("Link a room, start a watch or give an interval, for example /bot on every 10.");
     }
+    let had_room = state
+        .bots
+        .supervisor
+        .definitions()
+        .find(|d| d.chat.0 == chat)
+        .is_some_and(|d| {
+            d.sources
+                .iter()
+                .any(|s| matches!(s, Source::Topic(t) if t.kind == "room"))
+        });
     crate::rooms::ensure_inbox(state, chat)?;
-    if fresh {
+    if fresh || (!had_room && room) {
         crate::rooms::start_at_edge(state, chat)?;
     }
     if state.bots.supervisor.definitions().next().is_none() {
@@ -239,7 +249,7 @@ pub(super) fn define(
     if state.bots.supervisor.status(&bot(chat)) == Some(Status::Stopping) {
         return Err("The previous bot is still finishing its turn. Try again shortly.");
     }
-    if fresh
+    if (fresh || (!had_room && room))
         && let Some(name) = state
             .chats
             .iter()

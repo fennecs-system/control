@@ -127,6 +127,8 @@ pub struct Service {
     profile: crate::worker_profile::Profile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<compute::Shape>,
+    #[serde(default, skip_serializing_if = "compute::Reservation::is_reserved")]
+    reservation: compute::Reservation,
     /// Captured at admission; absent on records that predate shape-derived limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pids_limit: Option<u64>,
@@ -244,6 +246,7 @@ impl Service {
             workspace_exec: self.workspace_exec,
             profile: self.profile,
             shape: self.shape,
+            reservation: self.reservation,
             pids_limit: self.pids_limit,
             storage: self.storage,
             diagnostic: String::new(),
@@ -268,6 +271,12 @@ impl Service {
     }
     fn limits(&self) -> compute::Limits {
         compute::limits(self.shape, self.profile)
+    }
+    fn reservation(&self) -> compute::Reservation {
+        self.reservation
+    }
+    fn reservation_weight(&self) -> compute::Limits {
+        self.reservation.weight(self.limits())
     }
     /// The one process limit used to create and to verify the container. Records
     /// without a captured value were created with the profile default; keeping it
@@ -309,7 +318,7 @@ impl Service {
         page::phase(&self.resource.phase)
     }
     fn summary(&self) -> Value {
-        json!({"service_id":self.resource.id,"platform":format!("linux/{}", std::env::consts::ARCH),"shape":self.shape,"limits":self.limits(),"pids_limit":self.pids_limit(),"phase":self.resource.phase,"scope":self.resource.scope,"storage":self.storage,"workspace":workspace::Workspace::of(self).map(|workspace|json!({"path":"/workspace","volume":workspace.name(),"retained_on_removal":true,"shared_with":"same_chat_services"})),"workspace_executable":self.workspace_exec,"expires_unix":(!self.resource.lease.is_until_stopped()).then(||self.resource.lease.expires()),"until_stopped":self.resource.lease.is_until_stopped(),"diagnostic":self.diagnostic,"output":self.output,"exit_code":self.exit_code,"executions":self.executions.iter().map(|e|e.brief()).collect::<Vec<_>>()})
+        json!({"service_id":self.resource.id,"platform":format!("linux/{}", std::env::consts::ARCH),"shape":self.shape,"reservation":self.reservation,"limits":self.limits(),"pids_limit":self.pids_limit(),"phase":self.resource.phase,"scope":self.resource.scope,"storage":self.storage,"workspace":workspace::Workspace::of(self).map(|workspace|json!({"path":"/workspace","volume":workspace.name(),"retained_on_removal":true,"shared_with":"same_chat_services"})),"workspace_executable":self.workspace_exec,"expires_unix":(!self.resource.lease.is_until_stopped()).then(||self.resource.lease.expires()),"until_stopped":self.resource.lease.is_until_stopped(),"diagnostic":self.diagnostic,"output":self.output,"exit_code":self.exit_code,"executions":self.executions.iter().map(|e|e.brief()).collect::<Vec<_>>()})
     }
     /// What the calling run needs to act on this service: its state and
     /// limits, its ports and watches, and its chat's latest executions. `node`
@@ -382,6 +391,8 @@ pub struct Input {
     command: CommandText,
     #[serde(default)]
     shape: Option<compute::Shape>,
+    #[serde(default)]
+    reservation: Option<compute::Reservation>,
     #[serde(default = "default_lease")]
     lease_seconds: i64,
     #[serde(default)]
@@ -626,9 +637,13 @@ fn admit_profile(
     )
     .try_into()
     .map_err(fail)?;
+    let reservation = input
+        .reservation
+        .unwrap_or_else(|| compute::Reservation::default_for(input.shape));
     if let Some(existing) = s.services.iter().find(|service| service.resource.id == id) {
         if existing.command.0 != input.command.0
             || existing.shape != input.shape
+            || existing.reservation != reservation
             || existing.resource.lease.seconds() != lease.seconds()
             || match existing.storage {
                 Storage::Disk { limit_mb } | Storage::Workspace { limit_mb } => limit_mb != input.storage_limit_mb,
@@ -654,7 +669,7 @@ fn admit_profile(
         )));
     }
     let (limits, capacity) = (compute::limits(input.shape, profile), compute::capacity());
-    compute::admit_within(&s.services, limits, capacity)?;
+    compute::admit_within(&s.services, reservation.weight(limits), capacity)?;
     let actor = run.actor.clone();
     let origin = Origin {
         run: run.id().as_str().to_owned().try_into().map_err(fail)?,
@@ -690,6 +705,7 @@ fn admit_profile(
         workspace_exec: true,
         profile,
         shape: input.shape,
+        reservation,
         pids_limit: Some(compute::pids_limit(limits.memory_bytes, profile, capacity)),
         storage: Storage::Workspace {
             limit_mb: input.storage_limit_mb,
