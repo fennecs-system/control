@@ -3,13 +3,7 @@
 //!
 //! Std-only: standalone tools such as `tools/browser/main.rs` compile this
 //! module directly with `rustc` without external crates.
-use std::{
-    ffi::OsStr,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{ffi::OsStr, fs, io::Read, path::Path, process::Command};
 
 const DOCKER_CONFIG_LIMIT: u64 = 1024 * 1024;
 const JSON_DEPTH_LIMIT: usize = 64;
@@ -46,8 +40,10 @@ pub fn fallback_docker_host() -> Option<String> {
         let docker_context = std::env::var_os("DOCKER_CONTEXT");
         let docker_config = std::env::var_os("DOCKER_CONFIG")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+            .map(std::path::PathBuf::from);
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
         resolve_fallback_docker_host(
             docker_host.as_deref(),
             docker_context.as_deref(),
