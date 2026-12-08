@@ -503,8 +503,13 @@ pub(crate) fn grant_requests(pending: &[serde_json::Value], chat: &str) -> Strin
             let text = |key: &str| crate::escape(p[key].as_str().unwrap_or(""));
             let id = text("request_id");
             let chat = crate::escape(chat);
+            let standing = if p["kind"].as_str() == Some("Web origin") {
+                format!("<button name='message' value='/grant allow {id} standing'>Allow standing</button>")
+            } else {
+                String::new()
+            };
             format!(
-                "<article class='assistant-message pending-decision' data-transcript-key='grant-{id}'><p class='message-status'>{} request · {}</p><h3>{}</h3><p>Asked for {}. Allowing grants exactly this to that chat.</p><form class='decision-form' method='post' action='/dm/{chat}/messages' target='_top'><button class='primary' name='message' value='/grant allow {id}'>Allow</button><button name='message' value='/grant deny {id}'>Deny</button></form></article>",
+                "<article class='assistant-message pending-decision' data-transcript-key='grant-{id}'><p class='message-status'>{} request · {}</p><h3>{}</h3><p>Asked for {}. Allowing grants exactly this to that chat.</p><form class='decision-form' method='post' action='/dm/{chat}/messages' target='_top'><button class='primary' name='message' value='/grant allow {id}'>Allow</button>{standing}<button name='message' value='/grant deny {id}'>Deny</button></form></article>",
                 text("kind"),
                 text("chat_id"),
                 text("subject"),

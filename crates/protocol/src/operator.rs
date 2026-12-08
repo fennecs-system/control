@@ -178,17 +178,23 @@ pub fn pending(view: &Value) -> Vec<Pending<'_>> {
     }
     for grant in list("pending_grants") {
         let id = text(&grant["request_id"]);
+        let kind = text(&grant["kind"]);
+        let usage = if kind == "Web origin" {
+            format!("/grant allow {0} [standing] · /grant deny {0}", Clean(id))
+        } else {
+            format!("/grant allow {0} · /grant deny {0}", Clean(id))
+        };
         items.push(Pending {
             kind: Kind::Grant,
             heading: Cow::Owned(format!(
                 "{} request · {} · {} ({})",
-                Clean(text(&grant["kind"])),
+                Clean(kind),
                 Clean(text(&grant["subject"])),
                 Clean(text(&grant["detail"])),
                 Clean(text(&grant["chat_id"]))
             )),
             body: "",
-            usage: Some(format!("/grant allow {0} · /grant deny {0}", Clean(id))),
+            usage: Some(usage),
             id,
             loopback: false,
         });
@@ -271,18 +277,19 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/bot allow|deny ID", "Decide a bot request"),
     ("/port allow|deny ID [--loopback]", "Decide a port request"),
     ("/knowledge accept|reject ID", "Review a knowledge proposal"),
-    ("/grant allow|deny ID", "Decide a grant request"),
+    ("/grant allow|deny ID [standing]", "Decide a grant request"),
 ];
 
 /// The request a typed decision command names: `/answer ID ANSWER`,
-/// `/bot allow|deny ID` or `/port allow|deny ID [--loopback]`.
+/// `/bot allow|deny ID`, `/port allow|deny ID [--loopback]`,
+/// `/knowledge accept|reject ID`, or `/grant allow ID [standing]` / `/grant deny ID`.
 pub fn named(text: &str) -> Option<(Kind, &str)> {
     match text.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["/answer", id, _, ..] => Some((Kind::Question, id)),
         ["/bot", "allow" | "deny", id] => Some((Kind::Bot, id)),
         ["/port", "allow" | "deny", id] | ["/port", "allow", id, "--loopback"] => Some((Kind::Port, id)),
         ["/knowledge", "accept" | "reject", id] => Some((Kind::Knowledge, id)),
-        ["/grant", "allow" | "deny", id] => Some((Kind::Grant, id)),
+        ["/grant", "allow" | "deny", id] | ["/grant", "allow", id, "standing"] => Some((Kind::Grant, id)),
         _ => None,
     }
 }
@@ -302,6 +309,7 @@ pub fn reply(pending: &Pending<'_>, text: &str) -> Result<Command, &'static str>
         _ => "",
     };
     let loopback = pending.kind == Kind::Port && verdict == "allow" && words.len() == 2 && words[1] == "--loopback";
+    let standing = pending.kind == Kind::Grant && verdict == "allow" && words.len() == 2 && words[1] == "standing";
     if pending.kind == Kind::Folder {
         return Err(FOLDER_USAGE);
     }
@@ -313,9 +321,11 @@ pub fn reply(pending: &Pending<'_>, text: &str) -> Result<Command, &'static str>
             Kind::Question => return Err("Reply with an option number or your direction."),
             Kind::Notice if !text.is_empty() && !text.starts_with('/') => text.to_owned(),
             Kind::Notice => return Err("Reply with a message for the team that sent the notice."),
-            _ if verdict.is_empty() || (words.len() > 1 && !loopback) => return Err("Reply allow or deny."),
+            _ if verdict.is_empty() || (words.len() > 1 && !loopback && !standing) => {
+                return Err("Reply allow or deny.");
+            }
             Kind::Bot => format!("/bot {verdict} {id}"),
-            Kind::Grant => format!("/grant {verdict} {id}"),
+            Kind::Grant => format!("/grant {verdict} {id}{}", if standing { " standing" } else { "" }),
             Kind::Port => format!("/port {verdict} {id}{}", if loopback { " --loopback" } else { "" }),
             Kind::Knowledge => format!(
                 "/knowledge {} {id}",

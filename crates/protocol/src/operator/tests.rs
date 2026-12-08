@@ -93,8 +93,36 @@ fn typed_port_commands_are_checked_against_the_displayed_request() {
         })
     );
     assert_eq!(named("/port allow port-1 --loopback"), Some((Kind::Port, "port-1")));
+    assert_eq!(named("/grant allow g-1"), Some((Kind::Grant, "g-1")));
+    assert_eq!(named("/grant allow g-1 standing"), Some((Kind::Grant, "g-1")));
+    assert_eq!(named("/grant deny g-1 standing"), None);
     assert_eq!(named("/answer q-1"), None);
     assert_eq!(named("/bot on"), None);
+
+    let grant_view = json!({
+        "pending_grants": [{
+            "request_id": "g-web-1",
+            "chat_id": "c-1",
+            "kind": "Web origin",
+            "subject": "https://hn.algolia.com",
+            "detail": "read-only web fetch",
+            "asked": 1
+        }]
+    });
+    let grant = item(&grant_view, Kind::Grant);
+    assert_eq!(
+        grant.usage.as_deref(),
+        Some("/grant allow g-web-1 [standing] · /grant deny g-web-1")
+    );
+    assert_eq!(
+        reply(&grant, "allow standing"),
+        Ok(Command::Send("/grant allow g-web-1 standing".into()))
+    );
+    assert_eq!(
+        reply(&grant, "/grant allow g-web-1 standing"),
+        Ok(Command::Send("/grant allow g-web-1 standing".into()))
+    );
+    assert!(reply(&grant, "deny standing").is_err());
 }
 
 #[test]

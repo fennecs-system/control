@@ -509,6 +509,19 @@ fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                         body.insert("answer".into(), json!(value));
                         i += 2;
                     }
+                    "--seconds" => {
+                        let value = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other("Expected integer seconds after --seconds"))?
+                            .parse::<i64>()
+                            .map_err(|_| io::Error::other("Expected integer seconds after --seconds"))?;
+                        body.insert("seconds".into(), json!(value));
+                        i += 2;
+                    }
+                    "--standing" => {
+                        body.insert("seconds".into(), json!(-1));
+                        i += 1;
+                    }
                     _ => return Err(io::Error::other("Unknown option for control gate decide")),
                 }
             }

@@ -306,6 +306,15 @@ fn settled_outcomes_name_the_decision() {
             severity: Severity::Success
         }
     );
+    assert_eq!(
+        decided("standing"),
+        Settled {
+            text: "Allowed by you (standing)".into(),
+            severity: Severity::Success
+        }
+    );
+    assert_eq!(reply(Kind::Grant, "standing"), Some("allow standing"));
+    assert_eq!(reply(Kind::Bot, "standing"), None);
     assert_eq!(decided("deny").severity, Severity::Muted);
     assert_eq!(decided("o3").text, "Answered by you: option 3");
     assert_eq!(decided("answer").text, "Answered by you");

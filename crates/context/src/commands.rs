@@ -22,7 +22,7 @@ pub enum Kind {
     Services,
     /// `/goal [NAME OP NUMBER TEXT | clear]`: show, set or clear this bot DM's goal.
     Goal,
-    /// `/grant allow|deny ID`: decide an agent's grant request.
+    /// `/grant allow ID [standing] | /grant deny ID`: decide an agent's grant request.
     Grant,
     /// `/stats`: this DM's run, attempt and token summary.
     Stats,

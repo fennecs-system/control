@@ -46,6 +46,50 @@ fn capability_is_exact_origin_owner_and_lease_not_a_domain_suffix() {
     );
 }
 #[test]
+fn standing_lease_survives_far_future_enforces_boundaries_and_rejects_rollback() {
+    assert_eq!(Lease::from_seconds(-1), Ok(Lease::Standing));
+    assert_eq!(Lease::from_seconds(1), Ok(Lease::Timed(1)));
+    assert_eq!(Lease::from_seconds(900), Ok(Lease::Timed(900)));
+    assert_eq!(Lease::from_seconds(3600), Ok(Lease::Timed(3600)));
+    for bad in [i64::MIN, -2, 0, 3601, i64::MAX] {
+        assert!(Lease::from_seconds(bad).is_err(), "lease {bad} must fail");
+    }
+    assert_eq!(Lease::Standing.expires_from(100), Ok(u64::MAX));
+    assert!(Lease::Standing.expires_from(u64::MAX).is_err());
+    assert!(Lease::Timed(1).expires_from(u64::MAX - 1).is_err());
+
+    let standing = Grant {
+        id: "g-standing".into(),
+        chat: "chat-1".into(),
+        actor: Actor::LocalOperator,
+        origin: Origin::try_from("https://hn.algolia.com".to_owned()).unwrap(),
+        issued: 1_700_000_000,
+        expires: Lease::Standing.expires_from(1_700_000_000).unwrap(),
+    };
+    assert!(standing.is_standing());
+    let actor = Actor::LocalOperator;
+    let url = Url::parse("https://hn.algolia.com/api/v1/search").unwrap();
+    let thirty_days = 30 * 86_400;
+    assert!(standing.permits("chat-1", &actor, &url, 1_700_000_000));
+    assert!(standing.permits("chat-1", &actor, &url, 1_700_000_000 + thirty_days));
+    assert!(!standing.permits("chat-1", &actor, &url, 1_700_000_000 - 1));
+    assert!(!standing.permits("chat-1", &actor, &url, u64::MAX));
+    assert!(!standing.permits("chat-2", &actor, &url, 1_700_000_000 + thirty_days));
+    assert!(!standing.permits("chat-1", &Actor::Unknown, &url, 1_700_000_000 + thirty_days));
+    for other in [
+        "https://sub.hn.algolia.com/",
+        "http://hn.algolia.com/",
+        "https://hn.algolia.com:8443/",
+    ] {
+        assert!(!standing.permits(
+            "chat-1",
+            &actor,
+            &Url::parse(other).unwrap(),
+            1_700_000_000 + thirty_days
+        ));
+    }
+}
+#[test]
 fn special_addresses_and_mixed_dns_answers_are_denied() {
     for ip in [
         "0.0.0.0",

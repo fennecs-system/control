@@ -73,6 +73,39 @@ fn thin_cli_subcommands_map_to_canonical_mcp_tools() {
         )
     );
     assert_eq!(
+        parse_gate_command(&words(&[
+            "decide",
+            "grant",
+            "g-1",
+            "allow",
+            "--chat",
+            "c-1",
+            "--standing"
+        ]))
+        .unwrap(),
+        (
+            "control.gate.decide",
+            json!({"kind":"grant","request":"g-1","decision":"allow","chat":"c-1","seconds":-1})
+        )
+    );
+    assert_eq!(
+        parse_gate_command(&words(&[
+            "decide",
+            "grant",
+            "g-1",
+            "allow",
+            "--chat",
+            "c-1",
+            "--seconds",
+            "1800"
+        ]))
+        .unwrap(),
+        (
+            "control.gate.decide",
+            json!({"kind":"grant","request":"g-1","decision":"allow","chat":"c-1","seconds":1800})
+        )
+    );
+    assert_eq!(
         parse_bots_command(&words(&["pause", "c-bot"])).unwrap(),
         ("control.bot.manage", json!({"id":"c-bot","action":"pause"}))
     );

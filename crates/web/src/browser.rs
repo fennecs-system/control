@@ -88,11 +88,17 @@ pub struct ChatOption {
     pub label: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebGrantLease {
+    Timed(u64),
+    Standing,
+}
+
 pub struct WebGrantRow {
     pub id: String,
     pub origin: String,
     pub chat: String,
-    pub remaining_seconds: u64,
+    pub lease: WebGrantLease,
 }
 
 pub fn web_access_page(chats: &[ChatOption], grants: &[WebGrantRow]) -> String {
@@ -103,16 +109,20 @@ pub fn web_access_page(chats: &[ChatOption], grants: &[WebGrantRow]) -> String {
     let grant_items = grants
         .iter()
         .map(|g| {
+            let lease = match g.lease {
+                WebGrantLease::Standing => "until revoked".to_owned(),
+                WebGrantLease::Timed(seconds) => format!("{seconds}s"),
+            };
             format!(
-                "<li>{} · {} · {}s <form class='decision-form' method='post' action='/tools/browser/access'><input type='hidden' name='revoke' value='{}'><button>Revoke</button></form></li>",
+                "<li>{} · {} · {} <form class='decision-form' method='post' action='/tools/browser/access'><input type='hidden' name='revoke' value='{}'><button>Revoke</button></form></li>",
                 escape(&g.origin),
                 escape(&g.chat),
-                g.remaining_seconds,
+                lease,
                 escape(&g.id)
             )
         })
         .collect::<String>();
     format!(
-        "<h2>Web access</h2><form method='post' action='/tools/browser/access'><label>DM<select name='chat'>{chat_options}</select></label><label>Origin<input name='origin' type='url' placeholder='https://example.com' required></label><label>Seconds<input name='seconds' type='number' value='900' min='1' max='3600' required></label><button class='primary'>Allow origin</button></form><ul>{grant_items}</ul><a href='/tools/browser'>Browser</a>"
+        "<h2>Web access</h2><form method='post' action='/tools/browser/access'><label>DM<select name='chat'>{chat_options}</select></label><label>Origin<input name='origin' type='url' placeholder='https://example.com' required></label><label>Lease<select name='seconds'><option value='900'>15 minutes</option><option value='3600'>1 hour</option><option value='-1'>Standing (until revoked)</option></select></label><button class='primary'>Allow origin</button></form><ul>{grant_items}</ul><a href='/tools/browser'>Browser</a>"
     )
 }
