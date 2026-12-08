@@ -78,7 +78,7 @@ control-effect = { path = "crates/effect", features = ["testing"] }
 
 
 [workspace]
-members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/protocol", "crates/client", "crates/web", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google", "crates/knowledge", "crates/grants", "crates/policy"]
+members = ["crates/context", "crates/mcp", "crates/http", "crates/ai", "crates/core", "crates/effect", "crates/bot", "crates/comonad", "crates/journal", "crates/config", "crates/identity", "crates/delivery", "crates/diff", "crates/url-names", "crates/ingress", "crates/protocol", "crates/client", "crates/web", "crates/tui", "crates/discord", "crates/isolation", "crates/agent", "crates/claude", "crates/grok", "crates/antigravity", "crates/codex", "crates/local", "crates/inject", "crates/search", "crates/secrets", "crates/google", "crates/knowledge", "crates/grants", "crates/policy", "crates/program"]
 exclude = ["web"]
 
 [workspace.package]
