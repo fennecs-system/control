@@ -124,6 +124,27 @@ pub(crate) fn shell_with(view: &str, content: &str, sidebar: Sidebar) -> String 
 pub(crate) fn shell_with_dms(view: &str, content: &str, sidebar: Sidebar, dms: &navigation::SidebarDms) -> String {
     shell_with_heading(view, &navigation::heading(view), content, sidebar, dms)
 }
+/// Single-pass `{{placeholder}}` expansion over a static template so inserted
+/// dynamic values (such as a DM titled `{{content}}`) are never re-scanned.
+fn expand_template(template: &str, capacity: usize, slots: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(capacity);
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("}}")
+            && let Some((_, replacement)) = slots.iter().find(|(key, _)| *key == &after[..end])
+        {
+            out.push_str(replacement);
+            rest = &after[end + 2..];
+        } else {
+            out.push_str("{{");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
 /// [`shell_with_dms`] with an explicit top-bar breadcrumb heading (for example
 /// `DM / Ebony` on `/dm/{id}`).
 pub(crate) fn shell_with_heading(
@@ -138,17 +159,47 @@ pub(crate) fn shell_with_heading(
     let frame = match sidebar {
         Sidebar::Open => template.to_owned(),
         Sidebar::Closed => template.replacen(Sidebar::Open.tag(), Sidebar::Closed.tag(), 1),
+    }
+    .replace(
+        "</head>",
+        "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>",
+    );
+    let page_discussion = chat::discussion_link(view);
+    let sidebar_new_dm = navigation::new_dm_link(view == "session-list");
+    let sidebar_dms = dms.render();
+    let primary = navigation::primary(view);
+    let secondary = navigation::secondary(view);
+    let layout_class = if chat_navigation {
+        "chat-workspace"
+    } else if matches!(view, "knowledge" | "knowledge-page" | "editor") {
+        "knowledge-workspace"
+    } else if view == "rooms" {
+        "rooms-workspace"
+    } else if navigation::managed(view) {
+        "with-section-nav"
+    } else {
+        ""
     };
-    frame
-        .replace("</head>", "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>")
-        .replace("{{page_discussion}}", &chat::discussion_link(view))
-        .replace("{{sidebar_new_dm}}", &navigation::new_dm_link(view == "session-list"))
-        .replace("{{sidebar_dms}}", &dms.render())
-        .replace("{{navigation}}", &navigation::primary(view))
-        .replace("{{section_navigation}}", &navigation::secondary(view))
-        .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if matches!(view, "knowledge" | "knowledge-page" | "editor") { "knowledge-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
-        .replace("{{page_title}}", heading)
-        .replace("{{content}}", content)
+    let capacity = frame.len()
+        + page_discussion.len()
+        + 2 * (sidebar_new_dm.len() + sidebar_dms.len() + primary.len() + secondary.len())
+        + layout_class.len()
+        + heading.len()
+        + content.len();
+    expand_template(
+        &frame,
+        capacity,
+        &[
+            ("page_discussion", &page_discussion),
+            ("sidebar_new_dm", &sidebar_new_dm),
+            ("sidebar_dms", &sidebar_dms),
+            ("navigation", &primary),
+            ("section_navigation", &secondary),
+            ("layout_class", layout_class),
+            ("page_title", heading),
+            ("content", content),
+        ],
+    )
 }
 /// Views whose `channel` is trusted, pre-rendered HTML from internal routes only.
 pub(crate) const INTERNAL_VIEWS: [&str; 13] = [

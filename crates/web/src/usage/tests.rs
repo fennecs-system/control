@@ -13,7 +13,6 @@ fn format_elapsed_scales_cleanly() {
 fn chat_stats_renders_metrics_tables_and_keeps_unknown_distinct_from_zero() {
     let unrecorded = ChatStats {
         chat_id: "c-100-0".into(),
-        title: "DM <alpha>".into(),
         runs: 1,
         summary: Summary {
             attempts: 1,
@@ -38,8 +37,9 @@ fn chat_stats_renders_metrics_tables_and_keeps_unknown_distinct_from_zero() {
     }
     .render();
     assert!(!unrecorded.contains("class='eyebrow'"), "{unrecorded}");
-    assert!(unrecorded.contains("<h2>DM &lt;alpha&gt; · Stats</h2>"), "{unrecorded}");
-    assert!(unrecorded.contains("href='/dm/c-100-0'"), "{unrecorded}");
+    assert!(unrecorded.contains("<h2>Stats</h2>"), "{unrecorded}");
+    assert!(!unrecorded.contains("Return to DM"), "{unrecorded}");
+    assert!(unrecorded.contains("href='/dm/c-100-0/memory'"), "{unrecorded}");
     assert!(unrecorded.contains("href='/?view=monitor'"), "{unrecorded}");
     assert!(
         unrecorded.contains("<b>0/1</b><span>MEASURED ATTEMPTS</span>"),
@@ -56,7 +56,6 @@ fn chat_stats_renders_metrics_tables_and_keeps_unknown_distinct_from_zero() {
 
     let measured = ChatStats {
         chat_id: "c-100-0".into(),
-        title: "Lead".into(),
         runs: 2,
         summary: Summary {
             attempts: 2,

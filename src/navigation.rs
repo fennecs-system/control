@@ -2,9 +2,11 @@
 //! Pure chrome rendering lives in `control_web::navigation`; this module keeps
 //! the state-backed DM picker and live sidebar DM list projections.
 use control_journal::snapshot::Part;
+pub use control_web::navigation::{
+    DmSubpage, bots_toolbar, dm_heading, dm_subpage_heading, heading, managed, new_dm_link, primary, secondary,
+};
 #[cfg(test)]
 use control_web::navigation::{MANAGE, manage_href};
-pub use control_web::navigation::{bots_toolbar, dm_heading, heading, managed, new_dm_link, primary, secondary};
 use std::collections::HashMap;
 
 /// Maximum number of idle/recent root DMs shown in the workspace sidebar when
@@ -106,6 +108,13 @@ impl SidebarDms {
             })
             .collect();
         Self { texts, candidates }
+    }
+    /// The projected title for `chat_id` (already derived via `callsigns::all`),
+    /// if `chat_id` was present in state.
+    pub(crate) fn title(&self, chat_id: &str) -> Option<&str> {
+        (0..self.candidates.len())
+            .find(|&index| self.texts.get(3 * index) == chat_id)
+            .map(|index| self.texts.get(3 * index + 1))
     }
     pub(crate) fn render(&self) -> String {
         let mut html = String::new();

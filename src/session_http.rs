@@ -719,14 +719,8 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
 pub(crate) struct FilePage {
     id: String,
     query: std::collections::HashMap<String, String>,
-    kind: FileKind,
+    kind: crate::navigation::DmSubpage,
     sidebar: crate::Sidebar,
-}
-enum FileKind {
-    Artifacts,
-    Memory,
-    Context,
-    Stats,
 }
 impl FilePage {
     pub(crate) fn of(
@@ -735,13 +729,14 @@ impl FilePage {
         query: &std::collections::HashMap<String, String>,
         sidebar: crate::Sidebar,
     ) -> Option<Self> {
+        use crate::navigation::DmSubpage;
         let route = path.strip_prefix("/dm/").filter(|_| method == "GET")?;
         let (id, operation) = route.split_once('/')?;
         let kind = match operation {
-            "artifacts" => FileKind::Artifacts,
-            "memory" => FileKind::Memory,
-            "context" => FileKind::Context,
-            "stats" => FileKind::Stats,
+            "artifacts" => DmSubpage::Artifacts,
+            "memory" => DmSubpage::Memory,
+            "context" => DmSubpage::Context,
+            "stats" => DmSubpage::Stats,
             _ => return None,
         };
         chat::valid_id(id).then(|| Self {
@@ -758,53 +753,86 @@ pub(crate) enum Located {
     Context(std::io::Result<crate::turn_context::Trace>),
     Stats(Result<Box<crate::identity::Unchecked<control_web::usage::ChatStats>>, &'static str>),
 }
-pub(crate) const FILE_PAGES: crate::Read<FilePage, (Located, crate::Sidebar, crate::navigation::SidebarDms)> =
-    crate::Read {
-        view: |state,
-               FilePage {
-                   id,
-                   query,
-                   kind,
-                   sidebar,
-               }| {
-            let located = match kind {
-                FileKind::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
-                FileKind::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
-                FileKind::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
-                FileKind::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
-            };
-            (located, sidebar, crate::navigation::SidebarDms::of(state, &id))
-        },
-        render: |(located, sidebar, dms)| {
-            let html = match located {
-                Located::Artifacts(page) => page.and_then(|page| page.read()).map_err(str::to_owned),
-                Located::Memory(overview) => overview
-                    .and_then(|overview| overview.check(crate::identity::authorize))
-                    .and_then(|overview| overview.render())
-                    .map_err(str::to_owned),
-                Located::Context(trace) => trace.and_then(|trace| trace.read()).map_err(|error| error.to_string()),
-                Located::Stats(stats) => stats
-                    .and_then(|stats| stats.check(crate::identity::authorize))
-                    .map(|stats| stats.render())
-                    .map_err(str::to_owned),
-            };
-            let (status, mime, body) = match html {
-                Ok(html) => (
+impl Located {
+    fn section(&self) -> crate::navigation::DmSubpage {
+        use crate::navigation::DmSubpage;
+        match self {
+            Self::Artifacts(_) => DmSubpage::Artifacts,
+            Self::Memory(_) => DmSubpage::Memory,
+            Self::Context(_) => DmSubpage::Context,
+            Self::Stats(_) => DmSubpage::Stats,
+        }
+    }
+}
+pub(crate) struct FileView {
+    chat_id: String,
+    located: Located,
+    sidebar: crate::Sidebar,
+    dms: crate::navigation::SidebarDms,
+}
+pub(crate) const FILE_PAGES: crate::Read<FilePage, FileView> = crate::Read {
+    view: |state,
+           FilePage {
+               id,
+               query,
+               kind,
+               sidebar,
+           }| {
+        use crate::navigation::DmSubpage;
+        let located = match kind {
+            DmSubpage::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
+            DmSubpage::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
+            DmSubpage::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
+            DmSubpage::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
+        };
+        let dms = crate::navigation::SidebarDms::of(state, &id);
+        FileView {
+            chat_id: id,
+            located,
+            sidebar,
+            dms,
+        }
+    },
+    render: |FileView {
+                 chat_id,
+                 located,
+                 sidebar,
+                 dms,
+             }| {
+        let section = located.section();
+        let html = match located {
+            Located::Artifacts(page) => page.and_then(|page| page.read()).map_err(str::to_owned),
+            Located::Memory(overview) => overview
+                .and_then(|overview| overview.check(crate::identity::authorize))
+                .and_then(|overview| overview.render())
+                .map_err(str::to_owned),
+            Located::Context(trace) => trace.and_then(|trace| trace.read()).map_err(|error| error.to_string()),
+            Located::Stats(stats) => stats
+                .and_then(|stats| stats.check(crate::identity::authorize))
+                .map(|stats| stats.render())
+                .map_err(str::to_owned),
+        };
+        let (status, mime, body) = match html {
+            Ok(html) => {
+                let chat_title = dms.title(&chat_id).unwrap_or(&chat_id);
+                let heading = crate::navigation::dm_subpage_heading(&chat_id, chat_title, section);
+                (
                     "200 OK",
                     "text/html; charset=utf-8",
-                    crate::shell_with_dms("artifact-page", &html, sidebar, &dms),
-                ),
-                Err(message) => ("404 Not Found", "text/plain", message),
-            };
-            crate::Reply {
-                status,
-                mime,
-                body,
-                extra: String::new(),
-                policy: control_http::Policy::Embedded,
+                    crate::shell_with_heading("artifact-page", &heading, &html, sidebar, &dms),
+                )
             }
-        },
-    };
+            Err(message) => ("404 Not Found", "text/plain", message),
+        };
+        crate::Reply {
+            status,
+            mime,
+            body,
+            extra: String::new(),
+            policy: control_http::Policy::Embedded,
+        }
+    },
+};
 
 /// `GET /dms`: the New DM page, or the DM the browser remembers.
 pub(crate) struct Dms {

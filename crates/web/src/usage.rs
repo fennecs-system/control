@@ -261,7 +261,6 @@ pub struct ChildChatStats {
 /// Pure view struct for `GET /dm/{id}/stats`. Zero `State` dependency.
 pub struct ChatStats {
     pub chat_id: String,
-    pub title: String,
     pub runs: u64,
     pub summary: Summary,
     pub elapsed_ms: u64,
@@ -286,10 +285,10 @@ impl ChatStats {
     pub fn render(&self) -> String {
         let s = &self.summary;
         let unknown_only = unknown_tokens_only(s, self.unrecorded);
-        let chat_id = escape(&self.chat_id);
+        let dm_url = escape(&control_url_names::dm(&self.chat_id));
         let mut html = format!(
-            "<section class='chat-stats'><h2>{} · Stats</h2>\
-<p class='mt-links'><a href='/dm/{chat_id}'>Return to DM</a> · <a href='/dm/{chat_id}/memory'>Memory Tree</a> · <a href='/?view=monitor'>Node usage</a></p>\
+            "<section class='chat-stats'><h2>Stats</h2>\
+<p class='mt-links'><a href='{dm_url}/memory'>Memory Tree</a> · <a href='/?view=monitor'>Node usage</a></p>\
 <div class='metrics usage-summary' aria-label='DM activity summary'>\
 <div><b>{}</b><span>RUNS</span></div>\
 <div><b>{}/{}</b><span>MEASURED ATTEMPTS</span></div>\
@@ -302,7 +301,6 @@ impl ChatStats {
 </div>\
 <p class='muted'>Completed: {} · failed: {} · interrupted: {} · running: {} · unrecorded: {} · partial: {} · no model call: {}</p>\
 <p class='muted'>Cached tokens are part of input. Unrecorded attempts are kept distinct from zero.</p>",
-            escape(&self.title),
             self.runs,
             s.measured,
             s.attempts,

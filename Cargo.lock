@@ -586,6 +586,7 @@ dependencies = [
  "control-context",
  "control-effect",
  "control-http",
+ "control-url-names",
  "reqwest",
  "rustls",
  "serde",
