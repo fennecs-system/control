@@ -91,14 +91,24 @@ impl Flows {
             .collect();
         Self { bots, names }
     }
+    pub(crate) fn bots(&self) -> &[BotFlows] {
+        &self.bots
+    }
+    pub(crate) fn chat_name<'a>(&'a self, chat: &'a ChatId) -> &'a str {
+        self.names.get(chat).map_or(chat.0.as_str(), String::as_str)
+    }
     /// Nothing without bots.
     pub(crate) fn render(&self) -> String {
         if self.bots.is_empty() {
             return String::new();
         }
         let cards = self.bots.iter().map(|bot| self.card(bot)).collect::<String>();
+        let bot_count = self.bots.len();
+        let flow_count: usize = self.bots.iter().map(|bot| bot.flows.len()).sum();
+        let bot_word = if bot_count == 1 { "bot" } else { "bots" };
+        let flow_word = if flow_count == 1 { "flow" } else { "flows" };
         format!(
-            "<section class='bot-flows' aria-label='Bot connections'><h3 class='form-title'>Connections</h3><p class='muted tiny'>Who each bot messages and hears, its rooms, ports and web grants, and what its turns spent. Counts cover the latest {MAX_SENT} agent messages, {POSTS} room posts and {TURNS} turns on the node.</p>{cards}</section>"
+            "<details class='bot-flows-details'><summary>Connections table · {bot_count} {bot_word} · {flow_count} {flow_word}</summary><section class='bot-flows' aria-label='Bot connections'><h3 class='form-title'>Connections</h3><p class='muted tiny'>Who each bot messages and hears, its rooms, ports and web grants, and what its turns spent. Counts cover the latest {MAX_SENT} agent messages, {POSTS} room posts and {TURNS} turns on the node.</p>{cards}</section></details>"
         )
     }
     fn card(&self, bot: &BotFlows) -> String {

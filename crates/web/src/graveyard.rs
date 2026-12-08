@@ -9,7 +9,7 @@ pub const PAGE: usize = 100;
 const MARKER: &str = "grave-hexagon";
 pub const MARKER_SYMBOL: &str = "<svg class='svg-defs' aria-hidden='true' focusable='false'><symbol id='grave-hexagon' viewBox='0 0 64 64'><path d='M32 8L52.785 20L52.785 44L32 56L11.215 44L11.215 20Z' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='miter'/></symbol></svg>";
 
-pub const REVIVE: &str = "Open its DM. Typing there revives it: your message starts a new turn with its full history (/bot on keeps it running).";
+pub const REVIVE: &str = "Open its DM. Typing there resumes it: your message starts a new turn with its full history (/bot on keeps it running).";
 
 /// What one headstone shows.
 pub struct Stone {
@@ -100,7 +100,7 @@ fn row(stone: &Stone) -> String {
     );
     let reason = stone.reason;
     format!(
-        "<li class='grave' data-reason='{reason}'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#{MARKER}'/></svg><a class='grave-name' href='/dm/{id}' title='{about}'>{name}</a><span class='grave-reason'>{reason}</span>{date}<a class='grave-revive' href='/dm/{id}' title='{REVIVE}'>revive ↗</a></li>"
+        "<li class='grave' data-reason='{reason}'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#{MARKER}'/></svg><a class='grave-name' href='/dm/{id}' title='{about}'>{name}</a><span class='grave-reason'>{reason}</span>{date}<a class='grave-revive' href='/dm/{id}' title='{REVIVE}'>resume ↗</a></li>"
     )
 }
 
@@ -124,7 +124,7 @@ impl Stones {
                 ));
             }
             Next::Changed => html.push_str(&format!(
-                "<li class='graveyard-more'><a href='{}#graveyard'>The graveyard changed · reload ↻</a></li>",
+                "<li class='graveyard-more'><a href='{}#graveyard'>The suspended list changed · reload ↻</a></li>",
                 escape(&link("/", &[("view", "agents"), ("q", search)]))
             )),
         }
@@ -137,12 +137,12 @@ impl Yard {
         let (total, search) = (self.total, &self.stones.search);
         let found = if search.is_empty() {
             format!(
-                "{total} dead {} · newest first",
+                "{total} suspended {} · newest first",
                 if total == 1 { "bot" } else { "bots" }
             )
         } else {
             format!(
-                "{total} dead {} for “{}”",
+                "{total} suspended {} for “{}”",
                 if total == 1 { "match" } else { "matches" },
                 escape(search)
             )
@@ -151,16 +151,16 @@ impl Yard {
             format!(
                 "<p class='graveyard-empty'>{}</p>",
                 if search.is_empty() {
-                    "No dead bots. Stopped bots and finished agents rest here."
+                    "No suspended bots. Stopped bots and finished agents appear here."
                 } else {
-                    "No dead bots match that search."
+                    "No suspended bots match that search."
                 }
             )
         } else {
             format!("<ol class='graveyard-grid'>{}</ol>", self.stones.render())
         };
         format!(
-            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Graveyard</h2><span>{found}. <span title='{REVIVE}'>Typing in a dead bot's DM revives it.</span></span></div>{list}</section>"
+            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Suspended</h2><span>{found}. <span title='{REVIVE}'>Typing in a suspended bot's DM resumes it.</span></span></div>{list}</section>"
         )
     }
 }

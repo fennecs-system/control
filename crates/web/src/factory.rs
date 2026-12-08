@@ -3,6 +3,7 @@
 //! authored JS, backed strictly by typed `Graph` projections.
 use crate::html::escape;
 use crate::navigation::{BotsTab, bots_toolbar_tab};
+use crate::routing::{EdgeSpec, LayoutBias, Rect, RoutedEdge, route_edges};
 use control_bot::Priority;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -67,10 +68,10 @@ pub struct Graph {
 
 const NODE_W: f64 = 204.0;
 const NODE_H: f64 = 68.0;
-const COL_GAP: f64 = 124.0;
-const ROW_GAP: f64 = 28.0;
-const PAD_X: f64 = 36.0;
-const PAD_Y: f64 = 32.0;
+const COL_GAP: f64 = 148.0;
+const ROW_GAP: f64 = 44.0;
+const PAD_X: f64 = 44.0;
+const PAD_Y: f64 = 44.0;
 
 pub const ZOOM_SLOT: &str = "<div class='canvas-controls' data-canvas-controls='factory-floor' role='group' aria-label='Factory zoom' hidden></div>";
 
@@ -173,7 +174,26 @@ struct Placed {
     y: f64,
 }
 
-pub fn render_svg(graph: &Graph) -> String {
+struct PlacedBelt {
+    belt_idx: usize,
+    #[cfg(test)]
+    from: usize,
+    #[cfg(test)]
+    to: usize,
+    caption: String,
+    route: RoutedEdge,
+}
+
+struct FactoryLayout {
+    nodes: Vec<Placed>,
+    belts: Vec<PlacedBelt>,
+    view_x: f64,
+    view_y: f64,
+    view_w: f64,
+    view_h: f64,
+}
+
+fn layout_factory(graph: &Graph) -> FactoryLayout {
     let mut rooms: BTreeMap<String, String> = BTreeMap::new();
     let mut externals: BTreeMap<String, (String, &'static str)> = BTreeMap::new();
 
@@ -245,36 +265,108 @@ pub fn render_svg(graph: &Graph) -> String {
         });
     }
 
-    let mut max_x = nodes.iter().map(|n| n.x + NODE_W).fold(320.0_f64, f64::max) + PAD_X;
-    let max_y = nodes.iter().map(|n| n.y + NODE_H).fold(180.0_f64, f64::max) + PAD_Y;
-
-    let mut edges_svg = String::new();
-    for belt in &graph.belts {
+    let rects: Vec<Rect> = nodes.iter().map(|n| Rect::new(n.x, n.y, NODE_W, NODE_H)).collect();
+    let mut active_belts: Vec<(usize, &Belt, String)> = Vec::new();
+    let mut specs: Vec<EdgeSpec> = Vec::new();
+    for (belt_idx, belt) in graph.belts.iter().enumerate() {
         let (Some(&from_i), Some(&to_i)) = (index.get(&belt.from), index.get(&belt.to)) else {
             continue;
         };
         if from_i == to_i {
             continue;
         }
-        if (nodes[from_i].x - nodes[to_i].x).abs() < 1.0 {
-            max_x = max_x.max(nodes[from_i].x + NODE_W + 64.0 + PAD_X);
+        let caption = if belt.count > 0 {
+            format!("{} ({})", belt.kind, belt.count)
+        } else {
+            belt.kind.clone()
+        };
+        let label_width = caption.chars().count() as f64 * 6.4 + 12.0;
+        specs.push(EdgeSpec {
+            from: from_i,
+            to: to_i,
+            from_side: None,
+            to_side: None,
+            label_width,
+        });
+        active_belts.push((belt_idx, belt, caption));
+    }
+
+    let routed = route_edges(&rects, &specs, LayoutBias::Horizontal, &[]);
+    let mut min_x = nodes.iter().map(|n| n.x).fold(0.0_f64, f64::min);
+    let mut min_y = nodes.iter().map(|n| n.y).fold(0.0_f64, f64::min);
+    let mut max_x = nodes.iter().map(|n| n.x + NODE_W).fold(320.0_f64, f64::max);
+    let mut max_y = nodes.iter().map(|n| n.y + NODE_H).fold(240.0_f64, f64::max);
+
+    let mut belts = Vec::with_capacity(routed.len());
+    for ((belt_idx, _belt, caption), route) in active_belts.into_iter().zip(routed) {
+        for p in &route.points {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
         }
-        edges_svg.push_str(&render_belt(&nodes[from_i], &nodes[to_i], belt));
+        let half_w = caption.chars().count() as f64 * 3.2 + 8.0;
+        min_x = min_x.min(route.label.x - half_w);
+        max_x = max_x.max(route.label.x + half_w);
+        min_y = min_y.min(route.label.y - 12.0);
+        max_y = max_y.max(route.label.y + 6.0);
+        #[cfg(test)]
+        let spec = &specs[belts.len()];
+        belts.push(PlacedBelt {
+            belt_idx,
+            #[cfg(test)]
+            from: spec.from,
+            #[cfg(test)]
+            to: spec.to,
+            caption,
+            route,
+        });
+    }
+
+    let view_x = (min_x - PAD_X).min(0.0);
+    let view_y = (min_y - PAD_Y).min(0.0);
+    let view_w = (max_x + PAD_X - view_x).max(360.0);
+    let view_h = (max_y + PAD_Y - view_y).max(260.0);
+
+    FactoryLayout {
+        nodes,
+        belts,
+        view_x,
+        view_y,
+        view_w,
+        view_h,
+    }
+}
+
+pub fn render_svg(graph: &Graph) -> String {
+    let layout = layout_factory(graph);
+
+    let mut edges_svg = String::new();
+    for placed in &layout.belts {
+        edges_svg.push_str(&render_belt(
+            &graph.belts[placed.belt_idx],
+            &placed.caption,
+            &placed.route,
+        ));
     }
 
     let mut nodes_svg = String::new();
-    for node in &nodes {
+    for node in &layout.nodes {
         nodes_svg.push_str(&render_node(node));
     }
 
     format!(
         "<div class='graph-frame factory-floor' id='factory-floor' data-canvas='center' data-canvas-grid role='region' aria-label='Factory floor schematic' tabindex='0'>\
-        <svg class='factory-svg' viewBox='0 0 {max_x:.0} {max_y:.0}' role='img' aria-label='Factory floor topology'>\
+        <svg class='factory-svg' viewBox='{:.0} {:.0} {:.0} {:.0}' role='img' aria-label='Factory floor topology'>\
         <defs><marker id='belt-arrow' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto-start-reverse'><path d='M 0 1 L 10 5 L 0 9 z' fill='currentColor'/></marker></defs>\
         <g class='factory-belts'>{edges_svg}</g>\
         <g class='factory-machines'>{nodes_svg}</g>\
         </svg></div>\
         <p class='graph-hint'>{} machines · {} belts. Drag to pan; scroll or pinch to zoom; click a machine to open its DM.</p>",
+        layout.view_x,
+        layout.view_y,
+        layout.view_w,
+        layout.view_h,
         graph.machines.len(),
         graph.belts.len(),
     )
@@ -333,34 +425,7 @@ fn place_machine(id: String, m: &Machine, x: f64, y: f64) -> Placed {
     }
 }
 
-fn render_belt(from: &Placed, to: &Placed, belt: &Belt) -> String {
-    let (x1, y1, x2, y2) = if (from.x - to.x).abs() < 1.0 {
-        (
-            from.x + NODE_W,
-            from.y + NODE_H * 0.5,
-            to.x + NODE_W,
-            to.y + NODE_H * 0.5,
-        )
-    } else if from.x < to.x {
-        (from.x + NODE_W, from.y + NODE_H * 0.5, to.x, to.y + NODE_H * 0.5)
-    } else {
-        (from.x, from.y + NODE_H * 0.5, to.x + NODE_W, to.y + NODE_H * 0.5)
-    };
-    let (path, lx, ly) = if (from.x - to.x).abs() < 1.0 {
-        let bend = from.x + NODE_W + 46.0;
-        (
-            format!("M {x1:.1} {y1:.1} C {bend:.1} {y1:.1}, {bend:.1} {y2:.1}, {x2:.1} {y2:.1}"),
-            bend - 8.0,
-            (y1 + y2) * 0.5,
-        )
-    } else {
-        let mid_x = (x1 + x2) * 0.5;
-        (
-            format!("M {x1:.1} {y1:.1} C {mid_x:.1} {y1:.1}, {mid_x:.1} {y2:.1}, {x2:.1} {y2:.1}"),
-            mid_x,
-            (y1 + y2) * 0.5 - 6.0,
-        )
-    };
+fn render_belt(belt: &Belt, caption: &str, route: &RoutedEdge) -> String {
     let stroke_w = if belt.count >= 20 {
         3.0
     } else if belt.count >= 5 {
@@ -375,14 +440,12 @@ fn render_belt(from: &Placed, to: &Placed, belt: &Belt) -> String {
     } else {
         "belt active"
     };
-    let caption = if belt.count > 0 {
-        format!("{} ({})", belt.kind, belt.count)
-    } else {
-        belt.kind.clone()
-    };
     format!(
-        "<g class='{class}'><path d='{path}' fill='none' stroke-width='{stroke_w:.1}' marker-end='url(#belt-arrow)'/><text class='belt-label' x='{lx:.1}' y='{ly:.1}' text-anchor='middle'>{}</text></g>",
-        escape(&caption),
+        "<g class='{class}'><path d='{}' fill='none' stroke-width='{stroke_w:.1}' marker-end='url(#belt-arrow)'/><text class='belt-label' x='{:.1}' y='{:.1}' text-anchor='middle'>{}</text></g>",
+        route.svg_path,
+        route.label.x,
+        route.label.y,
+        escape(caption),
     )
 }
 
@@ -446,3 +509,6 @@ fn truncate(text: &str, max: usize) -> String {
         format!("{prefix}…")
     }
 }
+
+#[cfg(test)]
+mod tests;
