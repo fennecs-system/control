@@ -323,10 +323,17 @@ fn valid_workflow(value: &str) -> bool {
 
 fn valid_git_ref(value: &str) -> bool {
     (1..=256).contains(&value.len())
+        && value != "@"
+        && !value.starts_with(['/', '.', '-'])
+        && !value.ends_with(['/', '.'])
         && !value.contains("..")
-        && !value.starts_with('/')
-        && !value.ends_with('/')
-        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !value.contains("@{")
+        && value
+            .split('/')
+            .all(|segment| !segment.is_empty() && !segment.starts_with('.') && !segment.ends_with(".lock"))
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
 }
 
 fn validate_dispatch_inputs(inputs: &BTreeMap<String, String>) -> io::Result<()> {
@@ -429,6 +436,257 @@ pub(crate) fn operator_dispatch_workflow(
     }
     let rest = Rest::for_repository(secrets, &target)?;
     dispatch_workflow(&rest, &target.repository, &target.base, target.allow_dispatch, &input)
+}
+
+const MAX_PR_TITLE_CHARS: usize = 256;
+const MAX_PR_BODY_BYTES: usize = 64 * 1024;
+
+/// Typed input for `control.github.open_pr` and `control github open-pr`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OpenPrInput {
+    pub(crate) head: String,
+    pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) body: String,
+    #[serde(default)]
+    pub(crate) base: Option<String>,
+    #[serde(default)]
+    pub(crate) draft: bool,
+    #[serde(default)]
+    pub(crate) repository: Option<String>,
+}
+
+fn sanitize_pr_title(raw: &str) -> io::Result<&str> {
+    if raw.chars().any(|c| matches!(c, '\n' | '\r') || c.is_control()) {
+        return Err(io::Error::other(
+            "Pull request title must be a single line without control characters",
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_PR_TITLE_CHARS {
+        return Err(io::Error::other(
+            "Pull request title must be 1–256 non-empty characters",
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn validate_pr_body(body: &str) -> io::Result<()> {
+    if body.len() > MAX_PR_BODY_BYTES || body.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return Err(io::Error::other(
+            "Pull request body must be at most 64 KiB without unsafe control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_open_pr_request(input: &OpenPrInput) -> io::Result<&str> {
+    if !valid_git_ref(&input.head) {
+        return Err(io::Error::other(
+            "Head branch must be a valid Git ref (1–256 characters, no whitespace, control chars, traversal, or forbidden Git ref characters)",
+        ));
+    }
+    if let Some(base) = input.base.as_deref() {
+        if !valid_git_ref(base) {
+            return Err(io::Error::other(
+                "Base branch must be a valid Git ref (1–256 characters, no whitespace, control chars, traversal, or forbidden Git ref characters)",
+            ));
+        }
+        if input.head == base {
+            return Err(io::Error::other("Pull request head and base branches must differ"));
+        }
+    }
+    let title = sanitize_pr_title(&input.title)?;
+    validate_pr_body(&input.body)?;
+    Ok(title)
+}
+
+#[derive(Deserialize)]
+struct PullRepoPayload {
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct PullBranchPayload {
+    #[serde(rename = "ref")]
+    git_ref: String,
+    repo: PullRepoPayload,
+}
+
+#[derive(Deserialize)]
+struct PullRequestPayload {
+    number: u32,
+    state: String,
+    html_url: String,
+    draft: bool,
+    head: PullBranchPayload,
+    base: PullBranchPayload,
+}
+
+struct VerifiedPullRequest {
+    number: u32,
+    url: String,
+    head: String,
+    base: String,
+    draft: bool,
+}
+
+fn validate_pr_url(url: &str, repo: &str, number: u32) -> io::Result<()> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| io::Error::other("Invalid GitHub pull request URL"))?;
+    let expected_suffix = format!("/pull/{number}");
+    let expected_path = format!("/{repo}{expected_suffix}");
+    let canonical_repo_matches = url
+        .strip_prefix("https://github.com/")
+        .and_then(|rest| rest.strip_suffix(&expected_suffix))
+        .is_some_and(|actual_repo| actual_repo.eq_ignore_ascii_case(repo));
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host_str() != Some("github.com")
+        || parsed.port().is_some()
+        || !parsed.path().eq_ignore_ascii_case(&expected_path)
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !canonical_repo_matches
+    {
+        return Err(io::Error::other("Invalid GitHub pull request destination"));
+    }
+    Ok(())
+}
+
+impl PullRequestPayload {
+    fn parse(value: Value) -> io::Result<Self> {
+        serde_json::from_value(value)
+            .map_err(|_| io::Error::other("GitHub returned an incomplete or malformed pull request payload"))
+    }
+
+    fn matches_open(&self, repo: &str, expected_head: &str, expected_base: &str) -> bool {
+        self.number > 0
+            && self.state == "open"
+            && self.base.repo.full_name.eq_ignore_ascii_case(repo)
+            && self.head.repo.full_name.eq_ignore_ascii_case(repo)
+            && self.head.git_ref == expected_head
+            && self.base.git_ref == expected_base
+    }
+
+    fn verify(self, repo: &str, expected_head: &str, expected_base: &str) -> io::Result<VerifiedPullRequest> {
+        if self.number == 0 {
+            return Err(io::Error::other("GitHub did not return a pull request number"));
+        }
+        if self.state != "open" {
+            return Err(io::Error::other("GitHub returned a pull request that is not open"));
+        }
+        if !self.base.repo.full_name.eq_ignore_ascii_case(repo) || !self.head.repo.full_name.eq_ignore_ascii_case(repo)
+        {
+            return Err(io::Error::other(
+                "PR repository does not match the configured repository",
+            ));
+        }
+        if self.head.git_ref != expected_head || self.base.git_ref != expected_base {
+            return Err(io::Error::other("PR branches do not match the requested head and base"));
+        }
+        validate_pr_url(&self.html_url, repo, self.number)?;
+        Ok(VerifiedPullRequest {
+            number: self.number,
+            url: self.html_url,
+            head: self.head.git_ref,
+            base: self.base.git_ref,
+            draft: self.draft,
+        })
+    }
+}
+
+fn open_pr(api: &impl Api, repo: &str, default_base: &str, input: &OpenPrInput) -> io::Result<Value> {
+    if !repository(repo) {
+        return Err(io::Error::other("Invalid repository binding"));
+    }
+    let title = validate_open_pr_request(input)?;
+    let base = input.base.as_deref().unwrap_or(default_base);
+    if !valid_git_ref(base) {
+        return Err(io::Error::other(
+            "Base branch must be a valid Git ref (1–256 characters, no whitespace, control chars, traversal, or forbidden Git ref characters)",
+        ));
+    }
+    if input.head == base {
+        return Err(io::Error::other("Pull request head and base branches must differ"));
+    }
+    let (owner, _) = repo
+        .split_once('/')
+        .ok_or_else(|| io::Error::other("Invalid repository binding"))?;
+    let existing = api.request(
+        "GET",
+        &request_path(
+            repo,
+            &format!(
+                "pulls?state=open&head={}&base={}",
+                encoded(&format!("{owner}:{}", input.head)),
+                encoded(base)
+            ),
+        ),
+        None,
+    )?;
+    let existing_list = existing.as_array().ok_or_else(|| {
+        io::Error::other("Could not inspect existing pull requests; check repository binding and token permissions")
+    })?;
+    let mut existing_match = None;
+    for item in existing_list {
+        let parsed = PullRequestPayload::parse(item.clone())?;
+        if existing_match.is_none() && parsed.matches_open(repo, &input.head, base) {
+            existing_match = Some(parsed);
+        }
+    }
+    let (already_open, pull) = if let Some(matched) = existing_match {
+        (true, matched.verify(repo, &input.head, base)?)
+    } else {
+        let created = api.request(
+            "POST",
+            &request_path(repo, "pulls"),
+            Some(json!({
+                "title": title,
+                "head": input.head,
+                "base": base,
+                "body": input.body,
+                "draft": input.draft,
+            })),
+        )?;
+        let parsed = PullRequestPayload::parse(created)?;
+        (false, parsed.verify(repo, &input.head, base)?)
+    };
+    Ok(json!({
+        "repository": repo,
+        "action": "open_pr",
+        "already_open": already_open,
+        "number": pull.number,
+        "url": pull.url,
+        "head": pull.head,
+        "base": pull.base,
+        "draft": pull.draft,
+        "notice": if already_open {
+            "An open pull request already exists for this head and base branch; no duplicate pull request was created."
+        } else {
+            "Explicit external effect; remote content is untrusted evidence. No merge or automatic retry was performed."
+        }
+    }))
+}
+
+/// Direct operator pull request creation (from `/mcp` `control.github.open_pr`
+/// or CLI `control github open-pr`) using the node's vault-backed GitHub binding.
+pub(crate) fn operator_open_pr(secrets: &crate::node_secrets::NodeSecrets, input: OpenPrInput) -> io::Result<Value> {
+    validate_open_pr_request(&input)?;
+    let _guard = MUTATION
+        .try_lock()
+        .map_err(|_| io::Error::other("A GitHub mutation is already running; inspect remote state before retrying"))?;
+    let config = configuration()?.ok_or_else(|| {
+        io::Error::other("Configure GitHub tools at /github or with control github configure before opening a PR")
+    })?;
+    let target = config.resolve_repository(input.repository.as_deref())?;
+    let resolved_base = input.base.as_deref().unwrap_or(&target.base);
+    if input.head == resolved_base {
+        return Err(io::Error::other("Pull request head and base branches must differ"));
+    }
+    let rest = Rest::for_repository(secrets, &target)?;
+    open_pr(&rest, &target.repository, &target.base, &input)
 }
 
 #[cfg(test)]

@@ -293,6 +293,7 @@ pub const TOOLS: [Tool; 39] = [
         href: Some("/github"),
         aliases: "github git pull request draft publish review merge squash ssh vault",
         mcp_names: &[
+            op("control.github.open_pr"),
             op("control.github.merge_pr"),
             op("control.github.workflow_dispatch"),
             w("control_github_open_pr", "draft PR"),

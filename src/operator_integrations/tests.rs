@@ -23,12 +23,24 @@ fn every_operator_surface_discovers_setup_and_documents_without_worker_vault_acc
     let workers = crate::tool_registry::worker_definitions(true);
     assert!(!workers.iter().any(|tool| matches!(
         tool["name"].as_str(),
-        Some("control.google" | "control.secrets" | "control.github.merge_pr" | "control.github.workflow_dispatch")
+        Some(
+            "control.google"
+                | "control.secrets"
+                | "control.github.open_pr"
+                | "control.github.merge_pr"
+                | "control.github.workflow_dispatch"
+        )
     )));
+    assert!(!crate::tool_registry::bridge_forward("control.github.open_pr"));
     assert!(!crate::tool_registry::bridge_forward("control.github.merge_pr"));
     assert!(!crate::tool_registry::bridge_forward(
         "control.github.workflow_dispatch"
     ));
+    assert!(
+        crate::tool_registry::http_definitions()
+            .iter()
+            .any(|tool| tool["name"] == "control.github.open_pr")
+    );
     assert!(
         crate::tool_registry::http_definitions()
             .iter()

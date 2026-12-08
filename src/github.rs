@@ -420,6 +420,7 @@ pub(crate) fn save_configuration(value: &Configuration) -> io::Result<()> {
 
 pub fn cli(args: &[String]) -> io::Result<()> {
     const CHECKOUT_USAGE: &str = "control github allow-checkout OWNER/REPO --secret NAME";
+    const OPEN_PR_USAGE: &str = "control github open-pr --head BRANCH --title TITLE [--body TEXT] [--base BRANCH] [--draft] [--repo OWNER/REPO]";
     const MERGE_USAGE: &str =
         "control github merge PR_NUMBER --sha 40_HEX_SHA [--repo OWNER/REPO] [--method squash|merge|rebase]";
     const DISPATCH_USAGE: &str =
@@ -527,7 +528,7 @@ pub fn cli(args: &[String]) -> io::Result<()> {
     }
     if args.first().map(String::as_str) != Some("configure") {
         println!(
-            "control github configure --repository OWNER/REPO (--token-secret NAME | --token-file /private/path) [--ssh-secret NAME] [--base main] [--allow-merge] [--allow-dispatch]\nBinds GitHub tools to the configured improvement source. Merge and workflow dispatch are disabled unless explicitly enabled. Credential contents are never displayed.\n{ADD_REPO_USAGE}\nAuthorize an additional repository sharing the configured vault credentials.\n{REMOVE_REPO_USAGE}\nRemove an additional authorized repository.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{DISPATCH_USAGE}\nDispatch a GitHub Actions workflow on an authorized repository.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
+            "control github configure --repository OWNER/REPO (--token-secret NAME | --token-file /private/path) [--ssh-secret NAME] [--base main] [--allow-merge] [--allow-dispatch]\nBinds GitHub tools to the configured improvement source. Merge and workflow dispatch are disabled unless explicitly enabled. Credential contents are never displayed.\n{ADD_REPO_USAGE}\nAuthorize an additional repository sharing the configured vault credentials.\n{REMOVE_REPO_USAGE}\nRemove an additional authorized repository.\n{OPEN_PR_USAGE}\nOpen a pull request (or return an already-open PR) on an authorized repository.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{DISPATCH_USAGE}\nDispatch a GitHub Actions workflow on an authorized repository.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
         );
         return Ok(());
     }
