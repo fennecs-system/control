@@ -150,6 +150,16 @@ fn unlocked(
                 .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
             (Ok(control_mcp::reply(id, result)), Policy::Embedded)
         }
+        "control.channel.bind" if acknowledged && version.is_none_or(control_mcp::supported) => {
+            let result = crate::operator_tools::channel_bind_unlocked(shared, call.arguments)
+                .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
+            (Ok(control_mcp::reply(id, result)), Policy::Embedded)
+        }
+        "control.channel.unbind" if acknowledged && version.is_none_or(control_mcp::supported) => {
+            let result = crate::operator_tools::channel_unbind(call.arguments)
+                .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
+            (Ok(control_mcp::reply(id, result)), Policy::Embedded)
+        }
         name if crate::operator_integrations::known(name) => {
             if !acknowledged || version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Restricted)

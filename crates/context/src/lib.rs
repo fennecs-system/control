@@ -754,10 +754,15 @@ pub const TOOLS: [Tool; 39] = [
     Tool {
         name: "channels.operator",
         title: "Messaging channels",
-        description: "Operator requests and chat steering away from the keyboard · Discord DMs",
+        description: "Operator requests, chat steering and bound external channels · Discord",
         href: Some("/?view=integrations"),
-        aliases: "discord telegram whatsapp slack notify approvals away mobile",
-        mcp_names: &[op("control.requests.list")],
+        aliases: "discord telegram whatsapp slack notify approvals away mobile channels bindings",
+        mcp_names: &[
+            op("control.requests.list"),
+            op("control.channels.bindings"),
+            op("control.channel.bind"),
+            op("control.channel.unbind"),
+        ],
         execution: "local Rust / channel adapter over the operator interface",
         surface: "messaging service / operator MCP",
         available: true,

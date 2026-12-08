@@ -513,3 +513,82 @@ fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_appr
     assert_eq!(after_approve["count"], 0);
     assert_eq!(after_approve["gates"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn channel_bindings_bind_and_unbind_tools_validate_and_round_trip() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    let stored =
+        std::cell::RefCell::new(std::collections::BTreeMap::<String, control_protocol::channel::Settings>::new());
+
+    // Initially empty.
+    let listed = channels_bindings_with(&json!({}), || stored.borrow().clone()).unwrap();
+    assert_eq!(listed["count"], 0);
+    assert_eq!(listed["adapters"][0]["adapter"], "discord");
+
+    // Bind a channel linked to the created chat.
+    let bound = channel_bind_with(
+        &json!({
+            "channel_id": "1234567890",
+            "mode": "mention_only",
+            "chat_id": chat,
+            "label": "#ops",
+            "allowed_senders": ["42"]
+        }),
+        |id| state.chats.iter().any(|c| c.id == id),
+        |name| stored.borrow().get(name).cloned().unwrap_or_default(),
+        |name, settings| {
+            stored.borrow_mut().insert(name.to_owned(), settings);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(bound["ok"], true);
+    assert_eq!(bound["adapter"], "discord");
+    assert_eq!(bound["needs_guild_intents"], true);
+    assert_eq!(bound["count"], 1);
+
+    let listed = channels_bindings_with(&json!({"adapter": "discord"}), || stored.borrow().clone()).unwrap();
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["bindings"][0]["channel_id"], "1234567890");
+    assert_eq!(listed["bindings"][0]["mode"], "mention_only");
+    assert_eq!(listed["bindings"][0]["chat_id"], chat);
+    assert_eq!(listed["bindings"][0]["label"], "#ops");
+    assert_eq!(listed["bindings"][0]["allowed_senders"], json!(["42"]));
+
+    // Reject unknown adapter, unknown chat_id, invalid mode, invalid channel_id, extra keys.
+    for bad in [
+        json!({"adapter": "unknown", "channel_id": "1", "mode": "post_only"}),
+        json!({"channel_id": "1", "mode": "post_only", "chat_id": "missing-chat"}),
+        json!({"channel_id": "1", "mode": "invalid"}),
+        json!({"channel_id": "bad/id", "mode": "post_only"}),
+        json!({"channel_id": "1", "mode": "post_only", "extra": true}),
+    ] {
+        assert!(
+            channel_bind_with(
+                &bad,
+                |id| state.chats.iter().any(|c| c.id == id),
+                |name| stored.borrow().get(name).cloned().unwrap_or_default(),
+                |_, _| panic!("must not save invalid binding"),
+            )
+            .is_err(),
+            "must reject {bad}"
+        );
+    }
+    assert!(channels_bindings_with(&json!({"adapter": "unknown"}), || stored.borrow().clone()).is_err());
+
+    // Unbind removes the binding and updates needs_guild_intents.
+    let unbound = channel_unbind_with(
+        &json!({"channel_id": "1234567890"}),
+        |name| stored.borrow().get(name).cloned().unwrap_or_default(),
+        |name, settings| {
+            stored.borrow_mut().insert(name.to_owned(), settings);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(unbound["ok"], true);
+    assert_eq!(unbound["removed"], true);
+    assert_eq!(unbound["needs_guild_intents"], false);
+    assert_eq!(unbound["count"], 0);
+}

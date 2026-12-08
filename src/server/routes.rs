@@ -356,7 +356,7 @@ pub(crate) fn respond(
     if let Some(response) = bots::http(state, method, path, body) {
         return gated_response(state, response);
     }
-    if let Some(response) = channel_settings::http(method, path, body) {
+    if let Some(response) = channel_settings::http(state, method, path, body) {
         return response;
     }
     if let Some(response) = permissions_page::http(method, path, body) {

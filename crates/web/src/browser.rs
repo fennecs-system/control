@@ -15,20 +15,58 @@ pub fn capture_page(capture: Option<&str>) -> String {
     )
 }
 
+pub struct ChannelBindingRow<'a> {
+    pub channel_id: &'a str,
+    pub mode: &'a str,
+    pub chat_id: Option<&'a str>,
+    pub label: Option<&'a str>,
+    pub allowed_senders: usize,
+}
+
 pub struct ChannelRow<'a> {
     pub name: &'a str,
     pub title: &'a str,
     pub enabled: bool,
     pub prefix: &'a str,
+    pub bindings: &'a [ChannelBindingRow<'a>],
 }
 
 pub fn channels_panel(rows: &[ChannelRow<'_>]) -> String {
     rows.iter()
         .map(|row| {
+            let adapter = escape(row.name);
             let prefix = escape(row.prefix);
+            let bound_list = if row.bindings.is_empty() {
+                "<p class='muted'>No bound channels yet.</p>".to_owned()
+            } else {
+                let items = row
+                    .bindings
+                    .iter()
+                    .map(|binding| {
+                        let channel_id = escape(binding.channel_id);
+                        let label = binding
+                            .label
+                            .map(|l| format!("<strong>{}</strong> · ", escape(l)))
+                            .unwrap_or_default();
+                        let chat = binding
+                            .chat_id
+                            .map(|id| format!(" · DM <code>{}</code>", escape(id)))
+                            .unwrap_or_default();
+                        let senders = if binding.allowed_senders > 0 {
+                            format!(" · +{} sender(s)", binding.allowed_senders)
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "<li>{label}<code>{channel_id}</code> · <span class='tag'>{}</span>{chat}{senders} <form class='decision-form inline-form' method='post' action='/tools/channels/unbind'><input type='hidden' name='channel' value='{adapter}'><input type='hidden' name='channel_id' value='{channel_id}'><button>Remove</button></form></li>",
+                            escape(binding.mode)
+                        )
+                    })
+                    .collect::<String>();
+                format!("<ul class='channel-bindings'>{items}</ul>")
+            };
             format!(
-                "<form class='decision-form channel-settings' method='post' action='/tools/channels'><input type='hidden' name='channel' value='{}'><label><input type='checkbox' name='enabled' value='yes'{}> Forward operator requests to {} (architects only)</label><label>Command prefix <input name='prefix' value='{prefix}' size='3' maxlength='3' required pattern='[!-/:-@\\[-`{{-~]{{1,3}}'></label><button>Save</button><p class='muted'>Commands and steering work for architects with forwarding on or off. Type {prefix}help in a DM to see them.</p></form>",
-                escape(row.name),
+                "<form class='decision-form channel-settings' method='post' action='/tools/channels'><input type='hidden' name='channel' value='{adapter}'><label><input type='checkbox' name='enabled' value='yes'{}> Forward operator requests to {} (architects only)</label><label>Command prefix <input name='prefix' value='{prefix}' size='3' maxlength='3' required pattern='[!-/:-@\\[-`{{-~]{{1,3}}'></label><button>Save</button><p class='muted'>Commands and steering work for architects with forwarding on or off. Type {prefix}help in a DM to see them.</p></form><div class='channel-bindings-section'><h4>Bound channels</h4>{bound_list}<form class='decision-form channel-binding-form' method='post' action='/tools/channels/bind'><input type='hidden' name='channel' value='{adapter}'><label>Channel ID <input name='channel_id' required maxlength='64' placeholder='123456789012345678'></label><label>Mode <select name='mode'><option value='post_only'>post_only</option><option value='mention_only'>mention_only</option><option value='respond_all'>respond_all</option></select></label><label>Chat ID <input name='chat_id' maxlength='100' placeholder='Required for inbound routing'></label><label>Label <input name='label' maxlength='64' placeholder='Optional label'></label><button>Bind channel</button><p class='muted'>Inbound guild routing requires an explicit Chat ID; unlinked channels fail closed.</p></form></div>",
                 if row.enabled { " checked" } else { "" },
                 escape(row.title),
             )

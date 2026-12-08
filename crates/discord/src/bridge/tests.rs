@@ -173,3 +173,301 @@ fn operators_are_chosen_by_identity_not_by_the_forwarding_toggle() {
     );
     assert_eq!(operating, vec![recipient(id("1"), id("101"))]);
 }
+
+#[test]
+fn guild_intents_and_channel_write_allowance_stay_fail_closed_for_unbound_channels() {
+    let policy: Policy =
+        serde_json::from_str(r#"{"channel_id":null,"principals":[{"label":"arch","user_id":"1","role":"architect"}]}"#)
+            .unwrap();
+    let dms: DmBindings = serde_json::from_str(r#"{"recipients":[{"user_id":"1","channel_id":"101"}]}"#).unwrap();
+
+    let mut settings = channel::Settings::default();
+    assert_eq!(desired_gateway_intents(&settings), 0);
+    assert!(channel_write_allowed(id("101"), &settings, &dms, &policy));
+    assert!(!channel_write_allowed(id("500"), &settings, &dms, &policy));
+
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "500".into(),
+            mode: channel::BindingMode::PostOnly,
+            chat_id: Some("chat-feed".into()),
+            label: Some("#feed".into()),
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(desired_gateway_intents(&settings), 0);
+    assert!(channel_write_allowed(id("500"), &settings, &dms, &policy));
+    assert!(!channel_write_allowed(id("501"), &settings, &dms, &policy));
+
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "501".into(),
+            mode: channel::BindingMode::MentionOnly,
+            chat_id: None,
+            label: Some("#ops".into()),
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(desired_gateway_intents(&settings), gateway::GUILD_MESSAGE_INTENTS);
+}
+
+#[test]
+fn guild_message_routing_enforces_bindings_mentions_operator_policy_and_loop_prevention() {
+    let policy: Policy = serde_json::from_str(
+        r#"{"channel_id":null,"principals":[{"label":"arch","user_id":"1","role":"architect"},{"label":"guest","user_id":"2","role":"user"}]}"#,
+    )
+    .unwrap();
+    let mut settings = channel::Settings::default();
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "500".into(),
+            mode: channel::BindingMode::PostOnly,
+            chat_id: Some("chat-feed".into()),
+            label: None,
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "501".into(),
+            mode: channel::BindingMode::MentionOnly,
+            chat_id: Some("chat-pinned".into()),
+            label: None,
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "502".into(),
+            mode: channel::BindingMode::RespondAll,
+            chat_id: Some("chat-team".into()),
+            label: None,
+            allowed_senders: vec!["2".into()],
+        })
+        .unwrap();
+
+    let bot_id = id("99");
+    let mk =
+        |channel: &str, author: &str, content: &str, mentions_bot: bool, author_is_bot: bool| gateway::GuildMessage {
+            channel_id: id(channel),
+            message_id: id("777"),
+            author_id: id(author),
+            author_is_bot,
+            content: content.into(),
+            mentions_bot,
+        };
+
+    // Unbound channel is always ignored.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("999", "1", "<@99> hi", true, false)),
+        GuildAction::Ignore
+    );
+    // PostOnly channel ignores inbound even from operator with mention.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("500", "1", "<@99> hi", true, false)),
+        GuildAction::Ignore
+    );
+    // MentionOnly ignores unmentioned operator message and strangers even when mentioned.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("501", "1", "hi", false, false)),
+        GuildAction::Ignore
+    );
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("501", "2", "<@99> hi", true, false)),
+        GuildAction::Ignore
+    );
+    // MentionOnly routes mentioned operator message to binding.chat_id with mention stripped.
+    assert_eq!(
+        plan_guild_message(
+            &settings,
+            &policy,
+            bot_id,
+            &mk("501", "1", "<@!99> summarize logs", true, false)
+        ),
+        GuildAction::SendChat {
+            chat_id: "chat-pinned".into(),
+            text: "summarize logs".into(),
+            allow_commands: true,
+        }
+    );
+    // Scoped operator commands (!help, !use, !rename) route strictly to binding.chat_id.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("501", "1", "<@99> !help", true, false)),
+        GuildAction::OperatorCommand {
+            to: Recipient {
+                person: "1".into(),
+                conversation: "501".into(),
+                home: Some("chat-pinned".into()),
+            },
+            routed: channel::Routed::Help,
+            text: "!help".into(),
+        }
+    );
+    assert_eq!(
+        plan_guild_message(
+            &settings,
+            &policy,
+            bot_id,
+            &mk("501", "1", "<@99> !rename Daily Ops", true, false)
+        ),
+        GuildAction::OperatorCommand {
+            to: Recipient {
+                person: "1".into(),
+                conversation: "501".into(),
+                home: Some("chat-pinned".into()),
+            },
+            routed: channel::Routed::Navigate(chats::Navigation::Rename("Daily Ops".into())),
+            text: "!rename Daily Ops".into(),
+        }
+    );
+    // Even for operators, cross-chat navigation and gate decisions are blocked in guild channels.
+    for cross_chat in [
+        "<@99> !chats",
+        "<@99> !resume private-dm",
+        "<@99> !new",
+        "<@99> !delete private-dm",
+        "<@99> !port allow p-1",
+        "<@99> !bot allow b-1",
+    ] {
+        assert_eq!(
+            plan_guild_message(&settings, &policy, bot_id, &mk("501", "1", cross_chat, true, false)),
+            GuildAction::Ignore,
+            "operator cross-chat command must be blocked in guild channel: {cross_chat}"
+        );
+    }
+    // RespondAll with pinned chat_id lets allowlisted non-operator send plain literal text only.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("502", "2", "check build", false, false)),
+        GuildAction::SendChat {
+            chat_id: "chat-team".into(),
+            text: "check build".into(),
+            allow_commands: false,
+        }
+    );
+    // Stranger (not operator and not in allowed_senders) is rejected.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("502", "3", "check build", true, false)),
+        GuildAction::Ignore
+    );
+    // Bot-authored and self-authored messages are ignored.
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("502", "1", "loop", true, true)),
+        GuildAction::Ignore
+    );
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &mk("502", "99", "loop", true, false)),
+        GuildAction::Ignore
+    );
+}
+
+#[test]
+fn allowlisted_non_operators_cannot_execute_operator_or_slash_commands_in_guild_channels() {
+    let policy: Policy = serde_json::from_str(
+        r#"{"channel_id":null,"principals":[{"label":"arch","user_id":"1","role":"architect"},{"label":"guest","user_id":"2","role":"user"}]}"#,
+    )
+    .unwrap();
+    let mut settings = channel::Settings::default();
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "502".into(),
+            mode: channel::BindingMode::RespondAll,
+            chat_id: Some("chat-team".into()),
+            label: None,
+            allowed_senders: vec!["2".into()],
+        })
+        .unwrap();
+
+    let bot_id = id("99");
+    for command in [
+        "!delete c-1",
+        "!resume c-1",
+        "!chats",
+        "!new",
+        "!port allow p-1",
+        "!bot allow b-1",
+        "!help",
+        "!use engineering",
+        "!rename hijacked",
+        "/delete c-1",
+        "/resume c-1",
+        "/cancel",
+        "/answer q-1 1",
+        "/improve on",
+        "<@99> !delete c-1",
+        "<@!99> /cancel",
+    ] {
+        let msg = gateway::GuildMessage {
+            channel_id: id("502"),
+            message_id: id("801"),
+            author_id: id("2"),
+            author_is_bot: false,
+            content: command.into(),
+            mentions_bot: true,
+        };
+        assert_eq!(
+            plan_guild_message(&settings, &policy, bot_id, &msg),
+            GuildAction::Ignore,
+            "allowlisted non-operator must never execute command: {command}"
+        );
+    }
+
+    // Plain literal text from the allowlisted non-operator still routes strictly to chat-team.
+    let plain = gateway::GuildMessage {
+        channel_id: id("502"),
+        message_id: id("802"),
+        author_id: id("2"),
+        author_is_bot: false,
+        content: "<@99> summarize today's alerts".into(),
+        mentions_bot: true,
+    };
+    assert_eq!(
+        plan_guild_message(&settings, &policy, bot_id, &plain),
+        GuildAction::SendChat {
+            chat_id: "chat-team".into(),
+            text: "summarize today's alerts".into(),
+            allow_commands: false,
+        }
+    );
+}
+
+#[test]
+fn unlinked_guild_channel_fails_closed_and_never_routes_to_operator_private_dm() {
+    let policy: Policy = serde_json::from_str(
+        r#"{"channel_id":null,"principals":[{"label":"arch","user_id":"1","role":"architect"},{"label":"guest","user_id":"2","role":"user"}]}"#,
+    )
+    .unwrap();
+    let mut settings = channel::Settings::default();
+    settings
+        .upsert_binding(channel::ChannelBinding {
+            channel_id: "600".into(),
+            mode: channel::BindingMode::RespondAll,
+            chat_id: None,
+            label: Some("#unlinked".into()),
+            allowed_senders: vec!["2".into()],
+        })
+        .unwrap();
+
+    let bot_id = id("99");
+    for (author, content) in [
+        ("1", "hello"),
+        ("1", "<@99> hello"),
+        ("1", "<@99> !help"),
+        ("1", "<@99> !chats"),
+        ("2", "hello"),
+        ("2", "<@99> status"),
+    ] {
+        let msg = gateway::GuildMessage {
+            channel_id: id("600"),
+            message_id: id("900"),
+            author_id: id(author),
+            author_is_bot: false,
+            content: content.into(),
+            mentions_bot: true,
+        };
+        assert_eq!(
+            plan_guild_message(&settings, &policy, bot_id, &msg),
+            GuildAction::Ignore,
+            "unlinked guild channel must fail closed for author={author} content={content:?}"
+        );
+    }
+}

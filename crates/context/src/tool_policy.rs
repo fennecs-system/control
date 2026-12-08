@@ -153,6 +153,9 @@ policies! {
     "control.limits.set" => (Chat,true,Hidden,true),
     "control.usage.stats" => (Chat,false,Read,true),
     "control.chat.model" => (Chat,true,Hidden,true),
+    "control.channels.bindings" => (Chat,false,Read,true),
+    "control.channel.bind" => (Chat,false,Hidden,true),
+    "control.channel.unbind" => (Chat,false,Hidden,true),
 }
 pub fn lookup(name: &str) -> Option<&'static Policy> {
     POLICIES.iter().find(|p| p.name == name)

@@ -169,6 +169,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
             let value = global.connect()?.tool(tool, arguments)?;
             print_json(&value)
         }
+        Some("channels") => {
+            let (tool, arguments) = parse_channels_command(tail)?;
+            let value = global.connect()?.tool(tool, arguments)?;
+            print_json(&value)
+        }
         Some("google") => {
             let (name, arguments) = control_client::integrations::request("google", &tail.join(" "))?;
             let value = global.connect()?.tool(name, arguments)?;
@@ -243,7 +248,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             worker::check(&spawner)
         }
         Some("--discord-channel") => Err(io::Error::other(
-            "Server-channel access is disabled. Control is DM-only.",
+            "Use `control channels bind CHANNEL_ID --mode post_only|mention_only|respond_all` to bind a server channel.",
         )),
         Some("open") => access::command(tail),
         Some("--bind-discord") => {
@@ -929,6 +934,100 @@ fn parse_models_list_command(args: &[String]) -> io::Result<(&'static str, Value
     Ok(("control.models.list", json!({})))
 }
 
+fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control channels bindings [--adapter NAME] | bind CHANNEL_ID --mode post_only|mention_only|respond_all [--chat CHAT_ID] [--label NAME] [--adapter NAME] [--allow-sender ID]... | unbind CHANNEL_ID [--adapter NAME]";
+    match args.first().map(String::as_str) {
+        Some("bindings") => {
+            let mut body = serde_json::Map::new();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--adapter" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        body.insert("adapter".into(), json!(value));
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            Ok(("control.channels.bindings", Value::Object(body)))
+        }
+        Some("bind") => {
+            let channel_id = args
+                .get(1)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| io::Error::other(USAGE))?;
+            let mut body = serde_json::Map::new();
+            body.insert("channel_id".into(), json!(channel_id));
+            let mut mode: Option<&str> = None;
+            let mut allowed_senders: Vec<String> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--mode" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        if control_protocol::channel::BindingMode::parse(value).is_none() {
+                            return Err(io::Error::other(
+                                "Mode must be post_only, mention_only, or respond_all.",
+                            ));
+                        }
+                        mode = Some(value.as_str());
+                        i += 2;
+                    }
+                    "--chat" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        body.insert("chat_id".into(), json!(value));
+                        i += 2;
+                    }
+                    "--label" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        body.insert("label".into(), json!(value));
+                        i += 2;
+                    }
+                    "--adapter" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        body.insert("adapter".into(), json!(value));
+                        i += 2;
+                    }
+                    "--allow-sender" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        allowed_senders.push(value.clone());
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            let mode = mode.ok_or_else(|| io::Error::other(USAGE))?;
+            body.insert("mode".into(), json!(mode));
+            if !allowed_senders.is_empty() {
+                body.insert("allowed_senders".into(), json!(allowed_senders));
+            }
+            Ok(("control.channel.bind", Value::Object(body)))
+        }
+        Some("unbind") => {
+            let channel_id = args
+                .get(1)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| io::Error::other(USAGE))?;
+            let mut body = serde_json::Map::new();
+            body.insert("channel_id".into(), json!(channel_id));
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--adapter" => {
+                        let value = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        body.insert("adapter".into(), json!(value));
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            Ok(("control.channel.unbind", Value::Object(body)))
+        }
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
 fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     const USAGE: &str = "Usage: control github dispatch WORKFLOW [--repo OWNER/REPO] [--ref REF] [--input KEY=VAL]...";
     let workflow = args
@@ -971,7 +1070,7 @@ fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, V
 
 fn print_help() {
     println!(
-        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
 serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
 web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
 auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
@@ -985,6 +1084,7 @@ rooms list | read ROOM | post ROOM MSG | claims ROOM | plan ROOM | release ROOM 
 knowledge list | graph | neighbors TARGET [--depth N] [--kind KIND]... | subgraph SEED... [--max-nodes N] | stale | search QUERY | read NAME | save NAME [--body TEXT]: inspect, query and save knowledge notes and typed graph\n\
 runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID: inspect and control runs\n\
 limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\n\
+channels bindings [--adapter NAME] | bind CHANNEL_ID --mode post_only|mention_only|respond_all [--chat ID] [--label NAME] [--adapter NAME] | unbind CHANNEL_ID [--adapter NAME]: manage external channel bindings\n\
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\
 apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
 discord --enable: listen to this node's configured DMs\n\

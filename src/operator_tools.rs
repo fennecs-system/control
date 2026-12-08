@@ -281,6 +281,54 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
+        json!({
+            "name": "control.channels.bindings",
+            "description": "List configured external channel bindings across messaging adapters, optionally filtered by adapter name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "adapter": {"type": "string", "minLength": 1, "maxLength": 64}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.channel.bind",
+            "description": "Create or update an explicit external channel binding (post_only, mention_only, or respond_all), optionally linked to a specific Control chat or bot DM.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "adapter": {"type": "string", "minLength": 1, "maxLength": 64, "default": "discord"},
+                    "channel_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "mode": {"type": "string", "enum": ["post_only", "mention_only", "respond_all"]},
+                    "chat_id": {"type": ["string", "null"], "maxLength": 100},
+                    "label": {"type": ["string", "null"], "maxLength": 64},
+                    "allowed_senders": {
+                        "type": "array",
+                        "maxItems": control_protocol::channel::MAX_ALLOWED_SENDERS,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 64}
+                    }
+                },
+                "required": ["channel_id", "mode"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.channel.unbind",
+            "description": "Remove an explicit external channel binding from a messaging adapter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "adapter": {"type": "string", "minLength": 1, "maxLength": 64, "default": "discord"},
+                    "channel_id": {"type": "string", "minLength": 1, "maxLength": 64}
+                },
+                "required": ["channel_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
     ]
 }
 
@@ -666,6 +714,69 @@ pub(crate) fn limits_read(state: &State) -> Value {
 
 pub(crate) fn usage_stats(state: &State, arguments: &Value) -> Result<Value, &'static str> {
     crate::usage::stats_json(state, arguments, crate::config::unix_seconds())
+}
+
+pub(crate) fn known_adapter(name: &str) -> bool {
+    control_protocol::channel::ADAPTERS
+        .iter()
+        .any(|(adapter, _)| *adapter == name)
+}
+
+pub(crate) fn channels_bindings(arguments: &Value) -> Result<Value, &'static str> {
+    channels_bindings_with(arguments, control_protocol::channel::all_settings)
+}
+
+pub(crate) fn channels_bindings_with(
+    arguments: &Value,
+    load_all: impl FnOnce() -> std::collections::BTreeMap<String, control_protocol::channel::Settings>,
+) -> Result<Value, &'static str> {
+    let map = arguments.as_object().ok_or("Expected a JSON object.")?;
+    if !map.keys().all(|k| k == "adapter") {
+        return Err("Unexpected parameter for control.channels.bindings; only adapter is accepted.");
+    }
+    let filter = match map.get("adapter") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || !known_adapter(trimmed) {
+                return Err("Unknown messaging adapter.");
+            }
+            Some(trimmed)
+        }
+        Some(_) => return Err("Expected adapter to be a string."),
+    };
+    let all = load_all();
+    let mut adapters = Vec::new();
+    let mut flat = Vec::new();
+    for (name, title) in control_protocol::channel::ADAPTERS {
+        if filter.is_some_and(|want| want != *name) {
+            continue;
+        }
+        let settings = all.get(*name).cloned().unwrap_or_default();
+        for binding in &settings.bindings {
+            flat.push(json!({
+                "adapter": *name,
+                "channel_id": binding.channel_id,
+                "mode": binding.mode.as_str(),
+                "chat_id": binding.chat_id,
+                "label": binding.label,
+                "allowed_senders": binding.allowed_senders,
+            }));
+        }
+        adapters.push(json!({
+            "adapter": *name,
+            "title": *title,
+            "enabled": settings.enabled,
+            "prefix": settings.prefix,
+            "needs_guild_intents": settings.needs_guild_intents(),
+            "bindings": settings.bindings,
+        }));
+    }
+    Ok(json!({
+        "adapters": adapters,
+        "bindings": flat,
+        "count": flat.len(),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,6 +1258,170 @@ pub(crate) fn chat_model(
         }),
         Effects::none(),
     ))
+}
+
+pub(crate) fn channel_bind(state: &State, arguments: &Value) -> Result<Value, &'static str> {
+    channel_bind_with(
+        arguments,
+        |chat_id| state.chats.iter().any(|c| c.id == chat_id),
+        control_protocol::channel::settings,
+        control_protocol::channel::save_settings,
+    )
+}
+
+pub(crate) fn channel_bind_unlocked(shared: &Store, arguments: &Value) -> Result<Value, &'static str> {
+    channel_bind_with(
+        arguments,
+        |chat_id| {
+            shared
+                .read(|state| state.chats.iter().any(|c| c.id == chat_id))
+                .unwrap_or(false)
+        },
+        control_protocol::channel::settings,
+        control_protocol::channel::save_settings,
+    )
+}
+
+pub(crate) fn channel_bind_with(
+    arguments: &Value,
+    chat_exists: impl FnOnce(&str) -> bool,
+    load: impl FnOnce(&str) -> control_protocol::channel::Settings,
+    save: impl FnOnce(&str, control_protocol::channel::Settings) -> Result<(), &'static str>,
+) -> Result<Value, &'static str> {
+    let map = arguments.as_object().ok_or("Expected a JSON object.")?;
+    if !map.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "adapter" | "channel_id" | "mode" | "chat_id" | "label" | "allowed_senders"
+        )
+    }) {
+        return Err("Unexpected parameter for control.channel.bind.");
+    }
+    let adapter = match map.get("adapter") {
+        None | Some(Value::Null) => "discord",
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => return Err("Expected adapter to be a string."),
+    };
+    if !known_adapter(adapter) {
+        return Err("Unknown messaging adapter.");
+    }
+    let channel_id = map
+        .get("channel_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or("Missing channel_id.")?;
+    let mode_raw = map.get("mode").and_then(Value::as_str).ok_or("Missing binding mode.")?;
+    let mode = control_protocol::channel::BindingMode::parse(mode_raw)
+        .ok_or("Mode must be post_only, mention_only, or respond_all.")?;
+    let chat_id = match map.get("chat_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                if !crate::chat::valid_id(trimmed) {
+                    return Err("Invalid chat ID.");
+                }
+                if !chat_exists(trimmed) {
+                    return Err("Chat not found.");
+                }
+                Some(trimmed.to_owned())
+            }
+        }
+        Some(_) => return Err("Expected chat_id to be a string or null."),
+    };
+    let label = match map.get("label") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Some(_) => return Err("Expected label to be a string or null."),
+    };
+    let allowed_senders = match map.get("allowed_senders") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(|s| s.trim().to_owned())
+                    .ok_or("Expected allowed_senders entries to be strings.")
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("Expected allowed_senders to be an array of strings."),
+    };
+    let binding = control_protocol::channel::ChannelBinding {
+        channel_id: channel_id.to_owned(),
+        mode,
+        chat_id,
+        label,
+        allowed_senders,
+    };
+    let mut settings = load(adapter);
+    settings.upsert_binding(binding.clone())?;
+    let needs_guild_intents = settings.needs_guild_intents();
+    let count = settings.bindings.len();
+    save(adapter, settings)?;
+    Ok(json!({
+        "ok": true,
+        "adapter": adapter,
+        "binding": binding,
+        "needs_guild_intents": needs_guild_intents,
+        "count": count,
+    }))
+}
+
+pub(crate) fn channel_unbind(arguments: &Value) -> Result<Value, &'static str> {
+    channel_unbind_with(
+        arguments,
+        control_protocol::channel::settings,
+        control_protocol::channel::save_settings,
+    )
+}
+
+pub(crate) fn channel_unbind_with(
+    arguments: &Value,
+    load: impl FnOnce(&str) -> control_protocol::channel::Settings,
+    save: impl FnOnce(&str, control_protocol::channel::Settings) -> Result<(), &'static str>,
+) -> Result<Value, &'static str> {
+    let map = arguments.as_object().ok_or("Expected a JSON object.")?;
+    if !map.keys().all(|k| matches!(k.as_str(), "adapter" | "channel_id")) {
+        return Err("Unexpected parameter for control.channel.unbind.");
+    }
+    let adapter = match map.get("adapter") {
+        None | Some(Value::Null) => "discord",
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => return Err("Expected adapter to be a string."),
+    };
+    if !known_adapter(adapter) {
+        return Err("Unknown messaging adapter.");
+    }
+    let channel_id = map
+        .get("channel_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| control_protocol::channel::ChannelBinding::valid_channel_id(id))
+        .ok_or("Missing or invalid channel_id.")?;
+    let mut settings = load(adapter);
+    let removed = settings.remove_binding(channel_id);
+    let needs_guild_intents = settings.needs_guild_intents();
+    let count = settings.bindings.len();
+    if removed {
+        save(adapter, settings)?;
+    }
+    Ok(json!({
+        "ok": true,
+        "adapter": adapter,
+        "channel_id": channel_id,
+        "removed": removed,
+        "needs_guild_intents": needs_guild_intents,
+        "count": count,
+    }))
 }
 
 #[cfg(test)]

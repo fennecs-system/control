@@ -1,7 +1,7 @@
 use super::{components, delivery::Snapshot, gateway, permissions as discord_permissions};
 use control_client::{
     channel::{self, Channel, Inbound, Posted, Recipient},
-    operator,
+    chats, operator,
 };
 use control_config as config;
 use control_identity as identity;
@@ -13,9 +13,13 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -158,15 +162,167 @@ fn posted(sent: Sent) -> Posted {
         Err(None) => Posted::Refused,
     }
 }
-/// Discord as an operator channel transport: DMs only, replies by message
-/// reference, requests as embeds with buttons (pressed through the gateway).
+/// Desired gateway intents for the current channel bindings: `0` when only
+/// DMs / buttons / `post_only` channels are configured, or
+/// `GUILD_MESSAGE_INTENTS` when at least one binding listens for inbound guild
+/// messages.
+fn desired_gateway_intents(settings: &channel::Settings) -> u64 {
+    if settings.needs_guild_intents() {
+        gateway::GUILD_MESSAGE_INTENTS
+    } else {
+        0
+    }
+}
+/// Whether `user_id` is an architect/operator in the node's Discord policy.
+fn is_discord_operator(policy: &Policy, user_id: DiscordId) -> bool {
+    policy
+        .principals
+        .iter()
+        .any(|principal| principal.role == identity::Role::Architect && principal.user_id == Some(user_id))
+}
+/// Pure check for whether Control is allowed to post to `channel`: either an
+/// explicitly configured binding in `channels.json` or an authorized DM binding.
+fn channel_write_allowed(
+    channel: DiscordId,
+    settings: &channel::Settings,
+    bindings: &DmBindings,
+    policy: &Policy,
+) -> bool {
+    if settings.allows_outbound(&channel.to_string()) {
+        return true;
+    }
+    bindings.recipients.iter().any(|r| {
+        r.channel_id == channel
+            && policy
+                .authorize_with_dms(
+                    &Actor::DiscordDm {
+                        user_id: r.user_id,
+                        channel_id: channel,
+                    },
+                    Action::Task,
+                    bindings,
+                )
+                .is_ok()
+    })
+}
+/// Planned handling of one guild channel `MESSAGE_CREATE` event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GuildAction {
+    Ignore,
+    /// Operator-only command scoped strictly to the channel's pinned `chat_id`.
+    OperatorCommand {
+        to: Recipient,
+        routed: channel::Routed,
+        text: String,
+    },
+    /// Message sent strictly to the channel's pinned `chat_id`.
+    /// `allow_commands` is `true` only for verified node operators; for
+    /// allowlisted non-operators it is always `false` (plain literal text only).
+    SendChat {
+        chat_id: String,
+        text: String,
+        allow_commands: bool,
+    },
+}
+/// Pure routing decision for an inbound guild channel message.
+/// Fails closed for unbound channels, unlinked bindings (`chat_id == None`),
+/// unauthorized senders, `PostOnly` channels, unmentioned messages in
+/// `MentionOnly` channels, bot/self messages, non-operator commands, and
+/// cross-chat operator navigation/decision commands.
+fn plan_guild_message(
+    settings: &channel::Settings,
+    policy: &Policy,
+    bot_id: DiscordId,
+    msg: &gateway::GuildMessage,
+) -> GuildAction {
+    if msg.author_is_bot || msg.author_id == bot_id {
+        return GuildAction::Ignore;
+    }
+    let channel_id = msg.channel_id.to_string();
+    let author_id = msg.author_id.to_string();
+    let is_operator = is_discord_operator(policy, msg.author_id);
+    if !settings.allows_inbound(&channel_id, &author_id, is_operator, msg.mentions_bot) {
+        return GuildAction::Ignore;
+    }
+    let Some(binding) = settings.binding(&channel_id) else {
+        return GuildAction::Ignore;
+    };
+    // Fail closed: guild inbound routing requires an explicit channel-bound
+    // chat_id and never falls back to an operator's private/active DM.
+    let Some(chat_id) = binding.chat_id.as_deref() else {
+        return GuildAction::Ignore;
+    };
+    let cleaned = gateway::strip_bot_mention(&msg.content, bot_id);
+    if cleaned.is_empty() {
+        return GuildAction::Ignore;
+    }
+    let command = settings.command(&cleaned);
+    let looks_like_command = cleaned.starts_with('/') || command.starts_with('/');
+    if !is_operator {
+        // Allowlisted non-operators may only send plain literal messages scoped
+        // strictly to `binding.chat_id` — never channel or slash commands.
+        if looks_like_command {
+            return GuildAction::Ignore;
+        }
+        return GuildAction::SendChat {
+            chat_id: chat_id.to_owned(),
+            text: cleaned,
+            allow_commands: false,
+        };
+    }
+    let to = Recipient {
+        person: author_id,
+        conversation: channel_id,
+        home: Some(chat_id.to_owned()),
+    };
+    if command == "/help" {
+        return GuildAction::OperatorCommand {
+            to,
+            routed: channel::Routed::Help,
+            text: cleaned,
+        };
+    }
+    if let Some(navigation) = chats::navigation(&command) {
+        // Keep guild channels strictly pinned to `binding.chat_id`: reject
+        // cross-chat navigation (/chats, /resume, /new, /delete) so even
+        // operators cannot silently switch or delete arbitrary private DMs.
+        return match navigation {
+            chats::Navigation::Genes
+            | chats::Navigation::Use(_)
+            | chats::Navigation::Personas
+            | chats::Navigation::Persona(_)
+            | chats::Navigation::Rename(_) => GuildAction::OperatorCommand {
+                to,
+                routed: channel::Routed::Navigate(navigation),
+                text: cleaned,
+            },
+            chats::Navigation::List
+            | chats::Navigation::Open(_)
+            | chats::Navigation::New
+            | chats::Navigation::Delete(_) => GuildAction::Ignore,
+        };
+    }
+    // Reject cross-chat operator gate decisions (!port, !bot, !folder, !knowledge, !grant)
+    // in guild channels; decide those in private DMs or the operator UI.
+    if operator::named(&command).is_some() {
+        return GuildAction::Ignore;
+    }
+    GuildAction::SendChat {
+        chat_id: chat_id.to_owned(),
+        text: cleaned,
+        allow_commands: true,
+    }
+}
+/// Discord as an operator channel transport: DMs plus explicitly bound server
+/// channels, replies by message reference, requests as embeds with buttons
+/// (pressed through the gateway).
 impl channel::Transport for Bridge {
     fn capabilities(&self) -> channel::Capabilities {
         channel::Capabilities {
             replies: true,
             buttons: true,
             edits: true,
-            direct_only: true,
+            direct_only: false,
             max_text: 1800,
             ..Default::default()
         }
@@ -410,7 +566,8 @@ impl Bridge {
             }
             reports.push(json!({"guild_id":id,"administrator_or_owner":admin,"channels_evaluated":evaluated,"channels_with_view_permission":visible,"visible_channel_types":visible_types,"channels_with_view_and_history_permission":history,"channels_with_manage_permissions_capability":manage,"channels_with_unknown_permissions":unknown}));
         }
-        let report = json!({"dm_only_bridge":true,"audit_server_message_requests_made":0,"audit_server_permission_changes_made":0,"membership_list_complete":guilds.len()<200,"servers":reports});
+        let bound_channels = channel::settings(CHANNEL).bindings.len();
+        let report = json!({"dm_only_bridge":bound_channels == 0,"bound_channels":bound_channels,"audit_server_message_requests_made":0,"audit_server_permission_changes_made":0,"membership_list_complete":guilds.len()<200,"servers":reports});
         checkpoint(
             config::state("discord-permission-audit.json")?,
             &serde_json::to_vec(&report).map_err(|_| "Could not encode permission audit")?,
@@ -514,8 +671,8 @@ impl Bridge {
             tag: components::tag(),
         })
     }
-    fn status(&self, routes: &[Route], ready: bool, message: &str) {
-        let value = json!({"ready":ready,"updated_unix":now(),"message":message,"bot_id":self.bot_id,"bot_name":self.bot_name,"dm_users":routes.iter().filter_map(|r|r.recipient).collect::<Vec<_>>(),"transport":"REST / direct messages; gateway for buttons"});
+    fn status(&self, routes: &[Route], bound_channels: usize, ready: bool, message: &str) {
+        let value = json!({"ready":ready,"updated_unix":now(),"message":message,"bot_id":self.bot_id,"bot_name":self.bot_name,"dm_users":routes.iter().filter_map(|r|r.recipient).collect::<Vec<_>>(),"bound_channels":bound_channels,"transport":"REST / direct messages; gateway for buttons and bound channels"});
         if let (Ok(bytes), Ok(path)) = (serde_json::to_vec(&value), config::state("discord-status.json")) {
             let _ = checkpoint(path, &bytes);
         }
@@ -588,22 +745,30 @@ impl Bridge {
         };
         self.send_body(channel, &body).map_err(Failure::sent)
     }
-    /// Only bound DM channels whose recipient may run tasks are written to.
+    /// Posts Markdown split across Discord's character limit cleanly.
+    fn send_markdown(&self, channel: DiscordId, content: &str, key_prefix: Option<&str>) -> Sent {
+        let parts = channel::split(content, 1800);
+        let mut last = None;
+        for (index, part) in parts.iter().enumerate() {
+            let key = key_prefix.map(|prefix| nonce(&format!("{prefix}:{index}")));
+            last = self.send(channel, part, key.as_deref())?;
+        }
+        Ok(last)
+    }
+    /// Only bound DM channels whose recipient may run tasks, or channels
+    /// explicitly configured in `channels.json`, are written to.
     fn allowed(&self, channel: DiscordId) -> Result<(), Option<Duration>> {
+        let settings = channel::settings(CHANNEL);
+        if settings.allows_outbound(&channel.to_string()) {
+            return Ok(());
+        }
         let bindings = DmBindings::load().map_err(|_| Some(Duration::from_secs(5)))?;
-        let mut authorize = identity::authorizer();
-        let allowed = bindings.recipients.iter().any(|r| {
-            r.channel_id == channel
-                && authorize(
-                    &Actor::DiscordDm {
-                        user_id: r.user_id,
-                        channel_id: channel,
-                    },
-                    Action::Task,
-                )
-                .is_ok()
-        });
-        if allowed { Ok(()) } else { Err(None) }
+        let policy = Policy::load().map_err(|_| Some(Duration::from_secs(5)))?;
+        if channel_write_allowed(channel, &settings, &bindings, &policy) {
+            Ok(())
+        } else {
+            Err(None)
+        }
     }
     /// Posts a message body, with the credential redacted from its text.
     fn send_body(&self, channel: DiscordId, body: &Value) -> Result<Option<DiscordId>, Failure> {
@@ -655,6 +820,40 @@ impl Bridge {
         );
         if let channel::Pressed::Reply(text) = pressed {
             let _ = self.reply(route.channel, &text);
+        }
+    }
+    /// Handles a guild channel `MESSAGE_CREATE` event strictly for explicitly
+    /// bound channels with a pinned `chat_id` and authorized senders.
+    fn guild_message(&self, seen: &mut SeenMessages, msg: &gateway::GuildMessage) {
+        if !seen.insert(msg.message_id) {
+            return;
+        }
+        let settings = channel::settings(CHANNEL);
+        let Ok(policy) = Policy::load() else {
+            return;
+        };
+        match plan_guild_message(&settings, &policy, self.bot_id, msg) {
+            GuildAction::Ignore => {}
+            GuildAction::OperatorCommand { to, routed, text } => {
+                let mut channel = self.channel.borrow_mut();
+                // Guarantee the command applies strictly to `to.home` (`binding.chat_id`),
+                // never to any stale `ledger.active` selection.
+                channel.ledger.select(&to, None);
+                let outcome = channel.run(self, &settings, &to, routed, &text);
+                drop(channel);
+                let _ = self.send_markdown(msg.channel_id, &outcome, None);
+            }
+            GuildAction::SendChat {
+                chat_id,
+                text,
+                allow_commands,
+            } => {
+                let outcome = self
+                    .channel
+                    .borrow_mut()
+                    .send_bound_chat(&settings, &chat_id, &text, allow_commands);
+                let _ = self.send_markdown(msg.channel_id, &outcome, None);
+            }
         }
     }
     fn receive(&self, route: &Route, cursors: &mut HashMap<String, String>) -> Result<bool, &'static str> {
@@ -992,6 +1191,27 @@ impl Outbound {
         Ok(())
     }
 }
+/// Bounded deduplication set for gateway guild messages so reconnects never replay a turn.
+#[derive(Default)]
+struct SeenMessages {
+    set: HashSet<DiscordId>,
+    order: VecDeque<DiscordId>,
+}
+impl SeenMessages {
+    const LIMIT: usize = 1024;
+    fn insert(&mut self, id: DiscordId) -> bool {
+        if !self.set.insert(id) {
+            return false;
+        }
+        self.order.push_back(id);
+        while self.order.len() > Self::LIMIT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        true
+    }
+}
 fn run(spawner: &control_effect::spawn::Spawner, check_only: bool) -> Result<(), &'static str> {
     Policy::load()?;
     fs::create_dir_all(config::state("discord-inbox")?).map_err(|_| "Could not create bridge inbox.")?;
@@ -1003,17 +1223,24 @@ fn run(spawner: &control_effect::spawn::Spawner, check_only: bool) -> Result<(),
     }
     let bridge = Bridge::connect(spawner)?;
     let mut routes = bridge.routes(&[])?;
-    if routes.is_empty() {
-        return Err("No accessible bound Discord DM recipients.");
+    let initial_settings = channel::settings(CHANNEL);
+    if routes.is_empty() && initial_settings.bindings.is_empty() {
+        return Err("No accessible bound Discord DM recipients or channel bindings.");
     }
     println!(
-        "Discord bot: {} / {}. DM conversations: {}.",
+        "Discord bot: {} / {}. DM conversations: {}. Bound channels: {}.",
         bridge.bot_name,
         bridge.bot_id,
-        routes.iter().filter(|r| r.recipient.is_some()).count()
+        routes.iter().filter(|r| r.recipient.is_some()).count(),
+        initial_settings.bindings.len()
     );
     if check_only {
-        bridge.status(&routes, false, "Connection checked; bridge not started.");
+        bridge.status(
+            &routes,
+            initial_settings.bindings.len(),
+            false,
+            "Connection checked; bridge not started.",
+        );
         return Ok(());
     }
     let mut cursors: HashMap<String, String> = load_json(config::state("discord-cursors.json")?);
@@ -1022,7 +1249,15 @@ fn run(spawner: &control_effect::spawn::Spawner, check_only: bool) -> Result<(),
         undelivered: load_json(config::state("discord-undelivered.json")?),
         ..Default::default()
     };
-    let presses = gateway::spawn(spawner, bridge.token.clone(), bridge.tag.clone());
+    let desired_intents = Arc::new(AtomicU64::new(desired_gateway_intents(&initial_settings)));
+    let events = gateway::spawn(
+        spawner,
+        bridge.token.clone(),
+        bridge.tag.clone(),
+        bridge.bot_id,
+        Arc::clone(&desired_intents),
+    );
+    let mut seen_guild = SeenMessages::default();
     let mut refresh = now();
     loop {
         if now().saturating_sub(refresh) >= 60 {
@@ -1050,23 +1285,33 @@ fn run(spawner: &control_effect::spawn::Spawner, check_only: bool) -> Result<(),
             eprintln!("{m}");
         }
         let (settings, recipients) = operators(&routes);
+        desired_intents.store(desired_gateway_intents(&settings), Ordering::Relaxed);
+        if routes.is_empty() && !settings.bindings.is_empty() {
+            ready = true;
+        }
         if let Err(m) = bridge.channel.borrow_mut().follow(&bridge, &settings, &recipients) {
             eprintln!("{m}");
         }
         bridge.status(
             &routes,
+            settings.bindings.len(),
             ready,
             if ready {
-                "Listening for DMs from bound users."
+                if settings.bindings.is_empty() {
+                    "Listening for DMs from bound users."
+                } else {
+                    "Listening for DMs and bound channels."
+                }
             } else {
                 "Discord read unavailable; retrying."
             },
         );
-        // Wait for the next poll, deciding button presses as they arrive.
+        // Wait for the next poll, handling button presses and guild messages as they arrive.
         let next = std::time::Instant::now() + Duration::from_secs(3);
         loop {
-            match presses.recv_timeout(next.saturating_duration_since(std::time::Instant::now())) {
-                Ok(press) => bridge.press(&routes, &press),
+            match events.recv_timeout(next.saturating_duration_since(std::time::Instant::now())) {
+                Ok(gateway::GatewayEvent::Press(press)) => bridge.press(&routes, &press),
+                Ok(gateway::GatewayEvent::GuildMessage(message)) => bridge.guild_message(&mut seen_guild, &message),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
@@ -1086,7 +1331,9 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) {
         return;
     }
     if args.get(1).is_some_and(|a| a == "--channel") {
-        eprintln!("Server-channel access is disabled. Control is DM-only.");
+        eprintln!(
+            "Use `control channels bind CHANNEL_ID --mode post_only|mention_only|respond_all` to bind a server channel."
+        );
         std::process::exit(1);
     }
     if args.iter().any(|a| a == "--diagnose") {
@@ -1096,17 +1343,13 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) {
         }
         return;
     }
-    if args.get(1).is_some_and(|a| a == "--bind" || a == "--channel") {
+    if args.get(1).is_some_and(|a| a == "--bind") {
         let result = (|| -> Result<(), &'static str> {
             let mut policy = Policy::load()?;
-            if args[1] == "--bind" {
-                policy.bind(
-                    args.get(2).ok_or("Missing principal label")?,
-                    args.get(3).ok_or("Missing Discord ID")?.parse()?,
-                )?;
-            } else {
-                policy.channel_id = Some(args.get(2).ok_or("Missing channel ID")?.parse()?);
-            }
+            policy.bind(
+                args.get(2).ok_or("Missing principal label")?,
+                args.get(3).ok_or("Missing Discord ID")?.parse()?,
+            )?;
             policy.save()
         })();
         if let Err(m) = result {

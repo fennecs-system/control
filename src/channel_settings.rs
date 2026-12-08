@@ -1,35 +1,72 @@
 //! The web controls for messaging channels: operator forwarding (off by
-//! default) and the command prefix, saved to the generic `channels.json`
-//! that every channel adapter reads on each poll.
+//! default), command prefix, and explicit external channel bindings saved to
+//! the generic `channels.json` that every channel adapter reads on each poll.
 //! HTML rendering lives in `control_web::browser::channels_panel`.
-use crate::server::routes::Response;
+use crate::{server::routes::Response, store::Store};
 use control_protocol::channel;
+use std::collections::HashMap;
 
-/// Each adapter's forwarding toggle and prefix, for the Connections page.
+/// Each adapter's forwarding toggle, prefix, and bound channels for the Connections page.
 pub(crate) fn panel() -> String {
     let loaded: Vec<_> = channel::ADAPTERS
         .iter()
         .map(|(name, title)| (*name, *title, channel::settings(name)))
         .collect();
+    let binding_rows: Vec<Vec<_>> = loaded
+        .iter()
+        .map(|(_, _, settings)| {
+            settings
+                .bindings
+                .iter()
+                .map(|binding| control_web::browser::ChannelBindingRow {
+                    channel_id: &binding.channel_id,
+                    mode: binding.mode.as_str(),
+                    chat_id: binding.chat_id.as_deref(),
+                    label: binding.label.as_deref(),
+                    allowed_senders: binding.allowed_senders.len(),
+                })
+                .collect()
+        })
+        .collect();
     let rows: Vec<_> = loaded
         .iter()
-        .map(|(name, title, settings)| control_web::browser::ChannelRow {
+        .zip(&binding_rows)
+        .map(|((name, title, settings), bindings)| control_web::browser::ChannelRow {
             name,
             title,
             enabled: settings.enabled,
             prefix: &settings.prefix,
+            bindings,
         })
         .collect();
     control_web::browser::channels_panel(&rows)
 }
 
-/// `POST /tools/channels` from the Connections page.
-pub(crate) fn http(method: &str, path: &str, body: &[u8]) -> Option<Response> {
-    if path != "/tools/channels" {
+/// `POST /tools/channels`, `POST /tools/channels/bind`, and `POST /tools/channels/unbind`.
+pub(crate) fn http(state: &Store, method: &str, path: &str, body: &[u8]) -> Option<Response> {
+    if !matches!(
+        path,
+        "/tools/channels" | "/tools/channels/bind" | "/tools/channels/unbind"
+    ) {
         return None;
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
-    let result = update(method, &fields, channel::save_settings);
+    let result = match path {
+        "/tools/channels" => update(method, &fields, channel::settings, channel::save_settings),
+        "/tools/channels/bind" => bind(
+            method,
+            &fields,
+            |chat_id| {
+                state
+                    .read(|s| s.chats.iter().any(|chat| chat.id == chat_id))
+                    .unwrap_or(false)
+            },
+            channel::settings,
+            channel::save_settings,
+        ),
+        "/tools/channels/unbind" => unbind(method, &fields, channel::settings, channel::save_settings),
+        _ => unreachable!(),
+    };
     let back = "/?view=integrations";
     Some(match result {
         Ok(()) => Response::built(
@@ -48,24 +85,103 @@ pub(crate) fn http(method: &str, path: &str, body: &[u8]) -> Option<Response> {
         ),
     })
 }
+
+fn known_adapter(fields: &HashMap<String, String>) -> Result<&str, &'static str> {
+    let name = fields.get("channel").map(String::as_str).ok_or("Missing channel")?;
+    if !crate::operator_tools::known_adapter(name) {
+        return Err("Unknown channel");
+    }
+    Ok(name)
+}
+
 fn update(
     method: &str,
-    fields: &std::collections::HashMap<String, String>,
+    fields: &HashMap<String, String>,
+    load: impl FnOnce(&str) -> channel::Settings,
     save: impl FnOnce(&str, channel::Settings) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     if method != "POST" {
         return Err("Use POST");
     }
-    let name = fields.get("channel").map(String::as_str).ok_or("Missing channel")?;
-    if !channel::ADAPTERS.iter().any(|(adapter, _)| *adapter == name) {
-        return Err("Unknown channel");
-    }
-    let mut settings = channel::settings(name);
+    let name = known_adapter(fields)?;
+    let mut settings = load(name);
     settings.enabled = fields.get("enabled").is_some_and(|value| value == "yes");
     settings.prefix = fields
         .get("prefix")
         .map_or(settings.prefix, |prefix| prefix.trim().to_owned());
     save(name, settings)
+}
+
+fn bind(
+    method: &str,
+    fields: &HashMap<String, String>,
+    chat_exists: impl FnOnce(&str) -> bool,
+    load: impl FnOnce(&str) -> channel::Settings,
+    save: impl FnOnce(&str, channel::Settings) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    if method != "POST" {
+        return Err("Use POST");
+    }
+    let name = known_adapter(fields)?;
+    let channel_id = fields
+        .get("channel_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or("Missing channel ID")?;
+    let mode_raw = fields.get("mode").map(String::as_str).ok_or("Missing binding mode")?;
+    let mode = channel::BindingMode::parse(mode_raw).ok_or("Mode must be post_only, mention_only, or respond_all.")?;
+    let chat_id = match fields.get("chat_id").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(id) => {
+            if !crate::chat::valid_id(id) {
+                return Err("Invalid chat ID.");
+            }
+            if !chat_exists(id) {
+                return Err("Chat not found.");
+            }
+            Some(id.to_owned())
+        }
+    };
+    let label = fields
+        .get("label")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut settings = load(name);
+    let allowed_senders = settings
+        .binding(channel_id)
+        .map(|existing| existing.allowed_senders.clone())
+        .unwrap_or_default();
+    settings.upsert_binding(channel::ChannelBinding {
+        channel_id: channel_id.to_owned(),
+        mode,
+        chat_id,
+        label,
+        allowed_senders,
+    })?;
+    save(name, settings)
+}
+
+fn unbind(
+    method: &str,
+    fields: &HashMap<String, String>,
+    load: impl FnOnce(&str) -> channel::Settings,
+    save: impl FnOnce(&str, channel::Settings) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    if method != "POST" {
+        return Err("Use POST");
+    }
+    let name = known_adapter(fields)?;
+    let channel_id = fields
+        .get("channel_id")
+        .map(|s| s.trim())
+        .filter(|id| channel::ChannelBinding::valid_channel_id(id))
+        .ok_or("Missing or invalid channel ID")?;
+    let mut settings = load(name);
+    if settings.remove_binding(channel_id) {
+        save(name, settings)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
