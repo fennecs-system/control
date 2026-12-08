@@ -1134,3 +1134,367 @@ fn transcript_working_indicator_is_purple_and_distinct_from_queued_and_settled_t
     assert_eq!(html.matches("turn-working").count(), 1);
     assert_eq!(html.matches("turn-queued").count(), 1);
 }
+
+#[test]
+fn running_turn_renders_visible_live_steps_checklist_and_caps_earlier_steps() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "Run diagnostics", "test").unwrap();
+    let run = &mut state.runtime.runs[0];
+    run.status = RunStatus::Running;
+    let long_cmd = format!("cargo test --package control-core {}", "x".repeat(120));
+    let mut activity = vec![
+        crate::usage::Activity {
+            id: "diff-1".into(),
+            kind: "file_change".into(),
+            text: "src/lib.rs".into(),
+            output: "@@ -1 +1 @@\n-a\n+b".into(),
+            status: "completed".into(),
+        },
+        crate::usage::Activity {
+            id: "msg-1".into(),
+            kind: "message".into(),
+            text: "Checking status".into(),
+            output: String::new(),
+            status: "running".into(),
+        },
+        crate::usage::Activity {
+            id: "s-1".into(),
+            kind: "mcp_tool_call".into(),
+            text: "control_repo_read".into(),
+            output: "ok".into(),
+            status: "completed".into(),
+        },
+        crate::usage::Activity {
+            id: "s-2".into(),
+            kind: "command_execution".into(),
+            text: "cargo check --lib".into(),
+            output: "error".into(),
+            status: "failed".into(),
+        },
+        crate::usage::Activity {
+            id: "s-3".into(),
+            kind: "command_execution".into(),
+            text: "cargo\n  fmt   --check".into(),
+            output: String::new(),
+            status: "in_progress".into(),
+        },
+        crate::usage::Activity {
+            id: "s-4".into(),
+            kind: "mcp_tool_call".into(),
+            text: long_cmd,
+            output: String::new(),
+            status: "queued".into(),
+        },
+    ];
+    run.attempts.push(crate::usage::Attempt {
+        status: crate::usage::AttemptStatus::Running,
+        activity: activity.clone(),
+        ..Default::default()
+    });
+
+    let html = transcript(&state, &chat).unwrap().render();
+    let article = html
+        .split("<article class='assistant-message turn-running' aria-label='Control'>")
+        .nth(1)
+        .unwrap()
+        .split("</article>")
+        .next()
+        .unwrap();
+    assert!(
+        !article.contains("<details"),
+        "live steps must be outside <details>: {article}"
+    );
+    assert!(
+        article.contains(
+            "<span class='message-status turn-status turn-working' role='status'>Working…</span><ol class='live-steps' aria-label='Current steps'>"
+        ),
+        "{article}"
+    );
+    assert!(
+        article.contains("<li class='step-done'><span class='step-icon' aria-hidden='true'>✓</span><code>control_repo_read</code></li>"),
+        "{article}"
+    );
+    assert!(
+        article.contains("<li class='step-failed'><span class='step-icon' aria-hidden='true'>✕</span><code>cargo check --lib</code></li>"),
+        "{article}"
+    );
+    assert!(
+        article.contains("<li class='step-running'><span class='step-icon' aria-hidden='true'>●</span><code>cargo fmt --check</code></li>"),
+        "{article}"
+    );
+    // Truncated single-line label ends with ellipsis and stays within 100 chars.
+    let truncated_code = article
+        .rsplit("<code>")
+        .next()
+        .unwrap()
+        .split("</code>")
+        .next()
+        .unwrap();
+    assert!(truncated_code.ends_with('…'), "{truncated_code}");
+    assert!(truncated_code.chars().count() <= 100, "{truncated_code}");
+    assert!(!article.contains("src/lib.rs"));
+    assert!(!article.contains("Checking status"));
+    assert!(!article.contains("live-steps-earlier"));
+
+    // Exceeding 8 steps shows a subtle "+N earlier steps" hint and renders only the last 8.
+    for index in 5..=11 {
+        activity.push(crate::usage::Activity {
+            id: format!("s-{index}"),
+            kind: "mcp_tool_call".into(),
+            text: format!("step_{index}"),
+            output: String::new(),
+            status: if index == 11 {
+                "running".into()
+            } else {
+                "completed".into()
+            },
+        });
+    }
+    state.runtime.runs[0].attempts[0].activity = activity;
+    let capped = transcript(&state, &chat).unwrap().render();
+    assert!(
+        capped.contains("<li class='live-steps-earlier'>+3 earlier steps</li>"),
+        "{capped}"
+    );
+    let list = capped
+        .split("<ol class='live-steps' aria-label='Current steps'>")
+        .nth(1)
+        .unwrap()
+        .split("</ol>")
+        .next()
+        .unwrap();
+    assert!(!list.contains("control_repo_read"));
+    assert!(!list.contains("cargo check --lib"));
+    assert!(!list.contains("cargo fmt --check"));
+    assert!(list.contains("step_5"));
+    assert!(list.contains("step_11"));
+    assert_eq!(list.matches("<li class='step-").count(), 8);
+
+    // Cancelling turns also keep their live steps visible on the latest attempt.
+    state.runtime.runs[0].status = RunStatus::Cancelling;
+    let cancelling = transcript(&state, &chat).unwrap().render();
+    assert!(cancelling.contains("Stopping…"), "{cancelling}");
+    assert!(
+        cancelling.contains("<ol class='live-steps' aria-label='Current steps'>"),
+        "{cancelling}"
+    );
+}
+
+#[test]
+fn settled_turn_collapses_steps_into_details_without_live_steps() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "Check build", "test").unwrap();
+    let run = &mut state.runtime.runs[0];
+    run.status = RunStatus::Completed;
+    *run.result = "Build passed.".into();
+    let step = |id: &str, text: &str| crate::usage::Activity {
+        id: id.into(),
+        kind: "command_execution".into(),
+        text: text.into(),
+        output: "ok".into(),
+        status: "completed".into(),
+    };
+    run.attempts = vec![
+        crate::usage::Attempt {
+            status: crate::usage::AttemptStatus::Failed,
+            activity: vec![step("a1", "cargo check"), step("a2", "cargo test")],
+            ..Default::default()
+        },
+        crate::usage::Attempt {
+            status: crate::usage::AttemptStatus::Completed,
+            activity: vec![step("b1", "cargo test --lib")],
+            ..Default::default()
+        },
+    ];
+
+    let html = transcript(&state, &chat).unwrap().render();
+    assert!(!html.contains("live-steps"), "{html}");
+    assert!(!html.contains("Recent activity"), "{html}");
+    assert!(
+        html.contains("<details class='run-activity' data-transcript-key='0-0-activity'><summary>Steps · 2</summary>"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "<details class='run-activity' data-transcript-key='0-1-activity'><summary>Steps · 1 · attempt 2</summary>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn parallel_subagents_panel_shows_live_counts_callsigns_steps_and_waiting_state() {
+    let mut state = State::default();
+    let parent = create(&mut state);
+    send(&mut state, &parent, "Coordinate workers", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+
+    let worker_a = create(&mut state);
+    let worker_b = create(&mut state);
+    let worker_c = create(&mut state);
+    let grandchild = create(&mut state);
+    let foreign = create(&mut state);
+    state.chats[1].parent_chat = Some(parent.clone());
+    state.chats[2].parent_chat = Some(parent.clone());
+    state.chats[3].parent_chat = Some(parent.clone());
+    state.chats[4].parent_chat = Some(worker_a.clone());
+    state.chats[5].parent_chat = Some(parent.clone());
+    state.chats[5].actor = crate::identity::Actor::Unknown;
+
+    send(&mut state, &worker_a, "Fetch docs", "test").unwrap();
+    send(&mut state, &worker_b, "Run tests", "test").unwrap();
+    send(&mut state, &worker_c, "Ask operator", "test").unwrap();
+    send(&mut state, &grandchild, "Queued helper", "test").unwrap();
+    // Foreign-actor child run must never appear in parent's subagents panel.
+    let mut foreign_run = state.runtime.runs[1].clone();
+    foreign_run = foreign_run.with_id("foreign-run");
+    foreign_run.chat_id = Some(foreign.clone());
+    foreign_run.actor = crate::identity::Actor::Unknown;
+    foreign_run.status = RunStatus::Running;
+    state.runtime.runs.push(foreign_run);
+
+    state.runtime.runs[1].status = RunStatus::Running;
+    state.runtime.runs[1].attempts.push(crate::usage::Attempt {
+        status: crate::usage::AttemptStatus::Running,
+        activity: vec![
+            crate::usage::Activity {
+                id: "1".into(),
+                kind: "mcp_tool_call".into(),
+                text: "control_repo_read".into(),
+                output: String::new(),
+                status: "completed".into(),
+            },
+            crate::usage::Activity {
+                id: "2".into(),
+                kind: "mcp_tool_call".into(),
+                text: "control_web_fetch".into(),
+                output: String::new(),
+                status: "in_progress".into(),
+            },
+        ],
+        ..Default::default()
+    });
+    state.runtime.runs[2].status = RunStatus::Running;
+    state.runtime.runs[2].attempts.push(crate::usage::Attempt {
+        status: crate::usage::AttemptStatus::Running,
+        activity: vec![crate::usage::Activity {
+            id: "1".into(),
+            kind: "command_execution".into(),
+            text: format!("cargo test {}", "z".repeat(95)),
+            output: String::new(),
+            status: "running".into(),
+        }],
+        ..Default::default()
+    });
+    state.runtime.runs[3].status = RunStatus::Waiting;
+    state.runtime.runs[4].status = RunStatus::Queued;
+
+    let title_a = crate::callsigns::name_or_id(&state.chats, &worker_a).into_owned();
+    let title_b = crate::callsigns::name_or_id(&state.chats, &worker_b).into_owned();
+    let title_c = crate::callsigns::name_or_id(&state.chats, &worker_c).into_owned();
+    let title_g = crate::callsigns::name_or_id(&state.chats, &grandchild).into_owned();
+
+    // Parent actively running alongside 2 running + 1 queued + 1 waiting subagents.
+    let html = transcript(&state, &parent).unwrap().render();
+    assert!(
+        html.contains("<section class='dm-subagents' aria-label='Subagents' data-transcript-key='dm-subagents'>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("2 running in parallel · 1 queued · 1 waiting on you"),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "<li class='subagent-row subagent-running'><span class='subagent-icon' aria-hidden='true'>●</span><a target='_top' href='/dm/{worker_a}'>{title_a}</a><span class='subagent-detail'>Working · <code>control_web_fetch</code></span></li>"
+        )),
+        "{html}"
+    );
+    assert!(html.contains(&format!("href='/dm/{worker_b}'>{title_b}</a>")), "{html}");
+    assert!(
+        html.contains(&format!(
+            "<li class='subagent-row subagent-waiting'><span class='subagent-icon' aria-hidden='true'>?</span><a target='_top' href='/dm/{worker_c}'>{title_c}</a><span class='subagent-detail'>Waiting for your decision</span></li>"
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "<li class='subagent-row subagent-queued'><span class='subagent-icon' aria-hidden='true'>◌</span><a target='_top' href='/dm/{grandchild}'>{title_g}</a><span class='subagent-detail'>Queued</span></li>"
+        )),
+        "{html}"
+    );
+    assert!(!html.contains(&foreign), "foreign actor child must not leak: {html}");
+
+    // When parent is idle/settled while subagents are still active, show "Waiting on N subagents".
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[3].status = RunStatus::Completed;
+    state.runtime.runs[4].status = RunStatus::Failed;
+    let waiting_html = transcript(&state, &parent).unwrap().render();
+    assert!(
+        waiting_html.contains("Waiting on 2 subagents · 2 running in parallel"),
+        "{waiting_html}"
+    );
+    assert!(
+        waiting_html.contains("<span class='subagent-icon' aria-hidden='true'>✓</span>"),
+        "{waiting_html}"
+    );
+    assert!(
+        waiting_html.contains("<span class='subagent-icon' aria-hidden='true'>✕</span>"),
+        "{waiting_html}"
+    );
+}
+
+#[test]
+fn finished_subagents_collapse_cleanly_into_details() {
+    let mut state = State::default();
+    let parent = create(&mut state);
+    let child_a = create(&mut state);
+    let child_b = create(&mut state);
+    state.chats[1].parent_chat = Some(parent.clone());
+    state.chats[2].parent_chat = Some(parent.clone());
+    send(&mut state, &parent, "Ship it", "test").unwrap();
+    send(&mut state, &child_a, "Audit A", "test").unwrap();
+    send(&mut state, &child_b, "Audit B", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[1].status = RunStatus::Completed;
+    state.runtime.runs[2].status = RunStatus::Failed;
+
+    let title_a = crate::callsigns::name_or_id(&state.chats, &child_a).into_owned();
+    let title_b = crate::callsigns::name_or_id(&state.chats, &child_b).into_owned();
+
+    let html = transcript(&state, &parent).unwrap().render();
+    assert!(!html.contains("class='dm-subagents'"), "{html}");
+    assert!(
+        html.contains("<details class='run-activity' data-transcript-key='subagents'><summary>Subagents · 2 done</summary><ul class='subagent-list'>"),
+        "{html}"
+    );
+    assert!(html.contains(&format!("href='/dm/{child_a}'>{title_a}</a>")), "{html}");
+    assert!(html.contains(&format!("href='/dm/{child_b}'>{title_b}</a>")), "{html}");
+    assert!(html.contains("Done</span>"), "{html}");
+    assert!(html.contains("Failed</span>"), "{html}");
+}
+
+#[test]
+fn subagents_ignore_colliding_chat_ids_from_other_actors() {
+    let mut state = State::default();
+    let parent = create(&mut state);
+    let child = create(&mut state);
+    state.chats[1].parent_chat = Some(parent.clone());
+    state.chats[1].name = Some("Own Worker".into());
+    send(&mut state, &child, "Own task", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+
+    // A malformed foreign-actor session with a colliding chat ID must never
+    // leak its title or produce a duplicate subagent entry.
+    let mut colliding = state.chats[1].clone().into_inner();
+    colliding.actor = crate::identity::Actor::Unknown;
+    colliding.name = Some("Foreign Secret".into());
+    state.chats.push(colliding.into());
+
+    let html = transcript(&state, &parent).unwrap().render();
+    assert!(html.contains("Own Worker"), "{html}");
+    assert!(!html.contains("Foreign Secret"), "foreign actor title leaked: {html}");
+    assert_eq!(html.matches("class='subagent-row ").count(), 1, "{html}");
+}
