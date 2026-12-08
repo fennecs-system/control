@@ -55,13 +55,12 @@ Semantic washes:
 ## 4. Global Chrome, Headers & Breadcrumbs
 
 ### Top Header (`header` in `assets/index.html`)
-- Height: `73px` desktop (`50px` mobile `<= 580px`), sticky, `border-bottom: 1px solid var(--line)`.
+- Height: `73px` desktop (`50px` mobile `<= 720px` or height `<= 580px`), sticky, `border-bottom: 1px solid var(--line)`, `padding: 0 38px` desktop (`12px 16px` mobile).
 - **Left cluster (`.header-left`):**
-  1. Sidebar toggle (`.panel-toggle`, `34×34px`)
+  1. Sidebar toggle (`.panel-toggle`, `30×30px` desktop, `44×44px` mobile)
   2. **Clickable Breadcrumb (`.header-context`)** — present and consistent on **every** page (Manage pages do not use a different header style).
 - **Right cluster (`.header-right`):**
   1. Optional context link (`.discuss-page`)
-  2. Single `Local` node status link (`.node-link` + `.node-indicator`)
 
 ### Breadcrumb Rules (`crates/web/src/navigation.rs`)
 - Every ancestor segment is a clickable `<a>`; the current leaf is a `<span>` in `var(--text)`, separated by `<span class='slash' aria-hidden='true'>/</span>`.
@@ -74,15 +73,15 @@ Semantic washes:
 - **No duplicated back-links:** Never render an in-body `← Integrations` crumb when the top header already shows the clickable breadcrumb.
 
 ### Sidebars & State Persistence
-- **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` / `pages::shell_with_dms` / `pages::shell_with_heading` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting). Vertical order (matched in the mobile `#workspace-menu` popover):
-  1. **Brand (`.brand`):** `⌘ CONTROL` (no `/ 0.1` version suffix).
+- **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` / `pages::shell_with_dms` / `pages::shell_with_heading` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting). Every row shares one leading-icon axis (`x_icon = 27px`) and one text-start axis (`x_text = 53px`). Switches automatically to the mobile drawer at `max-width: 720px` or `max-height: 580px` (200% browser zoom). Vertical order (matched in the mobile `#workspace-menu` popover):
+  1. **Brand (`.brand`):** `⌘ CONTROL` (no `/ 0.1` version suffix), `73px` height matching `<header>` with a continuous `1px` bottom border.
   2. **`+ New DM` action link (`.sidebar-new-dm`):** fixed directly below the brand (`aria-current='page'` when on `/dms`), outside `[data-sidebar-dms]` so SSE updates never shift or blur it.
   3. **Workspace navigation (`<nav class="workspace-navigation">`):** fixed `Bots`, `Knowledge`, `Rooms`, `Tools`, `DNA`, `Personas`, `Usage`, `Manage` tabs (omits a redundant `DMs` tab and never jumps when DM branches expand).
-  4. **Hairline divider + Live DMs section (`.sidebar-dms`, `data-sidebar-dms`):** fills remaining vertical space above `OP Operator` with `overflow-y: auto` (hidden when empty):
+  4. **Hairline divider + Live DMs section (`.sidebar-dms`, `data-sidebar-dms`):** fills remaining vertical space above `OP Operator` with `min-height: 120px` and `overflow-y: auto` (hidden when empty):
      - Compact live tree of root DMs and their nested subagents (`.sidebar-dm-list`): all needs-attention DMs, all running DMs, and recent idle DMs up to 8 total when idle. Parent DMs with child subagents render as collapsible `<details class='sidebar-dm-branch'>` branches (indented up to 4 levels with a hairline left border, expanded by default when active or when any descendant is running/needs attention, collapsed when idle with a subtle `· N` subagent count and rolled-up live indicators; user-toggled branch state is preserved across live `GET /sidebar/dms` SSE updates).
-     - **Live status indicators:** glowing cyan pixel dot (`.dm-attention-dot`) for needs-attention DMs/subagents and pixelated retro CSS spinner (`.dm-pixel-spinner`, static dot under `prefers-reduced-motion: reduce`) for running/working DMs/subagents.
+     - **Live status indicators:** glowing purple pixel dot (`.dm-attention-dot`) for needs-attention DMs/subagents and pixelated retro CSS spinner (`.dm-pixel-spinner`, static dot under `prefers-reduced-motion: reduce`) for running/working DMs/subagents.
      - **`View all DMs` button (`.sidebar-dms-all`):** full-width bordered secondary button at the bottom of `.sidebar-dms` linking to `/bots/history` when more DMs exist.
-  5. **Operator footer (`.sidebar-bottom`):** `OP Operator` pinned at bottom.
+  5. **Operator footer (`.sidebar-bottom`):** `OP Operator` + `● Local` node status link (`.node-link` + `.node-indicator`) pinned at bottom.
 - **Manage section nav (`.section-navigation`, `200px`):** shown on all Manage and integration sub-pages; keeps the parent Manage section highlighted (`aria-current`) while viewing sub-pages.
 
 ---

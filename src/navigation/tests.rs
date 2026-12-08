@@ -567,16 +567,24 @@ fn brand_has_no_version_suffix_and_header_has_no_duplicate_new_dm_button() {
         pos("class=\"brand\"") < pos("class='sidebar-new-dm'")
             && pos("class='sidebar-new-dm'") < pos("class=\"workspace-navigation\"")
             && pos("class=\"workspace-navigation\"") < pos("data-sidebar-dms")
-            && pos("data-sidebar-dms") < pos("class=\"sidebar-bottom\""),
-        "Desktop sidebar must order brand -> New DM -> workspace nav -> live DMs -> footer: {sidebar}"
+            && pos("data-sidebar-dms") < pos("class=\"sidebar-bottom\"")
+            && pos("class=\"sidebar-bottom\"") < pos("class=\"profile\"")
+            && pos("class=\"profile\"") < pos("class=\"node-link\""),
+        "Desktop sidebar must order brand -> New DM -> workspace nav -> live DMs -> footer (profile -> Local): {sidebar}"
+    );
+    assert!(
+        !after_aside.contains("class=\"node-link\""),
+        "Top header must not carry the Local node-link after moving it to sidebar-bottom: {after_aside}"
     );
     let mobile = html.split_once("id=\"workspace-menu\"").unwrap().1;
     let mpos = |needle: &str| mobile.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
     assert!(
         mpos("class=\"brand\"") < mpos("class='sidebar-new-dm'")
             && mpos("class='sidebar-new-dm'") < mpos("class=\"workspace-navigation\"")
-            && mpos("class=\"workspace-navigation\"") < mpos("data-sidebar-dms"),
-        "Mobile workspace menu must match desktop sidebar vertical order: {mobile}"
+            && mpos("class=\"workspace-navigation\"") < mpos("data-sidebar-dms")
+            && mpos("data-sidebar-dms") < mpos("class=\"sidebar-bottom\"")
+            && mpos("class=\"profile\"") < mpos("class=\"node-link\""),
+        "Mobile workspace menu must match desktop sidebar vertical order including Local footer: {mobile}"
     );
 }
 
@@ -681,14 +689,47 @@ fn sidebar_dms_excludes_unauthorized_actors_and_cross_actor_pending_requests() {
 #[test]
 fn sidebar_items_share_unified_alignment_and_compact_sizing() {
     let css = include_str!("../../assets/navigation.css");
+    let runtime = include_str!("../../assets/runtime.css");
+    let workspace = include_str!("../../assets/workspace.css");
     let rule = |selector: &str| {
         let prefix = format!("{selector}{{");
         css.lines()
             .find(|line| line.starts_with(&prefix))
             .unwrap_or_else(|| panic!("missing rule for {selector}"))
     };
+    let header = rule(".shell>header");
+    assert!(header.contains("padding:0 38px"), "{header}");
+
+    let toggle = rule(".panel-toggle");
+    assert!(
+        toggle.contains("width:30px") && toggle.contains("height:30px"),
+        "{toggle}"
+    );
+
+    let sidebar = rule(".sidebar");
+    assert!(
+        sidebar.contains("--sidebar-pad-x:16px") && sidebar.contains("padding:0 var(--sidebar-pad-x) 16px"),
+        "{sidebar}"
+    );
+
     let brand = rule(".sidebar>.brand");
-    assert!(brand.contains("padding-inline:10px"), "{brand}");
+    assert!(
+        brand.contains("height:var(--workspace-header-height)")
+            && brand.contains("border-bottom:1px solid var(--line)")
+            && brand.contains("padding:0 var(--sidebar-pad-x) 0 calc(var(--sidebar-pad-x) + 11px)")
+            && brand.contains("gap:10px"),
+        "{brand}"
+    );
+    let brand_icon = rule(".brand-icon");
+    assert!(
+        brand_icon.contains("width:16px")
+            && brand_icon.contains("height:16px")
+            && brand_icon.contains("display:inline-flex")
+            && brand_icon.contains("align-items:center")
+            && brand_icon.contains("justify-content:center")
+            && brand_icon.contains("font-size:20px"),
+        "{brand_icon}"
+    );
 
     let new_dm = rule(".sidebar-new-dm");
     let nav_link = rule(".workspace-navigation a");
@@ -706,6 +747,10 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
             ".workspace-navigation a missing {shared}: {nav_link}"
         );
     }
+    assert!(
+        !runtime.contains(".sidebar nav a{"),
+        "runtime.css must not override .workspace-navigation a vertical padding"
+    );
 
     let new_dm_icon = rule(".sidebar-new-dm svg");
     let nav_icon = rule(".workspace-navigation a>span:first-child");
@@ -722,10 +767,16 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         "{nav_icon}"
     );
 
+    let sidebar_dms = rule(".sidebar>.sidebar-dms");
+    assert!(
+        sidebar_dms.contains("min-height:120px") && sidebar_dms.contains("overflow-y:auto"),
+        "{sidebar_dms}"
+    );
+
     let dm_link = rule(".sidebar-dm-link");
     assert!(
         dm_link.contains("min-height:28px")
-            && dm_link.contains("padding:4px 10px")
+            && dm_link.contains("padding:4px 10px 4px 36px")
             && dm_link.contains("font-size:12.5px")
             && dm_link.contains("line-height:1.4")
             && dm_link.contains("border-radius:4px"),
@@ -739,16 +790,72 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
             && branch_summary.contains("border-radius:4px"),
         "{branch_summary}"
     );
+    let branch_caret = rule(".sidebar-dm-branch>summary::before");
+    assert!(
+        branch_caret.contains("flex:0 0 16px") && branch_caret.contains("text-align:center"),
+        "{branch_caret}"
+    );
+    let branch_link = rule(".sidebar-dm-branch>summary>.sidebar-dm-link");
+    assert!(branch_link.contains("padding:4px 10px 4px 10px"), "{branch_link}");
+
+    let attention_dot = rule(".dm-attention-dot");
+    let attention_pulse = rule("@keyframes dm-attention-pulse");
+    assert!(
+        attention_dot.contains("background:var(--purple)")
+            && !attention_dot.contains("var(--cyan)")
+            && attention_pulse.contains("var(--purple)")
+            && !attention_pulse.contains("var(--cyan)"),
+        "Pending-request attention dot must be glowy purple, not cyan: {attention_dot} / {attention_pulse}"
+    );
 
     let view_all = rule(".sidebar-dms-all");
     assert!(
         view_all.contains("justify-content:flex-start")
             && !view_all.contains("justify-content:center")
             && view_all.contains("min-height:30px")
-            && view_all.contains("padding:5px 10px")
+            && view_all.contains("padding:5px 10px 5px 36px")
             && view_all.contains("font-size:12.5px")
             && view_all.contains("line-height:1.4"),
         "{view_all}"
+    );
+
+    let profile = rule(".sidebar-bottom .profile");
+    assert!(
+        profile.contains("padding:12px 10px 0 11px") && profile.contains("gap:6px"),
+        "{profile}"
+    );
+    let avatar = rule(".sidebar-bottom .avatar");
+    assert!(
+        avatar.contains("width:20px")
+            && avatar.contains("height:20px")
+            && avatar.contains("padding:0")
+            && avatar.contains("font-size:10px")
+            && avatar.contains("border-radius:3px"),
+        "{avatar}"
+    );
+
+    let node_link = rule(".node-link");
+    let node_indicator = rule(".node-indicator");
+    assert!(
+        node_link.contains("padding:4px 10px")
+            && node_link.contains("gap:10px")
+            && node_link.contains("border:1px solid transparent"),
+        "{node_link}"
+    );
+    assert!(
+        node_indicator.contains("width:6px")
+            && node_indicator.contains("height:6px")
+            && node_indicator.contains("margin-inline:5px"),
+        "{node_indicator}"
+    );
+
+    assert!(
+        css.contains("@media(max-width:720px),(max-height:580px){"),
+        "navigation.css must switch to mobile drawer at <=720px width or <=580px height (200% zoom)"
+    );
+    assert!(
+        workspace.contains("@media(max-width:720px),(max-height:580px){"),
+        "workspace.css session-view must match the 200% zoom mobile breakpoint"
     );
 
     let mobile_tap = css
@@ -761,6 +868,7 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         ".workspace-menu .sidebar-dm-link",
         ".workspace-menu .sidebar-dm-branch>summary",
         ".workspace-menu .sidebar-dms-all",
+        ".workspace-menu .node-link",
     ] {
         assert!(
             mobile_tap.contains(selector),

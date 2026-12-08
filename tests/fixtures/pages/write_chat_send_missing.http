@@ -1,6 +1,6 @@
 HTTP/1.1 400 Bad Request
 Content-Type: text/html; charset=utf-8
-Content-Length: 5904
+Content-Length: 6122
 Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
@@ -19,11 +19,11 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
         <a class='sidebar-new-dm' href='/dms?new=1'><svg width='14' height='14' viewBox='0 0 16 16' fill='none' aria-hidden='true'><path d='M8 3v10M3 8h10' stroke='currentColor' stroke-width='1.5' stroke-linecap='round'/></svg><span>New DM</span></a>
         <nav class="workspace-navigation" aria-label="Workspace"><a href='/?view=agents'><span aria-hidden='true'>⬡</span><span>Bots</span></a><a href='/knowledge'><span aria-hidden='true'>▤</span><span>Knowledge</span></a><a href='/?view=rooms'><span aria-hidden='true'>#</span><span>Rooms</span></a><a href='/?view=tools'><span aria-hidden='true'>⊞</span><span>Tools</span></a><a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a><a href='/personas'><span aria-hidden='true'>◇</span><span>Personas</span></a><a href='/?view=monitor'><span aria-hidden='true'>▥</span><span>Usage</span></a><a href='/?view=manage'><span aria-hidden='true'>⚙</span><span>Manage</span></a></nav>
         <div class="sidebar-dms" data-sidebar-dms><ul class='sidebar-dm-list' aria-label='Recent DMs'><li><a class='sidebar-dm-link' href='/dm/c-100-2' title='Hotel'><span class='sidebar-dm-title'>Hotel</span><span class='sidebar-dm-indicators'><span class='dm-pixel-spinner' title='Running' aria-hidden='true'></span></span></a></li><li><details class='sidebar-dm-branch' data-sidebar-branch='c-100-0'><summary><a class='sidebar-dm-link' href='/dm/c-100-0' title='Zulu'><span class='sidebar-dm-title'>Zulu</span><span class='sidebar-dm-indicators'><span class='sidebar-dm-count' title='1 subagent'>· 1</span><span class='dm-pixel-spinner' title='Running' aria-hidden='true'></span></span></a></summary><div class='sidebar-dm-children' data-sidebar-depth='1'><a class='sidebar-dm-link' href='/dm/c-100-1' title='Olive'><span class='sidebar-dm-title'>Olive</span></a></div></details></li></ul></div>
-        <div class="sidebar-bottom"><div class="profile"><span class="avatar">OP</span><div>Operator</div></div></div>
+        <div class="sidebar-bottom"><div class="profile"><span class="avatar">OP</span><div>Operator</div></div><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div>
       </aside>
     </details>
     <button type="button" class="panel-toggle workspace-menu-toggle" popovertarget="workspace-menu" aria-label="Open workspace menu" title="Open workspace menu"><span class="panel-icon" aria-hidden="true"></span></button>
-    <span class="header-context"><span>DM</span></span></div><div class="header-right"><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
+    <span class="header-context"><span>DM</span></span></div><div class="header-right"></div></header>
   <div class="body-grid chat-workspace"><main>Chat not found.<div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
 </div>
 <div class="workspace-menu" id="workspace-menu" role="dialog" aria-label="Workspace menu" popover>
@@ -35,5 +35,6 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
   <nav class="workspace-navigation" aria-label="Workspace"><a href='/?view=agents'><span aria-hidden='true'>⬡</span><span>Bots</span></a><a href='/knowledge'><span aria-hidden='true'>▤</span><span>Knowledge</span></a><a href='/?view=rooms'><span aria-hidden='true'>#</span><span>Rooms</span></a><a href='/?view=tools'><span aria-hidden='true'>⊞</span><span>Tools</span></a><a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a><a href='/personas'><span aria-hidden='true'>◇</span><span>Personas</span></a><a href='/?view=monitor'><span aria-hidden='true'>▥</span><span>Usage</span></a><a href='/?view=manage'><span aria-hidden='true'>⚙</span><span>Manage</span></a></nav>
   <div class="sidebar-dms" data-sidebar-dms><ul class='sidebar-dm-list' aria-label='Recent DMs'><li><a class='sidebar-dm-link' href='/dm/c-100-2' title='Hotel'><span class='sidebar-dm-title'>Hotel</span><span class='sidebar-dm-indicators'><span class='dm-pixel-spinner' title='Running' aria-hidden='true'></span></span></a></li><li><details class='sidebar-dm-branch' data-sidebar-branch='c-100-0'><summary><a class='sidebar-dm-link' href='/dm/c-100-0' title='Zulu'><span class='sidebar-dm-title'>Zulu</span><span class='sidebar-dm-indicators'><span class='sidebar-dm-count' title='1 subagent'>· 1</span><span class='dm-pixel-spinner' title='Running' aria-hidden='true'></span></span></a></summary><div class='sidebar-dm-children' data-sidebar-depth='1'><a class='sidebar-dm-link' href='/dm/c-100-1' title='Olive'><span class='sidebar-dm-title'>Olive</span></a></div></details></li></ul></div>
 
+  <div class="sidebar-bottom"><div class="profile"><span class="avatar">OP</span><div>Operator</div></div><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div>
 </div>
 </body></html>
