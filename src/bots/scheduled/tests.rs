@@ -35,12 +35,6 @@ fn daily_at_parsing_and_utc_offset_conversion_handle_all_boundaries() {
     assert_eq!(format_utc_offset(0), "+00:00");
     assert_eq!(format_utc_offset(-300), "-05:00");
     assert_eq!(format_utc_offset(-570), "-09:30");
-
-    let offset = local_utc_offset_minutes(1_700_000_000);
-    assert!((MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&offset));
-    // Extreme timestamps never panic.
-    let extreme = local_utc_offset_minutes(u64::MAX);
-    assert!((MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&extreme));
 }
 
 #[test]
@@ -126,7 +120,7 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
         json!({"key":"k","title":"T","objective":"Do it","daily_at":"08:00","run_now":"yes"}),
     ] {
         assert!(
-            create(&mut state, &invalid, tx).is_err(),
+            create_with_offset(&mut state, &invalid, tx, 0).is_err(),
             "expected error for {invalid}"
         );
     }
@@ -140,7 +134,7 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
         "daily_at": "08:00",
         "utc_offset_minutes": 660
     });
-    let (created, effects) = create(&mut state, &args, tx).unwrap();
+    let (created, effects) = create_with_offset(&mut state, &args, tx, 0).unwrap();
     assert_eq!(effects, Effects::wake());
     let id = created["id"].as_str().unwrap().to_owned();
     assert_eq!(created["daily_at"], "08:00");
@@ -160,12 +154,12 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
     assert_eq!(listed["bots"][0]["next_wake_unix"], first_wake_ms / 1000);
 
     // Idempotent retry returns the same summary without effects; conflicting schedule is refused.
-    let (retry, retry_effects) = create(&mut state, &args, tx).unwrap();
+    let (retry, retry_effects) = create_with_offset(&mut state, &args, tx, 0).unwrap();
     assert_eq!(retry_effects, Effects::none());
     assert_eq!(retry, created);
     let mut conflict = args.clone();
     conflict["daily_at"] = json!("09:00");
-    assert!(create(&mut state, &conflict, tx).is_err());
+    assert!(create_with_offset(&mut state, &conflict, tx, 0).is_err());
 
     // Reconciling 1 ms before 21:00 UTC keeps the bot asleep with zero runs.
     reconcile_at_ms(&mut state, first_wake_ms - 1).unwrap();
@@ -183,7 +177,7 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
     assert!(status(&state, &id).unwrap().contains("daily at 08:00 (+11:00)"));
 
     // daily_at with explicit run_now: true queues an immediate turn alongside the daily schedule.
-    let (immediate, _) = create(
+    let (immediate, _) = create_with_offset(
         &mut state,
         &json!({
             "key": "daily-now",
@@ -194,6 +188,7 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
             "run_now": true
         }),
         tx,
+        660,
     )
     .unwrap();
     assert_eq!(state.bots.requested_len(), 1);
@@ -208,7 +203,7 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
 
     // every_minutes with explicit run_now: false skips immediate turn.
     let requests_before = state.bots.requested_len();
-    let (interval_deferred, _) = create(
+    let (interval_deferred, _) = create_with_offset(
         &mut state,
         &json!({
             "key": "interval-later",
@@ -218,9 +213,54 @@ fn daily_at_schedule_waits_for_wall_clock_by_default_and_supports_run_now_and_va
             "run_now": false
         }),
         tx,
+        0,
     )
     .unwrap();
     assert_eq!(state.bots.requested_len(), requests_before);
     assert_eq!(interval_deferred["every_minutes"], 30);
     assert_eq!(interval_deferred["next_wake_unix"], (created_ms + 30 * 60_000) / 1000);
+}
+
+#[test]
+fn omitted_utc_offset_retry_stays_idempotent_across_local_offset_changes() {
+    let mut state = State::default();
+    let day_0 = 1_700_000_000_000 / DAY_MS * DAY_MS;
+    let tx = Tx::at((day_0 + 14 * 3_600_000) * 1_000_000);
+    let args = json!({
+        "key": "dst-safe-daily",
+        "title": "DST safe daily",
+        "objective": "Send the daily morning summary",
+        "daily_at": "08:00"
+    });
+
+    // Created during AEDT (+11:00 = 660) with omitted utc_offset_minutes.
+    let (created, effects) = create_with_offset(&mut state, &args, tx, 660).unwrap();
+    assert_eq!(effects, Effects::wake());
+    assert_eq!(created["daily_at"], "08:00");
+    assert_eq!(created["utc_offset_minutes"], 660);
+
+    // Retried later after a DST change to AEST (+10:00 = 600), still omitting utc_offset_minutes:
+    // must succeed idempotently without mutating the stored schedule.
+    let (retried, retry_effects) = create_with_offset(&mut state, &args, tx, 600).unwrap();
+    assert_eq!(retry_effects, Effects::none());
+    assert_eq!(retried, created);
+    assert_eq!(retried["utc_offset_minutes"], 660);
+    assert_eq!(state.chats.len(), 1);
+
+    // Retrying with an explicit matching offset also succeeds idempotently.
+    let mut explicit_same = args.clone();
+    explicit_same["utc_offset_minutes"] = json!(660);
+    let (same, same_effects) = create_with_offset(&mut state, &explicit_same, tx, 600).unwrap();
+    assert_eq!(same_effects, Effects::none());
+    assert_eq!(same, created);
+
+    // Retrying with an explicit DIFFERENT offset is still rejected as conflicting settings.
+    let mut explicit_different = args.clone();
+    explicit_different["utc_offset_minutes"] = json!(600);
+    assert!(create_with_offset(&mut state, &explicit_different, tx, 600).is_err());
+
+    // Retrying with omitted offset but a different daily_at time is also rejected.
+    let mut different_time = args;
+    different_time["daily_at"] = json!("09:00");
+    assert!(create_with_offset(&mut state, &different_time, tx, 600).is_err());
 }

@@ -236,6 +236,32 @@ pub fn unix_seconds() -> u64 {
         .as_secs()
 }
 
+/// The node's local UTC offset in whole minutes (`-720..=840`) at `unix_secs`,
+/// resolved via the host timezone database; falls back to `0` if unavailable.
+pub fn local_utc_offset_minutes(unix_secs: u64) -> i16 {
+    #[cfg(unix)]
+    {
+        let Ok(time) = libc::time_t::try_from(unix_secs) else {
+            return 0;
+        };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let res = unsafe { libc::localtime_r(&time, &mut tm) };
+        if res.is_null() {
+            return 0;
+        }
+        let minutes = tm.tm_gmtoff / 60;
+        i16::try_from(minutes)
+            .ok()
+            .filter(|m| (-720..=840).contains(m))
+            .unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = unix_secs;
+        0
+    }
+}
+
 /// Model run time limit: `CONTROL_WORKER_TIMEOUT_SECS` or `worker-timeout-secs` in the
 /// node configuration directory; default 600 s, clamped to 60 s – 24 h.
 pub fn worker_deadline() -> std::time::Duration {

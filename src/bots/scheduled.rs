@@ -36,6 +36,39 @@ pub(super) enum Schedule {
 }
 
 impl Schedule {
+    fn try_from_parts(
+        every_minutes: Option<u64>,
+        daily_at: Option<&str>,
+        utc_offset_minutes: Option<i16>,
+        default_utc_offset_minutes: i16,
+    ) -> Result<Self, &'static str> {
+        match (every_minutes, daily_at) {
+            (Some(_), Some(_)) => Err("Specify either every_minutes or daily_at, not both."),
+            (None, None) => Err("Specify either every_minutes or daily_at."),
+            (Some(minutes), None) => {
+                if utc_offset_minutes.is_some() {
+                    return Err("utc_offset_minutes can only be used with daily_at.");
+                }
+                if !(1..=MAX_INTERVAL_MINUTES).contains(&minutes) {
+                    return Err("every_minutes must be an integer from 1 to 1440.");
+                }
+                Ok(Self::EveryMinutes(minutes))
+            }
+            (None, Some(daily_at)) => {
+                let (hour, minute) = parse_daily_at(daily_at)?;
+                let utc_offset_minutes = utc_offset_minutes.unwrap_or(default_utc_offset_minutes);
+                if !(MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
+                    return Err("utc_offset_minutes must be an integer from -720 to 840.");
+                }
+                Ok(Self::DailyAt {
+                    hour,
+                    minute,
+                    utc_offset_minutes,
+                })
+            }
+        }
+    }
+
     pub(super) fn source(self) -> Source {
         match self {
             Self::EveryMinutes(minutes) => Source::Timer {
@@ -138,31 +171,12 @@ impl TryFrom<TaskRecord> for Task {
     type Error = &'static str;
 
     fn try_from(record: TaskRecord) -> Result<Self, Self::Error> {
-        let schedule = match (record.every_minutes, record.daily_at.as_deref()) {
-            (Some(minutes), None) => {
-                if !(1..=MAX_INTERVAL_MINUTES).contains(&minutes) {
-                    return Err("every_minutes must be an integer from 1 to 1440.");
-                }
-                if record.utc_offset_minutes.is_some() {
-                    return Err("utc_offset_minutes can only be used with daily_at.");
-                }
-                Schedule::EveryMinutes(minutes)
-            }
-            (None, Some(daily_at)) => {
-                let (hour, minute) = parse_daily_at(daily_at)?;
-                let utc_offset_minutes = record.utc_offset_minutes.unwrap_or(0);
-                if !(MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
-                    return Err("utc_offset_minutes must be an integer from -720 to 840.");
-                }
-                Schedule::DailyAt {
-                    hour,
-                    minute,
-                    utc_offset_minutes,
-                }
-            }
-            (Some(_), Some(_)) => return Err("Specify either every_minutes or daily_at, not both."),
-            (None, None) => return Err("Specify either every_minutes or daily_at."),
-        };
+        let schedule = Schedule::try_from_parts(
+            record.every_minutes,
+            record.daily_at.as_deref(),
+            record.utc_offset_minutes,
+            0,
+        )?;
         Ok(Self {
             key: record.key,
             title: record.title,
@@ -210,36 +224,37 @@ pub(super) fn format_utc_offset(offset_minutes: i16) -> String {
     format!("{sign}{:02}:{:02}", abs / 60, abs % 60)
 }
 
-fn local_utc_offset_minutes(unix_secs: u64) -> i16 {
-    #[cfg(unix)]
-    {
-        let Ok(time) = libc::time_t::try_from(unix_secs) else {
-            return 0;
-        };
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        let res = unsafe { libc::localtime_r(&time, &mut tm) };
-        if res.is_null() {
-            return 0;
-        }
-        let minutes = tm.tm_gmtoff / 60;
-        i16::try_from(minutes)
-            .ok()
-            .filter(|m| (MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(m))
-            .unwrap_or(0)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = unix_secs;
-        0
-    }
-}
-
 impl Task {
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
     pub(super) fn schedule(&self) -> Schedule {
         self.schedule
+    }
+    fn matches_request(&self, candidate: &Self, explicit_utc_offset: bool) -> bool {
+        let same_schedule = match (self.schedule, candidate.schedule) {
+            (
+                Schedule::DailyAt {
+                    hour: h1,
+                    minute: m1,
+                    utc_offset_minutes: o1,
+                },
+                Schedule::DailyAt {
+                    hour: h2,
+                    minute: m2,
+                    utc_offset_minutes: o2,
+                },
+            ) => h1 == h2 && m1 == m2 && (!explicit_utc_offset || o1 == o2),
+            (left, right) => left == right,
+        };
+        same_schedule
+            && self.key == candidate.key
+            && self.title == candidate.title
+            && self.objective == candidate.objective
+            && self.context == candidate.context
+            && self.genes == candidate.genes
+            && self.priority == candidate.priority
+            && self.surface_threshold == candidate.surface_threshold
     }
     pub(super) fn prompt(&self) -> String {
         let context = if self.context.is_empty() {
@@ -285,46 +300,42 @@ fn text<'a>(args: &'a Value, name: &str, error: &'static str) -> Result<&'a str,
         .ok_or(error)
 }
 
-fn parse_schedule(args: &Value, unix_secs: u64) -> Result<Schedule, &'static str> {
-    let every = args.get("every_minutes").filter(|v| !v.is_null());
-    let daily = args.get("daily_at").filter(|v| !v.is_null());
-    let offset = args.get("utc_offset_minutes").filter(|v| !v.is_null());
-    match (every, daily) {
-        (Some(_), Some(_)) => Err("Specify either every_minutes or daily_at, not both."),
-        (None, None) => Err("Specify either every_minutes or daily_at."),
-        (Some(value), None) => {
-            if offset.is_some() {
-                return Err("utc_offset_minutes can only be used with daily_at.");
-            }
-            let every_minutes = value
+fn parse_schedule(args: &Value, default_utc_offset_minutes: i16) -> Result<(Schedule, bool), &'static str> {
+    let every_minutes = match args.get("every_minutes") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
                 .as_u64()
-                .filter(|m| (1..=MAX_INTERVAL_MINUTES).contains(m))
-                .ok_or("every_minutes must be an integer from 1 to 1440.")?;
-            Ok(Schedule::EveryMinutes(every_minutes))
-        }
-        (None, Some(value)) => {
-            let raw = value
+                .ok_or("every_minutes must be an integer from 1 to 1440.")?,
+        ),
+    };
+    let daily_at = match args.get("daily_at") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
                 .as_str()
-                .ok_or("daily_at must be a 24-hour HH:MM time (00:00 to 23:59).")?;
-            let (hour, minute) = parse_daily_at(raw)?;
-            let utc_offset_minutes = match offset {
-                None => local_utc_offset_minutes(unix_secs),
-                Some(raw_offset) => raw_offset
-                    .as_i64()
-                    .and_then(|v| i16::try_from(v).ok())
-                    .filter(|v| (MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(v))
-                    .ok_or("utc_offset_minutes must be an integer from -720 to 840.")?,
-            };
-            Ok(Schedule::DailyAt {
-                hour,
-                minute,
-                utc_offset_minutes,
-            })
-        }
-    }
+                .ok_or("daily_at must be a 24-hour HH:MM time (00:00 to 23:59).")?,
+        ),
+    };
+    let utc_offset_minutes = match args.get("utc_offset_minutes") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .and_then(|v| i16::try_from(v).ok())
+                .ok_or("utc_offset_minutes must be an integer from -720 to 840.")?,
+        ),
+    };
+    let schedule = Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, default_utc_offset_minutes)?;
+    Ok((schedule, utc_offset_minutes.is_some()))
 }
 
-pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, Effects), &'static str> {
+pub(crate) fn create_with_offset(
+    state: &mut State,
+    args: &Value,
+    tx: Tx,
+    default_utc_offset_minutes: i16,
+) -> Result<(Value, Effects), &'static str> {
     identity::authorize(&Actor::LocalOperator, Action::Task)?;
     let key = args["key"]
         .as_str()
@@ -342,7 +353,7 @@ pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
     } else {
         text(args, "context", "Context must be text of at most 4000 characters.")?
     };
-    let schedule = parse_schedule(args, tx.unix_ms() / 1000)?;
+    let (schedule, explicit_utc_offset) = parse_schedule(args, default_utc_offset_minutes)?;
     let run_now = match args.get("run_now") {
         None | Some(Value::Null) => matches!(schedule, Schedule::EveryMinutes(_)),
         Some(Value::Bool(value)) => *value,
@@ -391,7 +402,7 @@ pub(crate) fn create(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
         .filter_map(|chat| Some((chat, chat.scheduled_task.as_deref()?)))
         .find(|(_, previous)| previous.key == key)
     {
-        if previous != &task {
+        if !previous.matches_request(&task, explicit_utc_offset) {
             return Err("This scheduled task key is already used with different settings.");
         }
         return Ok((summary(state, &chat.id, previous), Effects::none()));

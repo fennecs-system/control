@@ -1916,7 +1916,13 @@ pub(crate) fn tool_queued(
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     match name {
         "control.chat.send" => send_tool(state, arguments, tx),
-        crate::bots::scheduled::CREATE => crate::bots::scheduled::create(state, arguments, tx).map_err(Into::into),
+        crate::bots::scheduled::CREATE => crate::bots::scheduled::create_with_offset(
+            state,
+            arguments,
+            tx,
+            crate::config::local_utc_offset_minutes(tx.unix_ms() / 1000),
+        )
+        .map_err(Into::into),
         crate::bots::scheduled::MANAGE => crate::bots::scheduled::manage(state, arguments, tx),
         _ => fixed_tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
