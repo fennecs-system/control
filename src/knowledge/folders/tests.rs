@@ -188,3 +188,45 @@ fn tree_order_keeps_children_inside_their_parent_before_similarly_named_siblings
         ["A", "A/A", "A/Z", "A-b"]
     );
 }
+
+#[test]
+fn selecting_a_note_expands_only_its_ancestor_folders() {
+    let mut state = crate::State::default();
+    let project_id = super::super::save_with(
+        &mut state,
+        &crate::fields("title=Roadmap&folder=projects%2Fsub&body=Project+notes"),
+        |_| Ok(()),
+    )
+    .unwrap();
+    super::super::save_with(
+        &mut state,
+        &crate::fields("title=Other&folder=archive&body=Archived+notes"),
+        |_| Ok(()),
+    )
+    .unwrap();
+
+    let selected = crate::knowledge::Page::of(
+        &state.documents,
+        &state.collective,
+        Request::from(&crate::fields(&format!("doc={project_id}"))),
+    )
+    .with_folders(&state.note_folders)
+    .render();
+    assert!(selected.contains("<details class='vault-folder' open><summary>projects <small>1</small>"));
+    assert!(selected.contains("<details class='vault-folder' open><summary>sub <small>1</small>"));
+    assert!(selected.contains("<details class='vault-folder'><summary>archive <small>1</small>"));
+
+    let graph = crate::knowledge::Page::of(&state.documents, &state.collective, Request::default())
+        .with_folders(&state.note_folders)
+        .render();
+    assert!(!graph.contains("<details class='vault-folder' open>"));
+
+    let search = crate::knowledge::Page::of(
+        &state.documents,
+        &state.collective,
+        Request::from(&crate::fields("q=Archived")),
+    )
+    .with_folders(&state.note_folders)
+    .render();
+    assert!(search.contains("<details class='vault-folder' open><summary>archive <small>1</small>"));
+}

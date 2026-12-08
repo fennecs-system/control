@@ -8,7 +8,7 @@ use control_knowledge::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -519,6 +519,12 @@ impl Page {
                 *counts.entry(path).or_default() += count;
                 counts
             });
+        let expanded: HashSet<String> = selected
+            .map(|at| folders::path(&documents[at]))
+            .or_else(|| (!self.request.folder.is_empty()).then_some(self.request.folder.as_str()))
+            .and_then(control_knowledge::Folder::of)
+            .map(|folder| folder.ancestors().map(str::to_owned).collect())
+            .unwrap_or_default();
         let mut open = 0;
         for folder in &self.folders {
             let depth = folder.matches('/').count();
@@ -551,8 +557,13 @@ impl Page {
             } else {
                 name.to_owned()
             };
+            let open_attr = if hits.is_some() || expanded.contains(folder) {
+                " open"
+            } else {
+                ""
+            };
             html.push_str(&format!(
-                "<details class='vault-folder' open><summary>{} <small>{}</small><a class='folder-add' href='{}' aria-label='Create a note in {}' title='New note in this folder'>+</a></summary>",
+                "<details class='vault-folder'{open_attr}><summary>{} <small>{}</small><a class='folder-add' href='{}' aria-label='Create a note in {}' title='New note in this folder'>+</a></summary>",
                 escape(&name), counts.get(folder).copied().unwrap_or_default(), escape(&folders::link("new", folder)), escape(folder)
             ));
             open += 1;
