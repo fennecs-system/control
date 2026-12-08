@@ -18,10 +18,17 @@ use std::{
 const BODY_LIMIT: usize = 1024 * 1024;
 const TEXT_LIMIT: usize = 16_000;
 const MAX_GRANTS: usize = 64;
+/// Default web-origin lease duration (15 minutes), matching `/tools/browser/access`.
+pub(crate) const DEFAULT_LEASE_SECONDS: u64 = 900;
 use crate::config::unix_seconds as now;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Origin(String);
+impl Origin {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 impl TryFrom<String> for Origin {
     type Error = &'static str;
     fn try_from(value: String) -> Result<Self, Self::Error> {
@@ -29,7 +36,7 @@ impl TryFrom<String> for Origin {
         if url.path() != "/" || url.query().is_some() {
             return Err("An origin cannot contain a path or query");
         }
-        Ok(Self(url.origin().ascii_serialization()))
+        checked_public_origin(&url).map_err(|_| "Expected a public HTTP(S) origin, e.g. https://example.com")
     }
 }
 impl From<Origin> for String {
@@ -91,6 +98,49 @@ fn checked_url(value: &str) -> io::Result<Url> {
     }
     url.set_fragment(None);
     Ok(url)
+}
+/// Validates that `url` targets a syntactically safe, public HTTP(S) host
+/// before any approval request is staged: rejects loopback, private/special IP
+/// literals, `localhost`, local/internal suffixes, and bare single-label hosts.
+/// Actual network fetches still verify every DNS-resolved address against
+/// [`public_ip`].
+pub(crate) fn checked_public_origin(url: &Url) -> io::Result<Origin> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port_or_known_default().is_none()
+    {
+        return Err(io::Error::other("Only credential-free HTTP(S) origins are allowed"));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| io::Error::other("Destination must be a public HTTP(S) origin"))?;
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if !public_ip(ip) {
+            return Err(io::Error::other(
+                "Destination must be a public HTTP(S) origin; loopback and private IP addresses are refused",
+            ));
+        }
+    } else {
+        let lower = bare.trim_end_matches('.').to_ascii_lowercase();
+        let forbidden = lower.is_empty()
+            || !lower.contains('.')
+            || lower == "localhost"
+            || lower.ends_with(".localhost")
+            || lower.ends_with(".local")
+            || lower.ends_with(".localdomain")
+            || lower.ends_with(".internal")
+            || lower.ends_with(".home.arpa")
+            || lower.ends_with(".lan")
+            || lower.ends_with(".arpa");
+        if forbidden {
+            return Err(io::Error::other(
+                "Destination must be a public HTTP(S) origin; loopback and local hostnames are refused",
+            ));
+        }
+    }
+    Ok(Origin(url.origin().ascii_serialization()))
 }
 /// Conservative public unicast predicate. Reject special-use, mapped, local and transition ranges.
 pub(crate) fn public_ip(ip: IpAddr) -> bool {
@@ -186,10 +236,11 @@ pub fn definition() -> Value {
     json!({
         "name": "control_web_fetch",
         "description": concat!(
-            "Fetch an operator-approved HTTP(S) origin. Request access at /tools/browser for this chat first. Public ",
-            "IPs only; redirects require their own origin grant. Returns bounded untrusted text and links; optional ",
-            "capture renders this single fetched HTML offline, without remote assets. Workers remain offline. Never ",
-            "include secrets in a URL."
+            "Fetch an operator-approved HTTP(S) origin. Calling an unapproved public origin automatically ",
+            "requests operator approval for this chat; retry once approved. Public IPs only; redirects require ",
+            "their own origin grant. Returns bounded untrusted text and links; optional capture renders this ",
+            "single fetched HTML offline, without remote assets. Workers remain offline. Never include secrets ",
+            "in a URL."
         ),
         "inputSchema": {
             "type": "object",
@@ -421,23 +472,108 @@ fn permitted(
     Ok(())
 }
 pub fn worker(shared: &Store, spawner: &Spawner, run_id: &str, args: &Value) -> io::Result<Value> {
+    worker_with_save(shared, spawner, run_id, args, crate::storage::submit)
+}
+
+fn worker_with_save(
+    shared: &Store,
+    spawner: &Spawner,
+    run_id: &str,
+    args: &Value,
+    submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> io::Result<Value> {
     let input: Input =
         serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Expected URL and optional capture"))?;
-    let (chat, actor, generation) = shared.read(|state| -> io::Result<_> {
+    let initial_url = checked_url(&input.url)?;
+    let origin = checked_public_origin(&initial_url)?;
+    let (chat, actor, generation, already_permitted) = shared.read(|state| -> io::Result<_> {
         let run = state
             .runtime
             .runs
             .get(run_id)
             .filter(|r| r.status == RunStatus::Running)
             .ok_or_else(|| io::Error::other("Run is not active"))?;
+        let chat = run
+            .chat_id
+            .clone()
+            .ok_or_else(|| io::Error::other("A chat is required"))?;
+        let actor = run.actor.clone();
+        crate::identity::authorize(&actor, crate::identity::Action::Task).map_err(io::Error::other)?;
+        if !state.chats.iter().any(|c| c.id == chat && c.actor == actor) {
+            return Err(io::Error::other("Chat is not authorized for this actor"));
+        }
+        let allowed = state
+            .web_grants
+            .iter()
+            .any(|g| g.permits(&chat, &actor, &initial_url, now()));
         Ok((
-            run.chat_id
-                .clone()
-                .ok_or_else(|| io::Error::other("A chat is required"))?,
-            run.actor.clone(),
+            chat,
+            actor,
             run.attempts.last().and_then(|a| a.workspace_id.clone()),
+            allowed,
         ))
     })??;
+    if !already_permitted {
+        let pending = shared
+            .staged_with(
+                |state, stage| -> io::Result<Option<Value>> {
+                    if !state.runtime.runs.get(run_id).is_some_and(|r| {
+                        r.status == RunStatus::Running
+                            && r.actor == actor
+                            && r.attempts.last().and_then(|a| a.workspace_id.as_ref()) == generation.as_ref()
+                    }) {
+                        return Err(io::Error::other("Attempt is no longer active"));
+                    }
+                    let current = now();
+                    if permitted(&state.chats, &state.web_grants, &chat, &actor, &initial_url, current).is_ok() {
+                        return Ok(None);
+                    }
+                    let previous = state.grants.clone();
+                    let chat_key = control_grants::Chat(chat.clone());
+                    // Clear any stale/expired/revoked permanent grant entry so
+                    // TTL expiry or /tools/browser revocation cleanly re-stages.
+                    state.grants.revoke(&chat_key, |granted| {
+                        matches!(granted, crate::grants::Access::WebOrigin { origin: existing } if existing == &origin)
+                    });
+                    let request_id = control_grants::RequestId(format!("g-{}", crate::ids::stamp()));
+                    match state.grants.ask(
+                        &chat_key,
+                        crate::grants::Access::WebOrigin { origin: origin.clone() },
+                        request_id,
+                        control_grants::UnixSeconds(current),
+                    ) {
+                        Ok(control_grants::Asked::Requested(id) | control_grants::Asked::AlreadyPending(id)) => {
+                            if let Err(err) = stage.save(state) {
+                                state.grants = previous;
+                                return Err(err);
+                            }
+                            Ok(Some(json!({
+                                "requested": true,
+                                "request_id": id.0,
+                                "origin": origin.as_str(),
+                                "message": format!(
+                                    "Origin {} is not yet approved for this chat. Requested operator approval (request {}) in Control (Web, TUI, and Discord); retry once approved.",
+                                    origin.as_str(),
+                                    id.0
+                                ),
+                            })))
+                        }
+                        Ok(control_grants::Asked::Granted) => Ok(None),
+                        Err(refusal) => {
+                            state.grants = previous;
+                            Err(io::Error::other(refusal.to_string()))
+                        }
+                    }
+                },
+                submit,
+            )
+            .map_err(|_| io::Error::other("Control state is unavailable"))?
+            .wait()
+            .map_err(io::Error::other)??;
+        if let Some(pending) = pending {
+            return Ok(pending);
+        }
+    }
     let authorize = |url: &Url| {
         shared.read(|state| {
             if !state.runtime.runs.get(run_id).is_some_and(|r| {
@@ -546,60 +682,91 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
     Ok(result)
 }
 
+/// Grants `origin` to `chat` for [`DEFAULT_LEASE_SECONDS`] when the operator
+/// approves an [`crate::grants::Access::WebOrigin`] request. Uses the same
+/// `state.web_grants` table, TTL bounds, and revocation path as `/tools/browser`.
+pub(crate) fn grant_origin(state: &mut State, chat: &str, origin: Origin, issued: u64) -> Result<(), &'static str> {
+    grant_origin_for(state, chat, origin, issued, DEFAULT_LEASE_SECONDS)
+}
+
+fn grant_origin_for(
+    state: &mut State,
+    chat: &str,
+    origin: Origin,
+    issued: u64,
+    seconds: u64,
+) -> Result<(), &'static str> {
+    let actor = state
+        .chats
+        .iter()
+        .find(|c| c.id == chat)
+        .ok_or("Chat not found")?
+        .actor
+        .clone();
+    crate::identity::authorize(&actor, crate::identity::Action::Task)?;
+    if !(1..=3600).contains(&seconds) {
+        return Err("Lease must be 1–3600 seconds");
+    }
+    let expires = issued.checked_add(seconds).ok_or("Invalid lease")?;
+    let mut retained = state
+        .web_grants
+        .iter()
+        .filter(|g| g.expires > issued && !(g.chat == chat && g.actor == actor && g.origin == origin))
+        .cloned()
+        .collect::<Vec<_>>();
+    if retained.len() >= MAX_GRANTS {
+        return Err("Access grant limit reached; revoke an existing grant");
+    }
+    retained.push(Grant {
+        id: format!(
+            "{}-{}",
+            issued,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ),
+        chat: chat.to_owned(),
+        actor,
+        origin,
+        issued,
+        expires,
+    });
+    *state.web_grants = retained;
+    Ok(())
+}
+
 fn apply_access(
     state: &mut State,
     fields: &std::collections::HashMap<String, String>,
     issued: u64,
-) -> io::Result<control_journal::snapshot::Part<Vec<Grant>>> {
+) -> io::Result<(Part<Vec<Grant>>, Part<crate::grants::Records>)> {
     let old = state.web_grants.clone();
+    let old_grants = state.grants.clone();
     if let Some(id) = fields.get("revoke") {
+        let revoked: Vec<(String, Origin)> = state
+            .web_grants
+            .iter()
+            .filter(|g| &g.id == id)
+            .map(|g| (g.chat.clone(), g.origin.clone()))
+            .collect();
         state.web_grants.retain(|g| &g.id != id);
+        for (chat, origin) in revoked {
+            state.grants.revoke(&control_grants::Chat(chat), |subject| {
+                matches!(subject, crate::grants::Access::WebOrigin { origin: existing } if existing == &origin)
+            });
+        }
     } else {
         let chat = fields.get("chat").ok_or_else(|| io::Error::other("Select a chat"))?;
-        let actor = state
-            .chats
-            .iter()
-            .find(|c| &c.id == chat)
-            .ok_or_else(|| io::Error::other("Chat not found"))?
-            .actor
-            .clone();
-        crate::identity::authorize(&actor, crate::identity::Action::Task).map_err(io::Error::other)?;
         let origin = Origin::try_from(fields.get("origin").cloned().unwrap_or_default()).map_err(io::Error::other)?;
         let seconds = fields
             .get("seconds")
             .and_then(|n| n.parse::<u64>().ok())
             .filter(|n| (1..=3600).contains(n))
             .ok_or_else(|| io::Error::other("Lease must be 1–3600 seconds"))?;
-        let expires = issued
-            .checked_add(seconds)
-            .ok_or_else(|| io::Error::other("Invalid lease"))?;
-        let mut retained = state
-            .web_grants
-            .iter()
-            .filter(|g| g.expires > issued)
-            .cloned()
-            .collect::<Vec<_>>();
-        if retained.len() >= MAX_GRANTS {
-            return Err(io::Error::other("Access grant limit reached; revoke an existing grant"));
-        }
-        retained.push(Grant {
-            id: format!(
-                "{}-{}",
-                issued,
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            ),
-            chat: chat.clone(),
-            actor,
-            origin,
-            issued,
-            expires,
-        });
-        *state.web_grants = retained;
+        grant_origin_for(state, chat, origin, issued, seconds).map_err(io::Error::other)?;
     }
-    Ok(old)
+    Ok((old, old_grants))
 }
 
 #[cfg(test)]
@@ -609,9 +776,10 @@ fn change_access(
     issued: u64,
     save: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> io::Result<()> {
-    let old = apply_access(state, fields, issued)?;
+    let (old, old_grants) = apply_access(state, fields, issued)?;
     if let Err(error) = save(state) {
         state.web_grants = old;
+        state.grants = old_grants;
         return Err(error);
     }
     Ok(())
@@ -682,12 +850,15 @@ fn http_with(
             let fields = crate::fields(&String::from_utf8_lossy(body));
             let committed = shared.commit_with(
                 |state, _| -> io::Result<_> {
-                    let old = apply_access(state, &fields, current)?;
+                    let (old, old_grants) = apply_access(state, &fields, current)?;
                     let view = view_access(state, current);
                     Ok(crate::store::Applied {
                         answer: view,
                         effects: crate::application::effects::Effects::none(),
-                        undo: move |state: &mut State| state.web_grants = old,
+                        undo: move |state: &mut State| {
+                            state.web_grants = old;
+                            state.grants = old_grants;
+                        },
                     })
                 },
                 submit,

@@ -32,6 +32,7 @@ pub fn after_handoff(name: &str) -> bool {
             | "control_agent_spawn_status"
             | "control_github_read"
             | "control_models_list"
+            | "control_channels_list"
     )
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

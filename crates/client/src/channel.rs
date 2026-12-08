@@ -99,8 +99,9 @@ pub trait Transport {
 }
 
 pub use control_protocol::channel::{
-    ADAPTERS, BindingMode, ChannelBinding, MAX_ALLOWED_SENDERS, MAX_BINDINGS, Settings, all_settings, brief_due,
-    save_settings, settings, split, utc_date,
+    ADAPTERS, BindingMode, ChannelBinding, MAX_ALLOWED_SENDERS, MAX_BINDINGS, MAX_OUTBOUND_MESSAGE_CHARS,
+    MAX_OUTBOUND_QUEUE, OutboundPost, Settings, all_settings, brief_due, enqueue_outbound, has_outbound_bindings,
+    known_adapter, outbound_dir, save_settings, settings, split, utc_date, validate_outbound_message,
 };
 
 /// Notifications and relayed replies kept for reply routing; older ones age out.
@@ -788,6 +789,7 @@ impl Channel {
         settings: &Settings,
         recipients: &[Recipient],
     ) -> Result<(), &'static str> {
+        self.drain_outbound(transport, settings);
         let has_bound_chats = settings.bindings.iter().any(|binding| binding.chat_id.is_some());
         if (recipients.is_empty() && !has_bound_chats)
             || (!settings.enabled && !settings.brief && self.ledger.active.is_empty() && !has_bound_chats)
@@ -1157,6 +1159,78 @@ impl Channel {
             cursor.revision = revision.clone();
         }
         delivered != next
+    }
+    /// Drains explicitly queued outbound channel posts (`channels/<name>-outbox`)
+    /// through `transport`, re-verifying `settings.allows_outbound` fail-closed
+    /// before every send. Runs independently of Hive so `post_only` broadcast
+    /// channels deliver even with no active DM sessions.
+    pub fn drain_outbound(&self, transport: &impl Transport, settings: &Settings) {
+        let Ok(dir) = outbound_dir(&self.name) else {
+            return;
+        };
+        self.drain_outbound_in(&dir, transport, settings);
+    }
+    /// Drains queued outbound posts from `dir`.
+    pub fn drain_outbound_in(&self, dir: &std::path::Path, transport: &impl Transport, settings: &Settings) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths = entries
+            .flatten()
+            .filter_map(|entry| {
+                if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                    return None;
+                }
+                let path = entry.path();
+                (path.extension().and_then(|s| s.to_str()) == Some("json")).then_some(path)
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        let max = transport.capabilities().max_text.max(200);
+        for path in paths.into_iter().take(MAX_OUTBOUND_QUEUE) {
+            let Ok(bytes) = control_config::read_regular(&path, 65536, false) else {
+                continue;
+            };
+            let Ok(post) = serde_json::from_slice::<OutboundPost>(&bytes) else {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            };
+            let Some(binding) = settings.binding(&post.channel_id) else {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            };
+            if post.validate().is_err()
+                || !settings.allows_outbound(&post.channel_id)
+                || !binding.permits_chat(post.chat_id.as_deref(), post.team_root.as_deref())
+            {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let to = Recipient {
+                person: String::new(),
+                conversation: post.channel_id.clone(),
+                home: post.chat_id.clone(),
+            };
+            let parts = split(&post.message, max);
+            let mut retry = false;
+            for (part_index, part) in parts.iter().enumerate() {
+                let key = format!("{}:outbound:{}:{}:{part_index}", self.name, post.channel_id, post.id);
+                match transport.post(&to, part, None, &key) {
+                    Posted::Sent(_) => {}
+                    Posted::Refused => {
+                        eprintln!("A channel refused a queued outbound post.");
+                        break;
+                    }
+                    Posted::Retry => {
+                        retry = true;
+                        break;
+                    }
+                }
+            }
+            if !retry {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 

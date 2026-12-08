@@ -47,6 +47,7 @@ impl Integrations {
         control_context::Connected {
             google: self.google.connected(),
             vault: self.secrets.store().is_some(),
+            channels: control_protocol::channel::has_outbound_bindings(),
         }
     }
 }

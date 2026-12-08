@@ -529,6 +529,7 @@ fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
             connected: control_context::Connected {
                 google: true,
                 vault: true,
+                ..Default::default()
             },
             ..facts(role)
         };
@@ -571,20 +572,37 @@ fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
     }
     // An advisor (read-only judge) never gets them.
     let advisor = Facts {
-        connected: control_context::Connected {
-            google: true,
-            vault: true,
-        },
+        connected: control_context::Connected::ALL,
         ..facts(Audience::Advisor)
     };
     assert!(!names(&offered(&advisor)).iter().any(|n| n.contains("google")));
     assert!(!names(&offered(&advisor)).iter().any(|n| n.contains("vault")));
+    assert!(!names(&offered(&advisor)).iter().any(|n| n.contains("channel")));
     // Provider allow lists follow the same predicate.
     let off = control_context::worker_mcp_names(control_context::Connected::default());
     let on = control_context::worker_mcp_names(control_context::Connected {
         google: true,
         vault: true,
+        ..Default::default()
     });
     assert!(!off.contains(&"control_google_doc") && on.contains(&"control_google_doc"));
     assert!(!off.contains(&"control_vault_request_unlock") && on.contains(&"control_vault_request_unlock"));
+    let channels_on = control_context::worker_mcp_names(control_context::Connected {
+        channels: true,
+        ..Default::default()
+    });
+    assert!(!off.contains(&"control_channel_post") && channels_on.contains(&"control_channel_post"));
+    assert!(!off.contains(&"control_channels_list") && channels_on.contains(&"control_channels_list"));
+    for role in [Audience::Member, Audience::Lead] {
+        let on = Facts {
+            connected: control_context::Connected {
+                channels: true,
+                ..Default::default()
+            },
+            ..facts(role)
+        };
+        assert!(names(&listed(&on)).contains(&"control_channels_list"));
+        assert!(names(&listed(&on)).contains(&"control_channel_post"));
+        assert!(!index(&on).contains("channel_post"));
+    }
 }

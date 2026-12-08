@@ -74,7 +74,12 @@ fn legacy(name: &str) -> Option<Fence> {
         || crate::toolbox::known(resolved)
         || matches!(
             resolved,
-            "control_web_fetch" | "control_browser_capture" | "control_google_doc" | "control_google_sheet"
+            "control_web_fetch"
+                | "control_browser_capture"
+                | "control_google_doc"
+                | "control_google_sheet"
+                | "control_channels_list"
+                | "control_channel_post"
         )
         || [
             "control_room_list",

@@ -50,23 +50,193 @@ fn operator_grants_persist_revoke_and_rollback_without_cross_chat_authority() {
     assert!(permitted(&state.chats, &state.web_grants, &chat, &Actor::LocalOperator, &url, 101).is_err());
 }
 #[test]
-fn worker_cannot_approve_destinations_and_bad_capture_fails_before_docker() {
+fn worker_stages_deduplicated_origin_grant_refuses_unsafe_urls_and_grants_on_approval() {
+    use crate::store::scripted::{Disk, quick, stage};
+    use control_journal::writer::Writer;
+
     let mut state = State::default();
     let chat = crate::chat::create(&mut state);
-    crate::chat::send(&mut state, &chat, "Build a page", "test").unwrap();
+    let other_chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Fetch HN stories", "test").unwrap();
     let run = &mut state.runtime.runs[0];
     run.status = RunStatus::Running;
     let id = run.id().as_str().to_owned();
     let shared = crate::store::Store::new(state);
-    let error = worker(
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
+
+    // 1. Unsafe/loopback/private/non-http(s)/local origins MUST fail closed without staging any grant.
+    for non_http in ["ftp://example.com/", "ws://example.com/", "wss://example.com/"] {
+        assert!(
+            Origin::try_from(non_http.to_owned()).is_err(),
+            "Origin::try_from must reject {non_http}"
+        );
+        assert!(
+            checked_public_origin(&Url::parse(non_http).unwrap()).is_err(),
+            "checked_public_origin must reject {non_http}"
+        );
+    }
+    for unsafe_url in [
+        "http://127.0.0.1:8080/secret",
+        "http://localhost/admin",
+        "http://sub.localhost/admin",
+        "http://10.0.0.1/internal",
+        "http://192.168.1.1/router",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]:9000/",
+        "http://printer.local/",
+        "http://service.internal/",
+        "http://intranet/page",
+        "file:///etc/passwd",
+        "ftp://example.com/",
+        "ws://example.com/",
+        "https://user:pass@hn.algolia.com/",
+    ] {
+        let err = worker_with_save(
+            &shared,
+            &crate::test_support::threads(),
+            &id,
+            &json!({"url": unsafe_url}),
+            stage(&writer),
+        )
+        .unwrap_err();
+        assert!(!err.to_string().is_empty(), "expected error for {unsafe_url}");
+    }
+    shared
+        .read(|state| {
+            assert!(state.grants.waiting().count() == 0, "unsafe URLs must not stage grants");
+            assert!(state.web_grants.is_empty());
+        })
+        .unwrap();
+
+    // 2. Unapproved safe public origin stages a deduplicated Access::WebOrigin grant request.
+    let first = worker_with_save(
         &shared,
         &crate::test_support::threads(),
         &id,
-        &json!({"url":"https://example.invalid/"}),
+        &json!({"url": "https://hn.algolia.com/api/v1/search?tags=front_page"}),
+        stage(&writer),
     )
-    .unwrap_err();
-    assert!(error.to_string().contains("Origin not approved"));
-    assert!(shared.guard().unwrap().web_grants.is_empty());
+    .unwrap();
+    assert_eq!(first["requested"], true);
+    assert_eq!(first["origin"], "https://hn.algolia.com");
+    let request_id = first["request_id"].as_str().unwrap().to_owned();
+    assert!(
+        first["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Requested operator approval (request {request_id})")),
+        "{first}"
+    );
+
+    // Calling again on another path on the same origin deduplicates to the exact same request ID.
+    let second = worker_with_save(
+        &shared,
+        &crate::test_support::threads(),
+        &id,
+        &json!({"url": "https://hn.algolia.com/api/v1/items/1"}),
+        stage(&writer),
+    )
+    .unwrap();
+    assert_eq!(second["requested"], true);
+    assert_eq!(second["request_id"], request_id);
+
+    // Visible in pending_grants, pending_requests, and web_grants is still empty (nothing granted yet!).
+    shared
+        .read(|state| {
+            assert_eq!(state.grants.waiting().count(), 1);
+            assert!(state.web_grants.is_empty());
+            let detail = crate::chat::detail(state, &chat).unwrap();
+            assert_eq!(detail["pending_grants"].as_array().unwrap().len(), 1);
+            assert_eq!(detail["pending_grants"][0]["request_id"], request_id);
+            assert_eq!(detail["pending_grants"][0]["kind"], "Web origin");
+            assert_eq!(detail["pending_grants"][0]["subject"], "https://hn.algolia.com");
+            assert_eq!(detail["pending_grants"][0]["detail"], "read-only web fetch");
+            let requests = crate::chat::pending_requests(state);
+            assert_eq!(requests[0]["pending_grants"][0]["request_id"], request_id);
+        })
+        .unwrap();
+
+    // 3. Operator approves `/grant allow <id>` -> grants the origin with default TTL (900s).
+    let approved_at = now();
+    shared
+        .write(|state| {
+            let (reply, _) = crate::chat::decide_grant_in_chat(
+                state,
+                &chat,
+                &request_id,
+                true,
+                &format!("/grant allow {request_id}"),
+                approved_at,
+            )
+            .unwrap();
+            assert!(reply.contains("Granted"), "{reply}");
+            let url = Url::parse("https://hn.algolia.com/api/v1/search").unwrap();
+            assert!(
+                permitted(
+                    &state.chats,
+                    &state.web_grants,
+                    &chat,
+                    &Actor::LocalOperator,
+                    &url,
+                    approved_at
+                )
+                .is_ok()
+            );
+            // Other chats remain denied.
+            assert!(
+                permitted(
+                    &state.chats,
+                    &state.web_grants,
+                    &other_chat,
+                    &Actor::LocalOperator,
+                    &url,
+                    approved_at
+                )
+                .is_err()
+            );
+            // Lease expires after DEFAULT_LEASE_SECONDS (900s).
+            assert!(
+                permitted(
+                    &state.chats,
+                    &state.web_grants,
+                    &chat,
+                    &Actor::LocalOperator,
+                    &url,
+                    approved_at + DEFAULT_LEASE_SECONDS
+                )
+                .is_err()
+            );
+            // Revoking via /tools/browser immediately revokes access.
+            let grant_id = state.web_grants[0].id.clone();
+            let revoke = std::collections::HashMap::from([("revoke".into(), grant_id)]);
+            change_access(state, &revoke, approved_at + 1, |_| Ok(())).unwrap();
+            assert!(
+                permitted(
+                    &state.chats,
+                    &state.web_grants,
+                    &chat,
+                    &Actor::LocalOperator,
+                    &url,
+                    approved_at + 1
+                )
+                .is_err()
+            );
+        })
+        .unwrap();
+
+    // 4. After revocation, calling control_web_fetch cleanly stages a fresh approval request.
+    let after_revoke = worker_with_save(
+        &shared,
+        &crate::test_support::threads(),
+        &id,
+        &json!({"url": "https://hn.algolia.com/api/v1/search"}),
+        stage(&writer),
+    )
+    .unwrap();
+    assert_eq!(after_revoke["requested"], true);
+    assert_ne!(after_revoke["request_id"], request_id);
+
+    // 5. Invalid capture inputs still fail before Docker.
     for args in [
         json!({"html":""}),
         json!({"html":"x".repeat(16001)}),

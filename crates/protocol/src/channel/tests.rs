@@ -182,3 +182,94 @@ fn upsert_validates_fields_and_enforces_capacity_limit() {
     settings.upsert_binding(binding("1", BindingMode::RespondAll)).unwrap();
     assert_eq!(settings.binding("1").unwrap().mode, BindingMode::RespondAll);
 }
+
+#[test]
+fn outbound_post_queue_validates_bounds_and_is_idempotent() {
+    let dir = std::env::temp_dir().join(format!(
+        "control-channel-outbox-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let post = OutboundPost {
+        id: "post-1".into(),
+        channel_id: "123456".into(),
+        message: "Daily HN briefing\n- Item A".into(),
+        chat_id: Some("chat-hn".into()),
+        team_root: Some("chat-hn".into()),
+        created_at: 1_700_000_000,
+    };
+    enqueue_outbound_in(&dir, &post).unwrap();
+    // Idempotent re-enqueue with the same ID succeeds without duplicating.
+    enqueue_outbound_in(&dir, &post).unwrap();
+
+    let saved: OutboundPost = serde_json::from_slice(&std::fs::read(dir.join("post-1.json")).unwrap()).unwrap();
+    assert_eq!(saved, post);
+
+    // Invalid posts fail closed.
+    for bad in [
+        OutboundPost {
+            id: "../evil".into(),
+            ..post.clone()
+        },
+        OutboundPost {
+            channel_id: "bad/id".into(),
+            ..post.clone()
+        },
+        OutboundPost {
+            team_root: Some("bad/root".into()),
+            ..post.clone()
+        },
+        OutboundPost {
+            message: "   ".into(),
+            ..post.clone()
+        },
+        OutboundPost {
+            message: "x".repeat(MAX_OUTBOUND_MESSAGE_CHARS + 1),
+            ..post.clone()
+        },
+        OutboundPost {
+            message: "bad\u{0007}bell".into(),
+            ..post.clone()
+        },
+    ] {
+        assert!(enqueue_outbound_in(&dir, &bad).is_err());
+    }
+
+    // Queue capacity is enforced.
+    for i in 2..=MAX_OUTBOUND_QUEUE {
+        enqueue_outbound_in(
+            &dir,
+            &OutboundPost {
+                id: format!("post-{i}"),
+                ..post.clone()
+            },
+        )
+        .unwrap();
+    }
+    assert!(
+        enqueue_outbound_in(
+            &dir,
+            &OutboundPost {
+                id: "post-overflow".into(),
+                ..post.clone()
+            },
+        )
+        .is_err()
+    );
+
+    let mut all = std::collections::BTreeMap::new();
+    assert!(!has_outbound_bindings_in(&all));
+    let mut discord = Settings::default();
+    discord
+        .upsert_binding(binding("123456", BindingMode::PostOnly))
+        .unwrap();
+    all.insert("discord".into(), discord);
+    assert!(has_outbound_bindings_in(&all));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
