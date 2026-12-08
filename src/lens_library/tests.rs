@@ -238,7 +238,7 @@ fn editor_choices_sit_in_compact_rows() {
 fn export_response_bytes_are_pinned() {
     let mut state = State::default();
     let body = serde_json::to_string_pretty(&state.lens_library).unwrap();
-    let out = handle(&mut state, "GET", "/dna/export", &HashMap::new())
+    let out = handle(&mut state, "GET", "/dna/export", &HashMap::new(), crate::Sidebar::Open)
         .unwrap()
         .into_bytes();
     assert_eq!(
@@ -257,10 +257,10 @@ fn saving_a_gene_redirects_once_durable_and_answers_a_stale_revision_in_place() 
     crate::storage::initialize().unwrap();
     let state = crate::Store::new(State::default());
     let post = |body: &str| {
-        let out = http(&state, "POST", "/dna/save", body.as_bytes()).expect("served");
+        let out = http(&state, "POST", "/dna/save", body.as_bytes(), crate::Sidebar::Open).expect("served");
         String::from_utf8(out).unwrap()
     };
-    assert!(http(&state, "GET", "/dna/save", b"").is_none());
+    assert!(http(&state, "GET", "/dna/save", b"", crate::Sidebar::Open).is_none());
     let saved = post("id=durable-gene&name=Durable&revision=0&instructions=Kept");
     assert!(
         saved.starts_with("HTTP/1.1 303 ") && saved.contains("location: /dna?id=durable-gene&saved=1\r\n"),

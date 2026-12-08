@@ -7,9 +7,36 @@ use crate::{
 };
 use std::collections::HashMap;
 
+/// Initial open/closed state of the desktop workspace sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Sidebar {
+    #[default]
+    Open,
+    Closed,
+}
+impl Sidebar {
+    pub(crate) fn of(header: &str) -> Self {
+        if crate::server::routes::cookie(header, "control_sidebar") == Some("closed") {
+            Self::Closed
+        } else {
+            Self::Open
+        }
+    }
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Open => "<details class=\"sidebar-toggle\" open>",
+            Self::Closed => "<details class=\"sidebar-toggle\">",
+        }
+    }
+}
+
 pub(crate) use control_web::html::{error_page, escape, escape_into, fields};
+#[cfg(test)]
 pub(crate) fn render(state: &State, view: &str, lens: &str, channel: &str) -> String {
-    render_with_content(state, view, lens, channel, None)
+    render_with(state, view, lens, channel, Sidebar::Open)
+}
+pub(crate) fn render_with(state: &State, view: &str, lens: &str, channel: &str, sidebar: Sidebar) -> String {
+    render_with_content(state, view, lens, channel, None, sidebar)
 }
 pub(crate) fn render_with_content(
     state: &State,
@@ -17,6 +44,7 @@ pub(crate) fn render_with_content(
     lens: &str,
     channel: &str,
     supplied: Option<String>,
+    sidebar: Sidebar,
 ) -> String {
     let view = if view == "manage" { "nodes" } else { view };
     let lens = lens_ui::normalize(lens);
@@ -73,13 +101,23 @@ pub(crate) fn render_with_content(
             // Unknown views (including the retired Overview) show the Usage page.
             _ => usage::render(state),
         });
-    shell(view, &content)
+    shell_with(view, &content, sidebar)
 }
 /// The page frame around content an internal route already rendered. It reads
 /// no state, so such routes need not hold or fake one.
+#[cfg(test)]
 pub(crate) fn shell(view: &str, content: &str) -> String {
+    shell_with(view, content, Sidebar::Open)
+}
+/// [`shell`] with an explicit initial desktop workspace sidebar state.
+pub(crate) fn shell_with(view: &str, content: &str, sidebar: Sidebar) -> String {
     let chat_navigation = matches!(view, "session" | "session-list");
-    include_str!("../assets/index.html")
+    let template = include_str!("../assets/index.html");
+    let frame = match sidebar {
+        Sidebar::Open => template.to_owned(),
+        Sidebar::Closed => template.replacen(Sidebar::Open.tag(), Sidebar::Closed.tag(), 1),
+    };
+    frame
         .replace("</head>", "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>")
         .replace("{{page_discussion}}", &chat::discussion_link(view))
         .replace("{{navigation}}", &navigation::primary(view))
@@ -100,7 +138,16 @@ pub(crate) const INTERNAL_VIEWS: [&str; 8] = [
     "persona-page",
 ];
 /// `GET /?view=…`: query values are untrusted, so internal HTML-carrying views fall back to Usage.
+#[cfg(test)]
 pub(crate) fn public_render(state: &State, query: &HashMap<String, String>, lens: &str) -> String {
+    public_render_with(state, query, lens, Sidebar::Open)
+}
+pub(crate) fn public_render_with(
+    state: &State,
+    query: &HashMap<String, String>,
+    lens: &str,
+    sidebar: Sidebar,
+) -> String {
     let view = query
         .get("view")
         .map(String::as_str)
@@ -111,35 +158,37 @@ pub(crate) fn public_render(state: &State, query: &HashMap<String, String>, lens
         .map(String::as_str)
         .unwrap_or("general");
     if view == "agents" {
-        return shell(view, &bots::page(state, &graveyard::Query::from(query)));
+        return shell_with(view, &bots::page(state, &graveyard::Query::from(query)), sidebar);
     }
-    render(state, view, lens, channel)
+    render_with(state, view, lens, channel, sidebar)
 }
 /// `GET /?view=agents`, the Bots page, served by [`BOTS_PAGE`].
 pub(crate) struct BotsPage {
     query: graveyard::Query,
     /// A lens the request chose, which the response remembers in a cookie.
     lens: Option<String>,
+    sidebar: Sidebar,
 }
 impl BotsPage {
-    pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>) -> Option<Self> {
+    pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>, sidebar: Sidebar) -> Option<Self> {
         (method == "GET" && path == "/" && query.get("view").is_some_and(|view| view == "agents")).then(|| Self {
             query: graveyard::Query::from(query),
             lens: query.get("lens").cloned(),
+            sidebar,
         })
     }
 }
-pub(crate) const BOTS_PAGE: Read<BotsPage, (bots::Page, String)> = Read {
-    view: |state, BotsPage { query, lens }| {
+pub(crate) const BOTS_PAGE: Read<BotsPage, (bots::Page, String, Sidebar)> = Read {
+    view: |state, BotsPage { query, lens, sidebar }| {
         let cookie = lens.map_or_else(String::new, |lens| {
             lens_ui::cookie(lens_ui::selected(&state.lens_library, "", Some(&lens)))
         });
-        (bots::Page::of(state, &query), cookie)
+        (bots::Page::of(state, &query), cookie, sidebar)
     },
-    render: |(page, cookie)| Reply {
+    render: |(page, cookie, sidebar)| Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",
-        body: web_assets::with_client(&shell("agents", &page.render())),
+        body: web_assets::with_client(&shell_with("agents", &page.render(), sidebar)),
         extra: cookie,
         policy: control_http::Policy::Client,
     },
@@ -158,6 +207,7 @@ pub(crate) struct OperatorPage {
     /// A page, or the Permissions form, that reads files and no state,
     /// rendered before locking.
     unlocked: Option<String>,
+    sidebar: Sidebar,
 }
 impl OperatorPage {
     pub(crate) fn of(method: &str, path: &str, query: &HashMap<String, String>, header: &str) -> Option<Self> {
@@ -173,6 +223,7 @@ impl OperatorPage {
                 Some("integrations") => Some(runtime::integrations()),
                 _ => None,
             },
+            sidebar: Sidebar::of(header),
         })
     }
 }
@@ -185,6 +236,7 @@ pub(crate) enum Operator {
         view: String,
         content: Box<Content>,
         cookie: String,
+        sidebar: Sidebar,
     },
 }
 /// An operator page's content, copied out of state.
@@ -232,6 +284,7 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
                today,
                now,
                unlocked,
+               sidebar,
            }| {
         if query.get("view").is_some_and(|view| view == "evolution") {
             return Operator::Improve;
@@ -292,6 +345,7 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             view: view.to_owned(),
             content: Box::new(content),
             cookie,
+            sidebar,
         }
     },
     render: |operator| match operator {
@@ -309,9 +363,14 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             extra: format!("Location: {location}\r\n{cookie}"),
             policy: control_http::Policy::Page,
         },
-        Operator::Page { view, content, cookie } => {
+        Operator::Page {
+            view,
+            content,
+            cookie,
+            sidebar,
+        } => {
             let client = view == "models" || matches!(content.as_ref(), Content::Knowledge(page) if page.interactive());
-            let page = shell(&view, &content.render());
+            let page = shell_with(&view, &content.render(), sidebar);
             let (body, policy) = if client {
                 (web_assets::with_client(&page), control_http::Policy::Client)
             } else {
@@ -330,12 +389,21 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
 /// `GET /` with its response policy. The Bots page's process tree is a
 /// pan/zoom canvas run by the Rust/WASM client, which also refreshes the
 /// Models page's live server statistics and Knowledge's graph canvas.
+#[cfg(test)]
 pub(crate) fn public_page(
     state: &State,
     query: &HashMap<String, String>,
     lens: &str,
 ) -> (String, control_http::Policy) {
-    let page = public_render(state, query, lens);
+    public_page_with(state, query, lens, Sidebar::Open)
+}
+pub(crate) fn public_page_with(
+    state: &State,
+    query: &HashMap<String, String>,
+    lens: &str,
+    sidebar: Sidebar,
+) -> (String, control_http::Policy) {
+    let page = public_render_with(state, query, lens, sidebar);
     if matches!(query.get("view").map(String::as_str), Some("agents" | "models"))
         || (query.get("view").is_some_and(|view| view == "knowledge") && !state.documents.is_empty())
     {
@@ -420,7 +488,11 @@ pub(crate) struct GoogleView {
     pub note: &'static str,
 }
 /// Integrations → Google: OAuth client, vault secret, and connection status.
+#[cfg(test)]
 pub(crate) fn google(view: &GoogleView) -> String {
+    google_with(view, Sidebar::Open)
+}
+pub(crate) fn google_with(view: &GoogleView, sidebar: Sidebar) -> String {
     use crate::node_secrets::Standing;
     let bar_actions = match view.standing {
         Standing::Unavailable => "<span class='tag'>vault unavailable</span>".to_owned(),
@@ -462,7 +534,7 @@ pub(crate) fn google(view: &GoogleView) -> String {
     };
     let callback = escape(&view.callback);
     let setup_open = if view.connected == Some(true) { "" } else { " open" };
-    shell(
+    shell_with(
         "integrations",
         &format!(
             "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
@@ -474,10 +546,11 @@ pub(crate) fn google(view: &GoogleView) -> String {
              {secret}{secret_form}{connect}\
              </details>"
         ),
+        sidebar,
     )
 }
 
-pub(crate) fn google_documents(chats: &[(String, String)]) -> String {
+pub(crate) fn google_documents_with(chats: &[(String, String)], sidebar: Sidebar) -> String {
     let options: String = chats
         .iter()
         .map(|(id, title)| format!("<option value='{}'>{}</option>", escape(id), escape(title)))
@@ -485,10 +558,11 @@ pub(crate) fn google_documents(chats: &[(String, String)]) -> String {
     let chat = format!(
         "<label>Conversation<select name='chat_id' required><option value=''>Choose a DM</option>{options}</select></label>"
     );
-    shell(
+    shell_with(
         "integrations",
         &format!(
             "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
         ),
+        sidebar,
     )
 }

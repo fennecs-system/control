@@ -816,8 +816,14 @@ fn view_access(
 }
 
 /// This route runs only behind the authenticated local-operator HTTP gate.
-pub(crate) fn http(shared: &Store, method: &str, path: &str, body: &[u8]) -> Option<crate::server::routes::Response> {
-    http_with(shared, method, path, body, crate::storage::submit)
+pub(crate) fn http(
+    shared: &Store,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    sidebar: crate::Sidebar,
+) -> Option<crate::server::routes::Response> {
+    http_with(shared, method, path, body, sidebar, crate::storage::submit)
 }
 
 fn http_with(
@@ -825,6 +831,7 @@ fn http_with(
     method: &str,
     path: &str,
     body: &[u8],
+    sidebar: crate::Sidebar,
     submit: impl FnOnce(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> Option<crate::server::routes::Response> {
     if path != "/tools/browser/access" {
@@ -837,7 +844,11 @@ fn http_with(
                 seen.wait();
                 (
                     "200 OK",
-                    crate::shell("browser", &control_web::browser::web_access_page(&chats, &grants)),
+                    crate::shell_with(
+                        "browser",
+                        &control_web::browser::web_access_page(&chats, &grants),
+                        sidebar,
+                    ),
                 )
             }
             Err(_) => {
@@ -867,7 +878,11 @@ fn http_with(
             match committed {
                 Ok(crate::store::Commit::Saved((chats, grants))) => (
                     "200 OK",
-                    crate::shell("browser", &control_web::browser::web_access_page(&chats, &grants)),
+                    crate::shell_with(
+                        "browser",
+                        &control_web::browser::web_access_page(&chats, &grants),
+                        sidebar,
+                    ),
                 ),
                 Ok(crate::store::Commit::Refused(error, seen)) => {
                     seen.wait();

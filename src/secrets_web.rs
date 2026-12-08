@@ -15,7 +15,13 @@ const TIER_SELECT: &str = "<label>Access tier<select name='tier' required>\
 <option value='guarded'>Guarded · hardware touch per use</option>\
 </select></label>";
 
-pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8]) -> Option<Response> {
+pub(crate) fn http(
+    secrets: &NodeSecrets,
+    method: &str,
+    target: &str,
+    body: &[u8],
+    sidebar: crate::Sidebar,
+) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !matches!(path, "/secrets" | "/secrets/value" | "/secrets/unlock") {
         return None;
@@ -24,7 +30,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
         ("GET", "/secrets") => {
             let params = crate::fields(query);
             let just_unlocked = params.get("ok").is_some_and(|v| v == "unlocked");
-            render_page(secrets, None, just_unlocked, "200 OK")
+            render_page(secrets, None, just_unlocked, "200 OK", sidebar)
         }
         ("POST", "/secrets/unlock") => match unlock(secrets) {
             Ok(()) => redirect("/secrets?ok=unlocked"),
@@ -33,6 +39,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                 Some(Notice::Error(error.to_string())),
                 false,
                 "400 Bad Request",
+                sidebar,
             ),
         },
         ("POST", "/secrets/value") => {
@@ -71,7 +78,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                 Ok(message) => ("200 OK", Some(Notice::Ok(message))),
                 Err(error) => ("400 Bad Request", Some(Notice::Error(error.to_string()))),
             };
-            render_page(secrets, notice, false, status)
+            render_page(secrets, notice, false, status, sidebar)
         }
         _ => Response::built(
             "405 Method Not Allowed",
@@ -180,7 +187,11 @@ impl VaultView {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render(&self) -> String {
+        self.render_with(crate::Sidebar::Open)
+    }
+    pub(crate) fn render_with(&self, sidebar: crate::Sidebar) -> String {
         let bar_actions = match self.standing {
             Standing::Locked => {
                 "<span class='tag'>locked</span><form class='vault-unlock-form' method='post' action='/secrets/unlock'><button class='primary'>Unlock</button></form>".to_owned()
@@ -288,7 +299,7 @@ impl VaultView {
              </form></details>\
              </div>"
         );
-        crate::pages::shell("secrets", &content)
+        crate::pages::shell_with("secrets", &content, sidebar)
     }
 }
 
@@ -302,8 +313,14 @@ fn format_utc(seconds: u64) -> String {
     )
 }
 
-fn render_page(secrets: &NodeSecrets, notice: Option<Notice>, just_unlocked: bool, status: &str) -> Response {
-    let body = VaultView::load(secrets, notice, just_unlocked).render();
+fn render_page(
+    secrets: &NodeSecrets,
+    notice: Option<Notice>,
+    just_unlocked: bool,
+    status: &str,
+    sidebar: crate::Sidebar,
+) -> Response {
+    let body = VaultView::load(secrets, notice, just_unlocked).render_with(sidebar);
     Response::built(
         status,
         "text/html; charset=utf-8",

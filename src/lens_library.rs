@@ -509,6 +509,7 @@ pub(crate) fn handle(
     method: &str,
     path: &str,
     query: &HashMap<String, String>,
+    sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
     if path == "/dna/export" && method == "GET" {
@@ -544,7 +545,7 @@ pub(crate) fn handle(
         return Some(Response::built(
             "200 OK",
             "text/html; charset=utf-8",
-            crate::shell("lens-page", &content).as_bytes(),
+            crate::shell_with("lens-page", &content, sidebar).as_bytes(),
             "",
             control_http::Policy::Page,
         ));
@@ -557,7 +558,13 @@ pub(crate) fn handle(
 /// once staged it is not rolled back (others may already read it), and if
 /// storage fails meanwhile the answer says it is not saved yet. `None` for any
 /// other request.
-pub(crate) fn http(state: &crate::Store, method: &str, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn http(
+    state: &crate::Store,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    sidebar: crate::Sidebar,
+) -> Option<Vec<u8>> {
     if path != "/dna/save" || method != "POST" {
         return None;
     }
@@ -602,7 +609,7 @@ pub(crate) fn http(state: &crate::Store, method: &str, path: &str, body: &[u8]) 
                 &mut response,
                 "409 Conflict",
                 "text/html; charset=utf-8",
-                crate::shell("lens-page", &html).as_bytes(),
+                crate::shell_with("lens-page", &html, sidebar).as_bytes(),
                 "",
                 control_http::Policy::Page,
             );

@@ -500,7 +500,7 @@ fn browser_fixture(case: BrowserCase) {
                 let reply = crate::server::routes::read_reply(
                     &served,
                     &crate::knowledge::PAGE,
-                    crate::knowledge::Request::default(),
+                    (crate::knowledge::Request::default(), crate::Sidebar::Open),
                 );
                 let _ = stream.write_all(&reply);
             } else if path == "/google" {
@@ -567,6 +567,7 @@ fn browser_fixture(case: BrowserCase) {
                         &method,
                         &path,
                         &body,
+                        crate::Sidebar::Open,
                         |state, staging| {
                             if fail_save {
                                 Err(std::io::Error::other("fixture port save failed"))
@@ -810,7 +811,7 @@ fn browser_fixture(case: BrowserCase) {
         assert_eq!(
             b.post(
                 "/elements",
-                json!({"using":"css selector","value":"[data-preview-view] pre script"})
+                json!({"using":"css selector","value":"[data-artifact-view] pre script"})
             )
             .as_array()
             .unwrap()
@@ -836,7 +837,7 @@ fn browser_fixture(case: BrowserCase) {
             "Focused document preview must fill the page"
         );
         b.element(".document-preview-body pre");
-        b.element("[data-preview-view] a[target='_blank'][href^='https://docs.google.com/document/d/']");
+        b.element("[data-artifact-view] a[target='_blank'][href^='https://docs.google.com/document/d/']");
         if let Ok(path) = std::env::var("CONTROL_QA_DOCUMENT_SCREENSHOT") {
             use base64::Engine;
             std::fs::write(

@@ -575,7 +575,7 @@ struct DiscordPageView<'a> {
 }
 
 impl DiscordPageView<'_> {
-    fn render(&self) -> String {
+    fn render_with(&self, sidebar: crate::Sidebar) -> String {
         let tabs: String = [DiscordTab::Setup, DiscordTab::Dms, DiscordTab::Channels]
             .into_iter()
             .map(|entry| {
@@ -669,7 +669,7 @@ impl DiscordPageView<'_> {
             DiscordTab::Channels => self.bindings_html.to_owned(),
         };
 
-        crate::pages::shell(
+        crate::pages::shell_with(
             "integrations",
             &format!(
                 "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
@@ -677,12 +677,17 @@ impl DiscordPageView<'_> {
                  <nav class='tabs' aria-label='Discord sections'>{tabs}</nav>\
                  {note}{content}"
             ),
+            sidebar,
         )
     }
 }
 
 /// Dedicated Discord integration page (`/discord`, tabs: Setup, Direct messages, Channels).
-pub(crate) fn discord_http(method: &str, target: &str) -> Option<crate::server::routes::Response> {
+pub(crate) fn discord_http(
+    method: &str,
+    target: &str,
+    sidebar: crate::Sidebar,
+) -> Option<crate::server::routes::Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if path != "/discord" {
         return None;
@@ -717,7 +722,7 @@ pub(crate) fn discord_http(method: &str, target: &str) -> Option<crate::server::
         forwarding_html: &forwarding,
         bindings_html: &bindings,
     }
-    .render();
+    .render_with(sidebar);
     Some(crate::server::routes::Response::built(
         "200 OK",
         "text/html; charset=utf-8",

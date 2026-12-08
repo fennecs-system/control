@@ -90,6 +90,7 @@ fn empty_folders_and_ancestors_survive_reload_and_share_web_and_mcp() {
         "/knowledge/folders/new",
         &crate::fields(""),
         b"folder=Research+%26+Games%2F%3Cdraft%3E",
+        crate::Sidebar::Open,
     )
     .unwrap()
     .into_bytes();

@@ -21,14 +21,8 @@ pub fn selected<'a>(library: &control_context::Library, header: &'a str, query: 
 /// state, so a route can take it before locking.
 pub fn requested<'a>(header: &'a str, query: Option<&'a str>) -> &'a str {
     query.map(normalize).unwrap_or_else(|| {
-        header
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .filter(|(key, _)| key.eq_ignore_ascii_case("cookie"))
-            .flat_map(|(_, value)| value.split(';'))
-            .filter_map(|part| part.trim().split_once('='))
-            .find(|(name, _)| *name == "control_lens")
-            .map(|(_, value)| normalize(value))
+        crate::server::routes::cookie(header, "control_lens")
+            .map(normalize)
             .unwrap_or("none")
     })
 }

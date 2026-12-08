@@ -26,9 +26,9 @@ const DETAILS: &str = "details[data-artifacts]";
 /// Asks the pane to list again: a transcript named a newer output.
 const CHANGED: &str = "control-artifacts-changed";
 
-pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
+pub(crate) fn attach(document: &web_sys::Document) -> Result<Option<Rc<Drawer>>, JsValue> {
     let Some(drawer) = drawer::attach(document, &SLOTS, list)? else {
-        return Ok(());
+        return Ok(None);
     };
     let changed_drawer = drawer.clone();
     let listed = Closure::<dyn FnMut()>::new(move || list(&changed_drawer));
@@ -36,14 +36,7 @@ pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
     listed.forget();
     let recovering = drawer.clone();
     let retry = Closure::<dyn FnMut()>::new(move || {
-        if recovering.list.has_attribute("data-unavailable")
-            && recovering
-                .document
-                .query_selector("details[data-artifacts][open]")
-                .ok()
-                .flatten()
-                .is_some()
-        {
+        if recovering.list.has_attribute("data-unavailable") && recovering.details.open() {
             recovering.revision(revised);
         }
     });
@@ -53,20 +46,15 @@ pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
     retry.forget();
     // Also follow publications in a standalone tab, or with the transcript
     // hidden by focus mode. Keep the iframe when the output has not changed.
+    let shown_drawer = drawer.clone();
     let shown = Closure::<dyn FnMut()>::new(move || {
-        if drawer
-            .document
-            .query_selector("details[data-artifacts][open]")
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            drawer.revision(revised);
+        if shown_drawer.details.open() {
+            shown_drawer.revision(revised);
         }
     });
     document.add_event_listener_with_callback(crate::REFRESH, shown.as_ref().unchecked_ref())?;
     shown.forget();
-    Ok(())
+    Ok(Some(drawer))
 }
 
 pub(crate) fn attach_live_page(document: &web_sys::Document) -> Result<bool, JsValue> {
@@ -126,9 +114,7 @@ fn counted(drawer: &Drawer, files: usize) {
     };
     let previous = details.get_attribute("data-count").and_then(|count| count.parse().ok());
     let _ = details.set_attribute("data-count", &files.to_string());
-    if let Ok(Some(count)) = details.query_selector(".artifact-count") {
-        count.set_text_content((files > 0).then(|| files.to_string()).as_deref());
-    }
+    drawer::update_badge(&details);
     let other_open = drawer
         .document
         .query_selector("details[name=chat-drawer][open]:not([data-artifacts])")
@@ -186,12 +172,17 @@ fn show_files(drawer: &Rc<Drawer>, listing: Listing) {
     drawer.list.set_text_content(None);
     counted(drawer, listing.files.len());
     let Some(artifact) = listing.artifact else {
-        drawer.say(&drawer.list, "No published files yet.");
-        drawer.view.set_text_content(None);
-        drawer.say(
-            &drawer.view,
-            "Waiting for a published output containing the selected file.",
-        );
+        if let Some(empty) = drawer.element("p", Some("muted"), Some("No published files yet.")) {
+            let _ = empty.set_attribute("data-empty-artifacts", "");
+            let _ = drawer.list.append_child(&empty);
+        }
+        if chosen.is_some() {
+            drawer.view.set_text_content(None);
+            drawer.say(
+                &drawer.view,
+                "Waiting for a published output containing the selected file.",
+            );
+        }
         return;
     };
     let (artifact, render) = (Rc::<str>::from(artifact), listing.render.map(Rc::<str>::from));
@@ -203,14 +194,14 @@ fn show_files(drawer: &Rc<Drawer>, listing: Listing) {
             show(drawer, &artifact, render.as_deref(), &file)
         });
     }
-    drawer.view.set_text_content(None);
-    if let Some(path) = chosen
-        && !choose(drawer, |name| name == path)
-    {
-        drawer.say(
-            &drawer.view,
-            &format!("{path} is not in the latest output. Waiting for a later publication."),
-        );
+    if let Some(path) = chosen {
+        drawer.view.set_text_content(None);
+        if !choose(drawer, |name| name == path) {
+            drawer.say(
+                &drawer.view,
+                &format!("{path} is not in the latest output. Waiting for a later publication."),
+            );
+        }
     }
 }
 /// The path of the file the drawer shows.
@@ -392,34 +383,5 @@ fn minute(iso: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn sizes_and_times_read_at_a_glance() {
-        assert_eq!(size(0), "0 B");
-        assert_eq!(size(1023), "1023 B");
-        assert_eq!(size(1536), "1.5 KiB");
-        assert_eq!(size(2 * 1_048_576), "2.0 MiB");
-        assert_eq!(minute("2026-11-30T14:02:09.000Z"), "2026-11-30 14:02 UTC");
-        assert_eq!(minute("bad"), "");
-    }
-    #[test]
-    fn pages_render_sandboxed_without_same_origin_or_a_referrer() {
-        let attributes = frame_attributes("/dm/c/artifacts/render/s/o/index.html");
-        assert_eq!(attributes[0], ("sandbox", "allow-scripts"));
-        assert_eq!(attributes[1], ("referrerpolicy", "no-referrer"));
-        assert!(attributes.iter().all(|(_, value)| !value.contains("allow-same-origin")));
-    }
-    #[test]
-    fn only_added_files_open_the_drawer_and_never_over_another() {
-        assert!(!opens(None, 3, false), "a DM opened with files only shows the count");
-        assert!(opens(Some(0), 2, false), "a turn's first files open it");
-        assert!(opens(Some(2), 3, false));
-        assert!(!opens(Some(3), 3, false), "an edit to existing files does not");
-        assert!(!opens(Some(3), 1, false));
-        assert!(
-            !opens(Some(0), 2, true),
-            "an open Preview or Requests drawer stays open"
-        );
-    }
-}
+#[path = "artifacts/tests.rs"]
+mod tests;

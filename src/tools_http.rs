@@ -9,6 +9,7 @@ pub(crate) fn http(
     method: &str,
     target: &str,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<Response> {
     let (path, _) = target.split_once('?').unwrap_or((target, ""));
     if !["/tools/search", "/tools/rust"].contains(&path) {
@@ -87,7 +88,7 @@ pub(crate) fn http(
     } else {
         render_tool_page(is_rust, input, ToolOutcome::None)
     };
-    let page = crate::shell("tool-page", &content);
+    let page = crate::shell_with("tool-page", &content, sidebar);
     Some(Response::built(
         "200 OK",
         "text/html; charset=utf-8",

@@ -1,4 +1,5 @@
 use crate::application::{effects::Effects, runs::Tx};
+use crate::server::routes::cookie;
 use crate::store::{Applied, Commit};
 use crate::{State, chat, storage};
 use serde_json::{Value, json};
@@ -6,15 +7,6 @@ use serde_json::{Value, json};
 pub(crate) mod reads;
 use reads::ReadTool;
 
-fn cookie<'a>(header: &'a str, name: &str) -> Option<&'a str> {
-    header
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(key, _)| key.eq_ignore_ascii_case("cookie"))
-        .flat_map(|(_, value)| value.split(';'))
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(key, value)| (key == name).then_some(value))
-}
 /// Whether the browser remembers the DMs picker as open.
 fn picker_open(header: &str) -> bool {
     cookie(header, "control_conversations") == Some("open")
@@ -34,7 +26,10 @@ fn session_page(page: &str, picker_open: bool) -> String {
 }
 /// A chat page; a rejected submission shows its escaped error and keeps the draft.
 fn chat_page(state: &State, lens: &str, id: &str, error: &str, draft: &str, header: &str) -> String {
-    let page = session_page(&crate::render(state, "session", lens, id), picker_open(header));
+    let page = session_page(
+        &crate::render_with(state, "session", lens, id, crate::Sidebar::of(header)),
+        picker_open(header),
+    );
     if error.is_empty() {
         page
     } else {
@@ -596,6 +591,7 @@ pub(crate) enum ChatPage {
     Page {
         id: String,
         picker_open: bool,
+        sidebar: crate::Sidebar,
     },
     Transcript(String),
     Conversations(String),
@@ -614,6 +610,7 @@ impl ChatPage {
             "" => Some(Self::Page {
                 id,
                 picker_open: picker_open(header),
+                sidebar: crate::Sidebar::of(header),
             }),
             "transcript" => Some(Self::Transcript(id)),
             "conversations" => Some(Self::Conversations(id)),
@@ -629,6 +626,7 @@ pub(crate) enum ChatView {
     Page {
         id: String,
         picker_open: bool,
+        sidebar: crate::Sidebar,
         page: Result<chat::Page, Absent>,
         /// What the page may frame, from the same snapshot as its drawer.
         policy: control_http::Policy,
@@ -645,7 +643,11 @@ pub(crate) enum Absent {
 }
 pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
     view: |state, page| match page {
-        ChatPage::Page { id, picker_open } => ChatView::Page {
+        ChatPage::Page {
+            id,
+            picker_open,
+            sidebar,
+        } => ChatView::Page {
             policy: crate::previews::dm_policy(&state.previews, &id),
             page: chat::Page::of(&state.chats, &state.scores, &state.lens_library, &id).map_err(|message| {
                 if chat::discord_actor(&id)
@@ -658,6 +660,7 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
             }),
             id,
             picker_open,
+            sidebar,
         },
         ChatPage::Transcript(id) => ChatView::Transcript(chat::transcript(state, &id)),
         ChatPage::Conversations(id) => ChatView::Conversations(
@@ -681,13 +684,14 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
             ChatView::Page {
                 id,
                 picker_open,
+                sidebar,
                 policy,
                 page: Ok(page),
             } => crate::Reply {
                 status: "200 OK",
                 mime: "text/html; charset=utf-8",
                 body: crate::web_assets::with_client(&session_page(
-                    &crate::shell("session", &page.render()),
+                    &crate::shell_with("session", &page.render(), sidebar),
                     picker_open,
                 )),
                 extra: format!("Set-Cookie: control_recent_chat={id}; Path=/; HttpOnly; SameSite=Strict\r\n"),
@@ -715,6 +719,7 @@ pub(crate) struct FilePage {
     id: String,
     query: std::collections::HashMap<String, String>,
     kind: FileKind,
+    sidebar: crate::Sidebar,
 }
 enum FileKind {
     Artifacts,
@@ -723,7 +728,12 @@ enum FileKind {
     Stats,
 }
 impl FilePage {
-    pub(crate) fn of(method: &str, path: &str, query: &std::collections::HashMap<String, String>) -> Option<Self> {
+    pub(crate) fn of(
+        method: &str,
+        path: &str,
+        query: &std::collections::HashMap<String, String>,
+        sidebar: crate::Sidebar,
+    ) -> Option<Self> {
         let route = path.strip_prefix("/dm/").filter(|_| method == "GET")?;
         let (id, operation) = route.split_once('/')?;
         let kind = match operation {
@@ -737,6 +747,7 @@ impl FilePage {
             id: id.to_owned(),
             query: query.clone(),
             kind,
+            sidebar,
         })
     }
 }
@@ -746,14 +757,23 @@ pub(crate) enum Located {
     Context(std::io::Result<crate::turn_context::Trace>),
     Stats(Result<Box<crate::identity::Unchecked<control_web::usage::ChatStats>>, &'static str>),
 }
-pub(crate) const FILE_PAGES: crate::Read<FilePage, Located> = crate::Read {
-    view: |state, FilePage { id, query, kind }| match kind {
-        FileKind::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
-        FileKind::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
-        FileKind::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
-        FileKind::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
+pub(crate) const FILE_PAGES: crate::Read<FilePage, (Located, crate::Sidebar)> = crate::Read {
+    view: |state,
+           FilePage {
+               id,
+               query,
+               kind,
+               sidebar,
+           }| {
+        let located = match kind {
+            FileKind::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
+            FileKind::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
+            FileKind::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
+            FileKind::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
+        };
+        (located, sidebar)
     },
-    render: |located| {
+    render: |(located, sidebar)| {
         let html = match located {
             Located::Artifacts(page) => page.and_then(|page| page.read()).map_err(str::to_owned),
             Located::Memory(overview) => overview
@@ -770,7 +790,7 @@ pub(crate) const FILE_PAGES: crate::Read<FilePage, Located> = crate::Read {
             Ok(html) => (
                 "200 OK",
                 "text/html; charset=utf-8",
-                crate::shell("artifact-page", &html),
+                crate::shell_with("artifact-page", &html, sidebar),
             ),
             Err(message) => ("404 Not Found", "text/plain", message),
         };
@@ -794,6 +814,7 @@ pub(crate) struct Dms {
     discuss: Option<String>,
     improve: bool,
     picker_open: bool,
+    sidebar: crate::Sidebar,
 }
 impl Dms {
     pub(crate) fn of(query: &std::collections::HashMap<String, String>, header: &str, lens: String) -> Self {
@@ -806,12 +827,17 @@ impl Dms {
             discuss: query.get("discuss").cloned(),
             improve: query.get("improve").is_some_and(|v| v == "1"),
             picker_open: picker_open(header),
+            sidebar: crate::Sidebar::of(header),
         }
     }
 }
 pub(crate) enum DmsView {
     Recent(String),
-    New { landing: chat::Landing, picker_open: bool },
+    New {
+        landing: chat::Landing,
+        picker_open: bool,
+        sidebar: crate::Sidebar,
+    },
 }
 pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
     view: |state, dms| match dms.recent.filter(|id| chat::viewable(&state.chats, id).is_ok()) {
@@ -824,6 +850,7 @@ pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
                 dms.improve,
             ),
             picker_open: dms.picker_open,
+            sidebar: dms.sidebar,
         },
     },
     render: |view| match view {
@@ -834,11 +861,15 @@ pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
             extra: format!("Location: /dm/{id}\r\n"),
             policy: control_http::Policy::Embedded,
         },
-        DmsView::New { landing, picker_open } => crate::Reply {
+        DmsView::New {
+            landing,
+            picker_open,
+            sidebar,
+        } => crate::Reply {
             status: "200 OK",
             mime: "text/html; charset=utf-8",
             body: crate::web_assets::with_client(&session_page(
-                &crate::shell("session-list", &landing.render()),
+                &crate::shell_with("session-list", &landing.render(), sidebar),
                 picker_open,
             )),
             extra: String::new(),
@@ -898,7 +929,11 @@ pub(crate) fn handle_with(
         // the turns before taking the lock; a caller holding state gets the
         // same bytes.
         let filter = crate::history_view::Filter::from(&crate::fields(query));
-        return Some(crate::history_view::HISTORY.reply(state, filter).into_response());
+        return Some(
+            crate::history_view::HISTORY
+                .reply(state, (filter, crate::Sidebar::of(header)))
+                .into_response(),
+        );
     }
     if path == "/bots/history/turns" && method == "GET" {
         let filter = crate::history_view::Filter::from(&crate::fields(query));
@@ -954,7 +989,10 @@ pub(crate) fn handle_with(
                 );
                 respond_chat(
                     "400 Bad Request",
-                    &session_page(&crate::shell("session-list", &html), picker_open(header)),
+                    &session_page(
+                        &crate::shell_with("session-list", &html, crate::Sidebar::of(header)),
+                        picker_open(header),
+                    ),
                     "",
                     control_http::Policy::Chat,
                 )
@@ -968,7 +1006,7 @@ pub(crate) fn handle_with(
     if let Some(page) = ChatPage::of(method, path, header) {
         return Some(CHAT_PAGES.reply(state, page).into_response());
     }
-    if let Some(page) = FilePage::of(method, path, &crate::fields(query)) {
+    if let Some(page) = FilePage::of(method, path, &crate::fields(query), crate::Sidebar::of(header)) {
         return Some(FILE_PAGES.reply(state, page).into_response());
     }
     let (id, operation) = route.split_once('/').unwrap_or((route, ""));

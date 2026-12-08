@@ -891,10 +891,15 @@ pub(crate) fn render(
 ) -> String {
     Page::of(documents, collective, request).render()
 }
-pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
-    view: |state, request| Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
-    render: |page| {
-        let body = crate::shell("knowledge-page", &page.render());
+pub(crate) const PAGE: crate::Read<(Request, crate::Sidebar), (Page, crate::Sidebar)> = crate::Read {
+    view: |state, (request, sidebar)| {
+        (
+            Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
+            sidebar,
+        )
+    },
+    render: |(page, sidebar)| {
+        let body = crate::shell_with("knowledge-page", &page.render(), sidebar);
         let (body, policy) = if page.interactive() {
             (crate::web_assets::with_client(&body), control_http::Policy::Client)
         } else {
@@ -909,6 +914,7 @@ pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
         }
     },
 };
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle(
     state: &mut State,
     mut save: impl crate::store::Save,
@@ -916,6 +922,7 @@ pub(crate) fn handle(
     path: &str,
     query: &HashMap<String, String>,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
     if ["/propose", "/review"].contains(&path) && method == "POST" {
@@ -963,7 +970,7 @@ pub(crate) fn handle(
     if path == "/knowledge" && method == "GET" {
         // The server serves this before taking the lock; a caller holding
         // state gets the same bytes.
-        return Some(PAGE.reply(state, Request::from(query)).into_response());
+        return Some(PAGE.reply(state, (Request::from(query), sidebar)).into_response());
     }
     if method == "POST" && ["/knowledge/folders/new", "/knowledge/move"].contains(&path) {
         let fields = crate::fields(&String::from_utf8_lossy(body));
@@ -1057,7 +1064,7 @@ pub(crate) fn handle(
                 Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
-                    crate::shell("knowledge-page", &content).as_bytes(),
+                    crate::shell_with("knowledge-page", &content, sidebar).as_bytes(),
                     "",
                     control_http::Policy::Page,
                 )

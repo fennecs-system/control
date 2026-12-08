@@ -346,7 +346,12 @@ fn attach_submission(composer: &Rc<Composer>) -> Result<(), JsValue> {
                     {
                         let _ = mode.set_attribute("class", "chat-command active-command");
                         mode.set_text_content(Some("/improve"));
-                        let _ = heading.append_child(&mode);
+                        let after_title = heading
+                            .query_selector("h2")
+                            .ok()
+                            .flatten()
+                            .and_then(|title| title.next_sibling());
+                        let _ = heading.insert_before(&mode, after_title.as_ref());
                     }
                 }
                 if let Ok(Some(frame)) = target.document.query_selector("iframe.chat-transcript")
@@ -669,6 +674,12 @@ fn update_drawers(document: &web_sys::Document, body: &web_sys::HtmlElement) {
     update_request_count(document, body);
     artifacts::notice(document, body);
 }
+/// Whether a pending-request count update opens the Requests drawer: only when
+/// new requests arrive after the initial count was recorded, and no other
+/// drawer is open.
+fn should_open_requests(previous: Option<usize>, current: usize, other_open: bool) -> bool {
+    !other_open && previous.is_some_and(|previous| current > previous)
+}
 fn update_request_count(document: &web_sys::Document, body: &web_sys::HtmlElement) {
     let Some(count) = body.get_attribute("data-request-count") else {
         return;
@@ -676,15 +687,17 @@ fn update_request_count(document: &web_sys::Document, body: &web_sys::HtmlElemen
     let Ok(Some(toggle)) = document.query_selector(".chat-requests") else {
         return;
     };
-    let previous = toggle
-        .get_attribute("data-count")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let previous = toggle.get_attribute("data-count").and_then(|v| v.parse::<usize>().ok());
     let current = count.parse::<usize>().unwrap_or(0);
     if let Ok(Some(label)) = toggle.query_selector(".request-count") {
         label.set_text_content(Some(&count));
     }
-    if current > previous {
+    let other_open = document
+        .query_selector("details[name=chat-drawer][open]:not(.chat-requests)")
+        .ok()
+        .flatten()
+        .is_some();
+    if should_open_requests(previous, current, other_open) {
         let _ = toggle.set_attribute("open", "");
     }
     let _ = toggle.set_attribute("data-count", &count);
@@ -856,36 +869,86 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
     Ok(())
 }
 
+/// Presentation state only. The server renders each sidebar from its cookie so
+/// the first paint is already correct; remember clicks before a link navigates.
+fn persist_details_cookie(
+    document: &web_sys::Document,
+    selector: &str,
+    cookie_name: &'static str,
+) -> Result<(), JsValue> {
+    let Some(toggle) = document.query_selector(selector)? else {
+        return Ok(());
+    };
+    let Ok(html) = document.clone().dyn_into::<web_sys::HtmlDocument>() else {
+        return Ok(());
+    };
+    let target = toggle.clone();
+    let remember = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if event.type_() == "click"
+            && event
+                .target()
+                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+                .and_then(|element| element.closest("a[href]").ok().flatten())
+                .is_none()
+        {
+            return;
+        }
+        let state = if target.has_attribute("open") { "open" } else { "closed" };
+        let _ = html.set_cookie(&format!(
+            "{cookie_name}={state}; Path=/; Max-Age=31536000; SameSite=Strict"
+        ));
+    });
+    for event in ["toggle", "click"] {
+        toggle.add_event_listener_with_callback(event, remember.as_ref().unchecked_ref())?;
+    }
+    remember.forget();
+    Ok(())
+}
+
+fn attach_sidebar(document: &web_sys::Document) -> Result<(), JsValue> {
+    persist_details_cookie(document, ".sidebar-toggle", "control_sidebar")?;
+    persist_details_cookie(document, ".conversation-toggle", "control_conversations")?;
+    Ok(())
+}
+
+/// Closes an open DM header overflow menu when clicking outside or pressing Escape.
+fn attach_dm_menu(document: &web_sys::Document) -> Result<(), JsValue> {
+    let Some(menu) = document.query_selector(".dm-menu")? else {
+        return Ok(());
+    };
+    let Ok(details) = menu.dyn_into::<web_sys::HtmlDetailsElement>() else {
+        return Ok(());
+    };
+    let outside = details.clone();
+    let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if !outside.open() {
+            return;
+        }
+        let inside = event
+            .target()
+            .and_then(|node| node.dyn_into::<web_sys::Node>().ok())
+            .is_some_and(|node| outside.contains(Some(&node)));
+        if !inside {
+            outside.set_open(false);
+        }
+    });
+    document.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
+    let keydown = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+        if details.open() && event.key() == "Escape" {
+            details.set_open(false);
+        }
+    });
+    document.add_event_listener_with_callback("keydown", keydown.as_ref().unchecked_ref())?;
+    keydown.forget();
+    Ok(())
+}
+
 // Refresh only the disclosed picker; keep its scroll and expanded branches.
 fn attach_navigation(document: &web_sys::Document) -> Result<(), JsValue> {
     let Some(toggle) = document.query_selector(".conversation-toggle")? else {
         return Ok(());
     };
-    // Presentation state only. The server renders the panel from this cookie,
-    // so the first paint is already correct. Remember clicks before a link
-    // changes pages.
-    if let Ok(html) = document.clone().dyn_into::<web_sys::HtmlDocument>() {
-        let target = toggle.clone();
-        let remember = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-            if event.type_() == "click"
-                && event
-                    .target()
-                    .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
-                    .and_then(|element| element.closest("a[href]").ok().flatten())
-                    .is_none()
-            {
-                return;
-            }
-            let state = if target.has_attribute("open") { "open" } else { "closed" };
-            let _ = html.set_cookie(&format!(
-                "control_conversations={state}; Path=/; Max-Age=31536000; SameSite=Strict"
-            ));
-        });
-        for event in ["toggle", "click"] {
-            toggle.add_event_listener_with_callback(event, remember.as_ref().unchecked_ref())?;
-        }
-        remember.forget();
-    }
     let Some(frame) = document.query_selector("iframe.chat-transcript")? else {
         return Ok(());
     };
@@ -1586,6 +1649,7 @@ fn main() -> Result<(), JsValue> {
         .and_then(|w| w.document())
         .ok_or_else(|| JsValue::from_str("No document"))?;
     attach_confirmations(&document)?;
+    attach_sidebar(&document)?;
     if desktop_setup::attach(&document)? || provider_sign_in::attach(&document)? {
         return Ok(());
     }
@@ -1603,8 +1667,10 @@ fn main() -> Result<(), JsValue> {
     }
     if let Some(input) = document.query_selector(".conversation-composer textarea[name=message]")? {
         attach_composer(&document, input.dyn_into()?)?;
-        artifacts::attach(&document)?;
-        previews::attach(&document)?;
+        if let Some(drawer) = artifacts::attach(&document)? {
+            previews::attach_to(&drawer)?;
+        }
+        attach_dm_menu(&document)?;
         attach_transcript(&document)?;
         attach_navigation(&document)?;
         attach_updates(&document)?;
