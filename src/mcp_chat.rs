@@ -170,7 +170,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "chat_schedule",
         write: true,
-        description: "Create a dedicated DM for a recurring task, with its standing objective and context. Its first turn queues immediately, then the bot wakes on the interval. Reuse the key to retry safely.",
+        description: "Create a dedicated DM for a recurring task on a fixed interval (every_minutes) or daily wall-clock time (daily_at), with its standing objective and context. run_now defaults to true for every_minutes and false for daily_at. Reuse the key to retry safely.",
         schema: || crate::bots::scheduled::schema(SCHEDULE),
     },
     Tool {

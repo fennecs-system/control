@@ -322,6 +322,7 @@ fn connections_appear_in_the_bots_graph_with_obstacle_avoiding_arrows() {
         &bots[2].0,
         "https://api.example.com".to_owned().try_into().unwrap(),
         1_700_000_000,
+        crate::web_access::Lease::DEFAULT,
     )
     .unwrap();
 

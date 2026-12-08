@@ -361,6 +361,8 @@ pub(crate) fn bots_list(state: &State) -> Value {
                 "title": title,
                 "kind": state.bots.kind(chat_id),
                 "status": status,
+                "schedule": crate::bots::schedule_summary(state, chat_id, def),
+                "next_wake_unix": supervisor.timer_deadline(&def.bot).map(|ms| ms / 1000),
                 "priority": format!("{:?}", def.priority).to_lowercase(),
                 "surface_threshold": def.surface_threshold,
                 "turns_in_window": supervisor.turns_in_window(&def.bot, now),

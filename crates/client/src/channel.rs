@@ -1139,7 +1139,10 @@ impl Channel {
                 match transport.post(&to, part, None, &key) {
                     Posted::Sent(_) => {}
                     Posted::Refused => {
-                        eprintln!("A channel refused a bound chat delivery.");
+                        eprintln!(
+                            "Channel {} refused bound chat delivery to {channel_id} (chat {chat_id}).",
+                            self.name
+                        );
                         break;
                     }
                     Posted::Retry => {
@@ -1218,7 +1221,10 @@ impl Channel {
                 match transport.post(&to, part, None, &key) {
                     Posted::Sent(_) => {}
                     Posted::Refused => {
-                        eprintln!("A channel refused a queued outbound post.");
+                        eprintln!(
+                            "Channel {} refused queued outbound post to {} (id {}).",
+                            self.name, post.channel_id, post.id
+                        );
                         break;
                     }
                     Posted::Retry => {

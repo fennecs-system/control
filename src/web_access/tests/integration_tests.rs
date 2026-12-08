@@ -783,3 +783,76 @@ fn grant_allow_standing_command_issues_standing_lease_wakes_chat_and_guards_othe
     assert_eq!(state.runtime.runs.len(), 2);
     assert_eq!(state.runtime.runs[1].status, RunStatus::Queued);
 }
+
+#[test]
+fn approving_web_origin_grant_queues_behind_running_turn_and_skips_when_already_queued() {
+    use crate::application::effects::Effects;
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Fetch HN stories", "test").unwrap();
+    // Simulate the turn that requested access still finishing up its reply.
+    state.runtime.runs[0].status = RunStatus::Running;
+
+    let asked_at = now();
+    let first_origin = Origin::try_from("https://hn.algolia.com".to_owned()).unwrap();
+    let first_id = control_grants::RequestId("g-web-running".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin { origin: first_origin },
+            first_id.clone(),
+            control_grants::UnixSeconds(asked_at),
+        )
+        .unwrap();
+
+    // Clicking Allow while the previous turn is still Running must queue the continuation turn behind it.
+    let (reply, effects) = crate::chat::decide_grant_in_chat(
+        &mut state,
+        &chat,
+        &first_id.0,
+        true,
+        None,
+        &format!("/grant allow {}", first_id.0),
+        asked_at + 1,
+    )
+    .unwrap();
+    assert!(reply.contains("Granted"), "{reply}");
+    assert_eq!(effects, Effects::wake());
+    assert_eq!(state.runtime.runs.len(), 2);
+    assert_eq!(state.runtime.runs[0].status, RunStatus::Running);
+    assert_eq!(state.runtime.runs[1].status, RunStatus::Queued);
+    assert_eq!(state.runtime.runs[1].chat_id.as_deref(), Some(chat.as_str()));
+    assert!(
+        state.runtime.runs[1].objective.contains("https://hn.algolia.com"),
+        "{}",
+        state.runtime.runs[1].objective.as_str()
+    );
+
+    // Approving a second origin while that continuation is already Queued must NOT queue a duplicate turn.
+    let second_origin = Origin::try_from("https://example.com".to_owned()).unwrap();
+    let second_id = control_grants::RequestId("g-web-already-queued".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin { origin: second_origin },
+            second_id.clone(),
+            control_grants::UnixSeconds(asked_at + 2),
+        )
+        .unwrap();
+    let (reply, effects) = crate::chat::decide_grant_in_chat(
+        &mut state,
+        &chat,
+        &second_id.0,
+        true,
+        None,
+        &format!("/grant allow {}", second_id.0),
+        asked_at + 3,
+    )
+    .unwrap();
+    assert!(reply.contains("Granted"), "{reply}");
+    assert_eq!(effects, Effects::none());
+    assert_eq!(state.runtime.runs.len(), 2);
+}

@@ -68,7 +68,7 @@ impl Flows {
                     .iter()
                     .filter_map(|source| match source {
                         Source::Topic(Topic { kind, name }) if kind == "room" => Some(RoomName(name.clone())),
-                        Source::Topic(_) | Source::Timer { .. } => None,
+                        Source::Topic(_) | Source::Timer { .. } | Source::DailyAt { .. } => None,
                     })
                     .collect(),
             })

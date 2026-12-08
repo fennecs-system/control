@@ -40,7 +40,7 @@ pub use lifecycle::Facts;
 use page::kind;
 #[cfg(test)]
 pub(crate) use page::overview;
-pub(crate) use page::{Page, background_allowed, page, status};
+pub(crate) use page::{Page, background_allowed, page, schedule_summary, status};
 #[cfg(test)]
 pub use reconciler::reconcile;
 pub(crate) use reconciler::reconcile_staged;

@@ -2162,14 +2162,14 @@ fn scheduled_bot_recovers_one_initial_turn_and_honours_its_interval_after_a_wait
         "every_minutes":1,
         "genes":["research"]
     });
-    let (created, effects) = scheduled::create(&mut state, &args, Tx::at(1_000_000_000)).unwrap();
+    let (created, effects) = scheduled::create_with_offset(&mut state, &args, Tx::at(1_000_000_000), 0).unwrap();
     effects.forgo();
     let id = created["id"].as_str().unwrap();
     assert!(state.runtime.runs.is_empty());
     assert_eq!(state.bots.requests.len(), 1);
 
     let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    let (retried, effects) = scheduled::create(&mut restored, &args, Tx::at(2_000_000_000)).unwrap();
+    let (retried, effects) = scheduled::create_with_offset(&mut restored, &args, Tx::at(2_000_000_000), 0).unwrap();
     assert_eq!(effects, Effects::none());
     effects.forgo();
     assert_eq!(retried, created);

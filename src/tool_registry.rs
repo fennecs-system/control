@@ -128,7 +128,7 @@ fn session_definitions() -> Vec<Value> {
             },
             {
                 "name": CREATE,
-                "description": "Create a dedicated bot DM for a standing task. Its first turn queues immediately, then it wakes on the given interval. Reuse the key to retry safely.",
+                "description": "Create a dedicated bot DM for a standing task on a fixed interval (every_minutes) or daily wall-clock time (daily_at). Set run_now to control whether the first occurrence queues immediately (defaults to true for every_minutes, false for daily_at). Reuse the key to retry safely.",
                 "inputSchema": schema(CREATE)
             },
             {

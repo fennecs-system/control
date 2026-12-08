@@ -530,9 +530,11 @@ fn fork_queued(
 }
 
 /// Enqueues a continuation turn on `target` after an operator approves a
-/// `WebOrigin` grant, reusing the chat's latest task settings when `target` is
-/// idle. Never fails the grant or double-enqueues when a turn is already active
-/// or the chat has no prior run to continue.
+/// `WebOrigin` grant, reusing the chat's latest task settings unless `target`
+/// already has a `Queued` turn waiting to run (so clicking Allow while the
+/// previous `Running` turn is still finishing up queues behind it rather than
+/// dropping the auto-wake). Never fails the grant or double-enqueues when a
+/// turn is already queued or the chat has no prior run to continue.
 fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate::web_access::Origin) -> Effects {
     let Some(actor) = state
         .chats
@@ -546,7 +548,7 @@ fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate
         .runtime
         .runs
         .iter()
-        .any(|run| run.chat_id.as_deref() == Some(target) && run.status.is_active())
+        .any(|run| run.chat_id.as_deref() == Some(target) && run.status == RunStatus::Queued)
     {
         return Effects::none();
     }
@@ -1914,7 +1916,13 @@ pub(crate) fn tool_queued(
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     match name {
         "control.chat.send" => send_tool(state, arguments, tx),
-        crate::bots::scheduled::CREATE => crate::bots::scheduled::create(state, arguments, tx).map_err(Into::into),
+        crate::bots::scheduled::CREATE => crate::bots::scheduled::create_with_offset(
+            state,
+            arguments,
+            tx,
+            crate::config::local_utc_offset_minutes(tx.unix_ms() / 1000),
+        )
+        .map_err(Into::into),
         crate::bots::scheduled::MANAGE => crate::bots::scheduled::manage(state, arguments, tx),
         _ => fixed_tool(state, name, arguments)
             .map(|value| (value, Effects::none()))

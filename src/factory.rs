@@ -264,7 +264,7 @@ pub(crate) fn graph_of(state: &State, search: &str, now_ms: u64) -> Graph {
                 .iter()
                 .filter_map(|s| match s {
                     Source::Topic(Topic { kind, name }) if kind == "room" => Some(RoomName(name.clone())),
-                    Source::Topic(_) | Source::Timer { .. } => None,
+                    Source::Topic(_) | Source::Timer { .. } | Source::DailyAt { .. } => None,
                 })
                 .collect(),
         })
@@ -728,7 +728,7 @@ pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, E
             let chat_id = match existing_id {
                 Some(id) => id,
                 None => {
-                    let (created, bot_effects) = crate::bots::scheduled::create(
+                    let (created, bot_effects) = crate::bots::scheduled::create_with_offset(
                         state,
                         &json!({
                             "key": bot.key,
@@ -741,6 +741,7 @@ pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, E
                             "surface_threshold": bot.surface_threshold,
                         }),
                         tx,
+                        0,
                     )?;
                     effects = effects.and(bot_effects);
                     created["id"]

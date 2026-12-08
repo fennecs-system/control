@@ -215,3 +215,11 @@ fn no_path_helper_resolves_operator_node_directories() {
         );
     }
 }
+
+#[test]
+fn local_utc_offset_minutes_stays_within_valid_bounds_and_never_panics() {
+    for sample in [0, 1_700_000_000, unix_seconds(), u64::MAX] {
+        let offset = local_utc_offset_minutes(sample);
+        assert!((-720..=840).contains(&offset), "offset {offset} out of range");
+    }
+}

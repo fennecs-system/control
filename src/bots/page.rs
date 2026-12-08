@@ -1,6 +1,37 @@
 //! Bot status formatting, live forest overview, and Bots page projection.
 use super::*;
 
+fn format_daily_at(scheduled: Option<&scheduled::Task>, minute_of_day_utc: u16) -> String {
+    if let Some(task) = scheduled
+        && task.schedule().minute_of_day_utc() == Some(minute_of_day_utc)
+    {
+        return task.schedule().describe();
+    }
+    format!(
+        "daily at {:02}:{:02} UTC",
+        minute_of_day_utc / 60,
+        minute_of_day_utc % 60
+    )
+}
+
+pub(crate) fn schedule_summary(state: &State, chat: &str, definition: &Definition) -> Option<String> {
+    let scheduled = state
+        .chats
+        .iter()
+        .find(|c| c.id == chat)
+        .and_then(|c| c.scheduled_task.as_deref());
+    let parts = definition
+        .sources
+        .iter()
+        .filter_map(|source| match source {
+            Source::Timer { every_ms } => Some(format!("every {} min", every_ms / 60_000)),
+            Source::DailyAt { minute_of_day_utc } => Some(format_daily_at(scheduled, *minute_of_day_utc)),
+            Source::Topic(_) => None,
+        })
+        .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 pub(crate) fn status(state: &State, chat: &str) -> Option<String> {
     let id = bot(chat);
     let status = state.bots.supervisor.status(&id)?;
@@ -9,10 +40,8 @@ pub(crate) fn status(state: &State, chat: &str) -> Option<String> {
         .supervisor
         .definitions()
         .find(|definition| definition.bot == id)?;
-    let stuck = if state
-        .chats
-        .iter()
-        .find(|c| c.id == chat)
+    let chat_session = state.chats.iter().find(|c| c.id == chat);
+    let stuck = if chat_session
         .and_then(|c| c.continuity.as_ref())
         .is_some_and(|c| c.checkpointing.reported)
     {
@@ -20,6 +49,7 @@ pub(crate) fn status(state: &State, chat: &str) -> Option<String> {
     } else {
         ""
     };
+    let scheduled = chat_session.and_then(|c| c.scheduled_task.as_deref());
     let mut sources = definition
         .sources
         .iter()
@@ -33,6 +63,7 @@ pub(crate) fn status(state: &State, chat: &str) -> Option<String> {
             Source::Topic(Topic { kind, .. }) if kind == lifecycle::NODE_KIND => "node pathology facts".into(),
             Source::Topic(Topic { kind, name }) => format!("{kind} {name}"),
             Source::Timer { every_ms } => format!("every {} min", every_ms / 60_000),
+            Source::DailyAt { minute_of_day_utc } => format_daily_at(scheduled, *minute_of_day_utc),
         })
         .collect::<Vec<_>>()
         .join(", ");
