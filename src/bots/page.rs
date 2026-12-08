@@ -112,11 +112,11 @@ fn forest(tree: Option<String>, search: &str) -> String {
         None => "<p class='forest-empty'>No live bots match that search.</p>".into(),
     }
 }
-/// The whole Bots page: one toolbar row (tabs, one search over live and dead
-/// bots, and the tree's zoom slot when there is a tree), then one scene with
-/// the live task trees above and the graveyard (the page `query` selects) on
-/// the ground beneath them, then each bot's connections ([`flows`]), then
-/// queued turns.
+/// The whole Bots page: one toolbar row (tabs, one search over live and
+/// suspended bots, and the tree's zoom slot when there is a tree), then one
+/// scene with the live task trees and their connections graph above, the
+/// collapsible connections table directly beneath the graph, and the suspended
+/// bots list below them, followed by queued turns.
 pub(crate) fn page(state: &State, query: &crate::graveyard::Query) -> String {
     Page::of(state, query).render()
 }
@@ -131,11 +131,12 @@ pub(crate) struct Page {
 }
 impl Page {
     pub(crate) fn of(state: &State, query: &crate::graveyard::Query) -> Self {
+        let flows = connections::Flows::of(state, &query.search);
         Self {
             search: query.search.clone(),
-            forest: crate::process_tree::Forest::of(state, &query.search),
+            forest: crate::process_tree::Forest::of_with_flows(state, &query.search, &flows),
             graveyard: crate::graveyard::Yard::of(state, query),
-            flows: connections::Flows::of(state, &query.search),
+            flows,
             queued: crate::runtime::Queued::of(&state.runtime),
         }
     }
@@ -146,7 +147,7 @@ impl Page {
             "<a href='/?view=agents'>Clear</a>"
         };
         let search = format!(
-            "<form class='bots-search' method='get' action='/' role='search'><input type='hidden' name='view' value='agents'><input type='search' name='q' value='{}' maxlength='{}' placeholder='Search live and dead bots by name or objective' aria-label='Search live and dead bots by name or objective'><button>Search</button>{clear}</form>",
+            "<form class='bots-search' method='get' action='/' role='search'><input type='hidden' name='view' value='agents'><input type='search' name='q' value='{}' maxlength='{}' placeholder='Search live and suspended bots by name or objective' aria-label='Search live and suspended bots by name or objective'><button>Search</button>{clear}</form>",
             crate::escape(&self.search),
             crate::graveyard::QUERY_CHARS,
         );
@@ -157,13 +158,13 @@ impl Page {
             ""
         };
         let mut html = format!(
-            "<div class='section-heading'><h2>Bots</h2></div>{}<div class='bots-scene'>{}{}</div><p class='muted tiny'>{}</p>",
+            "<div class='section-heading'><h2>Bots</h2></div>{}<div class='bots-scene'>{}<p class='muted tiny'>{}</p>{}{}</div>",
             crate::navigation::bots_toolbar(false, &search, zoom),
             forest(tree, &self.search),
-            self.graveyard.render(),
             crate::process_tree::LEGEND,
+            self.flows.render(),
+            self.graveyard.render(),
         );
-        html.push_str(&self.flows.render());
         html.push_str(&self.queued.render());
         html
     }

@@ -17,6 +17,7 @@ pub mod html;
 pub mod navigation;
 pub mod permissions;
 pub mod proxy;
+pub mod routing;
 pub mod tool_catalog;
 pub mod tools;
 pub mod usage;

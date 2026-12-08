@@ -1,15 +1,23 @@
-//! The Bots page process tree: steering chats, the agents and bots they
-//! spawned, the services those own and the processes running inside them,
-//! drawn as tidy trees in server-rendered SVG that grow up from a shared
-//! baseline, roots at the bottom.
+//! The Bots page process tree and connections graph: steering chats, the
+//! agents and bots they spawned, the services and processes those own, and
+//! shared bot connections (rooms, external hosts, operator ports, and direct
+//! bot-to-bot links), drawn in server-rendered SVG with obstacle-avoiding
+//! routed arrows.
 use crate::State;
+use crate::bots::flows::{Endpoint, FlowKind, Host, PortName, RoomName};
 use crate::runtime::RunStatus;
+use control_web::routing::{EdgeSpec, LayoutBias, Point, Rect, ReservedPort, RoutedEdge, Side, route_edges};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const WIDTH: f64 = 160.0;
-const HEIGHT: f64 = 52.0;
-const H_GAP: f64 = 14.0;
-const V_GAP: f64 = 54.0;
-const TREE_GAP: f64 = 32.0;
+const WIDTH: f64 = 172.0;
+const HEIGHT: f64 = 60.0;
+const H_GAP: f64 = 36.0;
+const V_GAP: f64 = 84.0;
+const TREE_GAP: f64 = 44.0;
+const CONN_GAP: f64 = 96.0;
+const CONN_H_GAP: f64 = 32.0;
+const PAD_X: f64 = 36.0;
+const PAD_Y: f64 = 36.0;
 const MAX_TREES: usize = 8;
 const MAX_DEPTH: usize = 16;
 /// Inset of a box's text from its left edge.
@@ -188,9 +196,14 @@ enum Kind {
     Agent,
     Service,
     Process,
+    Room,
+    External,
+    Operator,
+    Peer,
 }
 struct Node {
     kind: Kind,
+    chat_id: Option<String>,
     title: String,
     detail: String,
     href: Option<String>,
@@ -346,6 +359,7 @@ fn add_chat(
         parent,
         Node {
             kind,
+            chat_id: Some(chat.to_owned()),
             title: names.get(chat).map_or(chat, |name| name.as_ref()).to_owned(),
             detail,
             href: crate::chat::valid_id(chat).then(|| format!("/dm/{chat}")),
@@ -372,6 +386,7 @@ fn add_chat(
             Some(node),
             Node {
                 kind: Kind::Service,
+                chat_id: None,
                 title: format!(
                     "{shape} service {}",
                     id.trim_start_matches("svc-").chars().take(6).collect::<String>()
@@ -388,6 +403,7 @@ fn add_chat(
                 Some(service_node),
                 Node {
                     kind: Kind::Process,
+                    chat_id: None,
                     title: watch.name.clone(),
                     detail: if watch.permanent {
                         "watch · restarts".into()
@@ -405,6 +421,7 @@ fn add_chat(
                 Some(service_node),
                 Node {
                     kind: Kind::Process,
+                    chat_id: None,
                     title: command,
                     detail: "command".into(),
                     href: None,
@@ -425,13 +442,98 @@ fn clip(text: &str, limit: usize) -> String {
     }
 }
 
-/// The drawing's key, shown once below the whole Bots scene.
-pub(crate) const LEGEND: &str = "Bright purple: steering chats and bots · grey: agents · lavender: services · dashed: watches and running commands · dot: active. Drag the trees to pan; scroll or pinch to zoom.";
+/// The drawing's key, shown directly beneath the Bots graph.
+pub(crate) const LEGEND: &str = "Bright purple: steering chats and bots · grey: agents · lavender: services and connections · arrows: bot connections · dashed: watches, commands and external hosts · dot: active. Drag to pan; scroll or pinch to zoom.";
 
 /// The toolbar slot for the drawing's zoom buttons. It stays hidden and empty
 /// until the client attaches the canvas whose id it names and mounts the
 /// buttons into it, so a page without the client shows no gap.
 pub(crate) const ZOOM_SLOT: &str = "<div class='canvas-controls' data-canvas-controls='process-tree' role='group' aria-label='Tree zoom' hidden></div>";
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum FlowEnd {
+    Chat(String),
+    Room(String),
+    External(String),
+    Operator,
+}
+
+#[derive(Clone, Debug)]
+struct GraphFlow {
+    from: FlowEnd,
+    to: FlowEnd,
+    label: String,
+    count: u64,
+    active: bool,
+}
+
+fn flow_end(end: &Endpoint) -> FlowEnd {
+    match end {
+        Endpoint::Chat(id) => FlowEnd::Chat(id.0.clone()),
+        Endpoint::Room(RoomName(name)) => FlowEnd::Room(name.clone()),
+        Endpoint::External(Host(host)) => FlowEnd::External(host.clone()),
+        Endpoint::Operator => FlowEnd::Operator,
+    }
+}
+
+fn flow_caption(kind: &FlowKind, count: u64) -> String {
+    let base = match kind {
+        FlowKind::Message => "msg".to_owned(),
+        FlowKind::Note => "note".to_owned(),
+        FlowKind::Post => "post".to_owned(),
+        FlowKind::Hears => "hears".to_owned(),
+        FlowKind::Port(PortName(name)) => format!("port {name}"),
+        FlowKind::Web => "web".to_owned(),
+    };
+    if count > 1 || (count == 1 && matches!(kind, FlowKind::Hears)) {
+        format!("{base} ({count})")
+    } else {
+        base
+    }
+}
+
+fn extract_flows(flows: &crate::bots::connections::Flows) -> (Vec<GraphFlow>, HashMap<String, String>) {
+    let mut dedup: BTreeMap<(FlowEnd, FlowEnd, FlowKind), u64> = BTreeMap::new();
+    let mut names: HashMap<String, String> = HashMap::new();
+    for bot in flows.bots() {
+        names
+            .entry(bot.bot.0.clone())
+            .or_insert_with(|| flows.chat_name(&bot.bot).to_owned());
+        for flow in &bot.flows {
+            for end in [&flow.from, &flow.to] {
+                if let Endpoint::Chat(chat) = end {
+                    names
+                        .entry(chat.0.clone())
+                        .or_insert_with(|| flows.chat_name(chat).to_owned());
+                }
+            }
+            let from = flow_end(&flow.from);
+            let to = flow_end(&flow.to);
+            if from == to {
+                continue;
+            }
+            dedup
+                .entry((from, to, flow.kind.clone()))
+                .and_modify(|count| *count = (*count).max(flow.count.0))
+                .or_insert(flow.count.0);
+        }
+    }
+    let items = dedup
+        .into_iter()
+        .map(|((from, to, kind), count)| {
+            let label = flow_caption(&kind, count);
+            let active = count > 0 || !matches!(kind, FlowKind::Hears);
+            GraphFlow {
+                from,
+                to,
+                label,
+                count,
+                active,
+            }
+        })
+        .collect();
+    (items, names)
+}
 
 /// The SVG drawing, or None when no task tree has a bot, service or active turn
 /// (that `search` matches, when it is not empty). Matched chats are marked
@@ -440,98 +542,410 @@ pub(crate) const ZOOM_SLOT: &str = "<div class='canvas-controls' data-canvas-con
 pub(crate) fn render(state: &State, search: &str) -> Option<String> {
     Forest::of(state, search).render()
 }
-/// The trees a page draws, copied out of state: what [`render`] reads, so the
-/// drawing can be laid out after the state lock is released.
+
+/// The trees and connection flows a page draws, copied out of state so the
+/// drawing can be laid out and rendered after the state lock is released.
 pub(crate) struct Forest {
     trees: Vec<Tree>,
+    flows: Vec<GraphFlow>,
+    chat_names: HashMap<String, String>,
     searching: bool,
 }
 impl Forest {
+    #[cfg(test)]
     pub(crate) fn of(state: &State, search: &str) -> Self {
+        let flows = crate::bots::connections::Flows::of(state, search);
+        Self::of_with_flows(state, search, &flows)
+    }
+    pub(crate) fn of_with_flows(state: &State, search: &str, flows: &crate::bots::connections::Flows) -> Self {
+        let (graph_flows, chat_names) = extract_flows(flows);
         Self {
             trees: forest(state, search),
+            flows: graph_flows,
+            chat_names,
             searching: !search.is_empty(),
         }
     }
     /// The drawing, or None without trees (see [`render`]).
     pub(crate) fn render(&self) -> Option<String> {
-        draw(&self.trees, self.searching)
+        let scene = layout_scene(&self.trees, &self.flows, &self.chat_names)?;
+        Some(render_scene(&scene, self.searching))
     }
 }
-fn draw(trees: &[Tree], searching: bool) -> Option<String> {
+
+pub(crate) struct PlacedNode {
+    kind: Kind,
+    title: String,
+    detail: String,
+    href: Option<String>,
+    active: bool,
+    matched: bool,
+    pub(crate) rect: Rect,
+}
+
+pub(crate) struct PlacedFlow {
+    #[cfg(test)]
+    pub(crate) from: usize,
+    #[cfg(test)]
+    pub(crate) to: usize,
+    pub(crate) label: String,
+    pub(crate) count: u64,
+    pub(crate) active: bool,
+    pub(crate) routed: RoutedEdge,
+}
+
+pub(crate) struct Scene {
+    pub(crate) nodes: Vec<PlacedNode>,
+    tree_edges: Vec<(Point, Point)>,
+    pub(crate) flows: Vec<PlacedFlow>,
+    levels: usize,
+    view_box: Rect,
+}
+
+fn layout_scene(trees: &[Tree], flows: &[GraphFlow], chat_names: &HashMap<String, String>) -> Option<Scene> {
     if trees.is_empty() {
         return None;
     }
-    // Trees grow up like real ones: every root stands on one baseline at the
-    // bottom of the drawing and each generation is drawn a level above it.
+    // Trees grow up from one shared baseline at the bottom, with each generation
+    // a level above it. Shared connection terminals sit in a dedicated canopy
+    // tier across the top when flows are present.
     let placements = trees.iter().map(|tree| layout(&tree.children)).collect::<Vec<_>>();
-    let levels = placements
+    let tree_levels = placements
         .iter()
         .flatten()
         .map(|(_, depth)| depth + 1)
         .max()
         .unwrap_or(1);
-    let height = levels as f64 * (HEIGHT + V_GAP) - V_GAP;
-    let (mut body, mut offset) = (String::new(), 0.0_f64);
+
+    let mut nodes: Vec<PlacedNode> = Vec::new();
+    let mut tree_edges: Vec<(Point, Point)> = Vec::new();
+    let mut reserved_ports: Vec<ReservedPort> = Vec::new();
+    let mut chat_to_node: HashMap<String, usize> = HashMap::new();
+    let mut offset = 0.0_f64;
+
     for (tree, placed) in trees.iter().zip(&placements) {
+        let base_idx = nodes.len();
         let span = placed.iter().map(|(x, _)| *x).fold(0.0, f64::max);
         let at = |index: usize| {
             let (x, depth) = placed[index];
             (
                 offset + x * (WIDTH + H_GAP),
-                (levels - 1 - depth) as f64 * (HEIGHT + V_GAP),
+                (tree_levels - 1 - depth) as f64 * (HEIGHT + V_GAP),
             )
         };
-        for (parent, children) in tree.children.iter().enumerate() {
-            let (px, py) = at(parent);
-            for &child in children {
-                let (cx, cy) = at(child);
-                let (x1, y1, x2, y2) = (px + WIDTH / 2.0, py, cx + WIDTH / 2.0, cy + HEIGHT);
-                let middle = (y1 + y2) / 2.0;
-                body.push_str(&format!("<path class='pt-edge' d='M{x1:.1} {y1:.1}C{x1:.1} {middle:.1} {x2:.1} {middle:.1} {x2:.1} {y2:.1}'/>"));
-            }
-        }
         for (index, node) in tree.nodes.iter().enumerate() {
             let (x, y) = at(index);
-            let class = match node.kind {
-                Kind::Steering => "pt-steering",
-                Kind::Bot => "pt-bot",
-                Kind::Agent => "pt-agent",
-                Kind::Service => "pt-service",
-                Kind::Process => "pt-process",
-            };
-            let full = format!("{} — {}", node.title, node.detail);
-            let mut group = format!(
-                "<g class='pt-node {class}{}' transform='translate({x:.1} {y:.1})'><title>{}</title><rect width='{WIDTH}' height='{HEIGHT}' rx='3'/><text class='pt-title' x='{PAD}' y='21'>{}</text><text class='pt-detail' x='{PAD}' y='39'>{}</text>{}</g>",
-                if node.matched { " pt-match" } else { "" },
-                crate::escape(&full),
-                crate::escape(&clip(&node.title, fits(WIDTH - PAD - LIVE_DOT, 12.0))),
-                crate::escape(&clip(&node.detail, fits(WIDTH - 2.0 * PAD, 10.0))),
-                if node.active {
-                    format!("<circle class='pt-live' cx='{}' cy='12' r='3'/>", WIDTH - PAD)
-                } else {
-                    String::new()
-                },
-            );
-            if let Some(href) = &node.href {
-                group = format!("<a href='{}'>{group}</a>", crate::escape(href));
+            let global_idx = nodes.len();
+            if let Some(chat_id) = &node.chat_id {
+                chat_to_node.insert(chat_id.clone(), global_idx);
             }
-            body.push_str(&group);
+            nodes.push(PlacedNode {
+                kind: node.kind,
+                title: node.title.clone(),
+                detail: node.detail.clone(),
+                href: node.href.clone(),
+                active: node.active,
+                matched: node.matched,
+                rect: Rect::new(x, y, WIDTH, HEIGHT),
+            });
+        }
+        for (parent, children) in tree.children.iter().enumerate() {
+            let p_idx = base_idx + parent;
+            let p_rect = nodes[p_idx].rect;
+            if !children.is_empty() {
+                reserved_ports.push((p_idx, Side::Top, 0.5));
+            }
+            for &child in children {
+                let c_idx = base_idx + child;
+                let c_rect = nodes[c_idx].rect;
+                reserved_ports.push((c_idx, Side::Bottom, 0.5));
+                tree_edges.push((
+                    Point::new(p_rect.cx(), p_rect.y),
+                    Point::new(c_rect.cx(), c_rect.bottom()),
+                ));
+            }
         }
         offset += (span + 1.0) * (WIDTH + H_GAP) - H_GAP + TREE_GAP;
     }
-    let width = (offset - TREE_GAP).max(WIDTH);
-    // The viewBox is the drawing's bounds: without the client it fits the
-    // canvas; the client reads it back to fit, pan and zoom. Shallow drawings
-    // get a shorter canvas (`data-levels`, styled in CSS) so the graveyard
-    // below them stays close.
-    Some(format!(
-        "<div class='process-tree' id='process-tree' role='region' aria-label='Process tree' tabindex='0' data-canvas='ground' data-levels='{}'><svg{} preserveAspectRatio='xMidYMax meet' role='img' aria-label='Task trees: steering chats, agents, bots, services and processes' viewBox='-2 -2 {:.0} {:.0}'>{body}</svg></div>",
-        levels.min(6),
+
+    // Collect relevant flows that connect to at least one visible tree node,
+    // and promote non-tree endpoints (rooms, externals, operator, peer chats)
+    // into first-class connection terminal nodes across the top tier.
+    let mut endpoint_to_node: HashMap<FlowEnd, usize> = chat_to_node
+        .iter()
+        .map(|(chat, &idx)| (FlowEnd::Chat(chat.clone()), idx))
+        .collect();
+
+    let mut terminal_peers: BTreeMap<FlowEnd, BTreeSet<usize>> = BTreeMap::new();
+    let mut relevant_flows: Vec<&GraphFlow> = Vec::new();
+    for flow in flows {
+        let from_tree = endpoint_to_node.get(&flow.from).copied();
+        let to_tree = endpoint_to_node.get(&flow.to).copied();
+        if from_tree.is_none() && to_tree.is_none() {
+            continue;
+        }
+        relevant_flows.push(flow);
+        if from_tree.is_none() {
+            let entry = terminal_peers.entry(flow.from.clone()).or_default();
+            if let Some(peer) = to_tree {
+                entry.insert(peer);
+            }
+        }
+        if to_tree.is_none() {
+            let entry = terminal_peers.entry(flow.to.clone()).or_default();
+            if let Some(peer) = from_tree {
+                entry.insert(peer);
+            }
+        }
+    }
+
+    let has_terminals = !terminal_peers.is_empty();
+    if has_terminals {
+        let shift_y = HEIGHT + CONN_GAP;
+        for node in &mut nodes {
+            node.rect.y += shift_y;
+        }
+        for (a, b) in &mut tree_edges {
+            a.y += shift_y;
+            b.y += shift_y;
+        }
+
+        let forest_center_x = (offset - TREE_GAP).max(WIDTH) * 0.5;
+        let mut ordered: Vec<(f64, FlowEnd, usize)> = terminal_peers
+            .into_iter()
+            .map(|(end, peers)| {
+                let desired_cx = if peers.is_empty() {
+                    forest_center_x
+                } else {
+                    let sum: f64 = peers.iter().map(|&idx| nodes[idx].rect.cx()).sum();
+                    sum / peers.len() as f64
+                };
+                (desired_cx, end, peers.len())
+            })
+            .collect();
+        ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let stride = WIDTH + CONN_H_GAP;
+        let desired_xs: Vec<f64> = ordered.iter().map(|(cx, _, _)| cx - WIDTH * 0.5).collect();
+        let mut xs = desired_xs.clone();
+        for i in 1..xs.len() {
+            xs[i] = xs[i].max(xs[i - 1] + stride);
+        }
+        // Recenter the packed row toward the mean desired X while preserving spacing.
+        if !xs.is_empty() {
+            let desired_mean = desired_xs.iter().sum::<f64>() / desired_xs.len() as f64;
+            let actual_mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            let delta = desired_mean - actual_mean;
+            for x in &mut xs {
+                *x += delta;
+            }
+        }
+
+        for ((_, end, peer_count), x) in ordered.into_iter().zip(xs) {
+            let (kind, title, detail, href) = terminal_meta(&end, peer_count, chat_names);
+            let idx = nodes.len();
+            endpoint_to_node.insert(end, idx);
+            nodes.push(PlacedNode {
+                kind,
+                title,
+                detail,
+                href,
+                active: false,
+                matched: false,
+                rect: Rect::new(x, 0.0, WIDTH, HEIGHT),
+            });
+        }
+    }
+
+    let rects: Vec<Rect> = nodes.iter().map(|n| n.rect).collect();
+    let mut flow_specs: Vec<EdgeSpec> = Vec::new();
+    let mut flow_meta: Vec<&GraphFlow> = Vec::new();
+    for flow in relevant_flows {
+        let (Some(&from), Some(&to)) = (endpoint_to_node.get(&flow.from), endpoint_to_node.get(&flow.to)) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        let label_width = flow.label.chars().count() as f64 * 6.2 + 12.0;
+        flow_specs.push(EdgeSpec {
+            from,
+            to,
+            from_side: None,
+            to_side: None,
+            label_width,
+        });
+        flow_meta.push(flow);
+    }
+
+    let routed = route_edges(&rects, &flow_specs, LayoutBias::Vertical, &reserved_ports);
+    let mut placed_flows = Vec::with_capacity(routed.len());
+    for ((spec, meta), route) in flow_specs.into_iter().zip(flow_meta).zip(routed) {
+        #[cfg(not(test))]
+        let _ = spec;
+        placed_flows.push(PlacedFlow {
+            #[cfg(test)]
+            from: spec.from,
+            #[cfg(test)]
+            to: spec.to,
+            label: meta.label.clone(),
+            count: meta.count,
+            active: meta.active,
+            routed: route,
+        });
+    }
+
+    let mut min_x = nodes.iter().map(|n| n.rect.x).fold(f64::INFINITY, f64::min);
+    let mut min_y = nodes.iter().map(|n| n.rect.y).fold(f64::INFINITY, f64::min);
+    let mut max_x = nodes.iter().map(|n| n.rect.right()).fold(f64::NEG_INFINITY, f64::max);
+    let mut max_y = nodes.iter().map(|n| n.rect.bottom()).fold(f64::NEG_INFINITY, f64::max);
+
+    for flow in &placed_flows {
+        for p in &flow.routed.points {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+        let half_w = flow.label.chars().count() as f64 * 3.1 + 8.0;
+        min_x = min_x.min(flow.routed.label.x - half_w);
+        max_x = max_x.max(flow.routed.label.x + half_w);
+        min_y = min_y.min(flow.routed.label.y - 12.0);
+        max_y = max_y.max(flow.routed.label.y + 6.0);
+    }
+
+    let view_box = Rect::new(
+        min_x - PAD_X,
+        min_y - PAD_Y,
+        (max_x - min_x) + 2.0 * PAD_X,
+        (max_y - min_y) + 2.0 * PAD_Y,
+    );
+    let levels = tree_levels + usize::from(has_terminals);
+
+    Some(Scene {
+        nodes,
+        tree_edges,
+        flows: placed_flows,
+        levels,
+        view_box,
+    })
+}
+
+fn terminal_meta(
+    end: &FlowEnd,
+    peer_count: usize,
+    chat_names: &HashMap<String, String>,
+) -> (Kind, String, String, Option<String>) {
+    let bots_word = if peer_count == 1 { "bot" } else { "bots" };
+    match end {
+        FlowEnd::Room(room) => (
+            Kind::Room,
+            format!("#{room}"),
+            format!("room · {peer_count} {bots_word}"),
+            Some(format!("/?view=rooms&channel={room}")),
+        ),
+        FlowEnd::External(host) => (
+            Kind::External,
+            host.clone(),
+            format!("external · {peer_count} {bots_word}"),
+            None,
+        ),
+        FlowEnd::Operator => (
+            Kind::Operator,
+            "Operator machine".into(),
+            format!("port · {peer_count} {bots_word}"),
+            None,
+        ),
+        FlowEnd::Chat(chat) => (
+            Kind::Peer,
+            chat_names.get(chat).cloned().unwrap_or_else(|| chat.clone()),
+            "chat · connection".into(),
+            crate::chat::valid_id(chat).then(|| format!("/dm/{chat}")),
+        ),
+    }
+}
+
+fn render_scene(scene: &Scene, searching: bool) -> String {
+    let mut body = String::new();
+    if !scene.flows.is_empty() {
+        body.push_str("<defs><marker id='pt-arrow' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='6' markerHeight='6' orient='auto-start-reverse'><path d='M 0 1 L 10 5 L 0 9 z' fill='currentColor'/></marker></defs>");
+    }
+    for &(from, to) in &scene.tree_edges {
+        let middle = (from.y + to.y) * 0.5;
+        body.push_str(&format!(
+            "<path class='pt-edge' d='M{:.1} {:.1}C{:.1} {middle:.1} {:.1} {middle:.1} {:.1} {:.1}'/>",
+            from.x, from.y, from.x, to.x, to.x, to.y
+        ));
+    }
+    if !scene.flows.is_empty() {
+        body.push_str("<g class='pt-flows'>");
+        for flow in &scene.flows {
+            let class = if flow.active { "pt-flow" } else { "pt-flow pt-flow-idle" };
+            let stroke_w = if flow.count >= 5 { "2.0" } else { "1.5" };
+            body.push_str(&format!(
+                "<g class='{class}'><path d='{}' stroke-width='{stroke_w}' marker-end='url(#pt-arrow)'/></g>",
+                flow.routed.svg_path
+            ));
+        }
+        body.push_str("</g>");
+    }
+    for node in &scene.nodes {
+        let class = match node.kind {
+            Kind::Steering => "pt-steering",
+            Kind::Bot => "pt-bot",
+            Kind::Agent => "pt-agent",
+            Kind::Service => "pt-service",
+            Kind::Process => "pt-process",
+            Kind::Room => "pt-conn pt-room",
+            Kind::External => "pt-conn pt-external",
+            Kind::Operator => "pt-conn pt-operator",
+            Kind::Peer => "pt-conn pt-peer",
+        };
+        let rx = match node.kind {
+            Kind::Room | Kind::External | Kind::Operator => "8",
+            _ => "3",
+        };
+        let full = format!("{} — {}", node.title, node.detail);
+        let mut group = format!(
+            "<g class='pt-node {class}{}' transform='translate({:.1} {:.1})'><title>{}</title><rect width='{WIDTH}' height='{HEIGHT}' rx='{rx}'/><text class='pt-title' x='{PAD}' y='24'>{}</text><text class='pt-detail' x='{PAD}' y='44'>{}</text>{}</g>",
+            if node.matched { " pt-match" } else { "" },
+            node.rect.x,
+            node.rect.y,
+            crate::escape(&full),
+            crate::escape(&clip(&node.title, fits(WIDTH - PAD - LIVE_DOT, 12.0))),
+            crate::escape(&clip(&node.detail, fits(WIDTH - 2.0 * PAD, 10.0))),
+            if node.active {
+                format!("<circle class='pt-live' cx='{}' cy='14' r='3'/>", WIDTH - PAD)
+            } else {
+                String::new()
+            },
+        );
+        if let Some(href) = &node.href {
+            group = format!("<a href='{}'>{group}</a>", crate::escape(href));
+        }
+        body.push_str(&group);
+    }
+    if !scene.flows.is_empty() {
+        body.push_str("<g class='pt-flow-labels'>");
+        for flow in &scene.flows {
+            body.push_str(&format!(
+                "<text class='pt-flow-label' x='{:.1}' y='{:.1}' text-anchor='middle'>{}</text>",
+                flow.routed.label.x,
+                flow.routed.label.y,
+                crate::escape(&flow.label),
+            ));
+        }
+        body.push_str("</g>");
+    }
+    format!(
+        "<div class='process-tree' id='process-tree' role='region' aria-label='Bots and connections graph' tabindex='0' data-canvas='center' data-levels='{}'><svg{} preserveAspectRatio='xMidYMid meet' role='img' aria-label='Bots graph: steering chats, agents, bots, services, processes and connections' viewBox='{:.0} {:.0} {:.0} {:.0}'>{body}</svg></div>",
+        scene.levels.min(6),
         if searching { " class='searching'" } else { "" },
-        width + 4.0,
-        height + 4.0
-    ))
+        scene.view_box.x,
+        scene.view_box.y,
+        scene.view_box.w,
+        scene.view_box.h,
+    )
 }
 
 #[cfg(test)]

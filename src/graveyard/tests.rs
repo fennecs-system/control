@@ -121,13 +121,15 @@ fn dead_bots_are_listed_newest_first_with_why_they_stopped() {
         "stop time is its last attempt's end"
     );
     assert!(rows[1].contains(&format!(
-        "class='grave-revive' href='/dm/{cancelled}' title='Open its DM. Typing there revives it"
+        "class='grave-revive' href='/dm/{cancelled}' title='Open its DM. Typing there resumes it"
     )));
     assert!(
         !html.contains("Full history") && !html.contains("href='/bots/history'"),
         "Bots page already has the History tab; graveyard must not duplicate a Full history link"
     );
-    assert!(html.contains("5 dead bots · newest first"));
+    assert!(html.contains("5 suspended bots · newest first"));
+    assert!(html.contains("<h2 id='graveyard-title'>Suspended</h2>"));
+    assert!(!html.to_lowercase().contains("dead bot") && !html.contains(">Graveyard<"));
     // Stopping a live bot moves it to the graveyard at once.
     crate::bots::stop_all(&mut state, std::slice::from_ref(&live));
     assert_eq!(dead(&state, "")[0].chat.id, live);
@@ -208,7 +210,7 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
             .all(|grave| grave.name.to_lowercase().contains(&name.to_lowercase()))
     );
     let html = render(&state, &query);
-    assert!(html.contains(&format!("{} dead matches for “TUNNEL survey”", found.len())));
+    assert!(html.contains(&format!("{} suspended matches for “TUNNEL survey”", found.len())));
     let page = crate::bots::page(&state, &query);
     assert!(
         page.contains("value='TUNNEL survey'") && page.contains("href='/?view=agents'>Clear"),
@@ -224,7 +226,7 @@ fn pages_are_bounded_and_cursors_and_search_select_rows() {
             ..Default::default()
         },
     );
-    assert!(!hostile.contains("<script>") && hostile.contains("No dead bots match that search."));
+    assert!(!hostile.contains("<script>") && hostile.contains("No suspended bots match that search."));
     // A search keeps its query on the next-page links.
     let mut many = State::default();
     for index in 0..(PAGE + 1) {
@@ -358,7 +360,7 @@ fn load_more_walks_the_whole_graveyard_and_search_covers_every_page() {
     // First page: the newest PAGE stones, with a slot for the rest.
     let first = crate::pages::public_render(&state, &crate::fields("view=agents"), "none");
     assert_eq!(stone_ids(&first), chats[..PAGE]);
-    assert!(first.contains(&format!("{} dead bots · newest first", chats.len())));
+    assert!(first.contains(&format!("{} suspended bots · newest first", chats.len())));
     assert!(first.contains(&format!(">Load {PAGE} more ↓</a>")));
 
     // Load more continues exactly where the previous page stopped.
@@ -384,7 +386,7 @@ fn load_more_walks_the_whole_graveyard_and_search_covers_every_page() {
 
     // An empty search result has no stones and no slot, on the page and the route.
     let none = crate::pages::public_render(&state, &crate::fields("view=agents&q=zzzz"), "none");
-    assert!(none.contains("No dead bots match that search.") && load_more(&none).is_none());
+    assert!(none.contains("No suspended bots match that search.") && load_more(&none).is_none());
     let none = get(&mut state, "/bots/graveyard?q=zzzz");
     assert!(stone_ids(&none).is_empty() && load_more(&none).is_none());
 
@@ -394,7 +396,7 @@ fn load_more_walks_the_whole_graveyard_and_search_covers_every_page() {
     assert!(stone_ids(&past).is_empty() && !past.contains("graveyard-more"));
     let gone = get(&mut state, "/bots/graveyard?older=c-missing-1&q=deep");
     assert!(stone_ids(&gone).is_empty() && load_more(&gone).is_none());
-    assert!(gone.contains("<a href='/?view=agents&amp;q=deep#graveyard'>The graveyard changed · reload ↻</a>"));
+    assert!(gone.contains("<a href='/?view=agents&amp;q=deep#graveyard'>The suspended list changed · reload ↻</a>"));
     // The Bots page itself starts a stale cursor at the newest stone.
     let stale = crate::pages::public_render(&state, &crate::fields("view=agents&older=c-missing-1"), "none");
     assert_eq!(stone_ids(&stale), chats[..PAGE]);
@@ -454,7 +456,7 @@ fn headstones_form_a_grid_sharing_one_hexagon() {
         "a short date; the time is a tooltip"
     );
     assert!(stone.ends_with(&format!(
-        "<a class='grave-revive' href='/dm/{newest}' title='{REVIVE}'>revive ↗</a>"
+        "<a class='grave-revive' href='/dm/{newest}' title='{REVIVE}'>resume ↗</a>"
     )));
     assert!(stone.len() < 600, "a stone stays light: {} bytes", stone.len());
     // Load more appends stones that reuse the page's symbol.
@@ -749,7 +751,7 @@ fn one_search_filters_live_trees_and_graves() {
         searched.contains("<svg class='searching' preserveAspectRatio") && searched.contains(" pt-match'"),
         "the live hit is marked"
     );
-    assert!(searched.contains("1 dead match for “TUNNEL”"));
+    assert!(searched.contains("1 suspended match for “TUNNEL”"));
     // A name search reaches live bots too.
     let name = crate::callsigns::name(&state.chats, &other_live).unwrap().into_owned();
     let by_name = crate::bots::page(
@@ -763,7 +765,7 @@ fn one_search_filters_live_trees_and_graves() {
 
     // Empty states, per half of the scene.
     let miss = crate::pages::public_render(&state, &crate::fields("view=agents&q=zebra"), "none");
-    assert!(miss.contains("No live bots match that search.") && miss.contains("No dead bots match that search."));
+    assert!(miss.contains("No live bots match that search.") && miss.contains("No suspended bots match that search."));
     assert!(miss.contains("href='/?view=agents'>Clear"));
     let only_live = crate::bots::page(
         &state,
@@ -772,11 +774,11 @@ fn one_search_filters_live_trees_and_graves() {
             ..Default::default()
         },
     );
-    assert!(only_live.contains("No dead bots match that search.") && !only_live.contains("No live bots match"));
+    assert!(only_live.contains("No suspended bots match that search.") && !only_live.contains("No live bots match"));
     let empty = crate::bots::page(&State::default(), &Query::default());
     assert!(
         empty.contains("No bots, services or active agents")
-            && empty.contains("No dead bots. Stopped bots and finished agents rest here.")
+            && empty.contains("No suspended bots. Stopped bots and finished agents appear here.")
     );
     assert_eq!(empty.matches("id='grave-hexagon'").count(), 1);
     assert!(!empty.contains("Clear"));
@@ -916,18 +918,18 @@ fn preview_pages() {
     let mounted = crate::process_tree::ZOOM_SLOT.replace(" hidden></div>", "><button type='button' data-zoom='in' aria-label='Zoom in'>+</button><button type='button' data-zoom='out' aria-label='Zoom out'>−</button><button type='button' data-zoom='fit' aria-label='Fit to view'>Fit</button></div>");
     let directory = std::path::Path::new(&directory);
     std::fs::create_dir_all(directory).unwrap();
-    // The client also sizes the live canvas to the drawing's proportions and
-    // its fitted height (`MAX_FIT` 1.25 in web/src/canvas.rs).
+    // The client also sizes the live canvas to the drawing's proportions.
     let view_box = page
-        .split("viewBox='-2 -2 ")
+        .split("viewBox='")
         .nth(1)
         .unwrap()
         .split('\'')
         .next()
         .unwrap()
         .to_owned();
-    let fit_height = view_box.split(' ').nth(1).unwrap().parse::<f64>().unwrap() * 1.25;
-    let view_box = view_box.replace(' ', " / ");
+    let vb_parts: Vec<&str> = view_box.split_whitespace().collect();
+    let fit_height = vb_parts[3].parse::<f64>().unwrap() * 1.25;
+    let aspect = format!("{} / {}", vb_parts[2], vb_parts[3]);
     let client = page
         .replace(crate::process_tree::ZOOM_SLOT, &mounted)
         .replace(
@@ -935,9 +937,9 @@ fn preview_pages() {
             "<div class='process-tree live' id='process-tree'",
         )
         .replace(
-            " preserveAspectRatio='xMidYMax meet'",
+            " preserveAspectRatio='xMidYMid meet'",
             &format!(
-                " style='aspect-ratio:{view_box};--fit-height:{fit_height:.0}px' preserveAspectRatio='xMidYMax meet'"
+                " style='aspect-ratio:{aspect};--fit-height:{fit_height:.0}px' preserveAspectRatio='xMidYMid meet'"
             ),
         );
     std::fs::write(directory.join("bots-client.html"), client).unwrap();
@@ -975,18 +977,25 @@ fn every_toolbar_control_shares_one_height() {
             ".canvas-controls button{min-width:var(--toolbar-h);padding:0 10px;border:1px solid var(--line);"
         )
     );
-    // The tree canvas takes the drawing's proportions (the client sets them;
-    // without it the SVG's own), bounded per depth and by 82% of the viewport.
-    assert!(runtime.contains(".process-tree{--tree-max:min(1400px,82dvh);") && runtime.contains(".process-tree svg{display:block;flex:none;width:100%;height:auto;min-height:0;max-height:var(--tree-max);"));
-    // Even a one-level tree gets room to read (bounded on short phone screens).
+    // The Bots graph canvas gets generous vertical room (scaling by levels)
+    // and keeps its full vertical space even after `.live` attaches.
     assert!(
-        runtime.contains("min-height:min(420px,60dvh);overflow:hidden")
-            && runtime.contains(".process-tree[data-levels=\"1\"]{--tree-max:min(440px,60dvh)}")
+        runtime.contains(".process-tree{--tree-min:clamp(460px,62dvh,760px);--tree-max:min(1400px,86dvh);")
+            && runtime.contains(
+                "min-height:var(--tree-min);height:var(--tree-min);max-height:var(--tree-max);overflow:hidden"
+            )
+            && runtime.contains(".process-tree svg{display:block;flex:1 1 auto;width:100%;height:100%;min-height:0;")
     );
-    // The live canvas is no taller than the fitted drawing (the client sets
-    // `--fit-height`), so a shallow forest leaves no empty band; the page drops
-    // its reading width for the scene.
-    assert!(runtime.contains(".process-tree.live{min-height:0}.process-tree.live svg{max-height:min(var(--tree-max),var(--fit-height,var(--tree-max)))}") && !runtime.contains("136px"));
+    assert!(
+        runtime.contains(".process-tree[data-levels=\"1\"]{--tree-min:clamp(460px,58dvh,640px)}")
+            && runtime.contains(".process-tree[data-levels=\"3\"]{--tree-min:clamp(540px,68dvh,760px)}")
+    );
+    assert!(
+        !runtime.contains(".process-tree.live{min-height:0}")
+            && !runtime.contains("--fit-height")
+            && !runtime.contains("136px"),
+        "live canvas must not collapse or crush the graph height"
+    );
     assert!(include_str!("../../assets/style.css").contains("max-width:none;width:100%;margin:auto"));
     for (css, rule) in [
         (runtime, ".canvas-controls button{"),

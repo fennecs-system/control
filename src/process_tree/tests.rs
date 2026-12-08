@@ -128,15 +128,17 @@ fn the_tree_shows_bots_services_and_processes_of_active_task_trees() {
     assert!(html.contains("Run a &lt;civilisation&gt;") && !html.contains("<civilisation>"));
     assert!(html.contains(&format!("href='/dm/{worker}'")));
     // A canvas the client pans and zooms: the viewBox is the drawing's bounds
-    // (a parent over one child, plus the stroke margin) and nothing fixes its size.
-    assert!(html.contains("<div class='process-tree' id='process-tree' role='region' aria-label='Process tree' tabindex='0' data-canvas='ground' data-levels='2'><svg"));
+    // (a parent over one child, plus generous outer padding) and nothing fixes its size.
+    assert!(html.contains("<div class='process-tree' id='process-tree' role='region' aria-label='Bots and connections graph' tabindex='0' data-canvas='center' data-levels='2'><svg"));
     let svg = &html[html.find("<svg").unwrap()..];
     let svg = &svg[..svg.find('>').unwrap()];
     assert!(
         svg.contains(&format!(
-            "viewBox='-2 -2 {:.0} {:.0}'",
-            WIDTH + 4.0,
-            2.0 * HEIGHT + V_GAP + 4.0
+            "viewBox='{:.0} {:.0} {:.0} {:.0}'",
+            -PAD_X,
+            -PAD_Y,
+            WIDTH + 2.0 * PAD_X,
+            2.0 * HEIGHT + V_GAP + 2.0 * PAD_Y
         )),
         "{svg}"
     );
@@ -145,8 +147,8 @@ fn the_tree_shows_bots_services_and_processes_of_active_task_trees() {
         "the canvas, not the drawing, sets the size"
     );
     assert!(
-        svg.contains("preserveAspectRatio='xMidYMax meet'"),
-        "without the client the trees still stand on the ground"
+        svg.contains("preserveAspectRatio='xMidYMid meet'"),
+        "without the client the graph stays centred in its generous vertical canvas"
     );
     assert!(
         !html.contains("canvas-controls") && !html.contains("data-zoom"),
@@ -212,4 +214,147 @@ fn nodes_show_callsigns_and_renames() {
     let lead_name = crate::callsigns::name(&state.chats, &lead).unwrap().into_owned();
     assert!(svg.contains(&format!(">{lead_name}</text>")), "{svg}");
     assert!(svg.contains(">player1</text>"), "{svg}");
+}
+
+fn assert_scene_flows_never_cross_nodes(scene: &Scene) {
+    use control_web::routing::{segment_enters_rect_interior, segment_intersects_rect};
+    assert!(
+        !scene.flows.is_empty(),
+        "expected at least one routed connection flow in scene"
+    );
+    for flow in &scene.flows {
+        let pts = &flow.routed.points;
+        assert!(pts.len() >= 2, "flow '{}' must have at least 2 points", flow.label);
+        for (seg_idx, win) in pts.windows(2).enumerate() {
+            let (a, b) = (win[0], win[1]);
+            assert!(
+                (a.x - b.x).abs() <= 1e-4 || (a.y - b.y).abs() <= 1e-4,
+                "flow '{}' segment {seg_idx} ({a:?} -> {b:?}) must be orthogonal",
+                flow.label
+            );
+            for (node_idx, node) in scene.nodes.iter().enumerate() {
+                if node_idx == flow.from || node_idx == flow.to {
+                    assert!(
+                        !segment_enters_rect_interior(a, b, node.rect),
+                        "flow '{}' segment {seg_idx} ({a:?} -> {b:?}) enters endpoint node {node_idx} '{}' {:?}",
+                        flow.label,
+                        node.title,
+                        node.rect
+                    );
+                    let is_first = seg_idx == 0;
+                    let is_last = seg_idx + 2 == pts.len();
+                    if !is_first && !is_last {
+                        assert!(
+                            !segment_intersects_rect(a, b, node.rect, 0.0),
+                            "flow '{}' interior segment {seg_idx} ({a:?} -> {b:?}) intersects endpoint node {node_idx} '{}' {:?}",
+                            flow.label,
+                            node.title,
+                            node.rect
+                        );
+                    }
+                } else {
+                    assert!(
+                        !segment_intersects_rect(a, b, node.rect, 0.0),
+                        "flow '{}' segment {seg_idx} ({a:?} -> {b:?}) intersects non-endpoint node {node_idx} '{}' {:?}",
+                        flow.label,
+                        node.title,
+                        node.rect
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn connections_appear_in_the_bots_graph_with_obstacle_avoiding_arrows() {
+    let mut state = State::default();
+    let lead = crate::chat::create(&mut state);
+    state.chats[0].name = Some("Lead".into());
+
+    let mut bots = Vec::new();
+    for (idx, name) in ["Alpha", "Beta", "Gamma", "Delta"].iter().enumerate() {
+        let id = crate::chat::create(&mut state);
+        let chat = state.chats.last_mut().unwrap();
+        chat.name = Some((*name).into());
+        chat.parent_chat = Some(lead.clone());
+        state
+            .runtime
+            .enqueue(format!("Turn {idx}"), crate::runtime::RunKind::Chat, "test");
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(id.clone());
+        run.status = RunStatus::Completed;
+        let run_id = run.id().as_str().to_owned();
+        crate::bots::command(&mut state, &id, "on every 10").unwrap();
+        bots.push((id, run_id));
+    }
+
+    // Multiple bots share room #general, Alpha posts and Beta/Gamma/Delta hear,
+    // Alpha messages Delta (skipping Beta & Gamma in the middle!), and Gamma has a web grant.
+    for (bot_id, _) in &bots[1..] {
+        crate::bots::link_room(&mut state, bot_id, "general").unwrap();
+    }
+    state.collective.posts.push(
+        crate::rooms::Post {
+            room: "general".into(),
+            text: "Status update".into(),
+            chat: Some(bots[0].0.clone()),
+            run: Some(bots[0].1.clone()),
+            key: "post-status".into(),
+            delivery: crate::rooms::Delivery::Record,
+        }
+        .into(),
+    );
+    state.agent_messages.push(crate::application::messages::Sent {
+        key: "msg-skip".into(),
+        origin: bots[0].1.clone(),
+        chat: bots[3].0.clone(),
+        run: bots[3].1.clone(),
+        services: Vec::new(),
+        peer_cursor: None,
+        note: false,
+        urgent: false,
+        digest: false,
+        at_ms: 0,
+    });
+    crate::web_access::grant_origin(
+        &mut state,
+        &bots[2].0,
+        "https://api.example.com".to_owned().try_into().unwrap(),
+        1_700_000_000,
+    )
+    .unwrap();
+
+    let forest = Forest::of(&state, "");
+    let scene = layout_scene(&forest.trees, &forest.flows, &forest.chat_names).expect("scene");
+    // Shared room #general and external host api.example.com are promoted into first-class graph nodes.
+    assert!(
+        scene
+            .nodes
+            .iter()
+            .any(|n| n.kind == Kind::Room && n.title == "#general"),
+        "expected #general connection node in graph"
+    );
+    assert!(
+        scene
+            .nodes
+            .iter()
+            .any(|n| n.kind == Kind::External && n.title == "api.example.com"),
+        "expected api.example.com external node in graph"
+    );
+    // All 4 bots + lead + 2 connection nodes = 7 nodes, with 6 directed flows
+    // (Alpha->#general, #general->Beta/Gamma/Delta, Alpha->Delta, Gamma->api.example.com).
+    assert_eq!(scene.nodes.len(), 7);
+    assert_eq!(scene.flows.len(), 6);
+    assert_scene_flows_never_cross_nodes(&scene);
+
+    let html = render_scene(&scene, false);
+    assert!(html.contains("pt-room") && html.contains("#general"), "{html}");
+    assert!(
+        html.contains("pt-external") && html.contains("api.example.com"),
+        "{html}"
+    );
+    assert!(html.contains("marker-end='url(#pt-arrow)'"), "{html}");
+    assert!(html.contains("href='/?view=rooms&amp;channel=general'"), "{html}");
+    assert!(!html.contains("cyan") && !html.contains("8cdacb"), "{html}");
 }
