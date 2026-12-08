@@ -95,3 +95,18 @@ fn stats_parses_and_completes_without_matching_prefix_collisions() {
         .collect::<Vec<_>>();
     assert_eq!(names, ["/stats"]);
 }
+
+#[test]
+fn queue_parses_switches_and_highlights() {
+    let on = parse("/queue on").unwrap();
+    assert_eq!((on.kind, &"/queue on"[on.highlight]), (Kind::Queue, "/queue on"));
+    let off = parse("/queue off").unwrap();
+    assert_eq!((off.kind, &"/queue off"[off.highlight]), (Kind::Queue, "/queue off"));
+    assert_eq!(tail("/queue", Kind::Queue), Some(""));
+    assert!(parse("/queued").is_none());
+    let names = completions("/que")
+        .into_iter()
+        .map(|i| DEFINITIONS[i].text)
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["/queue on", "/queue off"]);
+}

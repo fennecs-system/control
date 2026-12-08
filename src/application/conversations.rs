@@ -67,6 +67,10 @@ pub struct Session {
     pub fork_context: Option<String>,
     #[serde(default)]
     pub improve_mode: bool,
+    /// Opt-in queue mode: follow-up messages sent while a turn is active queue
+    /// cleanly for the next turn without disrupting the running turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_mode: bool,
     #[serde(default)]
     pub improve_workspace: Option<String>,
     #[serde(default)]

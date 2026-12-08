@@ -274,7 +274,27 @@ pub(crate) fn callback_notice(state: &mut State, id: &str, conversation_hint: bo
                 && p.delivery == crate::rooms::Delivery::Notify
         })
         .map_or(0, |(i, _)| i + 1);
-    let stamp = (chat.messages.len(), posts);
+    let visible_messages = if chat.queue_mode
+        || chat.messages[conversation.min(chat.messages.len())..].iter().any(|m| {
+            m.run_id.is_none()
+                && control_context::commands::tail(m.text.trim(), control_context::commands::Kind::Queue).is_some()
+        }) {
+        let conv = crate::conversation::Conversation::of(state, chat);
+        let mut visible = conversation;
+        for cursor in conversation..chat.messages.len() {
+            let Some(entry) = conv.entry(cursor) else {
+                break;
+            };
+            if tools::is_deferred_queued_instruction(chat, &entry) || tools::is_queue_mode_command(&entry) {
+                continue;
+            }
+            visible = cursor + 1;
+        }
+        visible
+    } else {
+        chat.messages.len()
+    };
+    let stamp = (visible_messages, posts);
     if (!conversation_hint || stamp.0 <= conversation) && stamp.1 <= room || mailbox.announced == Some(stamp) {
         return false;
     }

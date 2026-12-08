@@ -2236,3 +2236,42 @@ fn refused_chat_writes_stage_and_save_nothing() {
     }
     assert!(store.read(|state| serde_json::to_vec(state).unwrap()).unwrap() == before);
 }
+
+#[test]
+fn post_dm_messages_persists_queue_mode_checkbox_and_queues_behind_running_turn() {
+    let mut state = State::default();
+    let id = chat::create(&mut state);
+    chat::send(&mut state, &id, "Active task", "test").unwrap();
+    state.runtime.runs[0].status = crate::runtime::RunStatus::Running;
+    assert!(!state.chats[0].queue_mode);
+
+    // Checking the Queue box enables queue_mode and queues cleanly as Steering behind the running turn.
+    let checked = std::collections::HashMap::from([
+        ("message".to_owned(), "Follow up while running".to_owned()),
+        ("queue_mode_present".to_owned(), "1".to_owned()),
+        ("queue_mode".to_owned(), "1".to_owned()),
+    ]);
+    let reply = send_message(&mut state, &id, "none", "", &checked, |_: &mut State| Ok(()));
+    assert!(String::from_utf8_lossy(&reply.into_bytes()).starts_with("HTTP/1.1 303"));
+    assert!(state.chats[0].queue_mode);
+    assert_eq!(state.runtime.runs[0].status, crate::runtime::RunStatus::Running);
+    assert_eq!(state.runtime.runs[1].kind, crate::runtime::RunKind::Steering);
+    assert_eq!(state.runtime.runs[1].status, crate::runtime::RunStatus::Queued);
+
+    // Submitting without queue_mode_present preserves the persisted queue_mode = true.
+    let legacy = std::collections::HashMap::from([("message".to_owned(), "Second follow up".to_owned())]);
+    let reply = send_message(&mut state, &id, "none", "", &legacy, |_: &mut State| Ok(()));
+    assert!(String::from_utf8_lossy(&reply.into_bytes()).starts_with("HTTP/1.1 303"));
+    assert!(state.chats[0].queue_mode);
+    assert_eq!(state.runtime.runs[2].kind, crate::runtime::RunKind::Steering);
+
+    // Unchecking the Queue box (queue_mode_present=1 without queue_mode) persists queue_mode = false.
+    let unchecked = std::collections::HashMap::from([
+        ("message".to_owned(), "Regular follow up".to_owned()),
+        ("queue_mode_present".to_owned(), "1".to_owned()),
+    ]);
+    let reply = send_message(&mut state, &id, "none", "", &unchecked, |_: &mut State| Ok(()));
+    assert!(String::from_utf8_lossy(&reply.into_bytes()).starts_with("HTTP/1.1 303"));
+    assert!(!state.chats[0].queue_mode);
+    assert_eq!(state.runtime.runs[3].kind, crate::runtime::RunKind::Chat);
+}

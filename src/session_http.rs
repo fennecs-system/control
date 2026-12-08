@@ -180,6 +180,13 @@ fn send_change(
     if fields.contains_key("composition") {
         arguments["lenses"] = chat::form_lenses(fields, "none");
     }
+    if fields.contains_key("queue_mode_present") || fields.contains_key("queue_mode") {
+        arguments["queue_mode"] = json!(
+            fields
+                .get("queue_mode")
+                .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on"))
+        );
+    }
     let sent = staged(state, "control.chat.send", &arguments, |state| {
         chat::send_applied(state, &arguments, tx).map(|effects| ((), effects))
     });

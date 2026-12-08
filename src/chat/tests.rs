@@ -1023,3 +1023,114 @@ fn services_command_replies_in_the_chat_without_a_turn() {
             .contains("No running service")
     );
 }
+
+#[test]
+fn queue_mode_defaults_false_round_trips_and_omits_when_disabled() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    assert!(!state.chats[0].queue_mode);
+    let raw = serde_json::to_string(&*state.chats[0]).unwrap();
+    assert!(!raw.contains("queue_mode"), "disabled queue_mode is omitted: {raw}");
+    let legacy: Session = serde_json::from_str(&raw).unwrap();
+    assert!(!legacy.queue_mode);
+    let page = render(&state, &chat).unwrap();
+    assert!(page.contains("name='queue_mode_present' value='1'"));
+    assert!(page.contains("<input type='checkbox' name='queue_mode' value='1'>"));
+    assert!(!page.contains("name='queue_mode' value='1' checked"));
+
+    send(&mut state, &chat, "/queue on", "test").unwrap();
+    assert!(state.chats[0].queue_mode);
+    assert!(state.runtime.runs.is_empty());
+    let restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(restored.chats[0].queue_mode);
+    let page = render(&restored, &chat).unwrap();
+    assert!(page.contains("<input type='checkbox' name='queue_mode' value='1' checked>"));
+
+    assert!(send(&mut state, &chat, "/queue maybe", "test").is_err());
+    assert!(state.chats[0].queue_mode);
+
+    send(&mut state, &chat, "/queue off", "test").unwrap();
+    assert!(!state.chats[0].queue_mode);
+    let page = render(&state, &chat).unwrap();
+    assert!(page.contains("<input type='checkbox' name='queue_mode' value='1'>"));
+}
+
+#[test]
+fn queue_mode_queues_follow_up_behind_running_turn_without_disrupting_it() {
+    // Default (queue_mode == false): existing behavior is unchanged.
+    let mut default_state = State::default();
+    let default_chat = create(&mut default_state);
+    send(&mut default_state, &default_chat, "First task", "test").unwrap();
+    default_state.runtime.runs[0].status = RunStatus::Running;
+    send(&mut default_state, &default_chat, "Second task", "test").unwrap();
+    assert_eq!(default_state.runtime.runs[1].kind, RunKind::Chat);
+    assert_eq!(default_state.runtime.runs[1].status, RunStatus::Queued);
+
+    // Opt-in queue_mode == true: idle DM starts normally; active DM queues as next turn.
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "/queue on", "test").unwrap();
+    send(&mut state, &chat, "Build a parser", "test").unwrap();
+    assert_eq!(state.runtime.runs[0].kind, RunKind::Chat);
+    state.runtime.runs[0].status = RunStatus::Running;
+    let active_objective = state.runtime.runs[0].objective.clone();
+
+    send(&mut state, &chat, "Add unit tests next", "test").unwrap();
+    assert_eq!(state.runtime.runs.len(), 2);
+    assert_eq!(state.runtime.runs[0].status, RunStatus::Running);
+    assert_eq!(state.runtime.runs[0].objective, active_objective);
+    assert_eq!(state.runtime.runs[1].kind, RunKind::Steering);
+    assert_eq!(state.runtime.runs[1].status, RunStatus::Queued);
+    assert!(state.runtime.runs[0].queue_order < state.runtime.runs[1].queue_order);
+    // Scheduler keeps the queued turn waiting until the running turn finishes.
+    assert_eq!(crate::scheduler::next(&state.runtime), None);
+
+    let html = transcript(&state, &chat).unwrap().render();
+    assert!(
+        html.contains(
+            "<article class='assistant-message turn-running' aria-label='Control'><span class='message-status turn-status turn-working' role='status'>Working…</span>"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "<article class='assistant-message' aria-label='Control'><span class='message-status turn-status turn-queued' role='status'>Queued · next turn</span>"
+        ),
+        "{html}"
+    );
+
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[0].result = "Parser complete".into();
+    assert_eq!(crate::scheduler::next(&state.runtime), Some(1));
+    let follow_up = state.runtime.runs[1].id().as_str().to_owned();
+    let follow_up_prompt = prompt(&state, &follow_up).unwrap();
+    assert!(follow_up_prompt.contains("Parser complete"));
+    assert!(!follow_up_prompt.contains("/queue on"));
+}
+
+#[test]
+fn transcript_working_indicator_is_purple_and_distinct_from_queued_and_settled_turns() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "Done turn", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[0].result = "All done".into();
+    send(&mut state, &chat, "Active turn", "test").unwrap();
+    state.runtime.runs[1].status = RunStatus::Running;
+    send(&mut state, &chat, "Waiting turn", "test").unwrap();
+    assert_eq!(state.runtime.runs[2].status, RunStatus::Queued);
+
+    let html = transcript(&state, &chat).unwrap().render();
+    assert!(html.contains("class='assistant-message turn-running'"), "{html}");
+    assert!(
+        html.contains("<span class='message-status turn-status turn-working' role='status'>Working…</span>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<span class='message-status turn-status turn-queued' role='status'>Queued</span>"),
+        "{html}"
+    );
+    assert_eq!(html.matches("turn-running").count(), 1);
+    assert_eq!(html.matches("turn-working").count(), 1);
+    assert_eq!(html.matches("turn-queued").count(), 1);
+}

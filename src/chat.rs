@@ -316,6 +316,22 @@ fn parse_mode(value: Option<&Value>, current: bool) -> Result<bool, &'static str
         _ => Err("Unknown chat mode."),
     }
 }
+fn parse_queue_mode(value: Option<&Value>, current: bool) -> Result<bool, &'static str> {
+    match value {
+        None | Some(Value::Null) => Ok(current),
+        Some(Value::Bool(enabled)) => Ok(*enabled),
+        _ => Err("Unknown queue mode."),
+    }
+}
+fn has_active_turn(state: &State, id: &str) -> bool {
+    state.runtime.runs.iter().any(|run| {
+        run.chat_id.as_deref() == Some(id)
+            && matches!(
+                run.status,
+                RunStatus::Running | RunStatus::Cancelling | RunStatus::Queued
+            )
+    })
+}
 pub fn discord_actor(id: &str) -> Option<Actor> {
     let (user, channel) = id.strip_prefix("d-")?.split_once('-')?;
     Some(Actor::DiscordDm {
@@ -336,6 +352,7 @@ pub fn create(state: &mut State) -> String {
             parent_chat: None,
             fork_context: None,
             improve_mode: false,
+            queue_mode: false,
             improve_workspace: None,
             workspace: None,
             lenses: Some(Vec::new()),
@@ -377,6 +394,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 parent_chat: None,
                 fork_context: None,
                 improve_mode: false,
+                queue_mode: false,
                 improve_workspace: None,
                 workspace: None,
                 lenses: Some(Vec::new()),
@@ -585,7 +603,8 @@ fn changes_bots(text: &str) -> bool {
         | Kind::Services
         | Kind::Goal
         | Kind::Grant
-        | Kind::Stats => false,
+        | Kind::Stats
+        | Kind::Queue => false,
     })
 }
 fn next_activity(state: &State) -> u64 {
@@ -938,6 +957,29 @@ fn send_inner(
         session.revision = session.revision.saturating_add(1);
         return Ok(Effects::none());
     }
+    if !literal && let Some(option) = commands::tail(text.trim(), Kind::Queue) {
+        let enabled = match option.trim() {
+            "" | "on" => true,
+            "off" => false,
+            _ => return Err("Use /queue, /queue on, or /queue off.".into()),
+        };
+        identity::authorize(&actor, Action::Task)?;
+        let session = &mut state.chats[index];
+        session.queue_mode = enabled;
+        session.messages.push(Message {
+            speaker: Default::default(),
+            text: text.trim().into(),
+            run_id: None,
+            reply: if enabled {
+                "Queue mode on. Messages sent while a turn is active will queue for the next turn."
+            } else {
+                "Queue mode off."
+            }
+            .into(),
+        });
+        session.revision = session.revision.saturating_add(1);
+        return Ok(Effects::none());
+    }
     let steering = if literal {
         None
     } else {
@@ -985,6 +1027,7 @@ fn send_inner(
             .as_ref()
             .map(|model| crate::providers::selection::admit(&state.runtime, crate::accounts::Chooser::Operator, model))
             .transpose()?;
+        let queued_behind_active = !literal && state.chats[index].queue_mode && has_active_turn(state, id);
         let submission = Submission {
             objective: objective.into(),
             kind: if action == Action::Improve {
@@ -1001,7 +1044,7 @@ fn send_inner(
         if let Some(target) = target {
             run.target = target;
         }
-        if steering.is_some() {
+        if steering.is_some() || queued_behind_active {
             run.kind = RunKind::Steering;
         }
         run.chat_id = Some(id.into());
@@ -1581,6 +1624,7 @@ pub struct Page {
     room: Option<String>,
     parent: Option<String>,
     improve: bool,
+    queue_mode: bool,
     commands: (bool, bool),
     picker: crate::navigation::Picker,
     scores: Vec<String>,
@@ -1603,6 +1647,7 @@ impl Page {
             room: session.room.clone().filter(|r| crate::rooms::valid(r)),
             parent: session.parent_chat.clone().filter(|parent| valid_id(parent)),
             improve: session.improve_mode,
+            queue_mode: session.queue_mode,
             commands: (
                 identity::authorize(&session.actor, Action::Task).is_ok(),
                 identity::authorize(&session.actor, Action::Improve).is_ok(),
@@ -1641,8 +1686,9 @@ impl Page {
         } else {
             ""
         };
+        let queue_checked = if self.queue_mode { " checked" } else { "" };
         format!(
-            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}</span>{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-previews' name='chat-drawer' data-previews='/dm/{id}/previews'><summary>Preview</summary><aside class='artifact-drawer' aria-label='Previews'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-preview-list><p class='muted'>Running previews also link from the conversation.</p></div><div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
+            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}</span>{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-previews' name='chat-drawer' data-previews='/dm/{id}/previews'><summary>Preview</summary><aside class='artifact-drawer' aria-label='Previews'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-preview-list><p class='muted'>Running previews also link from the conversation.</p></div><div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
             self.picker.button(),
             escape(&self.title),
             crate::scores::line(&self.scores),
@@ -1896,8 +1942,10 @@ pub(crate) fn send_applied(state: &mut State, arguments: &Value, tx: Tx) -> Resu
         state.chats[index].lens.clone(),
         state.chats[index].lenses.clone(),
         state.chats[index].improve_mode,
+        state.chats[index].queue_mode,
     );
     let improve = parse_mode(arguments.get("mode"), previous.2)?;
+    let queue_mode = parse_queue_mode(arguments.get("queue_mode"), previous.3)?;
     identity::authorize(
         &state.chats[index].actor,
         if improve { Action::Improve } else { Action::Task },
@@ -1912,11 +1960,13 @@ pub(crate) fn send_applied(state: &mut State, arguments: &Value, tx: Tx) -> Resu
         state.chats[index].lenses = Some(lenses);
     }
     state.chats[index].improve_mode = improve;
+    state.chats[index].queue_mode = queue_mode;
     send_queued(state, id, text, "session-chat", tx).inspect_err(|_| {
         (
             state.chats[index].lens,
             state.chats[index].lenses,
             state.chats[index].improve_mode,
+            state.chats[index].queue_mode,
         ) = previous;
     })
 }

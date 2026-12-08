@@ -704,6 +704,7 @@ fn commit(
                 .collect::<std::collections::HashSet<_>>()
         })
         .unwrap_or_default();
+    let queue_mode = chat_index.is_some_and(|index| s.chats[index].queue_mode);
     let retired = s
         .runtime
         .runs
@@ -715,6 +716,7 @@ fn commit(
                 && r.actor == run.actor
                 && r.action == action
                 && consumed.contains(r.id().as_str())
+                && !(queue_mode && r.kind.prompt_role() == control_context::agent_policy::PromptRole::Instruction)
         })
         .map(|(index, r)| (index, r.status.clone(), r.result.clone()))
         .collect::<Vec<_>>();

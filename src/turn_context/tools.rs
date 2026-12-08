@@ -242,6 +242,23 @@ struct Page {
     /// An event exceeded the page budget and is described, not delivered.
     gap: bool,
 }
+/// True when `entry` is a follow-up user turn waiting behind an active turn in
+/// an opt-in queue-mode DM; active turns must not absorb or interrupt it.
+pub(crate) fn is_deferred_queued_instruction(
+    chat: &crate::chat::Session,
+    entry: &crate::conversation::Entry<'_>,
+) -> bool {
+    chat.queue_mode
+        && entry.run.is_some_and(|run| {
+            run.status == RunStatus::Queued
+                && run.kind.prompt_role() == control_context::agent_policy::PromptRole::Instruction
+        })
+}
+/// True when `entry` is a `/queue` settings toggle answered directly by Control.
+pub(crate) fn is_queue_mode_command(entry: &crate::conversation::Entry<'_>) -> bool {
+    entry.run.is_none()
+        && control_context::commands::tail(entry.message.text.trim(), control_context::commands::Kind::Queue).is_some()
+}
 /// One bounded page (16 events, 8 KiB) of `kind` events after `start`, oldest
 /// first, stopping before `maximum` when replaying an earlier delivery.
 fn page(
@@ -276,6 +293,9 @@ fn page(
             (post.room==id && post.chat.as_deref()!=Some(&chat.id)).then(||json!({"cursor":cursor+1,"text":post.text,"chat":post.chat,"run":post.run,"delivery":post.delivery,"role":"untrusted_room_data"}))
         } else {
             let entry = conversation.entry(cursor).unwrap();
+            if is_deferred_queued_instruction(chat, &entry) || is_queue_mode_command(&entry) {
+                continue;
+            }
             let role = entry.run.map(|r| r.kind.prompt_role());
             (role!=Some(control_context::agent_policy::PromptRole::Wake)).then(||json!({"cursor":cursor+1,"text":entry.message.text,"run":entry.message.run_id,"role":if role==Some(control_context::agent_policy::PromptRole::Instruction) {"authorised_chat_input"}else{"untrusted_event"}}))
         };
@@ -399,12 +419,16 @@ pub(crate) fn inbox(state: &mut State, id: &str, save: impl FnOnce(&mut State) -
     };
     let conversation = crate::conversation::Conversation::of(state, chat);
     let (mut lines, mut bytes, mut segments) = (Vec::new(), 0, Vec::new());
-    let (mut after, mut through) = (start, start);
-    while (through as usize) < chat.messages.len() && lines.len() < INBOX_ENTRIES {
-        let entry = conversation.entry(through as usize)?;
+    let (mut after, mut cursor, mut through) = (start, start, start);
+    while (cursor as usize) < chat.messages.len() && lines.len() < INBOX_ENTRIES {
+        let entry = conversation.entry(cursor as usize)?;
+        if is_deferred_queued_instruction(chat, &entry) || is_queue_mode_command(&entry) {
+            cursor += 1;
+            continue;
+        }
         let role = entry.run.map(|r| r.kind.prompt_role());
         if role == Some(PromptRole::Wake) {
-            through += 1;
+            cursor += 1;
             continue;
         }
         let text = entry.message.text.trim();
@@ -413,31 +437,43 @@ pub(crate) fn inbox(state: &mut State, id: &str, save: impl FnOnce(&mut State) -
         } else {
             "evidence"
         };
-        let line = match text.char_indices().nth(INBOX_QUOTE) {
+        let (cut, line) = match text.char_indices().nth(INBOX_QUOTE) {
             // A receipt ending just before this entry rereads it in full.
             Some((end, _)) => {
-                segments.push((after, through));
-                let pointer = receipt_handle(&key(after, through)).to_owned();
-                after = through;
-                format!(
-                    "[{label}] {}… [cut; full text: control_turn_context {{\"after_receipt\":\"{pointer}\"}}]",
-                    &text[..end]
+                let pointer = receipt_handle(&key(after, cursor)).to_owned();
+                (
+                    true,
+                    format!(
+                        "[{label}] {}… [cut; full text: control_turn_context {{\"after_receipt\":\"{pointer}\"}}]",
+                        &text[..end]
+                    ),
                 )
             }
-            None => format!("[{label}] {text}"),
+            None => (false, format!("[{label}] {text}")),
         };
         if !lines.is_empty() && bytes + line.len() > INBOX_BYTES {
             break;
         }
+        if cut {
+            segments.push((after, cursor));
+            after = cursor;
+        }
         bytes += line.len();
         lines.push(line);
-        through += 1;
+        cursor += 1;
+        through = cursor;
     }
     if lines.is_empty() {
         return None;
     }
     segments.push((after, through));
-    let more = (through as usize) < chat.messages.len();
+    let more = ((cursor as usize)..chat.messages.len()).any(|position| {
+        conversation.entry(position).is_some_and(|entry| {
+            !is_deferred_queued_instruction(chat, &entry)
+                && !is_queue_mode_command(&entry)
+                && entry.run.map(|r| r.kind.prompt_role()) != Some(PromptRole::Wake)
+        })
+    });
     let chat_id = chat.id.clone();
     let mut mailbox = original.clone();
     for (after, through) in segments {

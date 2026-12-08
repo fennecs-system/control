@@ -1195,3 +1195,112 @@ fn a_wake_handoff_still_needs_no_further_response() {
     let staged = hand_off(&mut state, &id, &generation, "done", json!({"disposition":"done"})).unwrap();
     assert!(staged["next"].as_str().unwrap().starts_with("Stop:"), "{staged}");
 }
+
+#[test]
+fn queue_mode_defers_queued_instructions_from_active_turn_inbox_and_callbacks() {
+    let (mut state, id, generation) = fixture();
+    let chat = state.chats[0].id.clone();
+    crate::chat::send(&mut state, &chat, "/queue on", "test").unwrap();
+    assert!(state.chats[0].queue_mode);
+    crate::chat::send(&mut state, &chat, "Handle this after the current turn", "test").unwrap();
+    assert_eq!(state.runtime.runs.len(), 2);
+    assert_eq!(state.runtime.runs[1].kind, crate::runtime::RunKind::Steering);
+    assert_eq!(state.runtime.runs[1].status, RunStatus::Queued);
+
+    assert!(
+        !callback_notice(&mut state, &id, true),
+        "queue_mode follow-up must not notify the running turn"
+    );
+    assert!(
+        inbox(&mut state, &id, |_| Ok(())).is_none(),
+        "queue_mode follow-up must not inject into the running turn's inbox"
+    );
+    let page = handle(
+        &mut state,
+        &AttemptRef {
+            run: &id,
+            generation: &generation,
+            nonce: "queue-mode-read",
+        },
+        "control_turn_context",
+        &json!({}),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(page["events"], json!([]));
+}
+
+#[test]
+fn queue_mode_delivers_later_peer_callbacks_past_deferred_user_messages() {
+    let push_peer_completion = |state: &mut State, chat: &str, text: &str| {
+        let peer_run = crate::chat::continuation(
+            state,
+            chat,
+            0,
+            text.to_owned(),
+            crate::runtime::RunKind::AgentCompletion,
+            "agent-completion",
+        )
+        .unwrap();
+        let peer_id = peer_run.id().as_str().to_owned();
+        state.runtime.runs.push(peer_run);
+        state.chats[0].messages.push(crate::chat::Message {
+            speaker: control_context::agent_policy::MessageSpeaker::Control,
+            text: text.to_owned(),
+            run_id: Some(peer_id),
+            reply: String::new(),
+        });
+    };
+
+    // Path 1: callback_notice + control_turn_context (page) deliver later peer evidence while skipping the queued user turn.
+    let (mut state, id, generation) = fixture();
+    let chat = state.chats[0].id.clone();
+    crate::chat::send(&mut state, &chat, "/queue on", "test").unwrap();
+    crate::chat::send(&mut state, &chat, "Deferred follow-up request", "test").unwrap();
+    assert!(
+        !callback_notice(&mut state, &id, true),
+        "deferred user turn alone stays silent"
+    );
+    push_peer_completion(&mut state, &chat, "Worker finished benchmark: 42ms");
+    assert!(
+        callback_notice(&mut state, &id, true),
+        "later peer callback must notify active turn despite earlier deferred user message"
+    );
+    let page = handle(
+        &mut state,
+        &AttemptRef {
+            run: &id,
+            generation: &generation,
+            nonce: "read-past-deferred",
+        },
+        "control_turn_context",
+        &json!({}),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{page}");
+    assert_eq!(events[0]["text"], "Worker finished benchmark: 42ms");
+    assert_eq!(events[0]["role"], "untrusted_event");
+    assert!(
+        !callback_notice(&mut state, &id, true),
+        "peer callback is not re-announced after delivery"
+    );
+
+    // Path 2: inbox() delivers later peer evidence immediately without leaking the deferred user message.
+    let (mut state, id, _) = fixture();
+    let chat = state.chats[0].id.clone();
+    crate::chat::send(&mut state, &chat, "/queue on", "test").unwrap();
+    crate::chat::send(&mut state, &chat, "Deferred follow-up request", "test").unwrap();
+    push_peer_completion(&mut state, &chat, "Peer report ready");
+    let block = inbox(&mut state, &id, |_| Ok(())).expect("later peer callback must reach inbox");
+    assert!(block.contains("[evidence] Peer report ready"), "{block}");
+    assert!(
+        !block.contains("Deferred follow-up request"),
+        "deferred user turn must not leak into active inbox: {block}"
+    );
+    assert!(
+        inbox(&mut state, &id, |_| Ok(())).is_none(),
+        "delivered peer callback must not repeat on subsequent inbox polls"
+    );
+}
