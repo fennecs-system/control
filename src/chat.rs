@@ -584,7 +584,8 @@ fn changes_bots(text: &str) -> bool {
         | Kind::Compact
         | Kind::Services
         | Kind::Goal
-        | Kind::Grant => false,
+        | Kind::Grant
+        | Kind::Stats => false,
     })
 }
 fn next_activity(state: &State) -> u64 {
@@ -685,6 +686,18 @@ fn send_command(state: &mut State, id: &str, text: &str, source: &str, tx: Tx) -
         });
     if let Some(option) = memory {
         let reply = crate::compaction::command::command(state, id, &option)?;
+        let session = state.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+        session.messages.push(Message {
+            speaker: Default::default(),
+            text: text.trim().into(),
+            run_id: None,
+            reply,
+        });
+        session.revision = session.revision.saturating_add(1);
+        return Ok(Effects::none());
+    }
+    if let Some(option) = commands::tail(text.trim(), Kind::Stats) {
+        let reply = crate::usage::command(state, id, option)?;
         let session = state.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
         session.messages.push(Message {
             speaker: Default::default(),
@@ -1612,8 +1625,9 @@ impl Page {
             .map(|r| format!(" · <a href='/?view=rooms&channel={r}'>#{r} ↗</a>"))
             .unwrap_or_default();
         let room = format!(
-            "{room}<a href='{}'>Memory Tree ↗</a>",
-            crate::compaction::memory_url(id)
+            "{room}<a href='{}'>Memory Tree ↗</a><a href='{}'>Stats ↗</a>",
+            crate::compaction::memory_url(id),
+            crate::usage::chat_stats_url(id)
         );
         let room = format!(
             "{room}{}",

@@ -554,12 +554,12 @@ impl Overview {
             )
         };
         Ok(format!(
-            "<section class='memory-tree'><span class='eyebrow'>DM / MEMORY TREE</span><h2>Memory Tree</h2>\
-<p class='mt-links'><a href='{}'>Return to DM</a> · <a href='/?view=models'>Memory Tree model and window settings</a> · <a href='{}'>Read retained evidence</a></p>\
+            "<section class='memory-tree'><h2>Memory Tree</h2>\
+<p class='mt-links'><a href='{}'>Return to DM</a> · <a href='/?view=models'>Model settings</a> · <a href='{}'>Retained evidence</a></p>\
 <p class='mt-stats'>{len} entries · {summaries} summary block{} · {pending} pending · {verbatim} verbatim · compactor {} {status}{edited}</p>{surgery}\
 <div class='mt-legend' aria-label='Legend'><span><i class='mt-sw mt-sw-sum'></i>Summary</span><span><i class='mt-sw mt-sw-rev'></i>Operator revision</span><span><i class='mt-sw mt-sw-pending'></i>Not summarised yet</span><span><i class='mt-sw mt-sw-entry'></i>Verbatim entry</span><span><i class='mt-sw mt-sw-pin'></i>Pinned</span><span><i class='mt-sw mt-sw-drop'></i>Dropped from agent view</span></div>\
 <div class='mt-visual' tabindex='0' role='region' aria-label='Memory Tree diagram; scroll horizontally on small screens'>{}</div>{scores}\
-<p class='mt-hint'>Older history folds into aligned summary blocks (level L covers 2<sup>L</sup> entries); recent entries stay verbatim. Select a block to expand its children, summary, versions and source; regenerate with an emphasis, pin or drop entries there. Ranges are zero-based and end-exclusive. Summaries are untrusted evidence; the original journal is never rewritten.</p>\
+<p class='mt-hint'>Select a block to inspect its summary and source, or regenerate, pin, or drop entries. Ranges are 0-based, end-exclusive; originals are never rewritten.</p>\
 <iframe class='mt-detail' name='memory-detail' title='Memory Tree block detail' src='{}'></iframe>{}\
 <details class='mt-meta'><summary>Raw Memory Tree metadata</summary><pre>{}</pre></details></section>",
             esc(&crate::url_names::dm(chat)),

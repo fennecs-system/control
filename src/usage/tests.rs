@@ -401,3 +401,114 @@ fn stats_json_groups_by_provider_model_account_and_chat_with_time_windows() {
     assert_eq!(claude_only["totals"]["attempts"], 1);
     assert_eq!(claude_only["by_provider"][0]["provider"], "claude");
 }
+
+#[test]
+fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() {
+    let mut state = crate::State::default();
+    let parent = crate::chat::create(&mut state);
+    let child = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|c| c.id == child).unwrap().parent_chat = Some(parent.clone());
+    crate::chat::send(&mut state, &parent, "Lead work", "test").unwrap();
+    crate::chat::send(&mut state, &child, "Child work", "test").unwrap();
+
+    let mut lead_attempt = Attempt::new();
+    lead_attempt.backend = crate::backend::Backend::Claude;
+    lead_attempt.provider = "Anthropic / Claude".into();
+    lead_attempt.model = "sonnet".into();
+    lead_attempt.reported_model = Some("claude-sonnet-4-5".into());
+    lead_attempt.elapsed_ms = 3_500;
+    lead_attempt.status = AttemptStatus::Completed;
+    lead_attempt.tokens = Some(Tokens {
+        input_tokens: 2_000,
+        cached_input_tokens: 1_200,
+        output_tokens: 400,
+    });
+    lead_attempt.accounting = Accounting::Reported;
+
+    let mut unrecorded_attempt = Attempt::new();
+    unrecorded_attempt.backend = crate::backend::Backend::Codex;
+    unrecorded_attempt.provider = "OpenAI / Codex".into();
+    unrecorded_attempt.model = "gpt-5".into();
+    unrecorded_attempt.elapsed_ms = 1_000;
+    unrecorded_attempt.status = AttemptStatus::Failed;
+    unrecorded_attempt.tokens = None;
+    unrecorded_attempt.accounting = Accounting::Unrecorded;
+
+    let mut child_attempt = Attempt::new();
+    child_attempt.backend = crate::backend::Backend::Codex;
+    child_attempt.provider = "OpenAI / Codex".into();
+    child_attempt.model = "gpt-5".into();
+    child_attempt.elapsed_ms = 2_000;
+    child_attempt.status = AttemptStatus::Completed;
+    child_attempt.tokens = Some(Tokens {
+        input_tokens: 900,
+        cached_input_tokens: 300,
+        output_tokens: 100,
+    });
+    child_attempt.accounting = Accounting::Reported;
+
+    state.runtime.runs[0].attempts.push(lead_attempt);
+    state.runtime.runs[0].attempts.push(unrecorded_attempt);
+    state.runtime.runs[1].attempts.push(child_attempt);
+
+    // Lock-free FILE_PAGES serves GET /dm/{id}/stats.
+    let response = crate::session_http::handle(&mut state, "GET", &chat_stats_url(&parent), "", "", b"")
+        .unwrap()
+        .into_bytes();
+    let html = String::from_utf8(response).unwrap();
+    assert!(html.starts_with("HTTP/1.1 200 OK\r\n"), "{html}");
+    assert!(!html.contains("class='eyebrow'"), "{html}");
+    assert!(html.contains("<b>1/2</b><span>MEASURED ATTEMPTS</span>"), "{html}");
+    assert!(html.contains("<b>2000</b><span>INPUT TOKENS</span>"), "{html}");
+    assert!(html.contains("<b>1200</b><span>CACHED INPUT</span>"), "{html}");
+    assert!(html.contains("<b>400</b><span>OUTPUT TOKENS</span>"), "{html}");
+    assert!(html.contains("unrecorded: 1"), "{html}");
+    assert!(html.contains("Anthropic / Claude · claude-sonnet-4-5"), "{html}");
+    assert!(html.contains("Spawned team chats (1)"), "{html}");
+    assert!(html.contains(&format!("href='/dm/{child}/stats'")), "{html}");
+
+    // Unknown chat returns 404.
+    let missing = crate::session_http::handle(&mut state, "GET", "/dm/c-999-0/stats", "", "", b"")
+        .unwrap()
+        .into_bytes();
+    assert!(
+        String::from_utf8(missing)
+            .unwrap()
+            .starts_with("HTTP/1.1 404 Not Found\r\n")
+    );
+
+    // DM header links to /dm/{id}/stats next to Memory Tree.
+    let page = crate::chat::Page::of(&state.chats, &state.scores, &state.lens_library, &parent)
+        .unwrap()
+        .render();
+    assert!(
+        page.contains(&format!(
+            "<a href='/dm/{parent}/memory'>Memory Tree ↗</a><a href='/dm/{parent}/stats'>Stats ↗</a>"
+        )),
+        "{page}"
+    );
+
+    // `/stats` slash command answers in-chat without queuing a run and rejects extra args.
+    let runs_before = state.runtime.runs.len();
+    assert!(crate::chat::send(&mut state, &parent, "/stats extra", "test").is_err());
+    crate::chat::send(&mut state, &parent, "/stats", "test").unwrap();
+    assert_eq!(state.runtime.runs.len(), runs_before);
+    let reply = &state
+        .chats
+        .iter()
+        .find(|c| c.id == parent)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .reply;
+    assert!(
+        reply.contains("1 run · 1/2 measured attempts (1 unrecorded)"),
+        "{reply}"
+    );
+    assert!(reply.contains("2000 in (1200 cached) · 400 out"), "{reply}");
+    assert!(reply.contains("4.5s elapsed"), "{reply}");
+    assert!(reply.contains(&chat_stats_url(&parent)), "{reply}");
+    assert!(reply.contains("Anthropic / Claude · claude-sonnet-4-5: 1/1"), "{reply}");
+    assert!(reply.contains("Spawned team chats: 1"), "{reply}");
+}

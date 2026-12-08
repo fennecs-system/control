@@ -538,6 +538,220 @@ pub(crate) fn stats_json(
     }))
 }
 
+const MAX_CHAT_STATS_ROWS: usize = 50;
+
+pub(crate) fn chat_stats_url(chat: &str) -> String {
+    format!("{}/stats", crate::url_names::dm(chat))
+}
+
+fn build_chat_stats(state: &crate::State, session: &crate::chat::Session) -> view::ChatStats {
+    let chat_id = session.id.as_str();
+    let subtree = crate::chat::Lineage::of(&state.chats).subtree([chat_id]);
+    let mut child_stats: BTreeMap<&str, (u64, StatsBucket)> = state
+        .chats
+        .iter()
+        .filter(|c| c.id != chat_id && c.actor == session.actor && subtree.contains(c.id.as_str()))
+        .map(|c| (c.id.as_str(), (0u64, StatsBucket::default())))
+        .collect();
+
+    let mut runs: u64 = 0;
+    let mut totals = StatsBucket::default();
+    let mut by_model: BTreeMap<(String, String, String), StatsBucket> = BTreeMap::new();
+
+    for run in state.runtime.runs.iter() {
+        let Some(run_chat) = run.chat_id.as_deref() else {
+            continue;
+        };
+        if run_chat == chat_id {
+            runs += 1;
+            for attempt in &run.attempts {
+                totals.add(attempt);
+                let provider = if attempt.provider.is_empty() {
+                    attempt.backend.label().to_owned()
+                } else {
+                    attempt.provider.clone()
+                };
+                let model = attempt
+                    .reported_model
+                    .as_deref()
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or(&attempt.model)
+                    .to_owned();
+                let account = attempt.account.as_str().to_owned();
+                by_model.entry((provider, model, account)).or_default().add(attempt);
+            }
+        } else if let Some((child_runs, bucket)) = child_stats.get_mut(run_chat) {
+            *child_runs += 1;
+            for attempt in &run.attempts {
+                bucket.add(attempt);
+            }
+        }
+    }
+
+    let titles: std::collections::HashMap<&str, String> = state
+        .chats
+        .iter()
+        .zip(crate::callsigns::all(&state.chats))
+        .filter(|(c, _)| c.id == chat_id || child_stats.contains_key(c.id.as_str()))
+        .map(|(chat, cs)| (chat.id.as_str(), crate::callsigns::label(chat, cs).into_owned()))
+        .collect();
+
+    let mut model_rows: Vec<((String, String, String), StatsBucket)> = by_model.into_iter().collect();
+    model_rows.sort_by(|a, b| {
+        let ta =
+            a.1.summary
+                .tokens
+                .input_tokens
+                .saturating_add(a.1.summary.tokens.output_tokens);
+        let tb =
+            b.1.summary
+                .tokens
+                .input_tokens
+                .saturating_add(b.1.summary.tokens.output_tokens);
+        tb.cmp(&ta)
+            .then_with(|| b.1.summary.attempts.cmp(&a.1.summary.attempts))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let models = model_rows
+        .into_iter()
+        .take(MAX_CHAT_STATS_ROWS)
+        .map(|((provider, model, account), bucket)| view::ModelStats {
+            provider,
+            model,
+            account,
+            summary: to_view_summary(&bucket.summary),
+            elapsed_ms: bucket.elapsed_ms,
+            unrecorded: bucket.unrecorded,
+        })
+        .collect();
+
+    let mut child_rows: Vec<(&str, u64, StatsBucket)> = child_stats
+        .into_iter()
+        .map(|(id, (r, bucket))| (id, r, bucket))
+        .collect();
+    child_rows.sort_by(|a, b| {
+        let ta =
+            a.2.summary
+                .tokens
+                .input_tokens
+                .saturating_add(a.2.summary.tokens.output_tokens);
+        let tb =
+            b.2.summary
+                .tokens
+                .input_tokens
+                .saturating_add(b.2.summary.tokens.output_tokens);
+        tb.cmp(&ta).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(b.0))
+    });
+    let children = child_rows
+        .into_iter()
+        .take(MAX_CHAT_STATS_ROWS)
+        .map(|(id, child_runs, bucket)| view::ChildChatStats {
+            chat_id: id.to_owned(),
+            title: titles.get(id).cloned().unwrap_or_else(|| id.to_owned()),
+            runs: child_runs,
+            summary: to_view_summary(&bucket.summary),
+            elapsed_ms: bucket.elapsed_ms,
+            unrecorded: bucket.unrecorded,
+        })
+        .collect();
+
+    view::ChatStats {
+        chat_id: session.id.clone(),
+        title: titles.get(chat_id).cloned().unwrap_or_else(|| session.id.clone()),
+        runs,
+        summary: to_view_summary(&totals.summary),
+        elapsed_ms: totals.elapsed_ms,
+        unrecorded: totals.unrecorded,
+        models,
+        children,
+    }
+}
+
+/// Bounded per-chat stats view copied under the state lock; authorization runs
+/// after release (`identity::Unchecked::check`), matching `/dm/{id}/memory`.
+pub(crate) fn chat_stats(
+    state: &crate::State,
+    id: &str,
+) -> Result<crate::identity::Unchecked<view::ChatStats>, &'static str> {
+    let session = state.chats.iter().find(|c| c.id == id).ok_or("Chat not found")?;
+    Ok(crate::identity::Unchecked::new(
+        session.actor.clone(),
+        build_chat_stats(state, session),
+    ))
+}
+
+fn format_chat_stats_summary(stats: &view::ChatStats) -> String {
+    let url = chat_stats_url(&stats.chat_id);
+    let s = &stats.summary;
+    let unknown_only = s.attempts > 0 && s.measured <= s.no_call && (stats.unrecorded > 0 || s.pending > 0);
+    let tokens = if unknown_only {
+        "tokens unrecorded".to_owned()
+    } else {
+        format!(
+            "{} in ({} cached) · {} out",
+            s.tokens.input_tokens, s.tokens.cached_input_tokens, s.tokens.output_tokens
+        )
+    };
+    let mut extras = Vec::new();
+    if stats.unrecorded > 0 {
+        extras.push(format!("{} unrecorded", stats.unrecorded));
+    }
+    if s.partial > 0 {
+        extras.push(format!("{} partial", s.partial));
+    }
+    if s.running > 0 {
+        extras.push(format!("{} running", s.running));
+    }
+    let extra = if extras.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", extras.join(", "))
+    };
+    let mut out = format!(
+        "Stats: {} run{} · {}/{} measured attempts{extra} · {tokens} · {} elapsed. {url}",
+        stats.runs,
+        if stats.runs == 1 { "" } else { "s" },
+        s.measured,
+        s.attempts,
+        view::format_elapsed(stats.elapsed_ms),
+    );
+    if !stats.models.is_empty() {
+        let models: Vec<String> = stats
+            .models
+            .iter()
+            .take(4)
+            .map(|m| {
+                let name = if m.account.is_empty() || m.account == "default" {
+                    format!("{} · {}", m.provider, m.model)
+                } else {
+                    format!("{} · {} ({})", m.provider, m.model, m.account)
+                };
+                format!("{name}: {}/{}", m.summary.measured, m.summary.attempts)
+            })
+            .collect();
+        let more = if stats.models.len() > 4 {
+            format!(" (+{} more)", stats.models.len() - 4)
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("\nModels: {}{more}", models.join("; ")));
+    }
+    if !stats.children.is_empty() {
+        out.push_str(&format!("\nSpawned team chats: {} (see {url})", stats.children.len()));
+    }
+    out
+}
+
+/// `/stats`: concise per-chat token, attempt and model summary plus `/dm/{id}/stats` link.
+pub(crate) fn command(state: &crate::State, chat: &str, option: &str) -> Result<String, &'static str> {
+    let session = state.chats.iter().find(|c| c.id == chat).ok_or("Chat not found.")?;
+    crate::identity::authorize(&session.actor, crate::identity::Action::Task)?;
+    if !option.trim().is_empty() {
+        return Err("Use /stats.");
+    }
+    Ok(format_chat_stats_summary(&build_chat_stats(state, session)))
+}
+
 pub(crate) use control_web::usage::day_label;
 #[cfg(test)]
 pub(crate) use control_web::usage::heatmap;

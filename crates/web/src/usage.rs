@@ -222,3 +222,163 @@ pub fn day_label(timestamp: u64) -> String {
     year += i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
+
+/// Human-readable elapsed duration from milliseconds.
+pub fn format_elapsed(ms: u64) -> String {
+    if ms == 0 {
+        "0s".to_owned()
+    } else if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else if ms < 3_600_000 {
+        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1_000)
+    } else {
+        format!("{}h {}m", ms / 3_600_000, (ms % 3_600_000) / 60_000)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ModelStats {
+    pub provider: String,
+    pub model: String,
+    pub account: String,
+    pub summary: Summary,
+    pub elapsed_ms: u64,
+    pub unrecorded: u64,
+}
+
+#[derive(Clone)]
+pub struct ChildChatStats {
+    pub chat_id: String,
+    pub title: String,
+    pub runs: u64,
+    pub summary: Summary,
+    pub elapsed_ms: u64,
+    pub unrecorded: u64,
+}
+
+/// Pure view struct for `GET /dm/{id}/stats`. Zero `State` dependency.
+pub struct ChatStats {
+    pub chat_id: String,
+    pub title: String,
+    pub runs: u64,
+    pub summary: Summary,
+    pub elapsed_ms: u64,
+    pub unrecorded: u64,
+    pub models: Vec<ModelStats>,
+    pub children: Vec<ChildChatStats>,
+}
+
+fn unknown_tokens_only(summary: &Summary, unrecorded: u64) -> bool {
+    summary.attempts > 0 && summary.measured <= summary.no_call && (unrecorded > 0 || summary.pending > 0)
+}
+
+fn token_cell(value: u64, unknown_only: bool) -> String {
+    if unknown_only {
+        "—".to_owned()
+    } else {
+        value.to_string()
+    }
+}
+
+impl ChatStats {
+    pub fn render(&self) -> String {
+        let s = &self.summary;
+        let unknown_only = unknown_tokens_only(s, self.unrecorded);
+        let chat_id = escape(&self.chat_id);
+        let mut html = format!(
+            "<section class='chat-stats'><h2>{} · Stats</h2>\
+<p class='mt-links'><a href='/dm/{chat_id}'>Return to DM</a> · <a href='/dm/{chat_id}/memory'>Memory Tree</a> · <a href='/?view=monitor'>Node usage</a></p>\
+<div class='metrics usage-summary' aria-label='DM activity summary'>\
+<div><b>{}</b><span>RUNS</span></div>\
+<div><b>{}/{}</b><span>MEASURED ATTEMPTS</span></div>\
+<div><b>{}</b><span>ELAPSED</span></div>\
+</div>\
+<div class='metrics usage-summary' aria-label='DM token summary'>\
+<div><b>{}</b><span>INPUT TOKENS</span></div>\
+<div><b>{}</b><span>CACHED INPUT</span></div>\
+<div><b>{}</b><span>OUTPUT TOKENS</span></div>\
+</div>\
+<p class='muted'>Completed: {} · failed: {} · interrupted: {} · running: {} · unrecorded: {} · partial: {} · no model call: {}</p>\
+<p class='muted'>Cached tokens are part of input. Unrecorded attempts are kept distinct from zero.</p>",
+            escape(&self.title),
+            self.runs,
+            s.measured,
+            s.attempts,
+            format_elapsed(self.elapsed_ms),
+            token_cell(s.tokens.input_tokens, unknown_only),
+            token_cell(s.tokens.cached_input_tokens, unknown_only),
+            token_cell(s.tokens.output_tokens, unknown_only),
+            s.completed,
+            s.failed,
+            s.interrupted,
+            s.running,
+            self.unrecorded,
+            s.partial,
+            s.no_call,
+        );
+
+        if self.models.is_empty() {
+            html.push_str("<div class='empty'>No recorded attempts for this DM yet.</div>");
+        } else {
+            html.push_str(
+                "<h3>By provider / model</h3><div class='usage-scroll'><table class='usage-table'><thead><tr><th>Provider / model</th><th>Measured</th><th>Unrecorded</th><th>Partial</th><th>Input</th><th>Cached</th><th>Output</th><th>Elapsed</th></tr></thead><tbody>",
+            );
+            for m in &self.models {
+                let row_unknown = unknown_tokens_only(&m.summary, m.unrecorded);
+                let label = if m.account.is_empty() || m.account == "default" {
+                    format!("{} · {}", m.provider, m.model)
+                } else {
+                    format!("{} · {} ({})", m.provider, m.model, m.account)
+                };
+                let _ = write!(
+                    html,
+                    "<tr><td>{}</td><td>{}/{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    escape(&label),
+                    m.summary.measured,
+                    m.summary.attempts,
+                    m.unrecorded,
+                    m.summary.partial,
+                    token_cell(m.summary.tokens.input_tokens, row_unknown),
+                    token_cell(m.summary.tokens.cached_input_tokens, row_unknown),
+                    token_cell(m.summary.tokens.output_tokens, row_unknown),
+                    format_elapsed(m.elapsed_ms),
+                );
+            }
+            html.push_str("</tbody></table></div>");
+        }
+
+        if !self.children.is_empty() {
+            let _ = write!(
+                html,
+                "<h3>Spawned team chats ({})</h3><div class='usage-scroll'><table class='usage-table'><thead><tr><th>DM</th><th>Runs</th><th>Measured</th><th>Unrecorded</th><th>Input</th><th>Cached</th><th>Output</th><th>Elapsed</th></tr></thead><tbody>",
+                self.children.len()
+            );
+            for child in &self.children {
+                let row_unknown = unknown_tokens_only(&child.summary, child.unrecorded);
+                let _ = write!(
+                    html,
+                    "<tr><td><a href='/dm/{}/stats'>{}</a></td><td>{}</td><td>{}/{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    escape(&child.chat_id),
+                    escape(&child.title),
+                    child.runs,
+                    child.summary.measured,
+                    child.summary.attempts,
+                    child.unrecorded,
+                    token_cell(child.summary.tokens.input_tokens, row_unknown),
+                    token_cell(child.summary.tokens.cached_input_tokens, row_unknown),
+                    token_cell(child.summary.tokens.output_tokens, row_unknown),
+                    format_elapsed(child.elapsed_ms),
+                );
+            }
+            html.push_str("</tbody></table></div>");
+        }
+
+        html.push_str("</section>");
+        html
+    }
+}
+
+#[cfg(test)]
+mod tests;
