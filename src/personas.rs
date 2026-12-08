@@ -362,13 +362,57 @@ pub(crate) fn draft(fields: &HashMap<String, String>) -> Result<Definition, Stri
         behaviours,
     })
 }
+fn standing_summary(standing: &Standing) -> String {
+    let scope = match standing.sees {
+        Sees::Team => "team",
+        Sees::Node => "node",
+    };
+    let acts = match &standing.acts {
+        Acts::Full => "full tools".to_owned(),
+        Acts::ReadOnly => "read-only".to_owned(),
+        Acts::Deny(tools) => format!("full minus {}", tools.len()),
+    };
+    let steers = match standing.steers {
+        Steers::None => "no steering",
+        Steers::Team => "steers team",
+        Steers::Lead => "notes lead",
+        Steers::Leads => "notes leads",
+    };
+    let answers = match standing.answers_to {
+        AnswersTo::Lead => "lead",
+        AnswersTo::Operator => "operator",
+    };
+    format!("{scope} · {acts} · {steers} · → {answers}")
+}
+fn extras_summary(definition: &Definition) -> String {
+    let mut parts = Vec::new();
+    if !definition.soul.is_empty() {
+        parts.push("SOUL.md".to_owned());
+    }
+    match definition.behaviours.len() {
+        0 => {}
+        1 => parts.push("1 behaviour".to_owned()),
+        n => parts.push(format!("{n} behaviours")),
+    }
+    parts.join(" · ")
+}
 pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, notice: Option<(&str, bool)>) -> String {
     let blank = Definition::default();
     let definition = submitted.or_else(|| state.personas.get(id)).unwrap_or(&blank);
     let mut html = String::from(
-        "<div class='personas'><div class='section-heading'><h2>Personas</h2><a class='primary' href='/personas?new=1'>＋ New persona</a></div><p class='muted'>A persona is a purpose (its SOUL), DNA, standing, a default model and opt-in behaviours. Spawn one with <code>control_agent_spawn {persona}</code> or select it for a root DM (<code>/persona NAME</code>). Runs capture the revision they start with.</p><table class='persona-table'><thead><tr><th>Persona</th><th>DNA</th><th>Standing</th><th>Body</th></tr></thead><tbody>",
+        "<div class='personas'><div class='section-heading'><h2>Personas</h2><a class='primary' href='/personas?new=1'>＋ New persona</a></div><table class='persona-table'><thead><tr><th>Persona</th><th>Model</th><th>DNA</th><th>Standing</th></tr></thead><tbody>",
     );
     for persona in state.personas.current() {
+        let dna = if persona.lenses.is_empty() {
+            "—".to_owned()
+        } else {
+            persona
+                .lenses
+                .iter()
+                .map(|l| format!("<a href='/dna?id={}'>{}</a>", escape(l), escape(l)))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        };
         html.push_str(&format!(
             "<tr{}><td><a href='/personas?id={}'>{}</a> <small>v{}</small></td><td>{}</td><td>{}</td><td>{}</td></tr>",
             if persona.id == definition.id {
@@ -379,18 +423,13 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
             escape(&persona.id),
             escape(&persona.name),
             persona.revision,
-            persona
-                .lenses
-                .iter()
-                .map(|l| format!("<a href='/dna?id={}'>{}</a>", escape(l), escape(l)))
-                .collect::<Vec<_>>()
-                .join(" + "),
-            escape(&persona.standing.describe()),
             if persona.model.is_empty() {
                 "inherits".to_owned()
             } else {
                 escape(&persona.model)
-            }
+            },
+            dna,
+            escape(&standing_summary(&persona.standing)),
         ));
     }
     html.push_str("</tbody></table>");
@@ -403,19 +442,23 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
         ));
     }
     let existing = state.personas.get(&definition.id).is_some();
-    html.push_str(&format!("<form class='lens-definition persona-definition' method='post' action='/personas/save'><input type='hidden' name='revision' value='{}'><div class='lens-name-row'><label>Name<input name='name' required maxlength='80' value='{}' placeholder='Shopkeeper'></label><label>Identifier<input name='id' required maxlength='64' pattern='[a-z0-9-]+' value='{}' placeholder='shopkeeper'{}></label></div>",
-        definition.revision, escape(&definition.name), escape(&definition.id), if existing { " readonly" } else { "" }));
-    html.push_str(&format!("<label>Purpose (SOUL)<textarea name='purpose' rows='3' maxlength='{}' placeholder='Why this persona exists, in a few sentences'>{}</textarea></label>", persona::MAX_PURPOSE, escape(&definition.purpose)));
-    html.push_str("<label>SOUL.md document<select name='soul'><option value=''>None: use the purpose above</option>");
-    for doc in &state.documents {
-        html.push_str(&format!(
-            "<option value='{}'{}>{}</option>",
-            escape(&doc.id),
-            if doc.id == definition.soul { " selected" } else { "" },
-            escape(&doc.title)
-        ));
-    }
-    html.push_str("</select></label><fieldset><legend>DNA</legend><div class='library-choices'>");
+    html.push_str(&format!(
+        "<form class='lens-definition persona-definition' method='post' action='/personas/save'><input type='hidden' name='revision' value='{}'><div class='lens-name-row'><label>Name<input name='name' required maxlength='80' value='{}' placeholder='Shopkeeper'></label><label>Identifier<input name='id' required maxlength='64' pattern='[a-z0-9-]+' value='{}' placeholder='shopkeeper'{}></label></div>",
+        definition.revision,
+        escape(&definition.name),
+        escape(&definition.id),
+        if existing { " readonly" } else { "" }
+    ));
+    html.push_str(&format!(
+        "<label>Purpose<textarea name='purpose' rows='3' maxlength='{}' placeholder='Why this persona exists'>{}</textarea></label>",
+        persona::MAX_PURPOSE,
+        escape(&definition.purpose)
+    ));
+    html.push_str(&format!(
+        "<label>Default model<input name='model' maxlength='128' value='{}' placeholder='Inherits default (e.g. codex:gpt-6.1-sol or local:NAME)'></label>",
+        escape(&definition.model)
+    ));
+    html.push_str("<fieldset><legend>DNA</legend><div class='library-choices'>");
     for gene in state.lens_library.current() {
         html.push_str(&format!(
             "<label class='library-choice'><input type='checkbox' name='gene_{}'{}><span>{}</span></label>",
@@ -434,7 +477,10 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
         Acts::ReadOnly => "read_only",
         Acts::Deny(_) => "deny",
     };
-    html.push_str("</div></fieldset><fieldset><legend>Standing</legend><p class='muted'>Host profiles, not grants: observers still need their gene on the root and operator approval.</p><div class='lens-name-row'>");
+    html.push_str(&format!(
+        "</div></fieldset><details class='persona-advanced'><summary>Permissions &amp; standing <span class='persona-advanced-meta'>{}</span></summary><div class='lens-name-row'>",
+        escape(&standing_summary(s))
+    ));
     html.push_str(&format!(
         "<label>Sees<select name='sees'>{}{}</select></label>",
         option("team", "Own team", s.sees, Sees::Team),
@@ -458,12 +504,43 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
         option("read_only", "Read-only judge set", acts, "read_only"),
         option("deny", "Full minus deny list", acts, "deny")
     ));
-    html.push_str(&format!("<label>Deny list<input name='deny' value='{}' placeholder='control_service_start, control_agent_spawn'></label></fieldset>", escape(&match &definition.standing.acts { Acts::Deny(tools) => tools.join(", "), _ => String::new() })));
-    html.push_str(&format!("<label>Body (default model)<input name='model' maxlength='128' value='{}' placeholder='Empty inherits; e.g. claude:opus or local:NAME'></label>", escape(&definition.model)));
-    html.push_str(&format!("<label>Behaviours<textarea name='behaviours' rows='3' placeholder='[{{\"kind\":\"schedule\",\"every_minutes\":30}}, {{\"kind\":\"observe\",\"command\":\"cat status.json\"}}]'>{}</textarea></label><p class='muted'>Opt-in standing orders over existing primitives: schedule (bot timer), room (wake on posts), watch (routine with optional salience), observe, score. Behaviour trees and state machines plug in here later.</p><button class='primary'>Save persona ↗</button></form>",
-        escape(&if definition.behaviours.is_empty() { String::new() } else { serde_json::to_string(&definition.behaviours).unwrap_or_default() })));
+    html.push_str(&format!(
+        "<label>Deny list<input name='deny' value='{}' placeholder='control_service_start, control_agent_spawn'></label></details>",
+        escape(&match &definition.standing.acts {
+            Acts::Deny(tools) => tools.join(", "),
+            _ => String::new(),
+        })
+    ));
+    let extras = extras_summary(definition);
+    let extras_meta = if extras.is_empty() {
+        String::new()
+    } else {
+        format!(" <span class='persona-advanced-meta'>{}</span>", escape(&extras))
+    };
+    html.push_str(&format!(
+        "<details class='persona-advanced'><summary>SOUL document &amp; behaviours{extras_meta}</summary><label>SOUL.md document<select name='soul'><option value=''>None: use the purpose above</option>"
+    ));
+    for doc in &state.documents {
+        html.push_str(&format!(
+            "<option value='{}'{}>{}</option>",
+            escape(&doc.id),
+            if doc.id == definition.soul { " selected" } else { "" },
+            escape(&doc.title)
+        ));
+    }
+    html.push_str(&format!(
+        "</select></label><label>Behaviours<textarea name='behaviours' rows='3' placeholder='[{{\"kind\":\"schedule\",\"every_minutes\":30}}, {{\"kind\":\"observe\",\"command\":\"cat status.json\"}}]'>{}</textarea></label></details><button class='primary'>Save persona ↗</button></form>",
+        escape(&if definition.behaviours.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&definition.behaviours).unwrap_or_default()
+        })
+    ));
     if existing && submitted.is_none() {
-        html.push_str("<details class='resolved-context' open><summary>First instruction</summary>");
+        html.push_str(&format!(
+            "<details class='resolved-context'><summary>Compiled prompt <small>v{}</small></summary>",
+            definition.revision
+        ));
         match capture(&state.personas, &state.documents, &definition.id) {
             Ok(captured) => html.push_str(&format!("<pre class='manifest'>{}</pre>", escape(&captured.prompt()))),
             Err(error) => html.push_str(&format!("<p class='save-error'>{}</p>", escape(&error))),
