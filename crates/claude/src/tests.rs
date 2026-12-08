@@ -516,4 +516,13 @@ fn integration_tools_are_allowed_only_while_connected() {
         })
         .contains(vault_tool)
     );
+    let channel_tool = "mcp__control__control_channel_post";
+    assert!(!allowed(control_context::Connected::default()).contains(channel_tool));
+    assert!(
+        allowed(control_context::Connected {
+            channels: true,
+            ..Default::default()
+        })
+        .contains(channel_tool)
+    );
 }

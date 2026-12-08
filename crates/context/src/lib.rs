@@ -764,9 +764,17 @@ pub const TOOLS: [Tool; 39] = [
             op("control.channels.bindings"),
             op("control.channel.bind"),
             op("control.channel.unbind"),
+            // Loaded at start while at least one outbound channel binding exists;
+            // never in the deferred index, which is built from state alone.
+            w("control_channels_list", "list bound channels")
+                .core(WORKERS)
+                .brief("List explicitly bound outbound channels this chat is authorized to post to."),
+            w("control_channel_post", "post to a bound channel")
+                .core(WORKERS)
+                .brief("Queue a message to an explicitly bound external channel this chat is authorized to post to."),
         ],
         execution: "local Rust / channel adapter over the operator interface",
-        surface: "messaging service / operator MCP",
+        surface: "messaging service / operator MCP / worker MCP",
         available: true,
     },
     Tool {
@@ -856,31 +864,37 @@ pub const TOOLS: [Tool; 39] = [
 pub enum Integration {
     Google,
     Vault,
+    Channels,
 }
 /// What is connected on the node, as a turn's tool listing sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Connected {
     pub google: bool,
     pub vault: bool,
+    pub channels: bool,
 }
 impl Connected {
     /// Every integration: for checks that must know every possible name.
     pub const ALL: Self = Self {
         google: true,
         vault: true,
+        channels: true,
     };
     pub fn has(self, integration: Integration) -> bool {
         match integration {
             Integration::Google => self.google,
             Integration::Vault => self.vault,
+            Integration::Channels => self.channels,
         }
     }
 }
 /// The worker tools that need an integration.
-const NEEDS: [(&str, Integration); 3] = [
+const NEEDS: [(&str, Integration); 5] = [
     ("control_google_doc", Integration::Google),
     ("control_google_sheet", Integration::Google),
     ("control_vault_request_unlock", Integration::Vault),
+    ("control_channels_list", Integration::Channels),
+    ("control_channel_post", Integration::Channels),
 ];
 /// Whether worker tool `name` is listed given what is connected: the one
 /// check every listing (schemas, the deferred index, provider allow lists)

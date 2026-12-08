@@ -649,3 +649,159 @@ fn send_bound_chat_refuses_commands_for_non_operators_and_never_touches_active_d
     }
     assert!(channel.ledger.active.is_empty());
 }
+
+#[test]
+fn drain_outbound_delivers_bound_posts_retries_transient_errors_and_drops_unbound() {
+    let dir = std::env::temp_dir().join(format!(
+        "control-client-drain-outbound-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut settings = Settings::default();
+    settings
+        .upsert_binding(ChannelBinding {
+            channel_id: "100".into(),
+            mode: BindingMode::PostOnly,
+            chat_id: None,
+            label: Some("#feed".into()),
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+
+    control_protocol::channel::enqueue_outbound_in(
+        &dir,
+        &OutboundPost {
+            id: "post-1".into(),
+            channel_id: "100".into(),
+            message: "Hello #feed!".into(),
+            chat_id: Some("chat-hn".into()),
+            team_root: Some("chat-hn".into()),
+            created_at: 100,
+        },
+    )
+    .unwrap();
+    control_protocol::channel::enqueue_outbound_in(
+        &dir,
+        &OutboundPost {
+            id: "post-2".into(),
+            channel_id: "999".into(),
+            message: "Unbound channel must never send".into(),
+            chat_id: Some("chat-hn".into()),
+            team_root: Some("chat-hn".into()),
+            created_at: 101,
+        },
+    )
+    .unwrap();
+
+    let fake = Fake::default();
+    let channel = self::channel();
+
+    // Transient failure retains the bound post for retry while still dropping unbound ones.
+    *fake.failing.borrow_mut() = Some(Posted::Retry);
+    channel.drain_outbound_in(&dir, &fake, &settings);
+    assert!(dir.join("post-1.json").exists(), "retry keeps bound post");
+    assert!(!dir.join("post-2.json").exists(), "unbound post dropped fail-closed");
+    assert!(fake.posts.borrow().is_empty());
+
+    // Once transport recovers, bound post delivers and is removed.
+    *fake.failing.borrow_mut() = None;
+    channel.drain_outbound_in(&dir, &fake, &settings);
+    assert!(!dir.join("post-1.json").exists(), "delivered post removed");
+    assert_eq!(fake.posts.borrow().len(), 1);
+    assert_eq!(fake.posts.borrow()[0].0, "100");
+    assert_eq!(fake.posts.borrow()[0].1, "Hello #feed!\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn drain_outbound_revalidates_binding_chat_scope_after_rebind() {
+    let dir = std::env::temp_dir().join(format!(
+        "control-client-rebind-scope-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Enqueued while channel 200 was bound to chat-A (and channel 201 was broadcast None).
+    control_protocol::channel::enqueue_outbound_in(
+        &dir,
+        &OutboundPost {
+            id: "post-stale-a".into(),
+            channel_id: "200".into(),
+            message: "Stale message from chat-A".into(),
+            chat_id: Some("chat-A".into()),
+            team_root: Some("chat-A".into()),
+            created_at: 100,
+        },
+    )
+    .unwrap();
+    control_protocol::channel::enqueue_outbound_in(
+        &dir,
+        &OutboundPost {
+            id: "post-stale-broadcast".into(),
+            channel_id: "201".into(),
+            message: "Broadcast post from chat-A before channel pinned to chat-B".into(),
+            chat_id: Some("chat-A".into()),
+            team_root: Some("chat-A".into()),
+            created_at: 101,
+        },
+    )
+    .unwrap();
+    // A child of chat-B remains authorized after channel 200 is bound to chat-B.
+    control_protocol::channel::enqueue_outbound_in(
+        &dir,
+        &OutboundPost {
+            id: "post-valid-b-child".into(),
+            channel_id: "200".into(),
+            message: "Authorized message from child of chat-B".into(),
+            chat_id: Some("child-B1".into()),
+            team_root: Some("chat-B".into()),
+            created_at: 102,
+        },
+    )
+    .unwrap();
+
+    // Operator rebinds channel 200 from chat-A -> chat-B, and pins 201 from None -> chat-B.
+    let mut settings = Settings::default();
+    settings
+        .upsert_binding(ChannelBinding {
+            channel_id: "200".into(),
+            mode: BindingMode::MentionOnly,
+            chat_id: Some("chat-B".into()),
+            label: Some("#team-b".into()),
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+    settings
+        .upsert_binding(ChannelBinding {
+            channel_id: "201".into(),
+            mode: BindingMode::PostOnly,
+            chat_id: Some("chat-B".into()),
+            label: Some("#feed-b".into()),
+            allowed_senders: Vec::new(),
+        })
+        .unwrap();
+
+    let fake = Fake::default();
+    let channel = self::channel();
+    channel.drain_outbound_in(&dir, &fake, &settings);
+
+    // Both stale posts from chat-A were discarded fail-closed; only chat-B's child delivered.
+    assert!(!dir.join("post-stale-a.json").exists());
+    assert!(!dir.join("post-stale-broadcast.json").exists());
+    assert!(!dir.join("post-valid-b-child.json").exists());
+    assert_eq!(fake.posts.borrow().len(), 1);
+    assert_eq!(fake.posts.borrow()[0].0, "200");
+    assert_eq!(fake.posts.borrow()[0].1, "Authorized message from child of chat-B\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

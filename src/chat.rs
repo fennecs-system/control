@@ -543,6 +543,15 @@ pub(crate) fn decide_grant_in_chat(
         let team = lineage.team_root(chat);
         crate::grants::decide(&mut state.grants, |c| lineage.team_root(c) == team, request, allow, now)?
     };
+    let effects = match approved {
+        crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
+        crate::grants::Approved::VaultUnlock { chat, secret } => Effects::unlock_vault(chat, secret),
+        crate::grants::Approved::WebOrigin { chat: target, origin } => {
+            crate::web_access::grant_origin(state, &target, origin, now)?;
+            Effects::none()
+        }
+        crate::grants::Approved::None => Effects::none(),
+    };
     let session = state.chats.iter_mut().find(|session| session.id == chat).unwrap();
     session.messages.push(Message {
         speaker: Default::default(),
@@ -551,11 +560,6 @@ pub(crate) fn decide_grant_in_chat(
         reply: reply.into(),
     });
     session.revision = session.revision.saturating_add(1);
-    let effects = match approved {
-        crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
-        crate::grants::Approved::VaultUnlock { chat, secret } => Effects::unlock_vault(chat, secret),
-        crate::grants::Approved::None => Effects::none(),
-    };
     Ok((reply, effects))
 }
 
@@ -2034,6 +2038,8 @@ pub(crate) struct Checkpoint {
     services: Part<Vec<crate::services::Service>>,
     /// Shared, not copied: `/grant` decides a request in place.
     grants: Part<crate::grants::Records>,
+    /// Shared, not copied: approving `Access::WebOrigin` inserts a web lease.
+    web_grants: Part<Vec<crate::web_access::Grant>>,
     /// Only when the command may change bots (`changes_bots`): a clone of
     /// every bot's state is the costliest part of a capture.
     bots: Option<crate::bots::Bots>,
@@ -2070,6 +2076,7 @@ impl Checkpoint {
             watches: state.collective.room_watches.clone(),
             services: state.services.clone(),
             grants: state.grants.clone(),
+            web_grants: state.web_grants.clone(),
             bots: bots.then(|| (*state.bots).clone()),
             mailbox_origins: state
                 .runtime
@@ -2105,6 +2112,7 @@ impl Checkpoint {
         state.collective.room_watches = self.watches;
         state.services = self.services;
         state.grants = self.grants;
+        state.web_grants = self.web_grants;
         if let Some(bots) = self.bots {
             *state.bots = bots;
         }

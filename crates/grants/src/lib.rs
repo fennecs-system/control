@@ -209,6 +209,12 @@ impl<S: Subject> Grants<S> {
         self.granted.iter().filter(move |g| &g.chat == chat).map(|g| &g.subject)
     }
 
+    /// Removes any permanent grant for `chat` matching `predicate` (used when
+    /// a time-bounded lease expires or is explicitly revoked elsewhere).
+    pub fn revoke(&mut self, chat: &Chat, predicate: impl Fn(&S) -> bool) {
+        self.granted.retain(|g| !(&g.chat == chat && predicate(&g.subject)));
+    }
+
     /// Every request waiting, oldest first.
     pub fn waiting(&self) -> impl Iterator<Item = &Request<S>> {
         self.requests.iter().filter(|r| r.status == Status::Pending)

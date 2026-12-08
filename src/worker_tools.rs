@@ -153,7 +153,13 @@ fn media_visible(result: &mut Value) {
 }
 /// Dispatches one request; a successful tool result leaves in the shared
 /// compact shape ([`compact`]), whichever tool family produced it.
-fn dispatch_at(spawner: &Spawner, shared: &Store, run_id: &str, envelope: &Value, workspace: Option<&Path>) -> Reply {
+pub(crate) fn dispatch_at(
+    spawner: &Spawner,
+    shared: &Store,
+    run_id: &str,
+    envelope: &Value,
+    workspace: Option<&Path>,
+) -> Reply {
     let (mut response, starts) = dispatch_raw(spawner, shared, run_id, envelope, workspace);
     if let Ok(envelope) = direct(envelope)
         && envelope["request"]["method"] == "tools/call"

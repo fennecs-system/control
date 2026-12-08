@@ -464,3 +464,47 @@ fn decide_distinguishes_standard_unlock_effect_and_guarded_acknowledgement() {
         Asked::Requested(RequestId("v-std-2".into()))
     );
 }
+
+#[test]
+fn web_origin_grant_projects_into_gate_and_approves_web_access_lease() {
+    use control_core::gate::{GateId, GateKind, GateResource};
+
+    let mut state = State::default();
+    let chat = chat_of(&mut state);
+    let origin = crate::web_access::Origin::try_from("https://hn.algolia.com".to_owned()).unwrap();
+    let access = Access::WebOrigin { origin: origin.clone() };
+    assert_eq!(access.kind(), "Web origin");
+    assert_eq!(access.subject(), "https://hn.algolia.com");
+    assert_eq!(access.detail(), "read-only web fetch");
+    assert!(access.covered_by(&Access::WebOrigin { origin: origin.clone() }));
+    assert!(!access.covered_by(&Access::WebOrigin {
+        origin: crate::web_access::Origin::try_from("https://example.com".to_owned()).unwrap(),
+    }));
+    assert!(!access.covered_by(&doc(Mode::Read)));
+
+    assert_eq!(
+        ask(&mut state, &chat, access.clone(), "g-web-1"),
+        Asked::Requested(RequestId("g-web-1".into()))
+    );
+    let registry = pending_gates(&state.grants, |c| c == chat);
+    let gate = registry.get(&GateId::new("g-web-1")).unwrap();
+    assert_eq!(gate.kind, GateKind::Grant);
+    assert_eq!(
+        gate.resource,
+        GateResource::Grant {
+            capability: "web_origin:read".to_owned(),
+            target: "https://hn.algolia.com".to_owned(),
+        }
+    );
+
+    // Persisted tampered loopback origin is refused on load.
+    let mut tampered = serde_json::to_value(&state).unwrap();
+    tampered["grants"]["requests"][0]["subject"]["web_origin"]["origin"] = json!("http://127.0.0.1:8080");
+    assert!(serde_json::from_value::<State>(tampered).is_err());
+
+    // Approving /grant allow g-web-1 grants a live web_access lease for the chat.
+    assert!(state.web_grants.is_empty());
+    crate::chat::send(&mut state, &chat, "/grant allow g-web-1", "discord").unwrap();
+    assert_eq!(state.web_grants.len(), 1);
+    assert_eq!(state.web_grants[0].chat(), chat);
+}

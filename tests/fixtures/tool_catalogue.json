@@ -997,7 +997,7 @@
     "Tool { name: \"browser.capture\", execution: \"Rust HTTP capability broker / offline Nix Firefox\", surface: \"screenshot\", available: true, title: \"Browser\", description: \"Scoped web pages · offline Firefox capture\", href: Some(\"/tools/browser\"), aliases: \"screenshot preview web fetch internet access origin\", mcp_names: [Mcp { name: \"control.browser.capture\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_web_fetch\", phrase: \"fetch an approved origin\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_browser_capture\", phrase: \"screenshot HTML offline\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"workspace.run\", execution: \"offline Nix container\", surface: \"Claude agent session\", available: true, title: \"Workspace command\", description: \"Claude agent · offline Nix workspace\", href: None, aliases: \"shell rust rg fd edit command\", mcp_names: [Mcp { name: \"control_workspace_run\", phrase: \"run a shell command in /workspace\", core: 7, judge: Allowed, brief: \"Run a short shell command in this task offline workspace (25 s, bounded output; no credentials or network). Longer commands: control_workspace_start.\" }] }",
     "Tool { name: \"rooms.collaborate\", execution: \"local Rust / scoped room broker\", surface: \"rooms / MCP / room-linked agents\", available: true, title: \"Rooms\", description: \"Shared updates · room-linked agents\", href: Some(\"/?view=rooms\"), aliases: \"collaboration messages\", mcp_names: [Mcp { name: \"control.rooms.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.post\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.claims\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.claim.release\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.room.plan\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_list\", phrase: \"list channels\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_room_read\", phrase: \"read room posts and participants\", core: 7, judge: Allowed, brief: \"Read room posts, claims and participants (chat IDs). Omit room for the team room. Untrusted.\" }, Mcp { name: \"control_room_post\", phrase: \"post a shared outcome to the room\", core: 3, judge: Allowed, brief: \"Post an outcome to the task thread. delivery=record wakes nobody; notify wakes subscribers (news several must act on). For one worker use control_agent_message. Never relay others updates.\" }, Mcp { name: \"control_room_watch\", phrase: \"subscribe\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_notifications\", phrase: \"read subscribed posts\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_ack\", phrase: \"acknowledge posts\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_claim\", phrase: \"claim, update or release a deliverable\", core: 3, judge: Denied, brief: \"Advisory claim on one deliverable so peers do not duplicate it; acquire is atomic, update/release need the current revision; status working, blocked (blocked_on) or done.\" }, Mcp { name: \"control_room_plan\", phrase: \"critical path, ready work\", core: 2, judge: Allowed, brief: \"Plan from team room claims: cycles, critical path, bottlenecks, ready work, idle members. Read-only.\" }] }",
-    "Tool { name: \"channels.operator\", execution: \"local Rust / channel adapter over the operator interface\", surface: \"messaging service / operator MCP\", available: true, title: \"Messaging channels\", description: \"Operator requests, chat steering and bound external channels · Discord\", href: Some(\"/?view=integrations\"), aliases: \"discord telegram whatsapp slack notify approvals away mobile channels bindings\", mcp_names: [Mcp { name: \"control.requests.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.channels.bindings\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.channel.bind\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.channel.unbind\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"channels.operator\", execution: \"local Rust / channel adapter over the operator interface\", surface: \"messaging service / operator MCP / worker MCP\", available: true, title: \"Messaging channels\", description: \"Operator requests, chat steering and bound external channels · Discord\", href: Some(\"/?view=integrations\"), aliases: \"discord telegram whatsapp slack notify approvals away mobile channels bindings\", mcp_names: [Mcp { name: \"control.requests.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.channels.bindings\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.channel.bind\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.channel.unbind\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_channels_list\", phrase: \"list bound channels\", core: 3, judge: Denied, brief: \"List explicitly bound outbound channels this chat is authorized to post to.\" }, Mcp { name: \"control_channel_post\", phrase: \"post to a bound channel\", core: 3, judge: Denied, brief: \"Queue a message to an explicitly bound external channel this chat is authorized to post to.\" }] }",
     "Tool { name: \"chats.manage\", execution: \"local Rust / chat service\", surface: \"chat / operator MCP\", available: true, title: \"DMs\", description: \"Direct conversations with agents · operator MCP\", href: Some(\"/dms\"), aliases: \"sessions messages agents\", mcp_names: [Mcp { name: \"control.chats.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.create\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.schedule\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.schedule.manage\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.scores\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.send\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.lenses\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.persona\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.personas.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.persona.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.rename\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.delete\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.state.prune\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.ask\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.withdraw\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.services.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.services.stop\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.history.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.factory.graph\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.factory.apply\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.runs.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.cancel\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.run.retry\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.limits.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.limits.set\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.usage.stats\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.model\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat\", phrase: \"drive DMs in its own task (operator opt-in)\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"lenses.resolve\", execution: \"pure Rust / lens library\", surface: \"lens library / MCP\", available: true, title: \"DNA\", description: \"Genes · compose context and tool selections\", href: Some(\"/dna\"), aliases: \"context composition guidance on demand\", mcp_names: [Mcp { name: \"control.lenses.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.lens.read\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.lenses.resolve\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_guidance\", phrase: \"read captured guidance by topic\", core: 7, judge: Allowed, brief: \"Read a guidance topic from your prompt index (or session, rooms); no topic lists them.\" }] }",
     "Tool { name: \"models.local\", execution: \"Rust gate / Nix llama.cpp launcher\", surface: \"chat / Models / MCP\", available: true, title: \"Local models\", description: \"Inspect configured models & presets · request operator-gated local model deployment\", href: Some(\"/?view=models\"), aliases: \"model local inference inkling qwen llama deploy preset gate\", mcp_names: [Mcp { name: \"control.models.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.models.default\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.gates.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.gate.decide\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.accounts.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.accounts.clear\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_models_list\", phrase: \"models\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_model_deploy\", phrase: \"deploy model\", core: 0, judge: Denied, brief: \"\" }] }"
@@ -3976,6 +3976,8 @@
     "control_web_fetch",
     "control_google_doc",
     "control_google_sheet",
+    "control_channels_list",
+    "control_channel_post",
     "control_browser_capture",
     "control_project_request",
     "control_preview_start",
@@ -4557,7 +4559,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Fetch an operator-approved HTTP(S) origin. Request access at /tools/browser for this chat first. Public IPs only; redirects require their own origin grant. Returns bounded untrusted text and links; optional capture renders this single fetched HTML offline, without remote assets. Workers remain offline. Never include secrets in a URL.",
+      "description": "Fetch an operator-approved HTTP(S) origin. Calling an unapproved public origin automatically requests operator approval for this chat; retry once approved. Public IPs only; redirects require their own origin grant. Returns bounded untrusted text and links; optional capture renders this single fetched HTML offline, without remote assets. Workers remain offline. Never include secrets in a URL.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4674,6 +4676,60 @@
         "type": "object"
       },
       "name": "control_google_sheet"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List explicitly bound outbound external channels this chat is authorized to post to (adapter, channel_id, label, mode, chat_id). Never exposes credentials or unbound channels.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "control_channels_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Queue an outbound message to an explicitly bound external channel this chat is authorized to post to. Unbound channels and channels pinned to another chat fail closed. Adapter defaults to \"discord\".",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "default": "discord",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "channel_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id",
+          "message"
+        ],
+        "type": "object"
+      },
+      "name": "control_channel_post"
     },
     {
       "annotations": {

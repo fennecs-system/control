@@ -111,6 +111,14 @@ fn table() -> HashMap<&'static str, Entry> {
         ("control_google_doc", entry(Fence::Design, Handler::External(&GOOGLE))),
         ("control_google_sheet", entry(Fence::Design, Handler::External(&GOOGLE))),
         (
+            "control_channels_list",
+            entry(Fence::Design, Handler::External(&CHANNELS_LIST)),
+        ),
+        (
+            "control_channel_post",
+            entry(Fence::Design, Handler::External(&CHANNEL_POST)),
+        ),
+        (
             "control_browser_capture",
             entry(Fence::Design, Handler::Pure(browser_capture)),
         ),
@@ -426,6 +434,31 @@ static GOOGLE: External<crate::google_tools::Plan> = External {
         crate::google_tools::plan(&state.grants, &chat, call.name, call.arguments).map_err(std::borrow::Cow::Owned)
     },
     run: |plan, shared, _| crate::google_tools::execute_plan(shared, plan),
+};
+static CHANNELS_LIST: External<crate::channel_tools::ListPlan> = External {
+    prepare: |state, caller, call| {
+        crate::channel_tools::prepare_list(state, caller.chat(state), caller.facts().judge, call.arguments)
+            .map_err(Refusal::Borrowed)
+    },
+    run: |plan, _, _| outcome(crate::channel_tools::execute_list(plan), data),
+};
+static CHANNEL_POST: External<crate::channel_tools::PostPlan> = External {
+    prepare: |state, caller, call| {
+        crate::channel_tools::prepare_post(
+            state,
+            crate::channel_tools::PostContext {
+                run_id: caller.id(),
+                generation: caller.generation(state),
+                nonce: call.nonce,
+                chat_id: caller.chat(state),
+                judge: caller.facts().judge,
+                now: call.now.0,
+            },
+            call.arguments,
+        )
+        .map_err(Refusal::Borrowed)
+    },
+    run: |plan, _, _| outcome(crate::channel_tools::execute_post(plan), data),
 };
 static WEB_FETCH: External<String> = External {
     prepare: |_, caller, _| Ok(caller.id().to_owned()),

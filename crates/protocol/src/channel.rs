@@ -9,6 +9,78 @@ use serde::{Deserialize, Serialize};
 pub const MAX_BINDINGS: usize = 64;
 /// Maximum number of explicit external sender IDs allowed on a single binding.
 pub const MAX_ALLOWED_SENDERS: usize = 64;
+/// Maximum character length of one queued outbound channel message.
+pub const MAX_OUTBOUND_MESSAGE_CHARS: usize = 8_000;
+/// Maximum number of pending queued outbound posts per adapter directory.
+pub const MAX_OUTBOUND_QUEUE: usize = 128;
+
+/// One validated outbound message queued for delivery to an explicitly bound
+/// external channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboundPost {
+    /// Deterministic or monotone delivery ID (safe ASCII identifier, 1–128 bytes).
+    pub id: String,
+    /// Target external channel ID (validated by [`ChannelBinding::valid_channel_id`]).
+    pub channel_id: String,
+    /// Outbound plain-text / Markdown message body.
+    pub message: String,
+    /// Optional Control chat ID that initiated this post (audit provenance and delivery-time scope check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// Optional Control team-root chat ID of the sender (delivery-time team scope revalidation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_root: Option<String>,
+    /// Unix timestamp (seconds) when the post was queued.
+    pub created_at: u64,
+}
+impl OutboundPost {
+    pub fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !Self::valid_id(&self.id) {
+            return Err("Invalid outbound post ID.");
+        }
+        if !ChannelBinding::valid_channel_id(&self.channel_id) {
+            return Err("Use a non-empty channel ID of 1–64 ASCII letters, digits, '-' or '_'.");
+        }
+        validate_outbound_message(&self.message)?;
+        if let Some(chat_id) = &self.chat_id
+            && !ChannelBinding::valid_chat_id(chat_id)
+        {
+            return Err("Invalid chat ID for outbound post.");
+        }
+        if let Some(team_root) = &self.team_root
+            && !ChannelBinding::valid_chat_id(team_root)
+        {
+            return Err("Invalid team root chat ID for outbound post.");
+        }
+        Ok(())
+    }
+}
+
+/// Validates and trims an outbound channel message against shared bounds.
+pub fn validate_outbound_message(message: &str) -> Result<String, &'static str> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Message must not be empty.");
+    }
+    if trimmed.chars().count() > MAX_OUTBOUND_MESSAGE_CHARS {
+        return Err("Message exceeds the 8,000-character outbound channel limit.");
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err("Message contains unsupported control characters.");
+    }
+    Ok(trimmed.to_owned())
+}
 
 /// How an explicitly bound external channel participates in messaging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +152,16 @@ impl ChannelBinding {
     }
     pub fn valid_sender_id(id: &str) -> bool {
         Self::valid_channel_id(id)
+    }
+    /// Fail-closed scope check shared by enqueue and delivery: unlinked
+    /// bindings (`chat_id == None`) permit any authorized worker; pinned
+    /// bindings (`chat_id == Some(bound)`) permit only a sender whose own
+    /// `chat_id` or `team_root` matches `bound`.
+    pub fn permits_chat(&self, chat_id: Option<&str>, team_root: Option<&str>) -> bool {
+        match self.chat_id.as_deref() {
+            None => true,
+            Some(bound) => chat_id == Some(bound) || team_root == Some(bound),
+        }
     }
     pub fn validate(&self) -> Result<(), &'static str> {
         if !Self::valid_channel_id(&self.channel_id) {
@@ -369,6 +451,84 @@ pub fn split(text: &str, max: usize) -> Vec<String> {
 }
 /// The adapters this build provides; each is configured by name in `channels.json`.
 pub const ADAPTERS: &[(&str, &str)] = &[("discord", "Discord · direct messages")];
+
+/// Whether `name` is one of the known messaging adapters in [`ADAPTERS`].
+pub fn known_adapter(name: &str) -> bool {
+    ADAPTERS.iter().any(|(adapter, _)| *adapter == name)
+}
+
+/// Whether at least one known adapter in `all` has an outbound-capable binding.
+pub fn has_outbound_bindings_in(all: &std::collections::BTreeMap<String, Settings>) -> bool {
+    ADAPTERS
+        .iter()
+        .any(|(name, _)| all.get(*name).is_some_and(|settings| !settings.bindings.is_empty()))
+}
+
+/// Whether at least one known adapter in `channels.json` has an outbound-capable binding.
+pub fn has_outbound_bindings() -> bool {
+    has_outbound_bindings_in(&all_settings())
+}
+
+/// State directory holding queued outbound channel posts for `adapter`.
+pub fn outbound_dir(adapter: &str) -> Result<std::path::PathBuf, &'static str> {
+    if !known_adapter(adapter) {
+        return Err("Unknown messaging adapter.");
+    }
+    control_config::state(&format!("channels/{adapter}-outbox"))
+}
+
+/// Enqueues a validated outbound post for `adapter` using atomic temp-file rename.
+pub fn enqueue_outbound(adapter: &str, post: &OutboundPost) -> Result<(), &'static str> {
+    let dir = outbound_dir(adapter)?;
+    enqueue_outbound_in(&dir, post)
+}
+
+/// Enqueues a validated outbound post into `directory`. Idempotent by `post.id`.
+pub fn enqueue_outbound_in(directory: &std::path::Path, post: &OutboundPost) -> Result<(), &'static str> {
+    use std::io::Write;
+    post.validate()?;
+    std::fs::create_dir_all(directory).map_err(|_| "Could not create outbound channel queue.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    }
+    let final_path = directory.join(format!("{}.json", post.id));
+    if final_path.exists() {
+        return Ok(());
+    }
+    let pending = std::fs::read_dir(directory)
+        .map_err(|_| "Could not inspect outbound channel queue.")?
+        .flatten()
+        .filter(|entry| {
+            !entry.file_type().is_ok_and(|t| t.is_symlink())
+                && entry.path().extension().and_then(|s| s.to_str()) == Some("json")
+        })
+        .count();
+    if pending >= MAX_OUTBOUND_QUEUE {
+        return Err("Outbound channel queue is full; try again shortly.");
+    }
+    let bytes = serde_json::to_vec(post).map_err(|_| "Could not encode outbound channel post.")?;
+    let temp_path = directory.join(format!("{}.tmp", post.id));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp_path)
+        .map_err(|_| "Could not stage outbound channel post.")?;
+    file.write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| "Could not write outbound channel post.")?;
+    drop(file);
+    std::fs::rename(&temp_path, &final_path).map_err(|_| {
+        let _ = std::fs::remove_file(&temp_path);
+        "Could not commit outbound channel post."
+    })
+}
 
 #[cfg(test)]
 mod tests;

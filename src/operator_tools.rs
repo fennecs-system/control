@@ -717,9 +717,7 @@ pub(crate) fn usage_stats(state: &State, arguments: &Value) -> Result<Value, &'s
 }
 
 pub(crate) fn known_adapter(name: &str) -> bool {
-    control_protocol::channel::ADAPTERS
-        .iter()
-        .any(|(adapter, _)| *adapter == name)
+    control_protocol::channel::known_adapter(name)
 }
 
 pub(crate) fn channels_bindings(arguments: &Value) -> Result<Value, &'static str> {

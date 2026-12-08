@@ -117,6 +117,8 @@ pub(crate) enum Access {
         #[serde(deserialize_with = "deserialize_vault_reason")]
         reason: String,
     },
+    /// One public HTTP(S) origin approved for read-only web fetch.
+    WebOrigin { origin: crate::web_access::Origin },
 }
 impl Subject for Access {
     fn kind(&self) -> &'static str {
@@ -138,6 +140,7 @@ impl Subject for Access {
                 tier: VaultTier::Guarded,
                 ..
             } => "Vault unlock (guarded)",
+            Self::WebOrigin { .. } => "Web origin",
         }
     }
     fn subject(&self) -> String {
@@ -162,6 +165,7 @@ impl Subject for Access {
             }
             Self::VaultUnlock { secret: Some(name), .. } => name.clone(),
             Self::VaultUnlock { tier, secret: None, .. } => format!("{} tier", tier.label()),
+            Self::WebOrigin { origin } => origin.as_str().to_owned(),
         }
     }
     fn detail(&self) -> String {
@@ -181,6 +185,7 @@ impl Subject for Access {
                 }
             }
             Self::VaultUnlock { reason, .. } => bounded_detail(reason),
+            Self::WebOrigin { .. } => "read-only web fetch".into(),
         }
     }
     fn covered_by(&self, granted: &Self) -> bool {
@@ -192,11 +197,11 @@ impl Subject for Access {
                     mode: allowed,
                 },
             ) => file == has && allowed.permits(*mode),
+            (Self::WebOrigin { origin: a }, Self::WebOrigin { origin: b }) => a == b,
             // Local model deployments and vault unlock prompts are explicit
             // one-shot host actions: a prior approval never silently covers a
             // future request.
-            (Self::LocalModel(_) | Self::VaultUnlock { .. }, _)
-            | (_, Self::LocalModel(_) | Self::VaultUnlock { .. }) => false,
+            _ => false,
         }
     }
 }
@@ -226,6 +231,10 @@ impl Access {
             Self::VaultUnlock { tier, secret, .. } => GateResource::VaultUnlock {
                 tier: tier.as_str().to_owned(),
                 secret: secret.clone(),
+            },
+            Self::WebOrigin { origin } => GateResource::Grant {
+                capability: "web_origin:read".to_owned(),
+                target: origin.as_str().to_owned(),
             },
         }
     }
@@ -323,6 +332,10 @@ pub(crate) enum Approved {
         chat: String,
         secret: Option<String>,
     },
+    WebOrigin {
+        chat: String,
+        origin: crate::web_access::Origin,
+    },
 }
 
 /// `/grant allow ID` or `/grant deny ID`, typed (or pressed) by the operator
@@ -373,11 +386,16 @@ pub(crate) fn decide(
             chat: request.chat.0.clone(),
             secret: secret.clone(),
         },
+        (Decision::Allow, Access::WebOrigin { origin }) => Approved::WebOrigin {
+            chat: request.chat.0.clone(),
+            origin: origin.clone(),
+        },
         _ => Approved::None,
     };
     let reply = match (decision, &request.subject, &approved) {
         (Decision::Allow, _, Approved::LocalModel { .. }) => "Granted. Deploying local model in the background.",
         (Decision::Allow, _, Approved::VaultUnlock { .. }) => "Granted. Unlocking Standard vault tier...",
+        (Decision::Allow, _, Approved::WebOrigin { .. }) => "Granted. Origin approved for read-only web fetch.",
         (
             Decision::Allow,
             Access::VaultUnlock {
