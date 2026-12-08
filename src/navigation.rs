@@ -4,6 +4,7 @@
 use control_journal::snapshot::Part;
 pub use control_web::navigation::{
     DmSubpage, bots_toolbar, dm_heading, dm_subpage_heading, heading, managed, new_dm_link, primary, secondary,
+    sidebar_footer,
 };
 #[cfg(test)]
 use control_web::navigation::{MANAGE, manage_href};

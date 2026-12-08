@@ -10,11 +10,11 @@
         {{sidebar_new_dm}}
         <nav class="workspace-navigation" aria-label="Workspace">{{navigation}}</nav>
         <div class="sidebar-dms" data-sidebar-dms>{{sidebar_dms}}</div>
-        <div class="sidebar-bottom"><div class="profile"><span class="avatar">OP</span><div>Operator</div></div></div>
+        {{sidebar_footer}}
       </aside>
     </details>
     <button type="button" class="panel-toggle workspace-menu-toggle" popovertarget="workspace-menu" aria-label="Open workspace menu" title="Open workspace menu"><span class="panel-icon" aria-hidden="true"></span></button>
-    <span class="header-context">{{page_title}}</span></div><div class="header-right">{{page_discussion}}<a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
+    <span class="header-context">{{page_title}}</span></div><div class="header-right">{{page_discussion}}</div></header>
   <div class="body-grid {{layout_class}}">{{section_navigation}}<main>{{content}}<div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
 </div>
 <div class="workspace-menu" id="workspace-menu" role="dialog" aria-label="Workspace menu" popover>
@@ -26,5 +26,6 @@
   <nav class="workspace-navigation" aria-label="Workspace">{{navigation}}</nav>
   <div class="sidebar-dms" data-sidebar-dms>{{sidebar_dms}}</div>
 {{section_navigation}}
+  {{sidebar_footer}}
 </div>
 </body></html>

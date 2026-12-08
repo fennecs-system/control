@@ -167,6 +167,7 @@ pub(crate) fn shell_with_heading(
     let page_discussion = chat::discussion_link(view);
     let sidebar_new_dm = navigation::new_dm_link(view == "session-list");
     let sidebar_dms = dms.render();
+    let sidebar_footer = navigation::sidebar_footer();
     let primary = navigation::primary(view);
     let secondary = navigation::secondary(view);
     let layout_class = if chat_navigation {
@@ -182,7 +183,7 @@ pub(crate) fn shell_with_heading(
     };
     let capacity = frame.len()
         + page_discussion.len()
-        + 2 * (sidebar_new_dm.len() + sidebar_dms.len() + primary.len() + secondary.len())
+        + 2 * (sidebar_new_dm.len() + sidebar_dms.len() + sidebar_footer.len() + primary.len() + secondary.len())
         + layout_class.len()
         + heading.len()
         + content.len();
@@ -193,6 +194,7 @@ pub(crate) fn shell_with_heading(
             ("page_discussion", &page_discussion),
             ("sidebar_new_dm", &sidebar_new_dm),
             ("sidebar_dms", &sidebar_dms),
+            ("sidebar_footer", sidebar_footer),
             ("navigation", &primary),
             ("section_navigation", &secondary),
             ("layout_class", layout_class),
