@@ -264,7 +264,7 @@ pub(crate) fn graph_of(state: &State, search: &str, now_ms: u64) -> Graph {
                 .iter()
                 .filter_map(|s| match s {
                     Source::Topic(Topic { kind, name }) if kind == "room" => Some(RoomName(name.clone())),
-                    Source::Topic(_) | Source::Timer { .. } => None,
+                    Source::Topic(_) | Source::Timer { .. } | Source::DailyAt { .. } => None,
                 })
                 .collect(),
         })

@@ -1238,3 +1238,168 @@ fn deferral_state_survives_serialization() {
     assert_eq!(restored.next_deadline(Now(101)), Some(Now(1_100)));
     assert_eq!(turns(&restored.step(Event::Tick, Now(1_100))).len(), 1);
 }
+
+#[test]
+fn next_daily_at_computes_exact_utc_boundaries_and_day_rollover() {
+    let day_0 = 1_700_000_000_000 / DAY_MS * DAY_MS; // exact UTC midnight
+    let eight_am = day_0 + 8 * 3_600_000;
+    let next_eight_am = eight_am + DAY_MS;
+
+    // Strictly before target minute -> same day.
+    assert_eq!(next_daily_at(eight_am - 1, 8 * 60), Some(eight_am));
+    assert_eq!(next_daily_at(day_0, 8 * 60), Some(eight_am));
+    // Exactly at target minute -> rolls over to next day.
+    assert_eq!(next_daily_at(eight_am, 8 * 60), Some(next_eight_am));
+    // After target minute -> next day.
+    assert_eq!(next_daily_at(eight_am + 1, 8 * 60), Some(next_eight_am));
+    assert_eq!(next_daily_at(day_0 + DAY_MS - 1, 8 * 60), Some(next_eight_am));
+
+    // Midnight (00:00) and 23:59 boundaries.
+    assert_eq!(next_daily_at(day_0, 0), Some(day_0 + DAY_MS));
+    assert_eq!(next_daily_at(day_0 - 1, 0), Some(day_0));
+    assert_eq!(
+        next_daily_at(day_0 + 1_439 * 60_000 - 1, 1_439),
+        Some(day_0 + 1_439 * 60_000)
+    );
+    assert_eq!(
+        next_daily_at(day_0 + 1_439 * 60_000, 1_439),
+        Some(day_0 + DAY_MS + 1_439 * 60_000)
+    );
+
+    // Invalid minutes and u64::MAX overflow return None without panicking.
+    assert_eq!(next_daily_at(day_0, 1_440), None);
+    assert_eq!(next_daily_at(day_0, u16::MAX), None);
+    assert_eq!(next_daily_at(u64::MAX, 0), None);
+    assert_eq!(next_daily_at(u64::MAX, 1_439), None);
+}
+
+#[test]
+fn daily_at_wakes_on_wall_clock_without_drift_and_defers_behind_active_turn() {
+    let day_0 = 1_700_000_000_000 / DAY_MS * DAY_MS;
+    let wake_utc = 21 * 60; // 21:00 UTC (e.g. 08:00 +11:00)
+    let first_due = day_0 + u64::from(wake_utc) * 60_000;
+    let second_due = first_due + DAY_MS;
+    let third_due = second_due + DAY_MS;
+
+    let mut s = S::default();
+    define(
+        &mut s,
+        "daily",
+        vec![Source::DailyAt {
+            minute_of_day_utc: wake_utc,
+        }],
+        budget(1_000, 60_000, 10),
+        day_0 + 14 * 3_600_000, // 14:00 UTC
+    );
+    assert_eq!(s.status(&bot("daily")), Some(Status::Ready));
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(first_due));
+    assert_eq!(s.next_deadline(Now(day_0 + 14 * 3_600_000)), Some(Now(first_due)));
+
+    // 1 ms before due: still sleeping.
+    assert!(s.step(Event::Tick, Now(first_due - 1)).is_empty());
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(first_due));
+
+    // Exact wall-clock wake: fires Reason::Timer and arms tomorrow's exact wall-clock minute.
+    let fired = s.step(Event::Tick, Now(first_due));
+    let (_, turn1, reasons) = turns(&fired)[0];
+    assert_eq!(reasons, &[R::Timer]);
+    assert_eq!(s.status(&bot("daily")), Some(Status::WaitingTurn));
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(second_due));
+
+    // Even if the turn finishes 5 minutes late, tomorrow's wake stays pinned to 21:00 UTC.
+    assert!(s.step(done("daily", turn1), Now(first_due + 300_000)).is_empty());
+    assert_eq!(s.status(&bot("daily")), Some(Status::Ready));
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(second_due));
+
+    // Active turn running across day 2's wall-clock minute defers the daily wake until completion.
+    let active = turns(&s.step(Event::Continue(bot("daily")), Now(second_due - 5_000)))[0].1;
+    assert_eq!(s.status(&bot("daily")), Some(Status::WaitingTurn));
+    assert!(
+        s.step(Event::Tick, Now(second_due)).is_empty(),
+        "daily wake must wait for active turn"
+    );
+    assert_eq!(s.pending_count(&bot("daily")), 1);
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(third_due));
+
+    // Completing the active turn after cooldown dispatches the deferred daily turn.
+    let resumed = s.step(done("daily", active), Now(second_due + 2_000));
+    let (_, turn3, reasons3) = turns(&resumed)[0];
+    assert_eq!(reasons3, &[R::Timer]);
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(third_due));
+    s.step(done("daily", turn3), Now(second_due + 10_000));
+    assert_eq!(s.next_deadline(Now(second_due + 10_000)), Some(Now(third_due)));
+}
+
+#[test]
+fn daily_at_validation_rejects_out_of_range_minute_and_redefine_tracks_schedule_changes() {
+    let invalid = Definition {
+        bot: bot("bad"),
+        chat: ChatId("chat-bad".into()),
+        sources: vec![Source::DailyAt {
+            minute_of_day_utc: 1_440,
+        }],
+        budget: budget(0, 60_000, 1),
+        restart: Restart::Permanent,
+        defer_ms: None,
+        priority: Priority::Normal,
+        surface_threshold: 0,
+    };
+    assert!(invalid.validate().is_err());
+
+    let day_0 = 1_700_000_000_000 / DAY_MS * DAY_MS;
+    let mut s = S::default();
+    assert!(s.step(Event::Define(invalid), Now(day_0)).is_empty());
+    assert_eq!(s.status(&bot("bad")), None);
+
+    let mut def = Definition {
+        bot: bot("daily"),
+        chat: ChatId("chat-daily".into()),
+        sources: vec![Source::DailyAt { minute_of_day_utc: 480 }],
+        budget: budget(0, 60_000, 1),
+        restart: Restart::Permanent,
+        defer_ms: None,
+        priority: Priority::Normal,
+        surface_threshold: 0,
+    };
+    s.step(Event::Define(def.clone()), Now(day_0 + 60_000));
+    let due_0800 = day_0 + 480 * 60_000;
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(due_0800));
+
+    // Unrelated redefine (priority) preserves timer_due.
+    def.priority = Priority::Immediate;
+    s.step(Event::Define(def.clone()), Now(day_0 + 120_000));
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(due_0800));
+
+    // Changing DailyAt updates timer_due immediately.
+    def.sources = vec![Source::DailyAt { minute_of_day_utc: 540 }];
+    s.step(Event::Define(def), Now(day_0 + 120_000));
+    assert_eq!(s.timer_deadline(&bot("daily")), Some(day_0 + 540 * 60_000));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn daily_at_serde_roundtrip_preserves_legacy_timer_and_topic_compatibility() {
+    let day_0 = 1_700_000_000_000 / DAY_MS * DAY_MS;
+    let mut s = S::default();
+    define(
+        &mut s,
+        "daily",
+        vec![Source::DailyAt {
+            minute_of_day_utc: 1_260,
+        }],
+        budget(0, 60_000, 5),
+        day_0,
+    );
+    let bytes = serde_json::to_vec(&s).unwrap();
+    let mut restored: S = serde_json::from_slice(&bytes).unwrap();
+    let due = day_0 + 1_260 * 60_000;
+    assert_eq!(restored.timer_deadline(&bot("daily")), Some(due));
+    assert_eq!(turns(&restored.step(Event::Tick, Now(due))).len(), 1);
+
+    // Existing serialized Timer / Topic variants continue deserializing unchanged.
+    let legacy_timer: Source = serde_json::from_value(serde_json::json!({"Timer": {"every_ms": 60_000}})).unwrap();
+    assert_eq!(legacy_timer, Source::Timer { every_ms: 60_000 });
+    let legacy_topic: Source =
+        serde_json::from_value(serde_json::json!({"Topic": {"kind": "room", "name": "general"}})).unwrap();
+    assert_eq!(legacy_topic, Source::Topic(Topic::new("room", "general")));
+}

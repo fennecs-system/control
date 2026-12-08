@@ -167,7 +167,10 @@ pub(super) fn start(
         && origin.attempts.last().is_some_and(|attempt| {
             !attempt.review_only && attempt.workspace_id.as_deref().is_some_and(crate::chat::valid_id)
         });
-    define(state, chat, minutes, room, fresh, now)?;
+    let schedule = minutes.map(|minutes| Source::Timer {
+        every_ms: minutes * 60_000,
+    });
+    define(state, chat, schedule, room, fresh, now)?;
     if bootstrap {
         let effects = state.bots.supervisor.step(Event::Continue(bot(chat)), now);
         record(state, effects);
@@ -178,7 +181,7 @@ pub(super) fn start(
 pub(super) fn define(
     state: &mut State,
     chat: &str,
-    minutes: Option<u64>,
+    schedule: Option<Source>,
     room: bool,
     fresh: bool,
     now: Now,
@@ -193,10 +196,8 @@ pub(super) fn define(
     {
         sources.push(Source::Topic(self::room(room)));
     }
-    if let Some(minutes) = minutes {
-        sources.push(Source::Timer {
-            every_ms: minutes * 60_000,
-        });
+    if let Some(schedule) = schedule {
+        sources.push(schedule);
     }
     sources.extend(watch_sources(state, chat));
     if sources.is_empty() {

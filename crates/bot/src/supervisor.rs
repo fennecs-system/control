@@ -7,6 +7,25 @@ const PENDING: usize = 16;
 /// Charged turns remembered for budget accounting, independent of the window,
 /// so editing a budget never erases turns it already charged.
 const HISTORY: usize = 256;
+/// Milliseconds in one UTC day (24 * 60 * 60 * 1000).
+pub const DAY_MS: u64 = 86_400_000;
+/// Minutes in one UTC day (24 * 60).
+pub const MINUTES_PER_DAY: u16 = 1_440;
+
+/// Next UTC wall-clock timestamp (milliseconds since the Unix epoch) strictly
+/// after `now_ms` whose UTC minute of day equals `minute_of_day_utc`.
+pub fn next_daily_at(now_ms: u64, minute_of_day_utc: u16) -> Option<u64> {
+    if minute_of_day_utc >= MINUTES_PER_DAY {
+        return None;
+    }
+    let day_start = (now_ms / DAY_MS) * DAY_MS;
+    let candidate = day_start.checked_add(u64::from(minute_of_day_utc) * 60_000)?;
+    if candidate <= now_ms {
+        candidate.checked_add(DAY_MS)
+    } else {
+        Some(candidate)
+    }
+}
 
 macro_rules! id {
     ($name:ident, $inner:ty) => {
@@ -45,12 +64,13 @@ impl Topic {
     }
 }
 
-/// What a bot listens to: application topics, and a timer while idle.
+/// What a bot listens to: application topics, an interval timer, or a daily UTC wall-clock wake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Source {
     Topic(Topic),
     Timer { every_ms: u64 },
+    DailyAt { minute_of_day_utc: u16 },
 }
 
 /// An application message, like a GenServer's `handle_info` input. The
@@ -163,13 +183,48 @@ impl Definition {
         {
             return Err("Timers need a positive interval");
         }
+        if self.sources.iter().any(|source| {
+            matches!(
+                source,
+                Source::DailyAt { minute_of_day_utc } if *minute_of_day_utc >= MINUTES_PER_DAY
+            )
+        }) {
+            return Err("Daily schedules need a UTC minute of day from 0 to 1439");
+        }
         Ok(())
     }
-    fn timer(&self) -> Option<u64> {
+    fn has_timer(&self) -> bool {
         self.sources
+            .iter()
+            .any(|source| matches!(source, Source::Timer { .. } | Source::DailyAt { .. }))
+    }
+    fn schedule_key(&self) -> (Option<u64>, Vec<u16>) {
+        let every = self
+            .sources
             .iter()
             .filter_map(|source| match source {
                 Source::Timer { every_ms } => Some(*every_ms),
+                Source::Topic(_) | Source::DailyAt { .. } => None,
+            })
+            .min();
+        let mut daily: Vec<u16> = self
+            .sources
+            .iter()
+            .filter_map(|source| match source {
+                Source::DailyAt { minute_of_day_utc } => Some(*minute_of_day_utc),
+                Source::Topic(_) | Source::Timer { .. } => None,
+            })
+            .collect();
+        daily.sort_unstable();
+        daily.dedup();
+        (every, daily)
+    }
+    fn next_timer(&self, now: u64) -> Option<u64> {
+        self.sources
+            .iter()
+            .filter_map(|source| match source {
+                Source::Timer { every_ms } => now.checked_add(*every_ms),
+                Source::DailyAt { minute_of_day_utc } => next_daily_at(now, *minute_of_day_utc),
                 Source::Topic(_) => None,
             })
             .min()
@@ -592,11 +647,11 @@ impl<I: Info> Supervisor<I> {
         }
         self.generation += 1;
         let generation = self.generation;
-        let timer = definition.timer();
+        let schedule = definition.schedule_key();
         match self.bots.get_mut(&definition.bot) {
             Some(bot) if !bot.stopping => {
-                if bot.definition.timer() != timer {
-                    bot.timer_due = timer.and_then(|every| now.checked_add(every));
+                if bot.definition.schedule_key() != schedule {
+                    bot.timer_due = definition.next_timer(now);
                 }
                 if bot.definition.restart == Restart::Temporary && definition.restart == Restart::Permanent {
                     bot.rearm = false;
@@ -608,7 +663,7 @@ impl<I: Info> Supervisor<I> {
             Some(_) => {}
             None => {
                 let bot = Bot {
-                    timer_due: timer.and_then(|every| now.checked_add(every)),
+                    timer_due: definition.next_timer(now),
                     definition,
                     generation,
                     pending: Vec::new(),
@@ -797,13 +852,14 @@ impl<I: Info> Supervisor<I> {
             {
                 bot.wait = None;
             }
-            if let (Some(due), Some(every)) = (bot.timer_due, bot.definition.timer())
+            if bot.definition.has_timer()
+                && let Some(due) = bot.timer_due
                 && due <= now
             {
                 if bot.wait.is_none() {
                     bot.accept(None, Reason::Timer);
                 }
-                bot.timer_due = now.checked_add(every);
+                bot.timer_due = bot.definition.next_timer(now);
             }
         }
     }

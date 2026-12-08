@@ -430,7 +430,7 @@ impl channel::Transport for Bridge {
         let Some(edit) = components::settled(&current, settled) else {
             return Posted::Sent(None);
         };
-        posted(Self::outcome(self.client.patch(&url).json(&edit).send()).map_err(Failure::sent))
+        posted(Self::outcome(channel, self.client.patch(&url).json(&edit).send()).map_err(Failure::sent))
     }
 }
 /// Why Discord did not take a message.
@@ -834,8 +834,15 @@ impl Bridge {
     }
     /// Posts a message body, with the credential redacted from its text.
     fn send_body(&self, channel: DiscordId, body: &Value) -> Result<Option<DiscordId>, Failure> {
-        self.allowed(channel)
-            .map_err(|delay| delay.map_or(Failure::Refused, Failure::Retry))?;
+        if let Err(delay) = self.allowed(channel) {
+            return match delay {
+                Some(delay) => Err(Failure::Retry(delay)),
+                None => {
+                    eprintln!("Discord refused outbound post to channel {channel} (unbound or unauthorized).");
+                    Err(Failure::Refused)
+                }
+            };
+        }
         let text = body.to_string();
         let body = if text.contains(self.token.as_str()) {
             serde_json::from_str(&text.replace(self.token.as_str(), "[REDACTED]")).map_err(|_| Failure::Refused)?
@@ -843,19 +850,32 @@ impl Bridge {
             body.clone()
         };
         Self::outcome(
+            channel,
             self.client
                 .post(format!("{API}/channels/{channel}/messages"))
                 .json(&body)
                 .send(),
         )
     }
-    fn outcome(response: reqwest::Result<reqwest::blocking::Response>) -> Result<Option<DiscordId>, Failure> {
+    fn outcome(
+        channel: DiscordId,
+        response: reqwest::Result<reqwest::blocking::Response>,
+    ) -> Result<Option<DiscordId>, Failure> {
         match response {
             Ok(r) if r.status().is_success() => Ok(r.json::<Value>().ok().and_then(|v| v["id"].as_str()?.parse().ok())),
             Ok(r) if r.status().as_u16() == 429 => Err(Failure::Retry(retry_after(r))),
-            Ok(r) if r.status().as_u16() == 400 => Err(Failure::Invalid),
-            // Other 4xx (403, 50007 cannot DM user, ...) will not succeed on retry.
-            Ok(r) if r.status().is_client_error() => Err(Failure::Refused),
+            Ok(r) if r.status().as_u16() == 400 => {
+                eprintln!("Discord rejected outbound post to channel {channel} (HTTP 400).");
+                Err(Failure::Invalid)
+            }
+            // Other 4xx (403, 404, 50007 cannot DM user, ...) will not succeed on retry.
+            Ok(r) if r.status().is_client_error() => {
+                eprintln!(
+                    "Discord refused outbound post to channel {channel} (HTTP {}).",
+                    r.status().as_u16()
+                );
+                Err(Failure::Refused)
+            }
             _ => Err(Failure::Retry(Duration::from_secs(5))),
         }
     }
