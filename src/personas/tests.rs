@@ -407,7 +407,7 @@ fn the_personas_page_lists_built_ins_and_saves_revisions() {
     for id in ["lead", "worker", "advisor", "antibody", "judge"] {
         assert!(html.contains(&format!("href='/personas?id={id}'")), "{id}");
     }
-    assert!(html.contains("First instruction") && html.contains("href='/dna?id=swarm'"));
+    assert!(html.contains("Compiled prompt") && html.contains("href='/dna?id=swarm'"));
     assert!(crate::navigation::primary("persona-page").contains("href='/personas' aria-current='page'"));
     let mut fields = HashMap::new();
     for (key, value) in [
@@ -451,6 +451,44 @@ fn the_personas_page_lists_built_ins_and_saves_revisions() {
             .iter()
             .any(|p| p["id"] == "scout")
     );
+}
+
+#[test]
+fn personas_page_tucks_advanced_config_and_compiled_prompt_collapsed_by_default() {
+    let state = State::default();
+    let html = render(&state, "lead", None, None);
+    // No top-level tutorial wall or behaviours roadmap blurb.
+    assert!(!html.contains("A persona is a purpose (its SOUL)"));
+    assert!(!html.contains("Behaviour trees and state machines plug in here later."));
+    // Clean scannable table columns.
+    assert!(html.contains("<tr><th>Persona</th><th>Model</th><th>DNA</th><th>Standing</th></tr>"));
+    assert!(html.contains("<label>Default model<input name='model'"));
+    // Advanced config disclosures and compiled prompt are collapsed by default.
+    assert_eq!(html.matches("<details class='persona-advanced'>").count(), 2);
+    assert!(!html.contains("<details class='persona-advanced' open>"));
+    assert!(html.contains("<details class='resolved-context'><summary>Compiled prompt <small>v1</small></summary>"));
+    assert!(!html.contains("<details class='resolved-context' open>"));
+    // Every form field stays inside the POST form so closed disclosures submit normally.
+    let form_start = html.find("<form class='lens-definition persona-definition'").unwrap();
+    let form_end = html[form_start..].find("</form>").unwrap() + form_start;
+    let form = &html[form_start..form_end];
+    for field in [
+        "name='revision'",
+        "name='name'",
+        "name='id'",
+        "name='purpose'",
+        "name='model'",
+        "name='gene_swarm'",
+        "name='sees'",
+        "name='steers'",
+        "name='answers_to'",
+        "name='acts'",
+        "name='deny'",
+        "name='soul'",
+        "name='behaviours'",
+    ] {
+        assert!(form.contains(field), "missing {field} inside persona save form");
+    }
 }
 
 /// Every header of the persona page, so a change to how it responds cannot
