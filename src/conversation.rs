@@ -107,6 +107,7 @@ impl<'a> Entry<'a> {
                     control_context::commands::Kind::Model
                         | control_context::commands::Kind::Memory
                         | control_context::commands::Kind::Compact
+                        | control_context::commands::Kind::Stats
                 )
             })
         {

@@ -82,3 +82,16 @@ fn goal_highlights_clear_and_keeps_its_condition_as_tail() {
         .collect::<Vec<_>>();
     assert_eq!(names, ["/goal", "/goal clear"]);
 }
+
+#[test]
+fn stats_parses_and_completes_without_matching_prefix_collisions() {
+    let command = parse("/stats").unwrap();
+    assert_eq!((command.kind, &"/stats"[command.highlight]), (Kind::Stats, "/stats"));
+    assert_eq!(tail("/stats", Kind::Stats), Some(""));
+    assert!(parse("/statistics").is_none());
+    let names = completions("/sta")
+        .into_iter()
+        .map(|i| DEFINITIONS[i].text)
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["/stats"]);
+}

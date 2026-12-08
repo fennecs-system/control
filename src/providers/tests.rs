@@ -128,14 +128,24 @@ fn sole_configured_model_is_selected_without_an_explicit_default() {
 #[test]
 fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
     let html = Page::of(&crate::runtime::Runtime::default()).render();
-    let form = html
+    let panel = html
         .split("<summary>+ New model</summary>")
+        .nth(1)
+        .unwrap()
+        .split("</details>")
+        .next()
+        .unwrap();
+    // Pure HTML/CSS radio tabs switch between Hosted model and Local endpoint.
+    assert!(panel.contains("type='radio' name='new-model-kind' id='new-model-hosted' checked"));
+    assert!(panel.contains("type='radio' name='new-model-kind' id='new-model-local'"));
+    let form = panel
+        .split("<form class='model-add-form model-add-hosted'")
         .nth(1)
         .unwrap()
         .split("</form>")
         .next()
         .unwrap();
-    // One form, however many backends: each is an option, none needs a page edit.
+    // One hosted form, however many backends: each is an option, none needs a page edit.
     assert_eq!(form.matches("name='action' value='add'").count(), 1);
     for backend in crate::backend::Backend::hosted() {
         assert!(
@@ -157,6 +167,10 @@ fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
         );
     }
     assert!(!form.contains("type='radio'"));
+    // No duplicate Summary models section or competing Add summary model form.
+    assert!(!html.contains("Summary models ("));
+    assert!(!html.contains("New summary model"));
+    assert!(!html.contains("<h4 class='model-group'>Summary-only endpoints</h4>"));
 }
 #[test]
 fn every_local_preset_form_saves_as_an_agent_model() {
@@ -543,7 +557,7 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
     };
     state.runtime.compaction.models.push(agent);
     let html = Page::of(&state.runtime).render();
-    let (agents, summaries) = html.split_once("aria-labelledby='summary-models-heading'").unwrap();
+    let (agents, memory) = html.split_once("aria-labelledby='compaction-heading'").unwrap();
     let (hosted, local) = agents.split_once("<h4 class='model-group'>Local</h4>").unwrap();
     // The hosted default is selectable from its row.
     assert!(hosted.contains("<h4 class='model-group'>Hosted</h4>") && hosted.contains("name='provider' value='codex'"));
@@ -552,8 +566,10 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
     // in its row; the text-only endpoint is not an agent model.
     let select = "name='action' value='select'><input type='hidden' name='provider' value='local'><input type='hidden' name='model' value='qwen-agent'><button class='model-choice' aria-pressed='false'>";
     assert!(local.contains(select), "{local}");
-    assert!(!agents.contains("title='local-qwen'") && !summaries.contains("title='qwen-agent'"));
+    assert!(!agents.contains("title='local-qwen'") && !memory.contains("title='qwen-agent'"));
     assert_eq!(html.matches("title='qwen-agent'").count(), 1);
+    assert!(memory.contains("<h3 id='compaction-heading'>Memory Tree</h3>"));
+    assert!(memory.contains("<h4 class='model-group'>Summary-only endpoints</h4>"));
     // Summary-only entries have no default control; their settings are behind Edit, in one place.
     let row = |html: &str, id: &str| {
         html.split(&format!("title='{id}'"))
@@ -564,7 +580,7 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
             .unwrap()
             .to_owned()
     };
-    let text_only = row(summaries, "local-qwen");
+    let text_only = row(memory, "local-qwen");
     assert!(text_only.contains("<dd>summaries · text generation</dd>") && !text_only.contains("value='select'"));
     assert!(text_only.contains("value='text-edit'") && text_only.contains("name='tools' type='checkbox'>"));
     assert!(text_only.contains("value='http://127.0.0.1:8081/v1'"));
@@ -575,8 +591,8 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
     );
     assert_eq!(
         html.matches("<input name='url'").count(),
-        4,
-        "one connection form per entry and per add form"
+        3,
+        "one connection form per entry and one in + New model → Local endpoint"
     );
     assert_eq!(html.matches(">Add running endpoint</button>").count(), 3);
     // Nothing but the list is open on load, and the old section name is gone.

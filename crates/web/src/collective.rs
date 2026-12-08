@@ -37,53 +37,65 @@ fn input(name: &str, label: &str, limit: usize) -> String {
     format!("<label>{label}<input name='{name}' required maxlength='{limit}'></label>")
 }
 
-fn heading(kicker: &str, title: &str, description: &str) -> String {
-    let kicker = if kicker.eq_ignore_ascii_case(title) {
-        String::new()
-    } else {
-        format!("<span class='eyebrow'>{kicker}</span>")
-    };
-    format!("{kicker}<h2>{title}</h2><p class='muted'>{description}</p>")
+fn heading(title: &str, description: &str) -> String {
+    format!("<h2>{title}</h2><p class='muted'>{description}</p>")
+}
+
+fn render_proposal(id: usize, p: &ReviewEntry) -> String {
+    let mut h = format!(
+        "<article class='record' id='proposal-{id}'><span class='tag'>{}</span><h3>{}</h3><dl><dt>{}</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>",
+        escape(&p.status),
+        escape(&p.claim),
+        if p.note_preview_html.is_some() {
+            "Reason"
+        } else {
+            "Evidence"
+        },
+        escape(&p.evidence),
+        escape(&p.scope),
+        escape(&p.validity),
+    );
+    if let Some(preview) = &p.note_preview_html {
+        h.push_str(preview);
+    }
+    if let Some((chat, run)) = &p.source {
+        h.push_str(&format!(
+            "<p class='muted'>From <a href='/dm/{}'>chat</a> · run {}</p>",
+            escape(chat),
+            escape(run.as_deref().unwrap_or("local operator"))
+        ));
+    }
+    if p.pending {
+        h.push_str(&format!(
+            "<form method='post' action='/review' class='actions'><input type='hidden' name='id' value='{id}'><button class='primary' name='decision' value='accepted'>Accept entry</button><button name='decision' value='rejected'>Reject</button></form>"
+        ));
+    }
+    h.push_str("</article>");
+    h
 }
 
 impl Page {
     pub fn render(&self) -> String {
         let mut html = match &self.kind {
             Kind::Review(proposals) => {
-                let mut h = heading(
-                    "KNOWLEDGE",
-                    "Review knowledge",
-                    "Check the evidence before accepting a claim.",
-                );
-                if proposals.is_empty() {
-                    h.push_str("<div class='empty'>No entries to review.</div>");
+                let mut h = heading("Pending review", "Check the evidence before accepting a claim.");
+                let (pending, reviewed): (Vec<_>, Vec<_>) = proposals.iter().enumerate().partition(|(_, p)| p.pending);
+                if pending.is_empty() {
+                    h.push_str("<div class='empty'>No pending entries to review.</div>");
+                } else {
+                    for (id, p) in pending {
+                        h.push_str(&render_proposal(id, p));
+                    }
                 }
-                for (id, p) in proposals.iter().enumerate() {
+                if !reviewed.is_empty() {
                     h.push_str(&format!(
-                        "<article class='record' id='proposal-{id}'><span class='tag'>{}</span><h3>{}</h3><dl><dt>{}</dt><dd>{}</dd><dt>Scope</dt><dd>{}</dd><dt>Recheck when</dt><dd>{}</dd></dl>",
-                        escape(&p.status),
-                        escape(&p.claim),
-                        if p.note_preview_html.is_some() { "Reason" } else { "Evidence" },
-                        escape(&p.evidence),
-                        escape(&p.scope),
-                        escape(&p.validity),
+                        "<details class='record reviewed-history'><summary>Reviewed ({})</summary>",
+                        reviewed.len()
                     ));
-                    if let Some(preview) = &p.note_preview_html {
-                        h.push_str(preview);
+                    for (id, p) in reviewed {
+                        h.push_str(&render_proposal(id, p));
                     }
-                    if let Some((chat, run)) = &p.source {
-                        h.push_str(&format!(
-                            "<p class='muted'>From <a href='/dm/{}'>chat</a> · run {}</p>",
-                            escape(chat),
-                            escape(run.as_deref().unwrap_or("local operator"))
-                        ));
-                    }
-                    if p.pending {
-                        h.push_str(&format!(
-                            "<form method='post' action='/review' class='actions'><input type='hidden' name='id' value='{id}'><button class='primary' name='decision' value='accepted'>Accept entry</button><button name='decision' value='rejected'>Reject</button></form>"
-                        ));
-                    }
-                    h.push_str("</article>");
+                    h.push_str("</details>");
                 }
                 h.push_str("<h3 class='form-title'>New entry</h3><form method='post' action='/propose'>");
                 h.push_str(&input("claim", "Claim · up to 280 characters", 280));
@@ -95,7 +107,6 @@ impl Page {
             }
             Kind::Access(requests) => {
                 let mut h = heading(
-                    "ACCESS",
                     "Access requests",
                     "Preview only: decisions are recorded but do not grant access or run tools.",
                 );
@@ -135,3 +146,6 @@ impl Page {
         html
     }
 }
+
+#[cfg(test)]
+mod tests;

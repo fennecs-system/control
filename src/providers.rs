@@ -430,7 +430,7 @@ impl Page {
         // One form for every hosted backend, so the list does not grow with them.
         html.push_str("</div>");
         html.push_str(&local_model_setup(&page.endpoints));
-        html.push_str("<details class='model-add'><summary>+ New model</summary><form method='post' action='/providers'><input type='hidden' name='action' value='add'><h4>Hosted model</h4><div class='provider-fields'><label>Provider<select name='provider'>");
+        html.push_str("<details class='model-add'><summary>+ New model</summary><div class='model-add-panel'><input class='model-kind-radio' type='radio' name='new-model-kind' id='new-model-hosted' checked><input class='model-kind-radio' type='radio' name='new-model-kind' id='new-model-local'><div class='model-kind-tabs' role='tablist' aria-label='New model type'><label for='new-model-hosted' role='tab'>Hosted model</label><label for='new-model-local' role='tab'>Local endpoint</label></div><form class='model-add-form model-add-hosted' method='post' action='/providers'><input type='hidden' name='action' value='add'><div class='provider-fields'><label>Provider<select name='provider'>");
         for backend in crate::backend::Backend::hosted() {
             html.push_str(&format!(
                 "<option value='{}'>{}</option>",
@@ -443,14 +443,8 @@ impl Page {
             .collect::<Vec<_>>()
             .join(", ");
         html.push_str(&format!("</select></label><label>Model ID<input name='model' required maxlength='100' placeholder='{examples}' spellcheck='false' autocapitalize='none'></label></div><button class='primary'>Add model</button></form>"));
-        html.push_str(&format!("<form method='post' action='/providers'><input type='hidden' name='action' value='text-add'><h4>Local endpoint</h4>{}<button class='primary'>Add local model</button></form></details></section>", text_fields(None, true)));
-        // Entries that cannot run agent turns: summaries and text generation only.
-        html.push_str(&format!("<section class='provider-section' aria-labelledby='summary-models-heading'><details class='model-add summary-models'><summary id='summary-models-heading'>Summary models ({})</summary><p class='provider-description'>Summaries and <code>control_model_generate</code> only; a local endpoint that serves tool calls is listed under Agent models.</p><div class='model-list' aria-label='Summary models'>", summaries.len()));
-        for model in &summaries {
-            html.push_str(&endpoint_row(page, model));
-        }
-        html.push_str(&format!("</div><form method='post' action='/providers'><input type='hidden' name='action' value='text-add'><h4>New summary model</h4>{}<button class='primary'>Add summary model</button></form></details></section>", text_fields(None, false)));
-        html.push_str(&render_memory(page));
+        html.push_str(&format!("<form class='model-add-form model-add-local' method='post' action='/providers'><input type='hidden' name='action' value='text-add'>{}<button class='primary'>Add local model</button></form></div></details></section>", text_fields(None)));
+        html.push_str(&render_memory(page, &summaries));
         html.push_str("</div>");
         html
     }
@@ -632,7 +626,7 @@ fn endpoint_row(page: &Page, model: &crate::model_calls::Endpoint) -> String {
         model.limits.output_tokens,
         live_slot(model),
         crate::escape(&model.revision),
-        text_fields(Some(model), false)
+        text_fields(Some(model))
     )
 }
 
@@ -821,27 +815,14 @@ fn local_model_setup(endpoints: &[crate::model_calls::Endpoint]) -> String {
 
 /// Fields shared by the add and edit forms, so both are parsed and validated alike.
 /// Editing keeps the name (chats and the compactor refer to it) and the adapter.
-fn text_fields(model: Option<&crate::model_calls::Endpoint>, local: bool) -> String {
+fn text_fields(model: Option<&crate::model_calls::Endpoint>) -> String {
     let value = |f: fn(&crate::model_calls::Endpoint) -> String, default: &str| {
         model.map_or_else(|| default.to_owned(), |m| crate::escape(&f(m)))
     };
     let endpoint = model.is_none_or(|m| m.cli.is_none());
     let mut html = String::from("<div class='provider-fields'>");
     if model.is_none() {
-        // A new local model is always an endpoint; a summary model may also be a hosted CLI.
-        if local {
-            html.push_str("<input type='hidden' name='adapter' value='endpoint'>");
-        } else {
-            html.push_str("<label>Adapter<select name='adapter'><option value='endpoint'>Local endpoint</option>");
-            for backend in crate::backend::Backend::hosted() {
-                html.push_str(&format!(
-                    "<option value='{}'>{} CLI</option>",
-                    backend.id(),
-                    backend.agent().name()
-                ));
-            }
-            html.push_str("</select></label>");
-        }
+        html.push_str("<input type='hidden' name='adapter' value='endpoint'>");
         html.push_str("<label>Name<input name='id' required maxlength='100' placeholder='qwen-local'></label>");
     }
     html.push_str(&format!(
@@ -850,12 +831,7 @@ fn text_fields(model: Option<&crate::model_calls::Endpoint>, local: bool) -> Str
     ));
     if endpoint {
         html.push_str(&format!(
-            "<label>Private endpoint{}<input name='url' placeholder='http://127.0.0.1:8081/v1' value='{}'></label>",
-            if model.is_none() && !local {
-                " (leave empty for CLI)"
-            } else {
-                ""
-            },
+            "<label>Private endpoint<input name='url' placeholder='http://127.0.0.1:8081/v1' value='{}'></label>",
             value(|m| m.url.clone(), "")
         ));
     }
@@ -876,14 +852,14 @@ fn text_fields(model: Option<&crate::model_calls::Endpoint>, local: bool) -> Str
             ));
         }
         html.push_str("</select><small>For reasoning models (Qwen3 family). Control adapts it per step around this level; at most half the output reserve goes to thinking. Summaries never think.</small></label></div>");
-        html.push_str(&format!("<label class='summary-toggle'><input name='tools' type='checkbox'{}><span><strong>Serves tool calls</strong><small>Local endpoint only. Declares OpenAI-style tool calls (llama.cpp <code>--jinja</code>): the model is then listed under Agent models, can be the default, and is selectable as <code>local:NAME</code>.</small></span></label>", if local || model.is_some_and(|m| m.tools) { " checked" } else { "" }));
+        html.push_str(&format!("<label class='summary-toggle'><input name='tools' type='checkbox'{}><span><strong>Serves tool calls</strong><small>Local endpoint only. Declares OpenAI-style tool calls (llama.cpp <code>--jinja</code>): the model is then listed under Agent models, can be the default, and is selectable as <code>local:NAME</code>.</small></span></label>", if model.is_none_or(|m| m.tools) { " checked" } else { "" }));
     }
     html
 }
-fn render_memory(page: &Page) -> String {
+fn render_memory(page: &Page, summaries: &[&crate::model_calls::Endpoint]) -> String {
     let mut html = String::new();
-    html.push_str("<section class='provider-section' aria-labelledby='compaction-heading'><h3 id='compaction-heading'>Memory Tree model</h3><p class='provider-description'>Zipper-style memory: recent turns stay verbatim at the focus, older history folds into fixed summary blocks that get coarser with distance. Opt in per DM; originals stay recallable in the Memory Tree.</p><form class='compaction-settings' method='post' action='/providers'><input type='hidden' name='action' value='compaction'>");
-    html.push_str(&format!("<label class='summary-toggle'><input name='enabled' type='checkbox'{}><span><strong>Automatic summaries</strong><small>Use Control compaction for the DMs listed below.</small></span></label><div class='provider-fields'><label>Summary model<select name='model'><option value=''>Select a summary model</option>",if page.settings.enabled {" checked"}else{""}));
+    html.push_str("<section class='provider-section' aria-labelledby='compaction-heading'><h3 id='compaction-heading'>Memory Tree</h3><p class='provider-description'>Recent turns stay verbatim; older history folds into summary blocks. Opt in per DM; originals remain in the Memory Tree.</p><form class='compaction-settings' method='post' action='/providers'><input type='hidden' name='action' value='compaction'>");
+    html.push_str(&format!("<label class='summary-toggle'><input name='enabled' type='checkbox'{}><span><strong>Automatic summaries</strong><small>Use Control compaction for the DMs listed below.</small></span></label><div class='provider-fields'><label>Memory Tree model<select name='model'><option value=''>Select a model</option>",if page.settings.enabled {" checked"}else{""}));
     for model in &page.endpoints {
         html.push_str(&format!(
             "<option value='{}'{}>{}</option>",
@@ -897,7 +873,15 @@ fn render_memory(page: &Page) -> String {
         ));
     }
     html.push_str(&format!("</select></label><label>DMs to summarize<input name='chats' maxlength='8192' placeholder='c-example c-another' value='{}'><small>Space-separated DM IDs. Empty means none.</small></label></div>",crate::escape(&page.settings.chats.join(" "))));
-    html.push_str(&format!("<details class='compaction-advanced'><summary>Advanced window settings</summary><div class='provider-fields'><label>Recent entries kept verbatim<input name='recent_entries' type='number' min='1' max='128' value='{}'></label><label>Leaf chunk entries (power of two)<input name='leaf_entries' type='number' min='1' max='64' value='{}'></label><label>History byte budget<input name='history_bytes' type='number' min='1024' max='262144' value='{}'></label></div><p class='provider-description'>Input is conservatively byte-bounded using declared context/output limits. Requests exceeding capacity fail visibly.</p></details><p class='provider-description'>Inspect and edit a DM's Memory Tree at <code>/dm/ID/memory</code>, or use <code>/compact</code> in the TUI.</p><div class='provider-actions'><button class='primary'>Save compaction settings</button></div></form></section>", page.settings.recent_entries,page.settings.leaf_entries,page.settings.history_bytes));
+    html.push_str(&format!("<details class='compaction-advanced'><summary>Advanced window settings</summary><div class='provider-fields'><label>Recent entries kept verbatim<input name='recent_entries' type='number' min='1' max='128' value='{}'></label><label>Leaf chunk entries (power of two)<input name='leaf_entries' type='number' min='1' max='64' value='{}'></label><label>History byte budget<input name='history_bytes' type='number' min='1024' max='262144' value='{}'></label></div><p class='provider-description'>Input is conservatively byte-bounded using declared context/output limits. Requests exceeding capacity fail visibly.</p></details><p class='provider-description'>Inspect a DM's Memory Tree at <code>/dm/ID/memory</code>, or run <code>/memory</code> in chat.</p><div class='provider-actions'><button class='primary'>Save compaction settings</button></div></form>", page.settings.recent_entries,page.settings.leaf_entries,page.settings.history_bytes));
+    if !summaries.is_empty() {
+        html.push_str("<h4 class='model-group'>Summary-only endpoints</h4><div class='model-list' aria-label='Summary-only endpoints'>");
+        for model in summaries {
+            html.push_str(&endpoint_row(page, model));
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("<p class='provider-description'>Summary-only endpoints can be added via <strong>+ New model → Local endpoint</strong> with <em>Serves tool calls</em> unchecked.</p></section>");
     html
 }
 fn save_text(

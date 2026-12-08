@@ -24,6 +24,8 @@ pub enum Kind {
     Goal,
     /// `/grant allow|deny ID`: decide an agent's grant request.
     Grant,
+    /// `/stats`: this DM's run, attempt and token summary.
+    Stats,
 }
 
 pub struct Definition {
@@ -177,6 +179,12 @@ pub const DEFINITIONS: &[Definition] = &[
         description: "Remove this DM's goal",
         architect: false,
     },
+    Definition {
+        id: "stats",
+        text: "/stats",
+        description: "Show this DM's token, attempt and model stats",
+        architect: false,
+    },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,6 +215,7 @@ pub fn parse(text: &str) -> Option<Parsed<'_>> {
         "/services" => Kind::Services,
         "/goal" => Kind::Goal,
         "/grant" => Kind::Grant,
+        "/stats" => Kind::Stats,
         _ => return None,
     };
     let tail = &trimmed[end..];

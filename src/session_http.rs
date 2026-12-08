@@ -696,10 +696,10 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
         }
     },
 };
-/// `GET /dm/{id}/artifacts`, `/memory` and `/context`: what a DM's turns
-/// left behind. The view copies the Memory Tree and locates the artifacts
-/// and Control input in state; their files are read after the lock is
-/// released.
+/// `GET /dm/{id}/artifacts`, `/memory`, `/context` and `/stats`: what a DM's
+/// turns left behind. The view copies the Memory Tree or stats and locates the
+/// artifacts and Control input in state; files and authorization run after the
+/// lock is released.
 pub(crate) struct FilePage {
     id: String,
     query: std::collections::HashMap<String, String>,
@@ -709,6 +709,7 @@ enum FileKind {
     Artifacts,
     Memory,
     Context,
+    Stats,
 }
 impl FilePage {
     pub(crate) fn of(method: &str, path: &str, query: &std::collections::HashMap<String, String>) -> Option<Self> {
@@ -718,6 +719,7 @@ impl FilePage {
             "artifacts" => FileKind::Artifacts,
             "memory" => FileKind::Memory,
             "context" => FileKind::Context,
+            "stats" => FileKind::Stats,
             _ => return None,
         };
         chat::valid_id(id).then(|| Self {
@@ -731,12 +733,14 @@ pub(crate) enum Located {
     Artifacts(Result<crate::artifacts::Page, &'static str>),
     Memory(Result<Box<crate::identity::Unchecked<crate::compaction::tree::Overview>>, &'static str>),
     Context(std::io::Result<crate::turn_context::Trace>),
+    Stats(Result<Box<crate::identity::Unchecked<control_web::usage::ChatStats>>, &'static str>),
 }
 pub(crate) const FILE_PAGES: crate::Read<FilePage, Located> = crate::Read {
     view: |state, FilePage { id, query, kind }| match kind {
         FileKind::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
         FileKind::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
         FileKind::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
+        FileKind::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
     },
     render: |located| {
         let html = match located {
@@ -746,6 +750,10 @@ pub(crate) const FILE_PAGES: crate::Read<FilePage, Located> = crate::Read {
                 .and_then(|overview| overview.render())
                 .map_err(str::to_owned),
             Located::Context(trace) => trace.and_then(|trace| trace.read()).map_err(|error| error.to_string()),
+            Located::Stats(stats) => stats
+                .and_then(|stats| stats.check(crate::identity::authorize))
+                .map(|stats| stats.render())
+                .map_err(str::to_owned),
         };
         let (status, mime, body) = match html {
             Ok(html) => (

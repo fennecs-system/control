@@ -98,6 +98,9 @@ fn overview_is_bounded_and_fast_for_long_histories() {
         assert!(cells.windows(2).all(|w| w[0].end == w[1].start));
         let html = render(&state, &chat, "").unwrap();
         assert!(html.contains("<h2>Memory Tree</h2>"));
+        assert!(!html.contains("class='eyebrow'"));
+        assert!(html.contains("Model settings</a>"));
+        assert!(html.contains("Retained evidence</a>"));
         assert!(html.len() < 96 * 1024, "{n}: {} bytes", html.len());
         // Summary text is lazy: the overview carries none of it.
         assert!(!html.contains(&"s".repeat(600)));
