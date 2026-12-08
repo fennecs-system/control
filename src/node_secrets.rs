@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const AUTO_LOCK: Duration = Duration::from_secs(15 * 60);
+const AUTO_LOCK: Duration = Duration::from_secs(60 * 60);
 const SETTINGS: &str = "secrets.json";
 
 #[derive(serde::Deserialize)]

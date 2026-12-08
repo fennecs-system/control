@@ -106,18 +106,18 @@ fn one_unlock_lasts_until_the_auto_lock() {
     let secrets = NodeSecrets::at(Some(paths), AUTO_LOCK);
     secrets.unlock(Some(&touch), || at(0)).unwrap();
     assert_eq!(touch.prompts.get(), 1);
-    assert_eq!(secrets.standing(at(0)), Standing::Unlocked { seconds_left: 900 });
+    assert_eq!(secrets.standing(at(0)), Standing::Unlocked { seconds_left: 3600 });
     for n in 0..20 {
-        let vault = Vault::new(&secrets, google(n * 40));
+        let vault = Vault::new(&secrets, google(n * 170));
         assert!(vault.refresh_token().unwrap().expose().starts_with("1//"));
         vault
             .replace_refresh_token(&RefreshToken::new(format!("1//rotated-{n}")))
             .unwrap();
     }
-    assert_eq!(secrets.standing(at(899)), Standing::Unlocked { seconds_left: 1 });
-    assert_eq!(secrets.standing(at(900)), Standing::Locked);
+    assert_eq!(secrets.standing(at(3599)), Standing::Unlocked { seconds_left: 1 });
+    assert_eq!(secrets.standing(at(3600)), Standing::Locked);
     assert_eq!(
-        Vault::new(&secrets, google(900)).refresh_token().err(),
+        Vault::new(&secrets, google(3600)).refresh_token().err(),
         Some(TokenError::Locked)
     );
     assert_eq!(touch.prompts.get(), 1, "one prompt, made by the operator");
