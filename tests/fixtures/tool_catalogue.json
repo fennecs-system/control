@@ -875,6 +875,7 @@
     "Policy { name: \"control.google\", route: Integration, checkpoint: false, bridge: Forward, http: true }",
     "Policy { name: \"control.secrets\", route: Integration, checkpoint: false, bridge: Forward, http: true }",
     "Policy { name: \"control.vault.request_unlock\", route: Integration, checkpoint: false, bridge: Forward, http: true }",
+    "Policy { name: \"control.github.open_pr\", route: Integration, checkpoint: false, bridge: Hidden, http: true }",
     "Policy { name: \"control.github.merge_pr\", route: Integration, checkpoint: false, bridge: Hidden, http: true }",
     "Policy { name: \"control.github.workflow_dispatch\", route: Integration, checkpoint: false, bridge: Hidden, http: true }",
     "Policy { name: \"control_google_doc\", route: Integration, checkpoint: false, bridge: Forward, http: true }",
@@ -969,7 +970,7 @@
     "Tool { name: \"agent.continuity\", execution: \"Rust attempt mailbox / workspace checkpoint / bounded history recall\", surface: \"agent MCP\", available: true, title: \"Agent continuity\", description: \"Callback deltas and checkpointed working notes\", href: None, aliases: \"session context handoff callbacks delta continuity recovery\", mcp_names: [Mcp { name: \"control_turn_context\", phrase: \"read callbacks that arrived this turn\", core: 3, judge: Denied, brief: \"Read callbacks since this turn started (source=room for room deltas): events, time left, wake_topics, receipt; notes=true adds working notes. A wake already lists its cause.\" }, Mcp { name: \"control_turn_handoff\", phrase: \"stage notes and yield the turn\", core: 3, judge: Denied, brief: \"Stage notes and yield. disposition: continue, wait (topics from wake_topics or claim:<room>/<key>) or done. Omit processed to acknowledge all delivered events. payload {subgoal, findings[{claim,confidence}], tried[{approach,outcome}], pending[{action,expected}], next[{condition,action}]}; omit to keep notes. Mutating tools are fenced after acceptance.\" }, Mcp { name: \"control_recovery\", phrase: \"restore unpublished work\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_history_read\", phrase: \"page older conversation\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"service.ports\", execution: \"Rust capability broker / offline service relay\", surface: \"chat / local TCP\", available: true, title: \"TCP ports\", description: \"Scoped service connections · operator approval\", href: Some(\"/tools/ports\"), aliases: \"network tcp port ingress egress loopback proxy relay\", mcp_names: [Mcp { name: \"control_port_request\", phrase: \"request a TCP port\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_port_status\", phrase: \"port status\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_port_stop\", phrase: \"stop a relay\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"service.persistent\", execution: \"credential-free Nix container / Rust supervisor\", surface: \"chat / worker MCP\", available: true, title: \"Persistent service\", description: \"Private offline tools · leased lifetime\", href: Some(\"/tools/services\"), aliases: \"bot persistent container lifecycle attach stop service\", mcp_names: [Mcp { name: \"control_service_start\", phrase: \"start a persistent offline service\", core: 3, judge: Denied, brief: \"Start a persistent offline container (shape: tiny/small/medium/large; reservation: spot/reserved). Keep data in /workspace; check status.\" }, Mcp { name: \"control_service_attach\", phrase: \"one service's status, logs\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_service_status\", phrase: \"list services and their leases\", core: 3, judge: Denied, brief: \"Service status and bounded logs; without service_id, list services. detail node: node capacity.\" }, Mcp { name: \"control_service_stop\", phrase: \"stop this chat's or a teammate's service\", core: 3, judge: Denied, brief: \"Stop this chat's or a teammate's service (status: team_services); /workspace is kept.\" }, Mcp { name: \"control_service_exec\", phrase: \"run a command in a service\", core: 3, judge: Denied, brief: \"Run a bounded command in a chat-owned service; inline result within wait_seconds, else an execution_id. Killed at timeout_seconds; repeated or long work belongs in control_watch_start.\" }, Mcp { name: \"control_service_exec_status\", phrase: \"await or read a service command\", core: 3, judge: Denied, brief: \"Await or read a service command by execution_id (from exec or copy): output, exit code, outcome.\" }, Mcp { name: \"control_service_copy\", phrase: \"copy workspace files into a service\", core: 3, judge: Denied, brief: \"Copy a file or tree from /workspace into a service /workspace (relative paths; secrets and build dirs skipped). If running, await control_service_exec_status before ending your turn.\" }] }",
-    "Tool { name: \"github.pull_request\", execution: \"Rust credential broker / GitHub API\", surface: \"improve chat / operator MCP / /github\", available: true, title: \"GitHub\", description: \"Scoped PR inspection · vault-backed squash merge · improvement draft publication\", href: Some(\"/github\"), aliases: \"github git pull request draft publish review merge squash ssh vault\", mcp_names: [Mcp { name: \"control.github.merge_pr\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.github.workflow_dispatch\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_github_open_pr\", phrase: \"draft PR\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_github_read\", phrase: \"read PR, reviews, checks\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_github_write\", phrase: \"comment, edit or merge\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"github.pull_request\", execution: \"Rust credential broker / GitHub API\", surface: \"improve chat / operator MCP / /github\", available: true, title: \"GitHub\", description: \"Scoped PR inspection · vault-backed squash merge · improvement draft publication\", href: Some(\"/github\"), aliases: \"github git pull request draft publish review merge squash ssh vault\", mcp_names: [Mcp { name: \"control.github.open_pr\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.github.merge_pr\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.github.workflow_dispatch\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_github_open_pr\", phrase: \"draft PR\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_github_read\", phrase: \"read PR, reviews, checks\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_github_write\", phrase: \"comment, edit or merge\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"agent.delegate\", execution: \"local Rust / durable bounded task queue\", surface: \"chat / worker MCP\", available: true, title: \"Spawn agents\", description: \"Background tasks · blocking worker or judge\", href: None, aliases: \"persona review judge subagent spawn delegation\", mcp_names: [Mcp { name: \"control_agent_spawn_blocking\", phrase: \"await a child or judge review\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_agent_spawn\", phrase: \"start background agents; returns immediately\", core: 3, judge: Denied, brief: \"Start background workers, one objective each; returns at once; never poll. Children own goals, inheriting model and genes unless given a persona.\" }, Mcp { name: \"control_agent_spawn_status\", phrase: \"batch status\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_agent_spawn_cancel\", phrase: \"cancel a batch\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_agent_result\", phrase: \"read a child result\", core: 4, judge: Allowed, brief: \"\" }, Mcp { name: \"control_agent_message\", phrase: \"message a participant chat directly\", core: 7, judge: Advisor, brief: \"Message a peer or descendant in your task tree (IDs from control_room_read); read at its next wake unless urgent=true. Do not also broadcast. services shares resources you hold.\" }] }",
     "Tool { name: \"team.advisor\", execution: \"Rust judge bot\", surface: \"control_agent_spawn role=judge · control_bot_request\", available: true, title: \"Team advisor\", description: \"Opt-in read-only judge its team's members ask · operator approval\", href: None, aliases: \"advisor judge ask question method lead swarm\", mcp_names: [] }",
     "Tool { name: \"team.acceptance\", execution: \"Rust lifecycle fact / judge bot\", surface: \"control_agent_spawn persona=acceptance · control_bot_request\", available: true, title: \"Acceptance check\", description: \"Opt-in read-only judge that compares a finished result with the request · operator approval\", href: None, aliases: \"acceptance check done finished scope quality judge request\", mcp_names: [] }",
@@ -2897,6 +2898,52 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Open a pull request (or idempotently return an existing open PR for the same head and base branch) in an authorized GitHub repository using its vault-backed token.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "body": {
+            "maxLength": 65536,
+            "type": "string"
+          },
+          "draft": {
+            "default": false,
+            "type": "boolean"
+          },
+          "head": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "repository": {
+            "maxLength": 201,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "head",
+          "title"
+        ],
+        "type": "object"
+      },
+      "name": "control.github.open_pr"
+    },
+    {
+      "annotations": {
         "destructiveHint": true,
         "openWorldHint": true,
         "readOnlyHint": false
@@ -3912,6 +3959,7 @@
     "control.package.revoke",
     "control.google",
     "control.secrets",
+    "control.github.open_pr",
     "control.github.merge_pr",
     "control.github.workflow_dispatch",
     "control.vault.request_unlock",

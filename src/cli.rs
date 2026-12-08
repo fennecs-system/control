@@ -193,6 +193,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         Some("browser") => mcp_stdio::browser_cli(tail),
         Some("github") => match tail.first().map(String::as_str) {
+            Some("open-pr") => {
+                let (tool, arguments) = parse_github_open_pr_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
             Some("dispatch") => {
                 let (tool, arguments) = parse_github_dispatch_command(&tail[1..])?;
                 let value = global.connect()?.tool(tool, arguments)?;
@@ -1028,6 +1033,66 @@ fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> 
     }
 }
 
+fn parse_github_open_pr_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control github open-pr --head BRANCH --title TITLE [--body TEXT] [--base BRANCH] [--draft] [--repo OWNER/REPO]";
+    let mut head: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut body: Option<String> = None;
+    let mut base: Option<String> = None;
+    let mut draft = false;
+    let mut repository: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--head" => {
+                head = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone());
+                i += 2;
+            }
+            "--title" => {
+                title = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone());
+                i += 2;
+            }
+            "--body" => {
+                body = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone());
+                i += 2;
+            }
+            "--base" => {
+                base = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone());
+                i += 2;
+            }
+            "--draft" => {
+                draft = true;
+                i += 1;
+            }
+            "--repo" | "--repository" => {
+                repository = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone());
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    let head = head.filter(|s| !s.is_empty()).ok_or_else(|| io::Error::other(USAGE))?;
+    let title = title
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| io::Error::other(USAGE))?;
+    let mut map = serde_json::Map::new();
+    map.insert("head".into(), json!(head));
+    map.insert("title".into(), json!(title));
+    if let Some(body) = body {
+        map.insert("body".into(), json!(body));
+    }
+    if let Some(base) = base {
+        map.insert("base".into(), json!(base));
+    }
+    if draft {
+        map.insert("draft".into(), json!(true));
+    }
+    if let Some(repository) = repository {
+        map.insert("repository".into(), json!(repository));
+    }
+    Ok(("control.github.open_pr", Value::Object(map)))
+}
+
 fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     const USAGE: &str = "Usage: control github dispatch WORKFLOW [--repo OWNER/REPO] [--ref REF] [--input KEY=VAL]...";
     let workflow = args
@@ -1106,7 +1171,7 @@ accounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled
 config init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\n\
 --bind-discord LABEL ID: bind a configured principal locally\n\
 secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault\n\
-github configure | add-repo | remove-repo | merge | dispatch | allow-checkout: bind GitHub repositories, merge PRs, dispatch workflows or authorize checkout\n\
+github configure | add-repo | remove-repo | open-pr | merge | dispatch | allow-checkout: bind GitHub repositories, open or merge PRs, dispatch workflows or authorize checkout\n\
 models list | test | generate | bench | stats | compare: list configured models or inspect local text endpoints\n\
 prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history\n\
 chat delete CHAT_ID [--keep-children]: delete a non-active DM and reclaim its unused disk files"

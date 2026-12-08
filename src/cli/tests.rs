@@ -290,6 +290,76 @@ fn github_dispatch_and_models_list_cli_parsers_map_to_canonical_mcp_tools() {
 }
 
 #[test]
+fn github_open_pr_cli_parser_maps_to_canonical_mcp_tool() {
+    assert_eq!(
+        parse_github_open_pr_command(&words(&["--head", "feat/demo", "--title", "Add demo"])).unwrap(),
+        (
+            "control.github.open_pr",
+            json!({"head": "feat/demo", "title": "Add demo"})
+        )
+    );
+    assert_eq!(
+        parse_github_open_pr_command(&words(&[
+            "--head",
+            "feat/open-pr",
+            "--title",
+            "feat(github): open PR",
+            "--body",
+            "Summary body",
+            "--base",
+            "release/v2",
+            "--draft",
+            "--repo",
+            "fennecs-system/control",
+        ]))
+        .unwrap(),
+        (
+            "control.github.open_pr",
+            json!({
+                "head": "feat/open-pr",
+                "title": "feat(github): open PR",
+                "body": "Summary body",
+                "base": "release/v2",
+                "draft": true,
+                "repository": "fennecs-system/control",
+            })
+        )
+    );
+    assert_eq!(
+        parse_github_open_pr_command(&words(&[
+            "--head",
+            "fix/bug",
+            "--title",
+            "Fix bug",
+            "--repository",
+            "fennecs-system/infra",
+        ]))
+        .unwrap(),
+        (
+            "control.github.open_pr",
+            json!({
+                "head": "fix/bug",
+                "title": "Fix bug",
+                "repository": "fennecs-system/infra",
+            })
+        )
+    );
+
+    for bad in [
+        vec![],
+        vec!["--head", "feat/x"],
+        vec!["--title", "Only title"],
+        vec!["--head", "", "--title", "Empty head"],
+        vec!["--head", "feat/x", "--title", "   "],
+        vec!["--head", "feat/x", "--title", "Ok", "--base"],
+        vec!["--head", "feat/x", "--title", "Ok", "--unknown", "x"],
+        vec!["positional", "--head", "feat/x", "--title", "Ok"],
+    ] {
+        assert!(parse_github_open_pr_command(&words(&bad)).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
     assert_eq!(
         parse_knowledge_command(&words(&[

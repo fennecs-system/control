@@ -374,3 +374,498 @@ fn workflow_dispatch_rejects_path_traversal_bad_refs_and_oversized_inputs() {
         "validation must fail before any API call"
     );
 }
+
+#[test]
+fn open_pr_creates_with_exact_payload_and_returns_idempotently_when_already_open() {
+    // 1) No existing open PR -> GET then POST with exact payload, trimmed title, default base.
+    let mut api = Mock::new(json!({
+        "number": 42,
+        "state": "open",
+        "html_url": "https://github.com/Example/Project/pull/42",
+        "head": {"ref": "feat/open-pr", "repo": {"full_name": "Example/Project"}},
+        "base": {"ref": "main", "repo": {"full_name": "Example/Project"}},
+        "draft": true,
+        "unexpected": "must not leak"
+    }));
+    api.pull = json!([]);
+    let input = OpenPrInput {
+        head: "feat/open-pr".into(),
+        title: "  feat(github): open PR operator tool  ".into(),
+        body: "Summary line 1\n\t- detail".into(),
+        base: None,
+        draft: true,
+        repository: None,
+    };
+    let result = open_pr(&api, "example/project", "main", &input).unwrap();
+    assert_eq!(result["repository"], "example/project");
+    assert_eq!(result["action"], "open_pr");
+    assert_eq!(result["already_open"], false);
+    assert_eq!(result["number"], 42);
+    assert_eq!(result["url"], "https://github.com/Example/Project/pull/42");
+    assert_eq!(result["head"], "feat/open-pr");
+    assert_eq!(result["base"], "main");
+    assert_eq!(result["draft"], true);
+    assert!(!result.to_string().contains("must not leak"));
+    let calls = api.calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0],
+        (
+            "GET".into(),
+            "/repos/example/project/pulls?state=open&head=example%3Afeat%2Fopen-pr&base=main".into(),
+            None,
+        )
+    );
+    assert_eq!(
+        calls[1],
+        (
+            "POST".into(),
+            "/repos/example/project/pulls".into(),
+            Some(json!({
+                "title": "feat(github): open PR operator tool",
+                "head": "feat/open-pr",
+                "base": "main",
+                "body": "Summary line 1\n\t- detail",
+                "draft": true,
+            })),
+        )
+    );
+    drop(calls);
+
+    // 2) Existing open PR -> scans past non-matching entries and returns already_open=true without POST.
+    let mut existing_api = Mock::new(Value::Null);
+    existing_api.pull = json!([
+        {
+            "number": 11,
+            "state": "closed",
+            "html_url": "https://github.com/example/project/pull/11",
+            "head": {"ref": "feat/open-pr", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "release/v2", "repo": {"full_name": "example/project"}},
+            "draft": false
+        },
+        {
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/open-pr", "repo": {"full_name": "fork-owner/project"}},
+            "base": {"ref": "release/v2", "repo": {"full_name": "example/project"}},
+            "draft": false
+        },
+        {
+            "number": 13,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/13",
+            "head": {"ref": "feat/other", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "release/v2", "repo": {"full_name": "example/project"}},
+            "draft": false
+        },
+        {
+            "number": 19,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/19",
+            "head": {"ref": "feat/open-pr", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "release/v2", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }
+    ]);
+    let explicit_base = OpenPrInput {
+        head: "feat/open-pr".into(),
+        title: "feat: open".into(),
+        body: String::new(),
+        base: Some("release/v2".into()),
+        draft: true,
+        repository: Some("example/project".into()),
+    };
+    let result = open_pr(&existing_api, "example/project", "main", &explicit_base).unwrap();
+    assert_eq!(result["action"], "open_pr");
+    assert_eq!(result["already_open"], true);
+    assert_eq!(result["number"], 19);
+    assert_eq!(result["url"], "https://github.com/example/project/pull/19");
+    assert_eq!(result["head"], "feat/open-pr");
+    assert_eq!(result["base"], "release/v2");
+    assert_eq!(result["draft"], false);
+    assert_eq!(
+        existing_api.calls.borrow().len(),
+        1,
+        "must not POST when open PR exists"
+    );
+    assert_eq!(
+        existing_api.calls.borrow()[0].1,
+        "/repos/example/project/pulls?state=open&head=example%3Afeat%2Fopen-pr&base=release%2Fv2"
+    );
+}
+
+#[test]
+fn open_pr_validates_refs_title_body_same_branch_unbound_repos_and_responses() {
+    let mut api = Mock::new(Value::Null);
+    api.pull = json!([]);
+
+    // Reject invalid head refs before any API call.
+    for bad_ref in [
+        "",
+        " ",
+        "feat branch",
+        "feat\tbranch",
+        "feat\nbranch",
+        "feat\x00branch",
+        "a..b",
+        "-leading-dash",
+        ".leading-dot",
+        "trailing-dot.",
+        "/leading-slash",
+        "trailing-slash/",
+        "a//b",
+        "a/.hidden",
+        "feat.lock",
+        "feat/sub.lock/x",
+        "a~1",
+        "a^2",
+        "owner:branch",
+        "a?b",
+        "a*b",
+        "a[0]",
+        "a\\b",
+        "a@{0}",
+        "@",
+        &"r".repeat(257),
+    ] {
+        let bad_head = OpenPrInput {
+            head: bad_ref.into(),
+            title: "Valid title".into(),
+            body: String::new(),
+            base: None,
+            draft: false,
+            repository: None,
+        };
+        assert!(
+            open_pr(&api, "example/project", "main", &bad_head).is_err(),
+            "head ref must be rejected: {bad_ref:?}"
+        );
+        let bad_base = OpenPrInput {
+            head: "feat/good".into(),
+            title: "Valid title".into(),
+            body: String::new(),
+            base: Some(bad_ref.into()),
+            draft: false,
+            repository: None,
+        };
+        assert!(
+            open_pr(&api, "example/project", "main", &bad_base).is_err(),
+            "base ref must be rejected: {bad_ref:?}"
+        );
+    }
+
+    // Reject head == base (both default base and explicit base).
+    let same_default = OpenPrInput {
+        head: "main".into(),
+        title: "Same as default base".into(),
+        body: String::new(),
+        base: None,
+        draft: false,
+        repository: None,
+    };
+    assert!(open_pr(&api, "example/project", "main", &same_default).is_err());
+
+    let same_explicit = OpenPrInput {
+        head: "release".into(),
+        title: "Same as explicit base".into(),
+        body: String::new(),
+        base: Some("release".into()),
+        draft: false,
+        repository: None,
+    };
+    assert!(open_pr(&api, "example/project", "main", &same_explicit).is_err());
+
+    // Reject invalid titles (empty, whitespace-only, multiline, control chars, >256 chars).
+    for bad_title in [
+        "",
+        "   ",
+        "line 1\nline 2",
+        "line 1\rline 2",
+        "trailing\n",
+        "bell\x07title",
+        &"t".repeat(257),
+    ] {
+        let req = OpenPrInput {
+            head: "feat/good".into(),
+            title: bad_title.into(),
+            body: String::new(),
+            base: None,
+            draft: false,
+            repository: None,
+        };
+        assert!(
+            open_pr(&api, "example/project", "main", &req).is_err(),
+            "title must be rejected: {bad_title:?}"
+        );
+    }
+
+    // Reject oversized body (>64 KiB) and unsafe control chars.
+    for bad_body in ["b".repeat(64 * 1024 + 1), "bad\x00body".into(), "bad\x07body".into()] {
+        let req = OpenPrInput {
+            head: "feat/good".into(),
+            title: "Valid title".into(),
+            body: bad_body,
+            base: None,
+            draft: false,
+            repository: None,
+        };
+        assert!(open_pr(&api, "example/project", "main", &req).is_err());
+    }
+
+    // Reject invalid repository format.
+    let valid_req = OpenPrInput {
+        head: "feat/good".into(),
+        title: "Valid title".into(),
+        body: String::new(),
+        base: None,
+        draft: false,
+        repository: None,
+    };
+    assert!(open_pr(&api, "not-a-repo", "main", &valid_req).is_err());
+    assert!(
+        api.calls.borrow().is_empty(),
+        "validation must fail before any API call"
+    );
+
+    // Unbound repositories fail closed via Configuration::resolve_repository.
+    let cfg = Configuration {
+        repository: "example/primary".into(),
+        source_root: PathBuf::from("/source"),
+        token_file: None,
+        token_secret: Some("github-api-token".into()),
+        ssh_secret: None,
+        base: "main".into(),
+        allow_merge: false,
+        allow_dispatch: false,
+        repositories: vec![RepositoryBinding {
+            repository: "example/secondary".into(),
+            base: "develop".into(),
+            token_secret: None,
+            ssh_secret: None,
+            allow_merge: false,
+            allow_dispatch: false,
+        }],
+    };
+    assert!(cfg.resolve_repository(Some("evil/unbound")).is_err());
+    assert_eq!(cfg.resolve_repository(None).unwrap().base, "main");
+    assert_eq!(
+        cfg.resolve_repository(Some("example/secondary")).unwrap().base,
+        "develop"
+    );
+
+    // Non-array GET (404 / null) fails closed without POST.
+    let mut not_found_api = Mock::new(Value::Null);
+    not_found_api.pull = Value::Null;
+    assert!(open_pr(&not_found_api, "example/project", "main", &valid_req).is_err());
+    assert_eq!(not_found_api.calls.borrow().len(), 1);
+
+    // Malformed, incomplete, mismatched-identity, or non-open POST responses fail closed without retry.
+    for bad_response in [
+        Value::Null,
+        json!({
+            "number": 0,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/0",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "closed",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good"},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main"},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "fork/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "other/repo"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/different", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "develop", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }),
+        json!({
+            "number": 12,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/12",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}}
+        }),
+    ] {
+        let mut bad_api = Mock::new(bad_response.clone());
+        bad_api.pull = json!([]);
+        assert!(
+            open_pr(&bad_api, "example/project", "main", &valid_req).is_err(),
+            "create response must be rejected: {bad_response}"
+        );
+        assert_eq!(bad_api.calls.borrow().len(), 2, "one GET and one POST, no retry");
+    }
+
+    // Tampered, query, fragment, credential, port, trailing-path, or wrong-number PR URLs must be rejected
+    // on both lookup (stopping before POST) and create responses.
+    for bad_url in [
+        "http://github.com/example/project/pull/12",
+        "https://evil.example/example/project/pull/12",
+        "https://github.com/other/repo/pull/12",
+        "https://github.com/example/project/pull/120",
+        "https://github.com/example/project/pull/12/",
+        "https://github.com/example/project/pull/12/files",
+        "https://github.com/example/project/pull/12?tab=files",
+        "https://github.com/example/project/pull/12?",
+        "https://github.com/example/project/pull/12#issuecomment-1",
+        "https://github.com/example/project/pull/12#",
+        "https://user:pass@github.com/example/project/pull/12",
+        "https://user@github.com/example/project/pull/12",
+        "https://@github.com/example/project/pull/12",
+        "https://github.com:443/example/project/pull/12",
+        "https://github.com:8443/example/project/pull/12",
+        "https://github.com/example/project/PULL/12",
+    ] {
+        let pr = json!({
+            "number": 12,
+            "state": "open",
+            "html_url": bad_url,
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        });
+        // Reject on lookup without issuing POST.
+        let mut lookup_api = Mock::new(Value::Null);
+        lookup_api.pull = json!([pr.clone()]);
+        assert!(
+            open_pr(&lookup_api, "example/project", "main", &valid_req).is_err(),
+            "lookup URL must be rejected: {bad_url}"
+        );
+        assert_eq!(
+            lookup_api.calls.borrow().len(),
+            1,
+            "tampered lookup PR must stop before POST: {bad_url}"
+        );
+
+        // Reject on create without retry.
+        let mut create_api = Mock::new(pr);
+        create_api.pull = json!([]);
+        assert!(
+            open_pr(&create_api, "example/project", "main", &valid_req).is_err(),
+            "create URL must be rejected: {bad_url}"
+        );
+        assert_eq!(create_api.calls.borrow().len(), 2, "one GET and one POST, no retry");
+    }
+
+    // Lookup list containing only well-formed non-matching PRs (closed, fork head, other branch)
+    // must NOT blindly return list[0] as already_open.
+    let mut non_matching_lookup = Mock::new(json!({
+        "number": 55,
+        "state": "open",
+        "html_url": "https://github.com/example/project/pull/55",
+        "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+        "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+        "draft": false
+    }));
+    non_matching_lookup.pull = json!([
+        {
+            "number": 50,
+            "state": "closed",
+            "html_url": "https://github.com/example/project/pull/50",
+            "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        },
+        {
+            "number": 51,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/51",
+            "head": {"ref": "feat/good", "repo": {"full_name": "fork/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        },
+        {
+            "number": 52,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/52",
+            "head": {"ref": "feat/other", "repo": {"full_name": "example/project"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }
+    ]);
+    let created = open_pr(&non_matching_lookup, "example/project", "main", &valid_req).unwrap();
+    assert_eq!(created["already_open"], false);
+    assert_eq!(created["number"], 55);
+    assert_eq!(non_matching_lookup.calls.borrow().len(), 2);
+
+    // Malformed or incomplete lookup entry must fail closed without falling through to POST.
+    let mut malformed_lookup = Mock::new(json!({
+        "number": 56,
+        "state": "open",
+        "html_url": "https://github.com/example/project/pull/56",
+        "head": {"ref": "feat/good", "repo": {"full_name": "example/project"}},
+        "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+        "draft": false
+    }));
+    malformed_lookup.pull = json!([
+        {
+            "number": 52,
+            "state": "open",
+            "html_url": "https://github.com/example/project/pull/52",
+            "head": {"ref": "feat/good"},
+            "base": {"ref": "main", "repo": {"full_name": "example/project"}},
+            "draft": false
+        }
+    ]);
+    assert!(open_pr(&malformed_lookup, "example/project", "main", &valid_req).is_err());
+    assert_eq!(
+        malformed_lookup.calls.borrow().len(),
+        1,
+        "malformed lookup must stop before POST"
+    );
+}

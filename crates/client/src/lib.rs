@@ -303,6 +303,7 @@ impl Hive {
                         Some(
                             "control_github_read"
                                 | "control_github_write"
+                                | "control.github.open_pr"
                                 | "control.github.merge_pr"
                                 | "control.github.workflow_dispatch"
                                 | "control.google"
