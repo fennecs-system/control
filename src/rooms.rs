@@ -229,7 +229,15 @@ impl Page {
             }
             html.push_str("</article>");
         }
-        html.push_str(&format!("</div><form class='conversation-composer' method='post' action='/room'><input type='hidden' name='channel' value='{room}'><textarea name='message' aria-label='Shared update' placeholder='Message {label}…' required maxlength='2000' rows='3'></textarea><div class='composer-footer'><span class='muted'>Shared update</span><button class='send-message' aria-label='Post update'>↑</button></div></form></section><aside class='room-details' aria-label='Room details'><h2>Active participants</h2><ul class='room-participants'>"));
+        let lens = if channel == "general" { "none" } else { channel };
+        let new_dm_label = if room == channel {
+            format!("New DM in #{channel}")
+        } else {
+            "New DM in thread".into()
+        };
+        html.push_str(&format!(
+            "</div><form class='conversation-composer' method='post' action='/room'><input type='hidden' name='channel' value='{room}'><textarea name='message' aria-label='Shared update' placeholder='Message {label}…' required maxlength='2000' rows='3'></textarea><div class='composer-footer'><span class='muted'>Shared update</span><button class='send-message' aria-label='Post update'>↑</button></div></form></section><aside class='room-details' aria-label='Room details'><form class='room-new-chat' method='post' action='/dms'><input type='hidden' name='room' value='{room}'><input type='hidden' name='lens' value='{lens}'><button>+ {new_dm_label}</button></form><section class='room-section'><h2>Active participants</h2><ul class='room-participants'>"
+        ));
         for (id, name, status) in &self.active {
             html.push_str(&format!("<li><a href='/dm/{}'><span class='dot' aria-hidden='true'></span><span>{}<small>{status}</small></span></a></li>", escape(id), escape(name)));
         }
@@ -247,7 +255,10 @@ impl Page {
                     .any(|(active, _, _)| chat["id"].as_str() == Some(active.as_str()))
             })
             .collect::<Vec<_>>();
-        html.push_str(&format!("</ul><details class='room-linked-dms'><summary>Linked DMs <small>{}</small></summary><nav class='room-links' aria-label='Linked DMs'>", linked.len()));
+        html.push_str(&format!(
+            "</ul></section><details class='room-section room-linked-dms'><summary>Linked DMs <small>{}</small></summary><nav class='room-links' aria-label='Linked DMs'>",
+            linked.len()
+        ));
         for chat in &linked {
             let id = chat["id"].as_str().unwrap();
             html.push_str(&format!(
@@ -261,7 +272,7 @@ impl Page {
         }
         html.push_str("</nav></details>");
         html.push_str(&self.claims.render(room));
-        html.push_str(&format!("<form class='room-new-chat' method='post' action='/dms'><input type='hidden' name='room' value='{room}'><input type='hidden' name='lens' value='{}'><button>+ {}</button></form></aside></div>", if channel == "general" { "none" } else { channel }, if room == channel { format!("New task in #{channel}") } else { "New DM in this thread".into() }));
+        html.push_str("</aside></div>");
         html
     }
 }

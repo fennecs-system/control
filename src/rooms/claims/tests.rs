@@ -399,3 +399,52 @@ fn a_wrong_claim_shape_names_the_field_and_shows_a_valid_acquire() {
     }
     assert!(state.collective.claims.is_empty());
 }
+
+#[test]
+fn claims_panel_collapses_when_empty_and_expands_for_live_claims_or_notice() {
+    let (mut state, a, _) = setup();
+
+    let empty = Panel::of(&state, "general").render("general");
+    assert!(
+        empty.starts_with(
+            "<details class='room-section room-claims-section'><summary>Claims <small>0</small></summary>"
+        ),
+        "{empty}"
+    );
+    assert!(!empty.contains(" open"), "{empty}");
+    assert!(empty.contains("<p class='room-claims-empty muted'>No live claims.</p></details>"));
+
+    *state.collective.notice = "Claim already released.".into();
+    let with_notice = Panel::of(&state, "general").render("general");
+    assert!(
+        with_notice.starts_with(
+            "<details class='room-section room-claims-section' open><summary>Claims <small>0</small></summary>"
+        ),
+        "{with_notice}"
+    );
+    assert!(with_notice.contains("<p class='room-claims-notice muted' role='status'>Claim already released.</p>"));
+    state.collective.notice.clear();
+
+    claim(
+        &mut state,
+        &a,
+        json!({"key":"bridge","action":"acquire","note":"repairing piers"}),
+    );
+    let with_idle_claim = Panel::of(&state, "general").render("general");
+    assert!(
+        with_idle_claim.starts_with(
+            "<details class='room-section room-claims-section' open><summary>Claims <small>1</small></summary>"
+        ),
+        "{with_idle_claim}"
+    );
+    assert!(with_idle_claim.contains("<ul class='room-claims'>"));
+    assert!(with_idle_claim.contains("<strong>bridge</strong>"));
+    assert!(with_idle_claim.contains("working"));
+    assert!(with_idle_claim.contains("<p class='room-claim-note preserve muted'>repairing piers</p>"));
+    assert!(with_idle_claim.contains("<button>Release claim</button>"));
+
+    crate::chat::send(&mut state, &a, "Keep repairing", "test").unwrap();
+    let with_active_claim = Panel::of(&state, "general").render("general");
+    assert!(with_active_claim.contains("<details class='room-section room-claims-section' open>"));
+    assert!(!with_active_claim.contains("Release claim"));
+}

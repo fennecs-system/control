@@ -709,15 +709,23 @@ impl Panel {
         }
     }
     pub(crate) fn render(&self, room: &str) -> String {
-        let mut html = String::from("<h2>Claims</h2>");
+        let open = if self.claims.is_empty() && self.notice.is_empty() {
+            ""
+        } else {
+            " open"
+        };
+        let mut html = format!(
+            "<details class='room-section room-claims-section'{open}><summary>Claims <small>{}</small></summary>",
+            self.claims.len()
+        );
         if !self.notice.is_empty() {
             html.push_str(&format!(
-                "<p class='muted' role='status'>{}</p>",
+                "<p class='room-claims-notice muted' role='status'>{}</p>",
                 crate::escape(&self.notice)
             ));
         }
         if self.claims.is_empty() {
-            html.push_str("<p class='muted'>No live claims.</p>");
+            html.push_str("<p class='room-claims-empty muted'>No live claims.</p></details>");
             return html;
         }
         html.push_str("<ul class='room-claims'>");
@@ -728,21 +736,28 @@ impl Panel {
                 .as_str()
                 .map_or(String::new(), |key| format!(" on {}", crate::escape(key)));
             html.push_str(&format!(
-                "<li><strong>{}</strong> <small>{}{blocked} · {owner} · r{}</small>",
+                "<li><div class='room-claim-head'><strong>{}</strong><small>{}{blocked} · {owner} · r{}</small></div>",
                 text("key"),
                 text("status"),
                 claim["revision"]
             ));
             if !claim["note"].as_str().unwrap_or_default().is_empty() {
-                html.push_str(&format!("<p class='preserve muted'>{}</p>", text("note")));
+                html.push_str(&format!(
+                    "<p class='room-claim-note preserve muted'>{}</p>",
+                    text("note")
+                ));
             }
             if claim["abandoned"] == true || claim["owner_idle"] == true {
-                html.push_str(&format!("<form method='post' action='/room-claim-release'><input type='hidden' name='channel' value='{}'><input type='hidden' name='key' value='{}'><input type='hidden' name='revision' value='{}'><button>Release claim</button></form>",
-                    crate::escape(room), text("key"), claim["revision"]));
+                html.push_str(&format!(
+                    "<form class='room-claim-release' method='post' action='/room-claim-release'><input type='hidden' name='channel' value='{}'><input type='hidden' name='key' value='{}'><input type='hidden' name='revision' value='{}'><button>Release claim</button></form>",
+                    crate::escape(room),
+                    text("key"),
+                    claim["revision"]
+                ));
             }
             html.push_str("</li>");
         }
-        html.push_str("</ul>");
+        html.push_str("</ul></details>");
         html
     }
 }
