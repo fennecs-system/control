@@ -55,7 +55,7 @@ Semantic washes:
 ## 4. Global Chrome, Headers & Breadcrumbs
 
 ### Top Header (`header` in `assets/index.html`)
-- Height: `73px` desktop (`50px` mobile `<= 720px` or height `<= 580px`), sticky, `border-bottom: 1px solid var(--line)`, `padding: 0 38px` desktop (`12px 16px` mobile).
+- Height: `73px` desktop (`height: auto; min-height: 50px` with `44×44px` toggle at `<= 720px` width or `<= 580px` height), sticky, `border-bottom: 1px solid var(--line)`, `padding: 0 38px` desktop (`12px 16px` mobile).
 - **Left cluster (`.header-left`):**
   1. Sidebar toggle (`.panel-toggle`, `30×30px` desktop, `44×44px` mobile)
   2. **Clickable Breadcrumb (`.header-context`)** — present and consistent on **every** page (Manage pages do not use a different header style).
@@ -100,7 +100,7 @@ All toolbar, header, and section-heading buttons share **one consistent scale**:
 | --- | --- | --- | --- |
 | Primary CTA | `button.primary`, `a.primary`, `summary.primary` | `min-height: 32px`, `padding: 6px 14px`, `font-size: 13px`, `line-height: 1.4` | `--purple` bg, `#171121` ink, `1px solid var(--purple)`, `radius: 3px` |
 | Secondary / Default | `button`, `.secondary` | `min-height: 32px`, `padding: 6px 12px`, `font-size: 13px`, `line-height: 1.4` | `--panel` bg, `--text` ink, `1px solid var(--line)`, hover border `--purple` |
-| Icon / Overflow trigger | `.panel-toggle`, `.dm-menu > summary`, `.tool-search-clear` | `32px–34px` square/compact | transparent or `--panel`, `--muted` ink, hover `--purple` |
+| Icon / Overflow trigger | `.panel-toggle`, `.dm-menu > summary`, `.tool-search-clear` | `28px–32px` square/compact (`.panel-toggle`: `30×30px` desktop, `44×44px` mobile) | transparent or `--panel`, `--muted` ink, hover `--purple` |
 
 Rules:
 - At most **one** `.primary` CTA per visible card or heading row.

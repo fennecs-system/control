@@ -46,6 +46,10 @@ pub fn new_dm_link(current: bool) -> String {
     )
 }
 
+pub fn sidebar_footer() -> &'static str {
+    "<div class=\"sidebar-bottom\"><div class=\"profile\"><span class=\"avatar\">OP</span><div>Operator</div></div><a class=\"node-link\" href=\"/?view=nodes\"><span class=\"node-indicator\" aria-hidden=\"true\"></span>Local</a></div>"
+}
+
 pub fn primary(view: &str) -> String {
     let current = if managed(view) {
         "manage"

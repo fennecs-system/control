@@ -767,6 +767,13 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         "{nav_icon}"
     );
 
+    let dms_container = rule(".sidebar-dms");
+    assert!(
+        dms_container.contains("--dm-row-pad-x:10px")
+            && dms_container.contains("--dm-icon-w:16px")
+            && dms_container.contains("--dm-icon-gap:10px"),
+        "{dms_container}"
+    );
     let sidebar_dms = rule(".sidebar>.sidebar-dms");
     assert!(
         sidebar_dms.contains("min-height:120px") && sidebar_dms.contains("overflow-y:auto"),
@@ -776,7 +783,8 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
     let dm_link = rule(".sidebar-dm-link");
     assert!(
         dm_link.contains("min-height:28px")
-            && dm_link.contains("padding:4px 10px 4px 36px")
+            && dm_link
+                .contains("padding:4px 10px 4px calc(var(--dm-row-pad-x) + var(--dm-icon-w) + var(--dm-icon-gap))")
             && dm_link.contains("font-size:12.5px")
             && dm_link.contains("line-height:1.4")
             && dm_link.contains("border-radius:4px"),
@@ -786,17 +794,35 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
     let branch_summary = rule(".sidebar-dm-branch>summary");
     assert!(
         branch_summary.contains("min-height:28px")
-            && branch_summary.contains("padding-left:10px")
+            && branch_summary.contains("padding-left:var(--dm-row-pad-x)")
             && branch_summary.contains("border-radius:4px"),
         "{branch_summary}"
     );
     let branch_caret = rule(".sidebar-dm-branch>summary::before");
     assert!(
-        branch_caret.contains("flex:0 0 16px") && branch_caret.contains("text-align:center"),
+        branch_caret.contains("flex:0 0 var(--dm-icon-w)") && branch_caret.contains("text-align:center"),
         "{branch_caret}"
     );
     let branch_link = rule(".sidebar-dm-branch>summary>.sidebar-dm-link");
-    assert!(branch_link.contains("padding:4px 10px 4px 10px"), "{branch_link}");
+    assert!(
+        branch_link.contains("padding:4px 10px 4px var(--dm-icon-gap)"),
+        "{branch_link}"
+    );
+
+    let dm_children = rule(".sidebar-dm-children");
+    assert!(
+        dm_children.contains("--dm-row-pad-x:4px")
+            && dm_children.contains("--dm-icon-w:12px")
+            && dm_children.contains("--dm-icon-gap:4px"),
+        "{dm_children}"
+    );
+    let nested_leaf = rule(".sidebar-dm-children .sidebar-dm-link");
+    let nested_branch_link = rule(".sidebar-dm-children .sidebar-dm-branch>summary>.sidebar-dm-link");
+    assert!(
+        nested_leaf.contains("padding:3px 10px 3px calc(var(--dm-row-pad-x) + var(--dm-icon-w) + var(--dm-icon-gap))")
+            && nested_branch_link.contains("padding:3px 10px 3px var(--dm-icon-gap)"),
+        "Nested leaves and branches must share identical text-start inset: {nested_leaf} / {nested_branch_link}"
+    );
 
     let attention_dot = rule(".dm-attention-dot");
     let attention_pulse = rule("@keyframes dm-attention-pulse");
@@ -813,7 +839,8 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         view_all.contains("justify-content:flex-start")
             && !view_all.contains("justify-content:center")
             && view_all.contains("min-height:30px")
-            && view_all.contains("padding:5px 10px 5px 36px")
+            && view_all
+                .contains("padding:5px 10px 5px calc(var(--dm-row-pad-x) + var(--dm-icon-w) + var(--dm-icon-gap))")
             && view_all.contains("font-size:12.5px")
             && view_all.contains("line-height:1.4"),
         "{view_all}"
@@ -849,9 +876,38 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         "{node_indicator}"
     );
 
+    let template = include_str!("../../assets/index.html");
+    assert_eq!(
+        template.matches("{{sidebar_footer}}").count(),
+        2,
+        "Desktop sidebar and mobile workspace menu must render the Operator/Local footer from one shared placeholder"
+    );
     assert!(
-        css.contains("@media(max-width:720px),(max-height:580px){"),
-        "navigation.css must switch to mobile drawer at <=720px width or <=580px height (200% zoom)"
+        !template.contains("class=\"sidebar-bottom\""),
+        "index.html must not duplicate literal sidebar-bottom markup"
+    );
+
+    let mobile_block = css
+        .split_once("@media(max-width:720px),(max-height:580px){")
+        .expect("navigation.css must switch to mobile drawer at <=720px width or <=580px height (200% zoom)")
+        .1
+        .split_once("\n}")
+        .expect("closing mobile media block")
+        .0;
+    assert!(
+        mobile_block.contains(".body-grid.with-section-nav{grid-template-columns:minmax(0,1fr)}"),
+        "Short-wide zoomed viewports must collapse with-section-nav to a single column: {mobile_block}"
+    );
+    assert!(
+        mobile_block.contains(".workspace-menu .sidebar-dm-branch>summary::before{flex:0 0 44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}"),
+        "Mobile DM disclosure caret must have a 44x44px hit target: {mobile_block}"
+    );
+    assert!(
+        mobile_block.contains(".header-context{")
+            && mobile_block.contains("flex-wrap:wrap")
+            && mobile_block.contains("white-space:normal")
+            && mobile_block.contains("overflow:visible"),
+        "Mobile breadcrumbs must wrap cleanly without clipping focusable links: {mobile_block}"
     );
     assert!(
         workspace.contains("@media(max-width:720px),(max-height:580px){"),
