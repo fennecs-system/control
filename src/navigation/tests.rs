@@ -702,8 +702,26 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
 
     let toggle = rule(".panel-toggle");
     assert!(
-        toggle.contains("width:30px") && toggle.contains("height:30px"),
+        toggle.contains("width:30px")
+            && toggle.contains("height:30px")
+            && toggle.contains("border:1px solid transparent")
+            && toggle.contains("background:transparent"),
         "{toggle}"
+    );
+    let toggle_active = css
+        .lines()
+        .find(|line| line.starts_with(".panel-toggle:hover,"))
+        .expect("missing .panel-toggle hover/active rule");
+    assert!(
+        toggle_active.contains("color:var(--purple)")
+            && toggle_active.contains("border-color:transparent")
+            && toggle_active.contains("background:#b5a0ff14"),
+        "{toggle_active}"
+    );
+    let toggle_focus = rule(".panel-toggle:focus-visible");
+    assert!(
+        toggle_focus.contains("outline:2px solid var(--purple)"),
+        "{toggle_focus}"
     );
 
     let sidebar = rule(".sidebar");

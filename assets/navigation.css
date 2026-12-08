@@ -4,9 +4,11 @@
 .shell>header{position:sticky;top:0;z-index:8;background:var(--bg);padding:0 38px}
 .header-left,.header-right{display:flex;align-items:center;gap:16px;min-width:0}
 .sidebar-toggle{flex-shrink:0}
-.panel-toggle{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:30px;height:30px;padding:0;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--muted);list-style:none;cursor:pointer}
+.panel-toggle{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--muted);list-style:none;cursor:pointer}
+button.panel-toggle{padding:0;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--muted)}
 .panel-toggle::-webkit-details-marker{display:none}
-.panel-toggle:hover,.panel-toggle:focus-visible,.sidebar-toggle[open]>.panel-toggle{color:var(--purple);border-color:#b5a0ff55;background:#b5a0ff14}
+.panel-toggle:hover,.panel-toggle:focus-visible,button.panel-toggle:hover,button.panel-toggle:focus-visible,.sidebar-toggle[open]>.panel-toggle{color:var(--purple);border-color:transparent;background:#b5a0ff14}
+.panel-toggle:focus-visible{outline:2px solid var(--purple);outline-offset:2px}
 .panel-icon{position:relative;flex-shrink:0;width:16px;height:13px;border:1px solid currentColor;border-radius:2px}
 .panel-icon::before{content:"";position:absolute;inset:0 auto 0 4px;border-inline-start:1px solid currentColor}
 .workspace-menu-toggle{display:none}

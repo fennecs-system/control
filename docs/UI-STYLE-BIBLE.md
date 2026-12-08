@@ -100,9 +100,10 @@ All toolbar, header, and section-heading buttons share **one consistent scale**:
 | --- | --- | --- | --- |
 | Primary CTA | `button.primary`, `a.primary`, `summary.primary` | `min-height: 32px`, `padding: 6px 14px`, `font-size: 13px`, `line-height: 1.4` | `--purple` bg, `#171121` ink, `1px solid var(--purple)`, `radius: 3px` |
 | Secondary / Default | `button`, `.secondary` | `min-height: 32px`, `padding: 6px 12px`, `font-size: 13px`, `line-height: 1.4` | `--panel` bg, `--text` ink, `1px solid var(--line)`, hover border `--purple` |
-| Icon / Overflow trigger | `.panel-toggle`, `.dm-menu > summary`, `.tool-search-clear` | `28px–32px` square/compact (`.panel-toggle`: `30×30px` desktop, `44×44px` mobile) | transparent or `--panel`, `--muted` ink, hover `--purple` |
+| Icon / Overflow trigger | `.panel-toggle`, `.dm-menu > summary`, `.tool-search-clear` | `28px–32px` square/compact (`.panel-toggle`: `30×30px` desktop, `44×44px` mobile) | borderless/transparent at rest, `--muted` ink, subtle `#b5a0ff14` fill + `--purple` ink on hover/focus/active |
 
 Rules:
+- Well-understood icon-only chrome toggles without text (such as sidebar `[ . |  ]`, right-panel `[  | . ]`, and overflow `⋯`) stay borderless at rest (`border-color: transparent; background: transparent`) and light up with subtle accent fill on hover, focus, or active state.
 - At most **one** `.primary` CTA per visible card or heading row.
 - Sibling status pills and buttons in the same bar (`.vault-bar-actions`: `locked` + `Unlock`, or `Unlocked · 9 min 40 s`) **must share the exact same `32px` height and baseline alignment**.
 - Destructive forms (`Remove`, `Delete`, `Stop`, `Disconnect`) use secondary styling (never `.primary`) and carry `data-confirm="..."`.
