@@ -624,10 +624,19 @@ pub(crate) fn prune_tool(
     Ok(serde_json::to_value(report).expect("prune report serializes"))
 }
 
-/// Store-level operator delete: mutates and saves under lock (capturing only
-/// lightweight `Referenced` IDs, never holding a `State` clone across disk I/O),
-/// then reclaims orphaned disk files outside the state lock.
+/// Store-level operator delete: applies and stages under lock (capturing only
+/// lightweight `Referenced` IDs), releases the state lock before waiting for
+/// disk durability (`Store::commit`), and reclaims orphaned disk files outside
+/// the state lock.
 pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Result<Value, &'static str> {
+    delete_store_with(store, arguments, crate::storage::submit)
+}
+
+fn delete_store_with(
+    store: &crate::store::Store,
+    arguments: &Value,
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> Result<Value, &'static str> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Input {
@@ -638,24 +647,57 @@ pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Re
     fn default_true() -> bool {
         true
     }
+    enum Refusal {
+        Error(&'static str),
+        NeedsArchiveReset,
+    }
     let input: Input =
         serde_json::from_value(arguments.clone()).map_err(|_| "Expected chat id and optional include_children.")?;
-    let (summary, refs) = store
-        .write(|state| {
-            let snapshot = state.clone();
-            let summary = delete_chat(state, &input.id, input.include_children)?;
-            let saved = if summary.deleted_archived_runs > 0 {
-                crate::storage::compact_reset_archive(state)
-            } else {
-                crate::storage::save(state)
-            };
-            if saved.is_err() {
-                *state = snapshot;
-                return Err("Could not save chat deletion to disk.");
-            }
-            Ok((summary, Referenced::of(state)))
-        })
-        .map_err(|_| "State unavailable")??;
+    let committed = store
+        .commit_with(
+            |state, _| {
+                let snapshot = state.clone();
+                let summary = delete_chat(state, &input.id, input.include_children).map_err(Refusal::Error)?;
+                if summary.deleted_archived_runs > 0 {
+                    *state = snapshot;
+                    return Err(Refusal::NeedsArchiveReset);
+                }
+                Ok(crate::store::Applied {
+                    answer: (summary, Referenced::of(state)),
+                    effects: crate::application::effects::Effects::none(),
+                    undo: move |state: &mut State| *state = snapshot,
+                })
+            },
+            submit,
+            || {},
+        )
+        .map_err(|_| "State unavailable")?;
+    let (summary, refs) = match committed {
+        crate::store::Commit::Saved(result) => result,
+        crate::store::Commit::Refused(Refusal::Error(message), seen) => {
+            seen.wait();
+            return Err(message);
+        }
+        crate::store::Commit::Refused(Refusal::NeedsArchiveReset, _) => store
+            .write(|state| {
+                let snapshot = state.clone();
+                let summary = delete_chat(state, &input.id, input.include_children)?;
+                let saved = if summary.deleted_archived_runs > 0 {
+                    crate::storage::compact_reset_archive(state)
+                } else {
+                    crate::storage::save(state)
+                };
+                if saved.is_err() {
+                    *state = snapshot;
+                    return Err("Could not save chat deletion to disk.");
+                }
+                Ok((summary, Referenced::of(state)))
+            })
+            .map_err(|_| "State unavailable")??,
+        crate::store::Commit::NotSaved(_) | crate::store::Commit::NotYet(_, _) => {
+            return Err("Could not save chat deletion to disk.");
+        }
+    };
     let disk = if cfg!(test) {
         PruneReport::default()
     } else {
@@ -671,10 +713,19 @@ pub(crate) fn delete_store(store: &crate::store::Store, arguments: &Value) -> Re
     }))
 }
 
-/// Store-level operator prune: optionally deletes finished chats under lock,
-/// computes lightweight `Referenced` IDs without pinning a `State` clone,
-/// then reclaims orphaned disk files outside the state lock.
+/// Store-level operator prune: optionally deletes finished chats via off-lock
+/// `Store::commit`, computes lightweight `Referenced` IDs without pinning a
+/// `State` clone across disk I/O, then reclaims orphaned disk files outside
+/// the state lock.
 pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Result<Value, &'static str> {
+    prune_store_with(store, arguments, crate::storage::submit)
+}
+
+fn prune_store_with(
+    store: &crate::store::Store,
+    arguments: &Value,
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> Result<Value, &'static str> {
     #[derive(Deserialize, Default)]
     #[serde(deny_unknown_fields)]
     struct Input {
@@ -683,6 +734,10 @@ pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Res
         #[serde(default)]
         dry_run: bool,
     }
+    enum Refusal {
+        Unchanged(Box<Referenced>),
+        NeedsArchiveReset,
+    }
     let input: Input = if arguments.is_null() {
         Input::default()
     } else {
@@ -690,22 +745,55 @@ pub(crate) fn prune_store(store: &crate::store::Store, arguments: &Value) -> Res
             .map_err(|_| "Expected optional delete_finished_chats and dry_run booleans.")?
     };
     let (deleted, refs) = if input.delete_finished_chats && !input.dry_run {
-        store
-            .write(|state| {
-                let snapshot = state.clone();
-                let deleted = delete_finished_chats(state);
-                let saved = if deleted.deleted_archived_runs > 0 {
-                    crate::storage::compact_reset_archive(state)
-                } else {
-                    crate::storage::save(state)
-                };
-                if saved.is_err() {
-                    *state = snapshot;
-                    return Err("Could not save pruned state to disk.");
-                }
-                Ok((deleted, Referenced::of(state)))
-            })
-            .map_err(|_| "State unavailable")??
+        let committed = store
+            .commit_with(
+                |state, _| {
+                    let snapshot = state.clone();
+                    let deleted = delete_finished_chats(state);
+                    if deleted.deleted_chats == 0 && deleted.deleted_runs == 0 {
+                        *state = snapshot;
+                        return Err(Refusal::Unchanged(Box::new(Referenced::of(state))));
+                    }
+                    if deleted.deleted_archived_runs > 0 {
+                        *state = snapshot;
+                        return Err(Refusal::NeedsArchiveReset);
+                    }
+                    Ok(crate::store::Applied {
+                        answer: (deleted, Referenced::of(state)),
+                        effects: crate::application::effects::Effects::none(),
+                        undo: move |state: &mut State| *state = snapshot,
+                    })
+                },
+                submit,
+                || {},
+            )
+            .map_err(|_| "State unavailable")?;
+        match committed {
+            crate::store::Commit::Saved(result) => result,
+            crate::store::Commit::Refused(Refusal::Unchanged(refs), seen) => {
+                seen.wait();
+                (DeleteSummary::default(), *refs)
+            }
+            crate::store::Commit::Refused(Refusal::NeedsArchiveReset, _) => store
+                .write(|state| {
+                    let snapshot = state.clone();
+                    let deleted = delete_finished_chats(state);
+                    let saved = if deleted.deleted_archived_runs > 0 {
+                        crate::storage::compact_reset_archive(state)
+                    } else {
+                        crate::storage::save(state)
+                    };
+                    if saved.is_err() {
+                        *state = snapshot;
+                        return Err("Could not save pruned state to disk.");
+                    }
+                    Ok((deleted, Referenced::of(state)))
+                })
+                .map_err(|_| "State unavailable")??,
+            crate::store::Commit::NotSaved(_) | crate::store::Commit::NotYet(_, _) => {
+                return Err("Could not save pruned state to disk.");
+            }
+        }
     } else if input.delete_finished_chats && input.dry_run {
         let mut preview = store.read(Clone::clone).map_err(|_| "State unavailable")?;
         let deleted = delete_finished_chats(&mut preview);

@@ -546,12 +546,11 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
     Ok(result)
 }
 
-fn change_access(
+fn apply_access(
     state: &mut State,
     fields: &std::collections::HashMap<String, String>,
     issued: u64,
-    save: impl FnOnce(&mut State) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<control_journal::snapshot::Part<Vec<Grant>>> {
     let old = state.web_grants.clone();
     if let Some(id) = fields.get("revoke") {
         state.web_grants.retain(|g| &g.id != id);
@@ -600,6 +599,17 @@ fn change_access(
         });
         *state.web_grants = retained;
     }
+    Ok(old)
+}
+
+#[cfg(test)]
+fn change_access(
+    state: &mut State,
+    fields: &std::collections::HashMap<String, String>,
+    issued: u64,
+    save: impl FnOnce(&mut State) -> io::Result<()>,
+) -> io::Result<()> {
+    let old = apply_access(state, fields, issued)?;
     if let Err(error) = save(state) {
         state.web_grants = old;
         return Err(error);
@@ -607,55 +617,112 @@ fn change_access(
     Ok(())
 }
 
+fn view_access(
+    state: &State,
+    current: u64,
+) -> (
+    Vec<control_web::browser::ChatOption>,
+    Vec<control_web::browser::WebGrantRow>,
+) {
+    let chats = state
+        .chats
+        .iter()
+        .zip(crate::callsigns::all(&state.chats))
+        .map(|(c, callsign)| control_web::browser::ChatOption {
+            id: c.id.clone(),
+            label: crate::callsigns::label(c, callsign).into_owned(),
+        })
+        .collect::<Vec<_>>();
+    let grants = state
+        .web_grants
+        .iter()
+        .filter(|g| g.expires > current)
+        .map(|g| control_web::browser::WebGrantRow {
+            id: g.id.clone(),
+            origin: g.origin.0.clone(),
+            chat: g.chat.clone(),
+            remaining_seconds: g.expires.saturating_sub(current),
+        })
+        .collect::<Vec<_>>();
+    (chats, grants)
+}
+
 /// This route runs only behind the authenticated local-operator HTTP gate.
 pub(crate) fn http(shared: &Store, method: &str, path: &str, body: &[u8]) -> Option<crate::server::routes::Response> {
+    http_with(shared, method, path, body, crate::storage::submit)
+}
+
+fn http_with(
+    shared: &Store,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    submit: impl FnOnce(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+) -> Option<crate::server::routes::Response> {
     if path != "/tools/browser/access" {
         return None;
     }
-    let result = (|| -> io::Result<String> {
-        // The page leaves once the change it shows is durable.
-        let (chats, grants) = shared
-            .staged(|state, stage| {
-                let current = now();
-                if method == "POST" {
-                    let fields = crate::fields(&String::from_utf8_lossy(body));
-                    change_access(state, &fields, current, |state| stage.save(state))?;
-                } else if method != "GET" {
-                    return Err(io::Error::other("Use GET or POST"));
+    let current = now();
+    let (status, page) = match method {
+        "GET" => match shared.read_seen(|state| view_access(state, current)) {
+            Ok(((chats, grants), seen)) => {
+                seen.wait();
+                (
+                    "200 OK",
+                    crate::shell("browser", &control_web::browser::web_access_page(&chats, &grants)),
+                )
+            }
+            Err(_) => {
+                let mut reply = Vec::new();
+                crate::unavailable(&mut reply);
+                return Some(crate::server::routes::Response::Built(reply));
+            }
+        },
+        "POST" => {
+            let fields = crate::fields(&String::from_utf8_lossy(body));
+            let committed = shared.commit_with(
+                |state, _| -> io::Result<_> {
+                    let old = apply_access(state, &fields, current)?;
+                    let view = view_access(state, current);
+                    Ok(crate::store::Applied {
+                        answer: view,
+                        effects: crate::application::effects::Effects::none(),
+                        undo: move |state: &mut State| state.web_grants = old,
+                    })
+                },
+                submit,
+                || {},
+            );
+            match committed {
+                Ok(crate::store::Commit::Saved((chats, grants))) => (
+                    "200 OK",
+                    crate::shell("browser", &control_web::browser::web_access_page(&chats, &grants)),
+                ),
+                Ok(crate::store::Commit::Refused(error, seen)) => {
+                    seen.wait();
+                    (
+                        "400 Bad Request",
+                        crate::error_page(&error.to_string(), "/tools/browser/access"),
+                    )
                 }
-                let chats = state
-                    .chats
-                    .iter()
-                    .zip(crate::callsigns::all(&state.chats))
-                    .map(|(c, callsign)| control_web::browser::ChatOption {
-                        id: c.id.clone(),
-                        label: crate::callsigns::label(c, callsign).into_owned(),
-                    })
-                    .collect::<Vec<_>>();
-                let grants = state
-                    .web_grants
-                    .iter()
-                    .filter(|g| g.expires > current)
-                    .map(|g| control_web::browser::WebGrantRow {
-                        id: g.id.clone(),
-                        origin: g.origin.0.clone(),
-                        chat: g.chat.clone(),
-                        remaining_seconds: g.expires.saturating_sub(current),
-                    })
-                    .collect::<Vec<_>>();
-                Ok((chats, grants))
-            })?
-            .wait()??;
-        Ok(crate::shell(
-            "browser",
-            &control_web::browser::web_access_page(&chats, &grants),
-        ))
-    })();
-    let (status, page) = match result {
-        Ok(page) => ("200 OK", page),
-        Err(error) => (
+                Ok(crate::store::Commit::NotSaved(error)) => (
+                    "400 Bad Request",
+                    crate::error_page(&error.to_string(), "/tools/browser/access"),
+                ),
+                Ok(crate::store::Commit::NotYet(_, unsaved)) => (
+                    "503 Service Unavailable",
+                    crate::error_page(&unsaved.to_string(), "/tools/browser/access"),
+                ),
+                Err(_) => {
+                    let mut reply = Vec::new();
+                    crate::unavailable(&mut reply);
+                    return Some(crate::server::routes::Response::Built(reply));
+                }
+            }
+        }
+        _ => (
             "400 Bad Request",
-            crate::error_page(&error.to_string(), "/tools/browser/access"),
+            crate::error_page("Use GET or POST", "/tools/browser/access"),
         ),
     };
     Some(crate::server::routes::Response::built(
