@@ -70,13 +70,13 @@ fn initial_pending_requests_preselect_requests_tab_when_closed() {
 
 #[test]
 fn resizing_into_overlay_moves_focus_into_sidebar_when_outside() {
-    // Open docked on desktop -> resize into overlay width while focus was on
-    // the chat composer or header outside the sidebar.
-    let before = should_mark_shell_inert(true, is_overlay_width(1280.0), false);
+    // Open docked on desktop -> resize into overlay width or zoomed short height
+    // while focus was on the chat composer or header outside the sidebar.
+    let before = should_mark_shell_inert(true, is_overlay_dimensions(1280.0, 720.0), false);
     assert!(!before);
     assert!(!should_focus_overlay_panel(before, false));
 
-    let after = should_mark_shell_inert(true, is_overlay_width(1024.0), false);
+    let after = should_mark_shell_inert(true, is_overlay_dimensions(1024.0, 720.0), false);
     assert!(after);
     assert!(
         should_focus_overlay_panel(after, false),
@@ -87,17 +87,23 @@ fn resizing_into_overlay_moves_focus_into_sidebar_when_outside() {
         "focus already inside the sidebar is preserved across resize"
     );
 
+    let zoomed_short = should_mark_shell_inert(true, is_overlay_dimensions(1280.0, 550.0), false);
+    assert!(zoomed_short);
+    assert!(should_focus_overlay_panel(zoomed_short, false));
+
     // Resizing while in expanded focus mode leaves the pinned composer interactive.
-    let expanded = should_mark_shell_inert(true, is_overlay_width(1024.0), true);
+    let expanded = should_mark_shell_inert(true, is_overlay_dimensions(1024.0, 720.0), true);
     assert!(!expanded);
     assert!(!should_focus_overlay_panel(expanded, false));
 }
 
 #[test]
 fn overlay_inert_and_escape_close_follow_viewport_and_focus_context() {
-    assert!(is_overlay_width(320.0));
-    assert!(is_overlay_width(1100.0));
-    assert!(!is_overlay_width(1101.0));
+    assert!(is_overlay_dimensions(320.0, 640.0));
+    assert!(is_overlay_dimensions(1100.0, 720.0));
+    assert!(is_overlay_dimensions(1280.0, 550.0));
+    assert!(!is_overlay_dimensions(1280.0, 720.0));
+    assert!(!is_overlay_dimensions(1101.0, 581.0));
 
     assert!(should_mark_shell_inert(true, true, false));
     assert!(

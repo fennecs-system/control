@@ -31,9 +31,10 @@ struct Reading {
     queued: Cell<bool>,
 }
 
-/// Breakpoint (in CSS pixels) at or below which `.dm-right-sidebar` overlays
-/// the DM shell instead of docking beside it (matches `@media(max-width:1100px)`).
+/// Breakpoints (in CSS pixels) at or below which `.dm-right-sidebar` overlays
+/// the DM shell instead of docking beside it (matches `@media(max-width:1100px),(max-height:580px)`).
 pub(crate) const OVERLAY_MAX_WIDTH: f64 = 1100.0;
+pub(crate) const OVERLAY_MAX_HEIGHT: f64 = 580.0;
 
 /// Which section of the unified DM right-hand sidebar is active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +90,10 @@ pub(crate) fn request_badge_text(current: usize) -> Option<String> {
     (current > 0).then(|| current.to_string())
 }
 
-/// Whether the viewport width puts `.dm-right-sidebar` into overlay mode.
-pub(crate) fn is_overlay_width(viewport_width: f64) -> bool {
-    viewport_width <= OVERLAY_MAX_WIDTH
+/// Whether viewport dimensions put `.dm-right-sidebar` into overlay mode
+/// (either narrow width `<= 1100px` or short zoomed height `<= 580px`).
+pub(crate) fn is_overlay_dimensions(width: f64, height: f64) -> bool {
+    width <= OVERLAY_MAX_WIDTH || height <= OVERLAY_MAX_HEIGHT
 }
 
 /// Whether covered shell controls behind the right sidebar should be marked
@@ -137,9 +139,12 @@ pub(crate) fn should_close_on_escape(
 
 fn current_overlay_mode() -> bool {
     web_sys::window()
-        .and_then(|window| window.inner_width().ok())
-        .and_then(|width| width.as_f64())
-        .is_some_and(is_overlay_width)
+        .and_then(|window| {
+            let width = window.inner_width().ok()?.as_f64()?;
+            let height = window.inner_height().ok()?.as_f64()?;
+            Some(is_overlay_dimensions(width, height))
+        })
+        .unwrap_or(false)
 }
 
 /// Switches the DM right-hand sidebar to `tab` when its radio input is present.
