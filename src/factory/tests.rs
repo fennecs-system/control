@@ -158,7 +158,11 @@ fn factory_http_and_mcp_routes_answer_graph_and_search() {
 
     let page_reply = FACTORY_PAGE.reply(&state, (String::new(), crate::Sidebar::Open));
     assert_eq!(page_reply.status, "200 OK");
+    assert_eq!(page_reply.policy, control_http::Policy::Client);
     assert!(page_reply.body.contains("/bots/factory.json"));
+    assert!(page_reply.body.contains(
+        "<a href='/?view=agents'>Bots</a><span class='slash' aria-hidden='true'>/</span><span>Factory</span>"
+    ));
 
     let search_rpc = crate::session_http::rpc(
         &mut state,

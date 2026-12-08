@@ -127,15 +127,20 @@ pub(crate) fn shell_with(view: &str, content: &str, sidebar: Sidebar) -> String 
         .replace("{{content}}", content)
 }
 /// Views whose `channel` is trusted, pre-rendered HTML from internal routes only.
-pub(crate) const INTERNAL_VIEWS: [&str; 8] = [
+pub(crate) const INTERNAL_VIEWS: [&str; 13] = [
     "session-list",
     "history",
+    "factory",
     "artifact-page",
     "browser",
     "tool-page",
     "knowledge-page",
     "lens-page",
     "persona-page",
+    "integrations-discord",
+    "integrations-github",
+    "integrations-google",
+    "integrations-google-docs",
 ];
 /// `GET /?view=…`: query values are untrusted, so internal HTML-carrying views fall back to Usage.
 #[cfg(test)]
@@ -275,7 +280,7 @@ impl Content {
         }
     }
 }
-const NODES: &str = "<span class='eyebrow'>NODES · PLANNED</span><h2>Nodes</h2><p class='muted'>Remote nodes are not connected.</p><div class='node-grid'><article><span class='node-icon'>⌘</span><h3>control.local</h3><p>This laptop</p><span class='tag'>local</span></article><article><span class='node-icon'>◇</span><h3>forge.tailnet</h3><p>Development · planned</p><span class='tag'>not connected</span></article><article><span class='node-icon'>◈</span><h3>archive.tailnet</h3><p>Knowledge · planned</p><span class='tag'>not connected</span></article></div>";
+const NODES: &str = "<h2>Nodes</h2><div class='node-grid'><article><span class='node-icon'>⌘</span><h3>control.local</h3><p class='muted'>This machine</p><span class='tag cyan'>local</span></article></div>";
 pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
     view: |state,
            OperatorPage {
@@ -535,10 +540,9 @@ pub(crate) fn google_with(view: &GoogleView, sidebar: Sidebar) -> String {
     let callback = escape(&view.callback);
     let setup_open = if view.connected == Some(true) { "" } else { " open" };
     shell_with(
-        "integrations",
+        "integrations-google",
         &format!(
-            "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
-             <div class='vault-topbar'><h2>Google Docs &amp; Sheets</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
+            "<div class='vault-topbar'><h2>Google Docs &amp; Sheets</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
              {note}{status_section}\
              <details class='record vault-details'{setup_open}><summary>OAuth setup</summary>\
              <p class='muted'>Redirect URI: <code>{callback}</code></p>\
@@ -559,9 +563,9 @@ pub(crate) fn google_documents_with(chats: &[(String, String)], sidebar: Sidebar
         "<label>Conversation<select name='chat_id' required><option value=''>Choose a DM</option>{options}</select></label>"
     );
     shell_with(
-        "integrations",
+        "integrations-google-docs",
         &format!(
-            "<p><a href='/google'>← Google Docs &amp; Sheets</a></p><h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
+            "<h2>Create, read or edit a document</h2><p>Choose the conversation whose document permissions apply. Missing access appears under Permissions → Requests.</p><details open><summary>Google Doc</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='doc'>{chat}<label>Document URL or id (existing documents)<input name='document'></label><label>Title (create only)<input name='title' maxlength='200'></label><label>Action<select name='action'><option value='create'>Create a document</option><option value='read' selected>Read</option><option value='append'>Append text</option><option value='replace'>Replace matching text</option></select></label><label>Text to add<textarea name='text'></textarea></label><label>Text to find (replace only)<input name='find'></label><button class='primary'>Run Doc operation</button></form></details><details><summary>Google Sheet</summary><form method='post' action='/google/document'><input type='hidden' name='kind' value='sheet'>{chat}<label>Spreadsheet URL or id<input name='document' required></label><label>Range<input name='range' placeholder='Sheet1!A1:C10' required></label><label>Action<select name='action'><option value='read'>Read cells</option><option value='append'>Append rows</option><option value='write'>Overwrite cells</option></select></label><label>Rows (paste cells from a spreadsheet)<textarea name='rows'></textarea></label><p class='muted'>One row per line; tabs separate cells. Values are stored as entered.</p><button class='primary'>Run Sheet operation</button></form></details>"
         ),
         sidebar,
     )

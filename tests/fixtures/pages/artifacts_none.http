@@ -1,6 +1,6 @@
 HTTP/1.1 200 OK
 Content-Type: text/html; charset=utf-8
-Content-Length: 4097
+Content-Length: 4188
 Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
@@ -21,7 +21,7 @@ Content-Security-Policy: default-src 'self'; script-src 'none'; connect-src 'sel
       </aside>
     </details>
     <button type="button" class="panel-toggle workspace-menu-toggle" popovertarget="workspace-menu" aria-label="Open workspace menu" title="Open workspace menu"><span class="panel-icon" aria-hidden="true"></span></button>
-    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context"></span></div><div class="header-right"><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
+    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context"><a href='/dms'>DMs</a><span class='slash' aria-hidden='true'>/</span><span>Artifacts</span></span></div><div class="header-right"><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
   <div class="body-grid "><main><section class='artifacts'><div class='section-heading'><h2>Artifacts</h2><a href='/dm/c-100-0'>Back to DM ↗</a></div><p class='muted'>No published files yet.</p></section><div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
 </div>
 <div class="workspace-menu" id="workspace-menu" role="dialog" aria-label="Workspace menu" popover>

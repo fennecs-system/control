@@ -144,3 +144,45 @@ fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
         "Internal views from a query fall back to Usage"
     );
 }
+
+#[test]
+fn breadcrumbs_and_integration_subpages_stay_consistent_and_clickable() {
+    assert_eq!(super::heading("agents"), "<span>Bots</span>");
+    assert_eq!(
+        super::heading("factory"),
+        "<a href='/?view=agents'>Bots</a><span class='slash' aria-hidden='true'>/</span><span>Factory</span>"
+    );
+    assert_eq!(
+        super::heading("history"),
+        "<a href='/?view=agents'>Bots</a><span class='slash' aria-hidden='true'>/</span><span>History</span>"
+    );
+    assert_eq!(
+        super::heading("nodes"),
+        "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><span>Nodes</span>"
+    );
+    assert_eq!(
+        super::heading("integrations-discord"),
+        "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><a href='/?view=integrations'>Integrations</a><span class='slash' aria-hidden='true'>/</span><span>Discord</span>"
+    );
+    assert_eq!(
+        super::heading("integrations-google-docs"),
+        "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><a href='/?view=integrations'>Integrations</a><span class='slash' aria-hidden='true'>/</span><a href='/google'>Google</a><span class='slash' aria-hidden='true'>/</span><span>Documents</span>"
+    );
+    assert!(super::primary("factory").contains("href='/?view=agents' aria-current='page'"));
+    for view in [
+        "integrations-discord",
+        "integrations-github",
+        "integrations-google",
+        "integrations-google-docs",
+    ] {
+        assert!(super::managed(view), "{view}");
+        assert!(super::primary(view).contains("href='/?view=manage' aria-current='location'"));
+        assert!(super::secondary(view).contains("href='/?view=integrations' aria-current='location'>Integrations</a>"));
+    }
+    let nodes = crate::render(&crate::State::default(), "nodes", "none", "");
+    assert!(nodes.contains("control.local") && nodes.contains("This machine"));
+    assert!(!nodes.contains("NODES · PLANNED") && !nodes.contains("forge.tailnet"));
+    let permissions = crate::render(&crate::State::default(), "authority", "none", "");
+    assert!(permissions.contains("<nav class='tabs' aria-label='Permissions'>"));
+    assert!(!permissions.contains("authority-tabs"));
+}

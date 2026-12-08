@@ -38,7 +38,9 @@ fn vault_view_renders_locked_state_with_topbar_unlock_and_dimmed_body() {
     };
     let html = view.render();
     assert!(html.contains("href='/secrets' aria-current='page'>Vault</a>"));
-    assert!(html.contains("Manage<span class='slash' aria-hidden='true'>/</span>Vault"));
+    assert!(html.contains(
+        "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><span>Vault</span>"
+    ));
     assert!(html.contains("<div class='vault-topbar'>"));
     assert!(html.contains("action='/secrets/unlock'"));
     assert!(html.contains("class='vault-body vault-locked'"));
@@ -51,6 +53,21 @@ fn vault_view_renders_locked_state_with_topbar_unlock_and_dimmed_body() {
     assert!(html.contains("<code>github-token</code>"));
     assert!(html.contains("2025-11-17 12:00 UTC"));
     assert!(html.contains("#2"));
+    // Add secret sits on the Secrets card header; per-row Edit menu pre-fills the secret name.
+    assert!(html.contains(
+        "<div class='record-head'><h3>Secrets</h3><details class='vault-add'><summary class='primary'>＋ Add secret</summary>"
+    ));
+    assert!(html.contains("<th class='vault-table-action'>Actions</th>"));
+    assert!(html.contains("<details class='vault-row-menu'><summary aria-label='Edit secret'>Edit</summary>"));
+    assert!(html.contains("<input type='hidden' name='name' value='discord-bot-token'>"));
+    assert!(html.contains("<input type='hidden' name='name' value='github-token'>"));
+    assert!(html.contains("<option value='everyday' selected>"));
+    assert!(html.contains("<option value='standard' selected>"));
+    // No separate top-level Add, Change tier, or Remove boxes.
+    assert!(!html.contains("<h3>Add or replace secret</h3>"));
+    assert!(!html.contains("<summary>Change tier</summary>"));
+    assert!(!html.contains("<summary>Remove secret</summary>"));
+    assert!(html.contains("<details class='record vault-details'><summary>Setup &amp; recovery</summary>"));
 }
 
 #[test]
@@ -68,6 +85,21 @@ fn vault_view_renders_unlocked_purple_banner_and_undimmed_body() {
     assert!(!html.contains("vault-locked"));
     assert!(!html.contains("action='/secrets/unlock'"));
     assert!(html.contains("No secrets stored."));
+    assert!(html.contains("<summary class='primary'>＋ Add secret</summary>"));
+}
+
+#[test]
+fn vault_view_opens_setup_when_uninitialized_and_omits_add_button() {
+    let view = VaultView {
+        standing: Standing::Unavailable,
+        entries: None,
+        notice: None,
+        just_unlocked: false,
+    };
+    let html = view.render();
+    assert!(html.contains("Vault unavailable."));
+    assert!(html.contains("<details class='record vault-details' open><summary>Setup &amp; recovery</summary>"));
+    assert!(!html.contains("vault-add"));
 }
 
 #[test]
