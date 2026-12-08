@@ -627,6 +627,7 @@ pub(crate) enum ChatView {
         id: String,
         picker_open: bool,
         sidebar: crate::Sidebar,
+        dms: crate::navigation::SidebarDms,
         page: Result<chat::Page, Absent>,
         /// What the page may frame, from the same snapshot as its drawer.
         policy: control_http::Policy,
@@ -649,6 +650,7 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
             sidebar,
         } => ChatView::Page {
             policy: crate::previews::dm_policy(&state.previews, &id),
+            dms: crate::navigation::SidebarDms::of(state, &id),
             page: chat::Page::of(&state.chats, &state.scores, &state.lens_library, &id).map_err(|message| {
                 if chat::discord_actor(&id)
                     .is_some_and(|actor| crate::identity::authorize(&actor, crate::identity::Action::Task).is_ok())
@@ -685,13 +687,14 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
                 id,
                 picker_open,
                 sidebar,
+                dms,
                 policy,
                 page: Ok(page),
             } => crate::Reply {
                 status: "200 OK",
                 mime: "text/html; charset=utf-8",
                 body: crate::web_assets::with_client(&session_page(
-                    &crate::shell_with("session", &page.render(), sidebar),
+                    &crate::shell_with_dms("session", &page.render(), sidebar, &dms),
                     picker_open,
                 )),
                 extra: format!("Set-Cookie: control_recent_chat={id}; Path=/; HttpOnly; SameSite=Strict\r\n"),
@@ -757,52 +760,53 @@ pub(crate) enum Located {
     Context(std::io::Result<crate::turn_context::Trace>),
     Stats(Result<Box<crate::identity::Unchecked<control_web::usage::ChatStats>>, &'static str>),
 }
-pub(crate) const FILE_PAGES: crate::Read<FilePage, (Located, crate::Sidebar)> = crate::Read {
-    view: |state,
-           FilePage {
-               id,
-               query,
-               kind,
-               sidebar,
-           }| {
-        let located = match kind {
-            FileKind::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
-            FileKind::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
-            FileKind::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
-            FileKind::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
-        };
-        (located, sidebar)
-    },
-    render: |(located, sidebar)| {
-        let html = match located {
-            Located::Artifacts(page) => page.and_then(|page| page.read()).map_err(str::to_owned),
-            Located::Memory(overview) => overview
-                .and_then(|overview| overview.check(crate::identity::authorize))
-                .and_then(|overview| overview.render())
-                .map_err(str::to_owned),
-            Located::Context(trace) => trace.and_then(|trace| trace.read()).map_err(|error| error.to_string()),
-            Located::Stats(stats) => stats
-                .and_then(|stats| stats.check(crate::identity::authorize))
-                .map(|stats| stats.render())
-                .map_err(str::to_owned),
-        };
-        let (status, mime, body) = match html {
-            Ok(html) => (
-                "200 OK",
-                "text/html; charset=utf-8",
-                crate::shell_with("artifact-page", &html, sidebar),
-            ),
-            Err(message) => ("404 Not Found", "text/plain", message),
-        };
-        crate::Reply {
-            status,
-            mime,
-            body,
-            extra: String::new(),
-            policy: control_http::Policy::Embedded,
-        }
-    },
-};
+pub(crate) const FILE_PAGES: crate::Read<FilePage, (Located, crate::Sidebar, crate::navigation::SidebarDms)> =
+    crate::Read {
+        view: |state,
+               FilePage {
+                   id,
+                   query,
+                   kind,
+                   sidebar,
+               }| {
+            let located = match kind {
+                FileKind::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
+                FileKind::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
+                FileKind::Context => Located::Context(crate::turn_context::Trace::of(state, &id, &query)),
+                FileKind::Stats => Located::Stats(crate::usage::chat_stats(state, &id).map(Box::new)),
+            };
+            (located, sidebar, crate::navigation::SidebarDms::of(state, &id))
+        },
+        render: |(located, sidebar, dms)| {
+            let html = match located {
+                Located::Artifacts(page) => page.and_then(|page| page.read()).map_err(str::to_owned),
+                Located::Memory(overview) => overview
+                    .and_then(|overview| overview.check(crate::identity::authorize))
+                    .and_then(|overview| overview.render())
+                    .map_err(str::to_owned),
+                Located::Context(trace) => trace.and_then(|trace| trace.read()).map_err(|error| error.to_string()),
+                Located::Stats(stats) => stats
+                    .and_then(|stats| stats.check(crate::identity::authorize))
+                    .map(|stats| stats.render())
+                    .map_err(str::to_owned),
+            };
+            let (status, mime, body) = match html {
+                Ok(html) => (
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    crate::shell_with_dms("artifact-page", &html, sidebar, &dms),
+                ),
+                Err(message) => ("404 Not Found", "text/plain", message),
+            };
+            crate::Reply {
+                status,
+                mime,
+                body,
+                extra: String::new(),
+                policy: control_http::Policy::Embedded,
+            }
+        },
+    };
 
 /// `GET /dms`: the New DM page, or the DM the browser remembers.
 pub(crate) struct Dms {
@@ -834,23 +838,25 @@ impl Dms {
 pub(crate) enum DmsView {
     Recent(String),
     New {
-        landing: chat::Landing,
+        landing: Box<chat::Landing>,
         picker_open: bool,
         sidebar: crate::Sidebar,
+        dms: crate::navigation::SidebarDms,
     },
 }
 pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
     view: |state, dms| match dms.recent.filter(|id| chat::viewable(&state.chats, id).is_ok()) {
         Some(id) => DmsView::Recent(id),
         None => DmsView::New {
-            landing: chat::Landing::of(
+            landing: Box::new(chat::Landing::of(
                 state,
                 crate::lens_ui::known(&state.lens_library, &dms.lens),
                 dms.discuss.as_deref(),
                 dms.improve,
-            ),
+            )),
             picker_open: dms.picker_open,
             sidebar: dms.sidebar,
+            dms: crate::navigation::SidebarDms::of(state, ""),
         },
     },
     render: |view| match view {
@@ -865,11 +871,12 @@ pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
             landing,
             picker_open,
             sidebar,
+            dms,
         } => crate::Reply {
             status: "200 OK",
             mime: "text/html; charset=utf-8",
             body: crate::web_assets::with_client(&session_page(
-                &crate::shell_with("session-list", &landing.render(), sidebar),
+                &crate::shell_with_dms("session-list", &landing.render(), sidebar, &dms),
                 picker_open,
             )),
             extra: String::new(),
@@ -987,10 +994,11 @@ pub(crate) fn handle_with(
                     &message,
                     text.map(String::as_str).unwrap_or(""),
                 );
+                let dms = crate::navigation::SidebarDms::of(state, "");
                 respond_chat(
                     "400 Bad Request",
                     &session_page(
-                        &crate::shell_with("session-list", &html, crate::Sidebar::of(header)),
+                        &crate::shell_with_dms("session-list", &html, crate::Sidebar::of(header), &dms),
                         picker_open(header),
                     ),
                     "",

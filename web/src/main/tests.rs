@@ -102,3 +102,40 @@ fn requests_drawer_opens_only_when_new_requests_arrive_and_no_other_drawer_is_op
         "never steals focus from an open Artifacts drawer"
     );
 }
+#[test]
+fn sidebar_dms_url_encodes_active_dm_or_new_dm_context() {
+    assert_eq!(
+        sidebar_dms_url("/dm/c-18e8804178ab23f0-135"),
+        "/sidebar/dms?active=c-18e8804178ab23f0-135"
+    );
+    assert_eq!(
+        sidebar_dms_url("/dm/c-18e8804178ab23f0-135/artifacts"),
+        "/sidebar/dms?active=c-18e8804178ab23f0-135"
+    );
+    assert_eq!(sidebar_dms_url("/dms"), "/sidebar/dms?new=1");
+    assert_eq!(sidebar_dms_url("/"), "/sidebar/dms");
+    assert_eq!(sidebar_dms_url("/knowledge"), "/sidebar/dms");
+    assert_eq!(sidebar_dms_url("/dm/bad id"), "/sidebar/dms");
+}
+#[test]
+fn sidebar_focus_classification_identifies_all_focusable_controls() {
+    assert_eq!(
+        classify_sidebar_focus("A", "sidebar-new-dm", Some("/dms?new=1"), None),
+        Some(FocusedSidebarItem::NewDm)
+    );
+    assert_eq!(
+        classify_sidebar_focus("A", "sidebar-dms-all", Some("/bots/history"), None),
+        Some(FocusedSidebarItem::AllDms)
+    );
+    assert_eq!(
+        classify_sidebar_focus("A", "sidebar-dm-link", Some("/dm/c-100-0"), None),
+        Some(FocusedSidebarItem::Link("/dm/c-100-0".to_owned()))
+    );
+    assert_eq!(
+        classify_sidebar_focus("SUMMARY", "", None, Some("c-100-0")),
+        Some(FocusedSidebarItem::BranchSummary("c-100-0".to_owned()))
+    );
+    assert_eq!(classify_sidebar_focus("SUMMARY", "", None, None), None);
+    assert_eq!(classify_sidebar_focus("A", "sidebar-dm-link", None, None), None);
+    assert_eq!(classify_sidebar_focus("TEXTAREA", "", None, None), None);
+}

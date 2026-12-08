@@ -542,10 +542,11 @@ pub(crate) fn handle(
             },
             saved,
         );
+        let dms = crate::navigation::SidebarDms::of(state, "");
         return Some(Response::built(
             "200 OK",
             "text/html; charset=utf-8",
-            crate::shell_with("lens-page", &content, sidebar).as_bytes(),
+            crate::shell_with_dms("lens-page", &content, sidebar, &dms).as_bytes(),
             "",
             control_http::Policy::Page,
         ));
@@ -576,7 +577,10 @@ pub(crate) fn http(
             effects: crate::application::effects::Effects::none(),
             undo: move |state: &mut State| *state.lens_library = previous,
         }),
-        Err(error) => Err(render(Sources::of(state), &draft.id, Some(&draft), Some(&error), false)),
+        Err(error) => Err((
+            render(Sources::of(state), &draft.id, Some(&draft), Some(&error), false),
+            crate::navigation::SidebarDms::of(state, ""),
+        )),
     });
     let mut response = Vec::new();
     let not_saved = |response: &mut Vec<u8>, message: &str| {
@@ -603,13 +607,13 @@ pub(crate) fn http(
         Ok(Commit::NotYet(_, unsaved)) => not_saved(&mut response, &unsaved.to_string()),
         // Refused before the edit was applied, or undone before anyone saw it.
         Ok(Commit::NotSaved(error)) => not_saved(&mut response, &error.to_string()),
-        Ok(Commit::Refused(html, seen)) => {
+        Ok(Commit::Refused((html, dms), seen)) => {
             seen.wait();
             let _ = control_http::respond(
                 &mut response,
                 "409 Conflict",
                 "text/html; charset=utf-8",
-                crate::shell_with("lens-page", &html, sidebar).as_bytes(),
+                crate::shell_with_dms("lens-page", &html, sidebar, &dms).as_bytes(),
                 "",
                 control_http::Policy::Page,
             );

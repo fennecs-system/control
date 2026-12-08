@@ -63,12 +63,13 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
     assert!(!landing.contains("conversation-toggle' open"));
     assert!(landing.contains("href='/dms?new=1' aria-current='page'"));
     assert!(chat.contains("chat-workspace"));
-    assert!(super::primary("session-list").contains("href='/dms' aria-current='page'"));
+    assert!(chat.contains("class='sidebar-new-dm' href='/dms?new=1' aria-current='page'"));
+    assert!(!super::primary("session-list").contains("href='/dms'"));
 }
 #[test]
-fn navigation_shows_dna_and_dms_at_their_existing_urls() {
+fn navigation_shows_dna_and_moves_dms_to_sidebar_section() {
     let nav = super::primary("session");
-    assert!(nav.contains("<a href='/dms' aria-current='page'><span aria-hidden='true'>⌁</span><span>DMs</span></a>"));
+    assert!(!nav.contains("href='/dms'"));
     assert!(nav.contains("<a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a>"));
     assert!(
         super::primary("lens-page")
@@ -103,7 +104,7 @@ fn sidebar_puts_tools_before_dna_and_has_no_overview() {
             && at("Personas") < at("Usage")
     );
     assert!(!nav.contains("Overview") && !nav.contains("href='/'"), "{nav}");
-    assert_eq!(nav.matches("<a href=").count(), 9);
+    assert_eq!(nav.matches("<a href=").count(), 8);
 }
 #[test]
 fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
@@ -185,4 +186,399 @@ fn breadcrumbs_and_integration_subpages_stay_consistent_and_clickable() {
     let permissions = crate::render(&crate::State::default(), "authority", "none", "");
     assert!(permissions.contains("<nav class='tabs' aria-label='Permissions'>"));
     assert!(!permissions.contains("authority-tabs"));
+}
+
+#[test]
+fn sidebar_dms_prioritizes_attention_then_running_then_recent_and_keeps_active_visible() {
+    let mut state = crate::State::default();
+    let mut ids = Vec::new();
+    for index in 0..12 {
+        let id = crate::chat::create(&mut state);
+        state.chats.last_mut().unwrap().name = Some(format!("Chat {index:02}"));
+        ids.push(id);
+    }
+    // Oldest idle DM (ids[0]): active via a child subagent DM.
+    let child_of_oldest = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(ids[0].clone());
+    state.chats.last_mut().unwrap().name = Some("Oldest child".into());
+    // ids[2]: running via a child subagent DM.
+    let child_running = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(ids[2].clone());
+    crate::chat::send(&mut state, &child_running, "Work in child", "test").unwrap();
+    // ids[1]: both needs attention (pending folder) AND running (send first, so ids[3] stays newer).
+    state.chats[1].project = Some(crate::projects::Project {
+        request: "/tmp/demo".into(),
+        path: "/tmp/demo".into(),
+        name: "demo".into(),
+        pending: true,
+        ..Default::default()
+    });
+    crate::chat::send(&mut state, &ids[1], "Active with pending folder", "test").unwrap();
+    // ids[3]: newer attention-only root (pending folder via child).
+    state.chats[3].activity_order = state.chats[1].activity_order + 1;
+    let _child_attention = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(ids[3].clone());
+    state.chats.last_mut().unwrap().project = Some(crate::projects::Project {
+        request: "/tmp/child".into(),
+        path: "/tmp/child".into(),
+        name: "child".into(),
+        pending: true,
+        ..Default::default()
+    });
+
+    let rendered = super::SidebarDms::of(&state, &child_of_oldest).render();
+    assert_eq!(
+        rendered.matches("<li>").count(),
+        super::RECENT_LIMIT,
+        "Fills up to RECENT_LIMIT (8) root DMs when fewer than 8 are active"
+    );
+    assert!(
+        rendered.contains("<a class='sidebar-dms-all' href='/bots/history'>All DMs ↗</a>"),
+        "Shows All DMs link when more root DMs exist"
+    );
+    // Ordering: Attention (ids[3] newer than ids[1]) -> Running (ids[2]) -> newest idle -> active older root (ids[0]).
+    let pos = |id: &str| {
+        rendered
+            .find(&format!("href='/dm/{id}'"))
+            .unwrap_or_else(|| panic!("missing {id} in {rendered}"))
+    };
+    assert!(pos(&ids[3]) < pos(&ids[1]), "Attention DMs ordered newest-first");
+    assert!(pos(&ids[1]) < pos(&ids[2]), "Attention DMs come before Running DMs");
+    assert!(pos(&ids[2]) < pos(&ids[11]), "Running DMs come before idle DMs");
+    assert!(
+        rendered.contains(&format!("data-sidebar-branch='{}' open", ids[0])),
+        "Viewing a child subagent DM expands its root branch: {rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "href='/dm/{child_of_oldest}' title='Oldest child' aria-current='page'"
+        )),
+        "The active child subagent carries aria-current='page': {rendered}"
+    );
+    // Deduplication: ids[1] has both attention and running, appears exactly once with both indicators.
+    assert_eq!(rendered.matches(&format!("href='/dm/{}'", ids[1])).count(), 1);
+    let ids1_slice = &rendered[pos(&ids[1])..];
+    let ids1_item = ids1_slice.split_once("</li>").unwrap().0;
+    assert!(
+        ids1_item.contains("class='dm-attention-dot'") && ids1_item.contains("class='dm-pixel-spinner'"),
+        "DM with both attention and running shows both indicators side-by-side: {ids1_item}"
+    );
+    // When > 8 DMs are active, all active DMs stay visible plus the older active idle root.
+    for id in &ids[4..12] {
+        crate::chat::send(&mut state, id, "Busy", "test").unwrap();
+    }
+    let busy = super::SidebarDms::of(&state, &ids[0]).render();
+    assert_eq!(
+        busy.matches("<li>").count(),
+        12,
+        "All 11 active/attention root DMs plus the viewed older idle root stay visible"
+    );
+    assert!(
+        !busy.contains("sidebar-dms-all"),
+        "No All DMs link when every root DM is already shown"
+    );
+}
+
+#[test]
+fn sidebar_dms_renders_subagent_tree_with_per_node_indicators_and_default_expansion() {
+    let mut state = crate::State::default();
+    // 1. Idle root with an idle subagent -> collapsed by default, shows count badge.
+    let idle_root = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Idle lead".into());
+    let idle_child = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(idle_root.clone());
+    state.chats.last_mut().unwrap().name = Some("Idle worker".into());
+
+    // 2. Running/attention nested tree: root -> running child -> attention grandchild -> deep chain.
+    let team_root = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Team lead".into());
+    let sub_a = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(team_root.clone());
+    state.chats.last_mut().unwrap().name = Some("Worker A".into());
+    crate::chat::send(&mut state, &sub_a, "Running task", "test").unwrap();
+
+    let sub_b = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(sub_a.clone());
+    state.chats.last_mut().unwrap().name = Some("Worker B".into());
+    state.chats.last_mut().unwrap().project = Some(crate::projects::Project {
+        request: "/tmp/need".into(),
+        path: "/tmp/need".into(),
+        name: "need".into(),
+        pending: true,
+        ..Default::default()
+    });
+    // Add deeper levels to confirm visual indentation caps cleanly at depth 4.
+    let mut parent = sub_b.clone();
+    for level in 3..=5 {
+        let deep = crate::chat::create(&mut state);
+        state.chats.last_mut().unwrap().parent_chat = Some(parent);
+        state.chats.last_mut().unwrap().name = Some(format!("Depth {level}"));
+        parent = deep;
+    }
+
+    let html = super::SidebarDms::of(&state, "").render();
+    assert!(
+        html.contains(&format!(
+            "<details class='sidebar-dm-branch' data-sidebar-branch='{idle_root}'>"
+        )),
+        "Idle branch starts collapsed by default: {html}"
+    );
+    assert!(
+        !html.contains(&format!("data-sidebar-branch='{idle_root}' open")),
+        "Idle branch must not carry open attribute"
+    );
+    assert!(
+        html.contains(&format!("data-sidebar-branch='{team_root}' open")),
+        "Branch with running/attention descendants expands by default: {html}"
+    );
+    assert!(
+        html.contains(&format!("data-sidebar-branch='{sub_a}' open")),
+        "Intermediate parent with attention descendant also expands by default: {html}"
+    );
+    // Parent summary carries rolled-up indicators + total descendant count (5).
+    let root_summary = html
+        .split_once(&format!("data-sidebar-branch='{team_root}' open><summary>"))
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    assert!(
+        root_summary.contains("title='5 subagents'>· 5</span>"),
+        "{root_summary}"
+    );
+    assert!(
+        root_summary.contains("class='dm-attention-dot dm-rollup'")
+            && root_summary.contains("class='dm-pixel-spinner dm-rollup'"),
+        "Parent summary carries rolled-up indicators for collapsed state: {root_summary}"
+    );
+    // Worker A has its own running spinner and rolled-up attention from Worker B.
+    let sub_a_summary = html
+        .split_once(&format!("data-sidebar-branch='{sub_a}' open><summary>"))
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    assert!(
+        sub_a_summary.contains("class='dm-pixel-spinner' title='Running'")
+            && sub_a_summary.contains("class='dm-attention-dot dm-rollup'"),
+        "Subagent shows own running spinner and rolled-up child attention: {sub_a_summary}"
+    );
+    // Worker B shows its own attention dot.
+    let sub_b_summary = html
+        .split_once(&format!("data-sidebar-branch='{sub_b}'>"))
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    assert!(
+        sub_b_summary.contains("class='dm-attention-dot' title='Needs attention'"),
+        "Grandchild subagent shows its own attention dot: {sub_b_summary}"
+    );
+    assert!(
+        html.contains("data-sidebar-depth='4'") && !html.contains("data-sidebar-depth='5'"),
+        "Visual indentation depth caps at 4: {html}"
+    );
+    assert!(
+        html.contains(&format!("href='/dm/{idle_child}'")),
+        "Idle child is still present inside its collapsed branch"
+    );
+    // Viewing an idle child expands its idle root branch and highlights the child.
+    let active_idle = super::SidebarDms::of(&state, &idle_child).render();
+    assert!(
+        active_idle.contains(&format!("data-sidebar-branch='{idle_root}' open")),
+        "Viewing a child in an idle branch expands its ancestor chain: {active_idle}"
+    );
+    assert!(
+        active_idle.contains(&format!(
+            "href='/dm/{idle_child}' title='Idle worker' aria-current='page'"
+        )),
+        "Active child receives aria-current='page'"
+    );
+}
+
+#[test]
+fn sidebar_dms_escapes_titles_and_route_validates_active_query() {
+    let mut state = crate::State::default();
+    let id = crate::chat::create(&mut state);
+    state.chats[0].name = Some("Fix <script>&'\"xss\"".into());
+    crate::chat::send(&mut state, &id, "Run", "test").unwrap();
+
+    let html = super::SidebarDms::of(&state, &id).render();
+    assert!(!html.contains("<script>"), "DM titles must be HTML-escaped: {html}");
+    assert!(
+        html.contains("Fix &lt;script&gt;&amp;&#39;&quot;xss&quot;")
+            || html.contains("Fix &lt;script&gt;&amp;&#x27;&quot;xss&quot;"),
+        "{html}"
+    );
+    assert!(html.contains("class='dm-pixel-spinner' title='Running' aria-hidden='true'"));
+    assert!(html.contains(&format!("href='/dm/{id}'")));
+    assert!(html.contains("aria-current='page'"));
+
+    // Route test: GET /sidebar/dms returns 200 HTML with Policy::Embedded and validates ?active=.
+    let store = crate::store::Store::new(state);
+    let access = crate::access::Access::for_tests("sidebar-dms-session");
+    let spawner = crate::test_support::threads();
+    let fetch = |target: &str| {
+        let header = format!(
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nCookie: control_operator=sidebar-dms-session\r\n"
+        );
+        let req = crate::server::routes::Request::parse(&header);
+        let mut effects = Vec::new();
+        String::from_utf8(
+            crate::server::routes::respond(&req, b"", &store, &access, &spawner, &mut effects).into_bytes(),
+        )
+        .unwrap()
+    };
+
+    let active_reply = fetch(&format!("/sidebar/dms?active={id}"));
+    assert!(active_reply.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(active_reply.contains("Content-Type: text/html; charset=utf-8\r\n"));
+    assert!(
+        active_reply.contains("frame-ancestors 'self'"),
+        "Policy::Embedded allows same-origin framing"
+    );
+    assert!(active_reply.contains("aria-current='page'"));
+
+    let invalid_reply = fetch("/sidebar/dms?active=../bad");
+    assert!(invalid_reply.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(
+        !invalid_reply.contains("aria-current='page'"),
+        "Invalid ?active= is ignored rather than reflected"
+    );
+
+    let new_reply = fetch("/sidebar/dms?new=1");
+    assert!(new_reply.contains("class='sidebar-new-dm' href='/dms?new=1' aria-current='page'"));
+}
+
+#[test]
+fn brand_has_no_version_suffix_and_header_has_no_duplicate_new_dm_button() {
+    let state = crate::State::default();
+    let html = crate::render(&state, "monitor", "none", "");
+    assert!(
+        html.contains(
+            "<a href=\"/\" class=\"brand\"><span class=\"brand-icon\" aria-hidden=\"true\">⌘</span>CONTROL</a>"
+        )
+    );
+    assert!(!html.contains("/ 0.1"), "Top-left brand must not include / 0.1");
+    assert!(!html.contains("class=\"version\""));
+    assert!(
+        !html.contains("new-chat-link"),
+        "Header must not render a duplicate New DM button"
+    );
+    let header = html
+        .split_once("<header>")
+        .and_then(|(_, rest)| rest.split_once("</header>"))
+        .unwrap()
+        .0;
+    let after_aside = header.split_once("</aside>").unwrap().1;
+    assert!(
+        !after_aside.contains("/dms?new=1"),
+        "Header outside the sidebar must not have a duplicate New DM link: {after_aside}"
+    );
+    assert_eq!(
+        html.matches("data-sidebar-dms").count(),
+        2,
+        "Both desktop sidebar and mobile workspace menu carry live sidebar DMs"
+    );
+}
+
+#[test]
+fn sidebar_dms_excludes_unauthorized_actors_and_cross_actor_pending_requests() {
+    let mut state = crate::State::default();
+    let unauthorized_actor = crate::identity::Actor::DiscordDm {
+        user_id: "999999".parse().unwrap(),
+        channel_id: "888888".parse().unwrap(),
+    };
+    assert!(
+        crate::identity::authorize(&unauthorized_actor, crate::identity::Action::Task).is_err(),
+        "unbound Discord DM actor must be unauthorized in this test"
+    );
+
+    // 1. Authorized idle DM with an authorized idle child.
+    let auth_root = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Authorized lead".into());
+    let auth_child = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(auth_root.clone());
+    state.chats.last_mut().unwrap().name = Some("Authorized worker".into());
+
+    // 2. Unauthorized DM with pending folder + running turn (must never appear or advertise attention).
+    let unauth_root = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().name = Some("Unbound Discord".into());
+    state.chats.last_mut().unwrap().actor = unauthorized_actor.clone();
+    state.chats.last_mut().unwrap().project = Some(crate::projects::Project {
+        request: "/tmp/unauth".into(),
+        path: "/tmp/unauth".into(),
+        name: "unauth".into(),
+        pending: true,
+        ..Default::default()
+    });
+    // Also attach a pending waiting question owned by the unauthorized actor onto the authorized child:
+    // Waiting / design::pending excludes cross-actor requests, so sidebar must too.
+    crate::chat::send(&mut state, &auth_child, "Ask cross-actor question", "test").unwrap();
+    let run = state.runtime.runs.last_mut().unwrap();
+    run.actor = unauthorized_actor;
+    run.status = crate::runtime::RunStatus::Waiting;
+    run.question = Some(Box::new(crate::design::Question {
+        id: "q-cross-actor".into(),
+        generation: "gen-cross".into(),
+        nonce: "n-1".into(),
+        input: crate::design::Input {
+            question: "Approve?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            recommended: Some(0),
+        },
+        status: crate::design::Status::Pending { asked_at: None },
+        continuation: None,
+    }));
+
+    let html = super::SidebarDms::of(&state, "").render();
+    assert!(
+        !html.contains(&unauth_root),
+        "Unauthorized actor chat must not appear in sidebar DMs: {html}"
+    );
+    assert!(
+        !html.contains("dm-attention-dot"),
+        "Neither unauthorized chats nor cross-actor pending requests may show attention dots: {html}"
+    );
+    assert!(
+        !html.contains("dm-pixel-spinner"),
+        "Unauthorized actor runs must not show running spinners: {html}"
+    );
+    assert!(
+        !html.contains(&format!("data-sidebar-branch='{auth_root}' open")),
+        "Authorized idle branch must stay collapsed when only cross-actor requests exist: {html}"
+    );
+    assert!(
+        html.contains(&format!("href='/dm/{auth_root}'")),
+        "Authorized root remains visible"
+    );
+
+    // 3. An authorized child whose parent is unauthorized becomes a root at depth 0
+    // (matching conversations::ordered's filter-before-topology behavior), with its own
+    // authorized grandchild nested cleanly underneath at depth 1.
+    let adopted_child = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(unauth_root.clone());
+    state.chats.last_mut().unwrap().name = Some("Authorized orphan".into());
+    let adopted_grandchild = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(adopted_child.clone());
+    state.chats.last_mut().unwrap().name = Some("Authorized grandchild".into());
+    crate::chat::send(&mut state, &adopted_grandchild, "Work", "test").unwrap();
+
+    let promoted = super::SidebarDms::of(&state, "").render();
+    assert!(!promoted.contains(&unauth_root), "Unauthorized parent stays excluded");
+    assert!(
+        promoted.contains(&format!(
+            "<li><details class='sidebar-dm-branch' data-sidebar-branch='{adopted_child}' open>"
+        )),
+        "Authorized child of an unauthorized parent is promoted to root depth 0 and expanded for its running grandchild: {promoted}"
+    );
+    assert!(
+        promoted.contains(&format!(
+            "<div class='sidebar-dm-children' data-sidebar-depth='1'><a class='sidebar-dm-link' href='/dm/{adopted_grandchild}'"
+        )),
+        "Grandchild sits at depth 1 under the promoted root: {promoted}"
+    );
 }

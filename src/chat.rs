@@ -1569,6 +1569,33 @@ fn pending_folders(state: &State, root: &str, actor: &Actor) -> Vec<Value> {
 pub fn pending_requests(state: &State) -> Value {
     Waiting::of(state, crate::design::UnixSeconds::now()).authorized()
 }
+/// Every `(chat_id, request_actor)` with a pending operator request (waiting
+/// question, bot/port approval, notice, knowledge proposal, grant, or folder
+/// `/open`). When `request_actor` is `Some`, the request belongs to that actor
+/// (matching `design::pending` and `ports::pending_for_chat`).
+pub(crate) fn pending_request_chats(state: &State) -> impl Iterator<Item = (&str, Option<&Actor>)> {
+    let waiting = state
+        .runtime
+        .runs
+        .iter()
+        .filter(|run| {
+            run.status == RunStatus::Waiting && run.question.as_deref().is_some_and(crate::design::Question::pending)
+        })
+        .filter_map(|run| run.chat_id.as_deref().map(|id| (id, Some(&run.actor))));
+    let ports = crate::ports::pending_chats(&state.ports).map(|(id, actor)| (id, Some(actor)));
+    let folders = state
+        .chats
+        .iter()
+        .filter(|s| s.project.as_ref().is_some_and(|p| p.pending))
+        .map(|s| (s.id.as_str(), Some(&s.actor)));
+    waiting
+        .chain(crate::bots::pending_chats(state).map(|id| (id, None)))
+        .chain(ports)
+        .chain(crate::intel::pending_chats(state).map(|id| (id, None)))
+        .chain(crate::knowledge_tools::pending_chats(&state.collective.proposals).map(|id| (id, None)))
+        .chain(state.grants.waiting().map(|request| (request.chat.0.as_str(), None)))
+        .chain(folders)
+}
 /// `pending_requests` copied out of state: every group with something
 /// waiting, each shown only if its chat's actor may run a task. Questions'
 /// ages count from `now`, read before locking; the actors are authorized
@@ -1576,29 +1603,8 @@ pub fn pending_requests(state: &State) -> Value {
 pub struct Waiting(Vec<identity::Unchecked<Value>>);
 impl Waiting {
     pub fn of(state: &State, now: crate::design::UnixSeconds) -> Self {
-        let waiting = state
-            .runtime
-            .runs
-            .iter()
-            .filter(|run| {
-                run.status == RunStatus::Waiting
-                    && run.question.as_deref().is_some_and(crate::design::Question::pending)
-            })
-            .filter_map(|run| run.chat_id.as_deref());
-        let folders = state
-            .chats
-            .iter()
-            .filter(|s| s.project.as_ref().is_some_and(|p| p.pending))
-            .map(|s| s.id.as_str());
-        let chats = waiting
-            .chain(crate::bots::pending_chats(state))
-            .chain(crate::ports::pending_chats(&state.ports))
-            .chain(crate::intel::pending_chats(state))
-            .chain(crate::knowledge_tools::pending_chats(&state.collective.proposals))
-            .chain(state.grants.waiting().map(|request| request.chat.0.as_str()))
-            .chain(folders);
         let mut roots = Vec::new();
-        for chat in chats {
+        for (chat, _) in pending_request_chats(state) {
             let root = Lineage::of(&state.chats).team_root(chat);
             if !roots.contains(&root) {
                 roots.push(root);

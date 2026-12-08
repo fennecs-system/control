@@ -822,6 +822,7 @@ pub(crate) struct FactoryView {
     search: String,
     graph: Graph,
     sidebar: crate::Sidebar,
+    dms: crate::navigation::SidebarDms,
 }
 
 pub(crate) const FACTORY_PAGE: crate::Read<(String, crate::Sidebar), FactoryView> = crate::Read {
@@ -829,14 +830,16 @@ pub(crate) const FACTORY_PAGE: crate::Read<(String, crate::Sidebar), FactoryView
         graph: graph_of(state, &search, crate::bots::now_ms()),
         search,
         sidebar,
+        dms: crate::navigation::SidebarDms::of(state, ""),
     },
     render: |view| crate::Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",
-        body: crate::web_assets::with_client(&crate::shell_with(
+        body: crate::web_assets::with_client(&crate::shell_with_dms(
             "factory",
             &svg::render_page(&view.graph, &view.search),
             view.sidebar,
+            &view.dms,
         )),
         extra: String::new(),
         policy: control_http::Policy::Client,

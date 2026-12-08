@@ -839,15 +839,21 @@ fn http_with(
     }
     let current = now();
     let (status, page) = match method {
-        "GET" => match shared.read_seen(|state| view_access(state, current)) {
-            Ok(((chats, grants), seen)) => {
+        "GET" => match shared.read_seen(|state| {
+            (
+                view_access(state, current),
+                crate::navigation::SidebarDms::of(state, ""),
+            )
+        }) {
+            Ok((((chats, grants), dms), seen)) => {
                 seen.wait();
                 (
                     "200 OK",
-                    crate::shell_with(
+                    crate::shell_with_dms(
                         "browser",
                         &control_web::browser::web_access_page(&chats, &grants),
                         sidebar,
+                        &dms,
                     ),
                 )
             }
@@ -862,7 +868,10 @@ fn http_with(
             let committed = shared.commit_with(
                 |state, _| -> io::Result<_> {
                     let (old, old_grants) = apply_access(state, &fields, current)?;
-                    let view = view_access(state, current);
+                    let view = (
+                        view_access(state, current),
+                        crate::navigation::SidebarDms::of(state, ""),
+                    );
                     Ok(crate::store::Applied {
                         answer: view,
                         effects: crate::application::effects::Effects::none(),
@@ -876,12 +885,13 @@ fn http_with(
                 || {},
             );
             match committed {
-                Ok(crate::store::Commit::Saved((chats, grants))) => (
+                Ok(crate::store::Commit::Saved(((chats, grants), dms))) => (
                     "200 OK",
-                    crate::shell_with(
+                    crate::shell_with_dms(
                         "browser",
                         &control_web::browser::web_access_page(&chats, &grants),
                         sidebar,
+                        &dms,
                     ),
                 ),
                 Ok(crate::store::Commit::Refused(error, seen)) => {

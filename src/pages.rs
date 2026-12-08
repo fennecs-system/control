@@ -101,7 +101,8 @@ pub(crate) fn render_with_content(
             // Unknown views (including the retired Overview) show the Usage page.
             _ => usage::render(state),
         });
-    shell_with(view, &content, sidebar)
+    let dms = navigation::SidebarDms::of(state, if view == "session" { channel } else { "" });
+    shell_with_dms(view, &content, sidebar, &dms)
 }
 /// The page frame around content an internal route already rendered. It reads
 /// no state, so such routes need not hold or fake one.
@@ -111,6 +112,10 @@ pub(crate) fn shell(view: &str, content: &str) -> String {
 }
 /// [`shell`] with an explicit initial desktop workspace sidebar state.
 pub(crate) fn shell_with(view: &str, content: &str, sidebar: Sidebar) -> String {
+    shell_with_dms(view, content, sidebar, &navigation::SidebarDms::empty())
+}
+/// [`shell_with`] populated with the live sidebar DMs list.
+pub(crate) fn shell_with_dms(view: &str, content: &str, sidebar: Sidebar, dms: &navigation::SidebarDms) -> String {
     let chat_navigation = matches!(view, "session" | "session-list");
     let template = include_str!("../assets/index.html");
     let frame = match sidebar {
@@ -120,6 +125,7 @@ pub(crate) fn shell_with(view: &str, content: &str, sidebar: Sidebar) -> String 
     frame
         .replace("</head>", "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>")
         .replace("{{page_discussion}}", &chat::discussion_link(view))
+        .replace("{{sidebar_dms}}", &dms.render_for(view == "session-list"))
         .replace("{{navigation}}", &navigation::primary(view))
         .replace("{{section_navigation}}", &navigation::secondary(view))
         .replace("{{layout_class}}", if chat_navigation { "chat-workspace" } else if matches!(view, "knowledge" | "knowledge-page" | "editor") { "knowledge-workspace" } else if view == "rooms" { "rooms-workspace" } else if navigation::managed(view) { "with-section-nav" } else { "" })
@@ -163,7 +169,8 @@ pub(crate) fn public_render_with(
         .map(String::as_str)
         .unwrap_or("general");
     if view == "agents" {
-        return shell_with(view, &bots::page(state, &graveyard::Query::from(query)), sidebar);
+        let dms = navigation::SidebarDms::of(state, "");
+        return shell_with_dms(view, &bots::page(state, &graveyard::Query::from(query)), sidebar, &dms);
     }
     render_with(state, view, lens, channel, sidebar)
 }
@@ -183,17 +190,22 @@ impl BotsPage {
         })
     }
 }
-pub(crate) const BOTS_PAGE: Read<BotsPage, (bots::Page, String, Sidebar)> = Read {
+pub(crate) const BOTS_PAGE: Read<BotsPage, (bots::Page, String, Sidebar, navigation::SidebarDms)> = Read {
     view: |state, BotsPage { query, lens, sidebar }| {
         let cookie = lens.map_or_else(String::new, |lens| {
             lens_ui::cookie(lens_ui::selected(&state.lens_library, "", Some(&lens)))
         });
-        (bots::Page::of(state, &query), cookie, sidebar)
+        (
+            bots::Page::of(state, &query),
+            cookie,
+            sidebar,
+            navigation::SidebarDms::of(state, ""),
+        )
     },
-    render: |(page, cookie, sidebar)| Reply {
+    render: |(page, cookie, sidebar, dms)| Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",
-        body: web_assets::with_client(&shell_with("agents", &page.render(), sidebar)),
+        body: web_assets::with_client(&shell_with_dms("agents", &page.render(), sidebar, &dms)),
         extra: cookie,
         policy: control_http::Policy::Client,
     },
@@ -242,6 +254,7 @@ pub(crate) enum Operator {
         content: Box<Content>,
         cookie: String,
         sidebar: Sidebar,
+        dms: navigation::SidebarDms,
     },
 }
 /// An operator page's content, copied out of state.
@@ -351,6 +364,7 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             content: Box::new(content),
             cookie,
             sidebar,
+            dms: navigation::SidebarDms::of(state, ""),
         }
     },
     render: |operator| match operator {
@@ -373,9 +387,10 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
             content,
             cookie,
             sidebar,
+            dms,
         } => {
             let client = view == "models" || matches!(content.as_ref(), Content::Knowledge(page) if page.interactive());
-            let page = shell_with(&view, &content.render(), sidebar);
+            let page = shell_with_dms(&view, &content.render(), sidebar, &dms);
             let (body, policy) = if client {
                 (web_assets::with_client(&page), control_http::Policy::Client)
             } else {

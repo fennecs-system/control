@@ -1064,6 +1064,226 @@ fn attach_navigation(document: &web_sys::Document) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Stable identity of a keyboard-focused control inside `[data-sidebar-dms]`
+/// so live fragment refreshes never drop keyboard focus.
+#[derive(Debug, PartialEq, Eq)]
+enum FocusedSidebarItem {
+    NewDm,
+    AllDms,
+    Link(String),
+    BranchSummary(String),
+}
+
+fn classify_sidebar_focus(
+    tag_name: &str,
+    class_list: &str,
+    href: Option<&str>,
+    parent_branch: Option<&str>,
+) -> Option<FocusedSidebarItem> {
+    if tag_name.eq_ignore_ascii_case("SUMMARY") {
+        return parent_branch
+            .filter(|id| !id.is_empty())
+            .map(|id| FocusedSidebarItem::BranchSummary(id.to_owned()));
+    }
+    if tag_name.eq_ignore_ascii_case("A") {
+        let has = |token: &str| class_list.split_whitespace().any(|c| c == token);
+        if has("sidebar-new-dm") {
+            return Some(FocusedSidebarItem::NewDm);
+        }
+        if has("sidebar-dms-all") {
+            return Some(FocusedSidebarItem::AllDms);
+        }
+        if has("sidebar-dm-link") {
+            return href
+                .filter(|href| !href.is_empty())
+                .map(|href| FocusedSidebarItem::Link(href.to_owned()));
+        }
+    }
+    None
+}
+
+fn capture_sidebar_focus(document: &web_sys::Document, slot: &web_sys::Element) -> Option<FocusedSidebarItem> {
+    let active = document.active_element()?;
+    if !slot.contains(Some(active.as_ref())) {
+        return None;
+    }
+    let tag = active.tag_name();
+    let class_list = active.get_attribute("class").unwrap_or_default();
+    let href = active.get_attribute("href");
+    let parent_branch = active
+        .parent_element()
+        .and_then(|parent| parent.get_attribute("data-sidebar-branch"));
+    classify_sidebar_focus(&tag, &class_list, href.as_deref(), parent_branch.as_deref())
+}
+
+fn restore_sidebar_focus(slot: &web_sys::Element, focused: &FocusedSidebarItem) {
+    let target = match focused {
+        FocusedSidebarItem::NewDm => slot.query_selector("a.sidebar-new-dm").ok().flatten(),
+        FocusedSidebarItem::AllDms => slot.query_selector("a.sidebar-dms-all").ok().flatten(),
+        FocusedSidebarItem::Link(href) => slot.query_selector_all("a.sidebar-dm-link").ok().and_then(|nodes| {
+            (0..nodes.length())
+                .filter_map(|index| nodes.item(index)?.dyn_into::<web_sys::Element>().ok())
+                .find(|element| element.get_attribute("href").as_deref() == Some(href.as_str()))
+        }),
+        FocusedSidebarItem::BranchSummary(id) => {
+            slot.query_selector_all("details[data-sidebar-branch]")
+                .ok()
+                .and_then(|nodes| {
+                    (0..nodes.length())
+                        .filter_map(|index| nodes.item(index)?.dyn_into::<web_sys::Element>().ok())
+                        .find(|element| element.get_attribute("data-sidebar-branch").as_deref() == Some(id.as_str()))
+                        .and_then(|details| details.query_selector(":scope > summary").ok().flatten())
+                })
+        }
+    };
+    if let Some(element) = target.and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _ = element.focus();
+    }
+}
+
+/// Builds the `/sidebar/dms` fragment URL for the current page's pathname.
+fn sidebar_dms_url(pathname: &str) -> String {
+    if let Some(rest) = pathname.strip_prefix("/dm/") {
+        let id = rest.split('/').next().unwrap_or("");
+        if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return format!("/sidebar/dms?active={id}");
+        }
+    }
+    if pathname == "/dms" {
+        return "/sidebar/dms?new=1".to_owned();
+    }
+    "/sidebar/dms".to_owned()
+}
+
+/// Refreshes `[data-sidebar-dms]` on every state-change hint with one-in-flight
+/// coalescing, touching the DOM only when the fragment actually changes.
+fn attach_sidebar_dms(document: &web_sys::Document) -> Result<(), JsValue> {
+    if document.query_selector("[data-sidebar-dms]")?.is_none() {
+        return Ok(());
+    }
+    let pathname = web_sys::window()
+        .and_then(|window| window.location().pathname().ok())
+        .unwrap_or_default();
+    let url = sidebar_dms_url(&pathname);
+    let busy = Rc::new(Cell::new(false));
+    let pending = Rc::new(Cell::new(false));
+    let previous = Rc::new(RefCell::new(String::new()));
+    let target = document.clone();
+    let this = Rc::new(RefCell::new(None::<std::rc::Weak<dyn Fn()>>));
+    let myself = this.clone();
+    let poll: Rc<dyn Fn()> = Rc::new(move || {
+        if target.hidden() {
+            return;
+        }
+        if busy.replace(true) {
+            pending.set(true);
+            return;
+        }
+        let Ok(request) = web_sys::XmlHttpRequest::new() else {
+            busy.set(false);
+            return;
+        };
+        if request.open("GET", &url).is_err() {
+            busy.set(false);
+            return;
+        }
+        request.set_timeout(10_000);
+        let (response, completed, pending, previous, target, this) = (
+            request.clone(),
+            busy.clone(),
+            pending.clone(),
+            previous.clone(),
+            target.clone(),
+            myself.clone(),
+        );
+        let done = Closure::once_into_js(move |_: web_sys::Event| {
+            completed.set(false);
+            if pending.replace(false)
+                && let Some(poll) = this.borrow().as_ref().and_then(std::rc::Weak::upgrade)
+            {
+                poll();
+            }
+            if response.status().ok() != Some(200) {
+                return;
+            }
+            let Some(text) = response.response_text().ok().flatten() else {
+                return;
+            };
+            if *previous.borrow() == text {
+                return;
+            }
+            if let Ok(slots) = target.query_selector_all("[data-sidebar-dms]") {
+                for index in 0..slots.length() {
+                    let Some(slot) = slots
+                        .item(index)
+                        .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+                    else {
+                        continue;
+                    };
+                    let Ok(incoming) = target.create_element("div") else {
+                        continue;
+                    };
+                    let _ = incoming.set_attribute("class", "sidebar-dms");
+                    let _ = incoming.set_attribute("data-sidebar-dms", "");
+                    incoming.set_inner_html(&text);
+                    // Preserve any user-toggled open/closed state on existing branches.
+                    let mut expanded = std::collections::HashMap::new();
+                    if let Ok(nodes) = slot.query_selector_all("details[data-sidebar-branch]") {
+                        for i in 0..nodes.length() {
+                            if let Some(node) = nodes
+                                .item(i)
+                                .and_then(|n| n.dyn_into::<web_sys::HtmlDetailsElement>().ok())
+                                && let Some(id) = node.get_attribute("data-sidebar-branch")
+                            {
+                                expanded.insert(id, node.open());
+                            }
+                        }
+                    }
+                    if let Ok(nodes) = incoming.query_selector_all("details[data-sidebar-branch]") {
+                        for i in 0..nodes.length() {
+                            if let Some(node) = nodes
+                                .item(i)
+                                .and_then(|n| n.dyn_into::<web_sys::HtmlDetailsElement>().ok())
+                                && let Some(&open) = node
+                                    .get_attribute("data-sidebar-branch")
+                                    .and_then(|id| expanded.get(&id))
+                            {
+                                node.set_open(open);
+                            }
+                        }
+                    }
+                    if slot.is_equal_node(Some(incoming.unchecked_ref())) {
+                        continue;
+                    }
+                    let focused = capture_sidebar_focus(&target, &slot);
+                    let old_scroll = slot
+                        .query_selector(".sidebar-dm-list")
+                        .ok()
+                        .flatten()
+                        .map_or(0, |list| list.scroll_top());
+                    slot.set_inner_html(&incoming.inner_html());
+                    if let Ok(Some(list)) = slot.query_selector(".sidebar-dm-list") {
+                        list.set_scroll_top(old_scroll);
+                    }
+                    if let Some(focused) = focused.as_ref() {
+                        restore_sidebar_focus(&slot, focused);
+                    }
+                }
+            }
+            *previous.borrow_mut() = text;
+        });
+        request.set_onloadend(Some(done.unchecked_ref()));
+        if request.send().is_err() {
+            busy.set(false);
+        }
+    });
+    *this.borrow_mut() = Some(Rc::downgrade(&poll));
+    let on_refresh = Closure::<dyn FnMut()>::new(move || poll());
+    document.add_event_listener_with_callback(REFRESH, on_refresh.as_ref().unchecked_ref())?;
+    on_refresh.forget();
+    Ok(())
+}
+
 /// Dispatched on the document whenever the page should re-read its
 /// authoritative HTML: a state-change hint, a (re)connection, or recovery.
 const REFRESH: &str = "control-transcript-refresh";
@@ -1237,6 +1457,7 @@ impl Live {
 // non-200 status, which ends EventSource's retries for good, so a closed
 // stream is reopened here; a redeployed client reloads a quiet page.
 fn attach_updates(document: &web_sys::Document) -> Result<(), JsValue> {
+    attach_sidebar_dms(document)?;
     let live = Rc::new(Live {
         document: document.clone(),
         stream: RefCell::new(None),

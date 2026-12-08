@@ -432,6 +432,13 @@ pub(crate) fn respond(
     {
         return stylesheet;
     }
+    if method == "GET" && path == "/sidebar/dms" {
+        return Response::Built(read_reply(
+            state,
+            &crate::navigation::SIDEBAR_DMS,
+            crate::navigation::SidebarDmsRequest::of(&query),
+        ));
+    }
     if let Some(page) = session_http::ChatPage::of(method, path, header) {
         return Response::Built(read_reply(state, &session_http::CHAT_PAGES, page));
     }
