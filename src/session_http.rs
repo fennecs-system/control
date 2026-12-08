@@ -474,14 +474,28 @@ fn staged<T>(
     apply: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
 ) -> Result<(T, Effects, chat::Checkpoint), std::borrow::Cow<'static, str>> {
     let related = if name == "control.chat.send" {
-        arguments["message"]
-            .as_str()
-            .and_then(|text| control_context::commands::tail(text.trim(), control_context::commands::Kind::Answer))
-            .and_then(|answer| answer.trim().split_once(char::is_whitespace))
-            .and_then(|(question, _)| {
-                crate::design::answer_target(state, arguments["id"].as_str().unwrap_or(""), question).ok()
-            })
-            .map(str::to_owned)
+        arguments["message"].as_str().and_then(|text| {
+            if let Some(answer) = control_context::commands::tail(text.trim(), control_context::commands::Kind::Answer)
+            {
+                answer
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .and_then(|(question, _)| {
+                        crate::design::answer_target(state, arguments["id"].as_str().unwrap_or(""), question).ok()
+                    })
+                    .map(str::to_owned)
+            } else if let Some(option) =
+                control_context::commands::tail(text.trim(), control_context::commands::Kind::Grant)
+            {
+                option
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|request_id| state.grants.waiting().find(|pending| pending.id.0 == request_id))
+                    .map(|pending| pending.chat.0.clone())
+            } else {
+                None
+            }
+        })
     } else if name == "control.chat.ask" && arguments["id"].is_null() {
         crate::design::desk(state).map(str::to_owned)
     } else if name == "control.chat.withdraw" {

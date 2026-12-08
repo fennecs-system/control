@@ -378,3 +378,203 @@ fn browser_access_post_releases_lock_during_disk_commit_and_rolls_back_on_refusa
     assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
     assert!(text.contains("https://example.com"), "{text}");
 }
+
+#[test]
+fn approving_web_origin_grant_wakes_idle_chat_and_skips_duplicate_when_active() {
+    use crate::application::effects::Effects;
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Fetch HN stories", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+
+    let origin = Origin::try_from("https://hn.algolia.com".to_owned()).unwrap();
+    let asked_at = now();
+    let first_id = control_grants::RequestId("g-web-idle".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin { origin: origin.clone() },
+            first_id.clone(),
+            control_grants::UnixSeconds(asked_at),
+        )
+        .unwrap();
+
+    // 1. Approving while the asking chat is idle grants the lease, enqueues a continuation run,
+    //    records its transcript notice, and returns Effects::wake().
+    let (reply, effects) = crate::chat::decide_grant_in_chat(
+        &mut state,
+        &chat,
+        &first_id.0,
+        true,
+        &format!("/grant allow {}", first_id.0),
+        asked_at + 1,
+    )
+    .unwrap();
+    assert!(reply.contains("Granted"), "{reply}");
+    assert_eq!(effects, Effects::wake());
+    let url = Url::parse("https://hn.algolia.com/api/v1/search").unwrap();
+    assert!(
+        permitted(
+            &state.chats,
+            &state.web_grants,
+            &chat,
+            &Actor::LocalOperator,
+            &url,
+            asked_at + 1
+        )
+        .is_ok()
+    );
+    assert_eq!(state.runtime.runs.len(), 2);
+    let continuation = &state.runtime.runs[1];
+    assert_eq!(continuation.chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(continuation.status, RunStatus::Queued);
+    assert!(
+        continuation.objective.contains("https://hn.algolia.com"),
+        "{}",
+        continuation.objective.as_str()
+    );
+    let continuation_id = continuation.id().as_str().to_owned();
+    let session = state.chats.iter().find(|s| s.id == chat).unwrap();
+    assert_eq!(
+        session.messages.last().and_then(|m| m.run_id.as_deref()),
+        Some(continuation_id.as_str())
+    );
+    assert!(
+        crate::chat::prompt(&state, &continuation_id).is_some(),
+        "continuation run must resolve in Conversation for prompt generation"
+    );
+
+    // 2. Approving another WebOrigin grant while the chat already has a queued/running turn
+    //    grants the lease without failing or duplicating runs, returning Effects::none().
+    let second_origin = Origin::try_from("https://example.com".to_owned()).unwrap();
+    let second_id = control_grants::RequestId("g-web-busy".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(chat.clone()),
+            crate::grants::Access::WebOrigin {
+                origin: second_origin.clone(),
+            },
+            second_id.clone(),
+            control_grants::UnixSeconds(asked_at + 2),
+        )
+        .unwrap();
+    let runs_before = state.runtime.runs.len();
+    let (reply, effects) = crate::chat::decide_grant_in_chat(
+        &mut state,
+        &chat,
+        &second_id.0,
+        true,
+        &format!("/grant allow {}", second_id.0),
+        asked_at + 3,
+    )
+    .unwrap();
+    assert!(reply.contains("Granted"), "{reply}");
+    assert_eq!(effects, Effects::none());
+    assert_eq!(state.runtime.runs.len(), runs_before);
+    let second_url = Url::parse("https://example.com/").unwrap();
+    assert!(
+        permitted(
+            &state.chats,
+            &state.web_grants,
+            &chat,
+            &Actor::LocalOperator,
+            &second_url,
+            asked_at + 3
+        )
+        .is_ok()
+    );
+
+    // 3. Approving from a parent chat for an idle child chat wakes the asking child chat.
+    let child = crate::chat::fork(&mut state, &chat, "Check docs", "test").unwrap();
+    let child_run_idx = state
+        .runtime
+        .runs
+        .iter()
+        .position(|r| r.chat_id.as_deref() == Some(child.as_str()))
+        .unwrap();
+    state.runtime.runs[child_run_idx].status = RunStatus::Completed;
+    let third_origin = Origin::try_from("https://docs.rs".to_owned()).unwrap();
+    let third_id = control_grants::RequestId("g-web-child".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(child.clone()),
+            crate::grants::Access::WebOrigin { origin: third_origin },
+            third_id.clone(),
+            control_grants::UnixSeconds(asked_at + 4),
+        )
+        .unwrap();
+    let (reply, effects) = crate::chat::decide_grant_in_chat(
+        &mut state,
+        &chat,
+        &third_id.0,
+        true,
+        &format!("/grant allow {}", third_id.0),
+        asked_at + 5,
+    )
+    .unwrap();
+    assert!(reply.contains("Granted"), "{reply}");
+    assert_eq!(effects, Effects::wake());
+    let child_wake = state.runtime.runs.last().unwrap();
+    assert_eq!(child_wake.chat_id.as_deref(), Some(child.as_str()));
+    assert_eq!(child_wake.status, RunStatus::Queued);
+    assert!(
+        child_wake.objective.contains("https://docs.rs"),
+        "{}",
+        child_wake.objective.as_str()
+    );
+    let third_url = Url::parse("https://docs.rs/serde").unwrap();
+    assert!(
+        permitted(
+            &state.chats,
+            &state.web_grants,
+            &child,
+            &Actor::LocalOperator,
+            &third_url,
+            asked_at + 5
+        )
+        .is_ok()
+    );
+
+    // 4. Approving on a chat with no prior runs still grants the origin without panicking.
+    let empty_chat = crate::chat::create(&mut state);
+    let fourth_origin = Origin::try_from("https://rust-lang.org".to_owned()).unwrap();
+    let fourth_id = control_grants::RequestId("g-web-empty".into());
+    state
+        .grants
+        .ask(
+            &control_grants::Chat(empty_chat.clone()),
+            crate::grants::Access::WebOrigin { origin: fourth_origin },
+            fourth_id.clone(),
+            control_grants::UnixSeconds(asked_at + 6),
+        )
+        .unwrap();
+    let runs_before_empty = state.runtime.runs.len();
+    let (reply, effects) = crate::chat::decide_grant_in_chat(
+        &mut state,
+        &empty_chat,
+        &fourth_id.0,
+        true,
+        &format!("/grant allow {}", fourth_id.0),
+        asked_at + 7,
+    )
+    .unwrap();
+    assert!(reply.contains("Granted"), "{reply}");
+    assert_eq!(effects, Effects::none());
+    assert_eq!(state.runtime.runs.len(), runs_before_empty);
+    let fourth_url = Url::parse("https://rust-lang.org/").unwrap();
+    assert!(
+        permitted(
+            &state.chats,
+            &state.web_grants,
+            &empty_chat,
+            &Actor::LocalOperator,
+            &fourth_url,
+            asked_at + 7
+        )
+        .is_ok()
+    );
+}

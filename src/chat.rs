@@ -529,10 +529,60 @@ fn fork_queued(
     Ok((child, effects))
 }
 
+/// Enqueues a continuation turn on `target` after an operator approves a
+/// `WebOrigin` grant, reusing the chat's latest task settings when `target` is
+/// idle. Never fails the grant or double-enqueues when a turn is already active
+/// or the chat has no prior run to continue.
+fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate::web_access::Origin) -> Effects {
+    let Some(actor) = state
+        .chats
+        .iter()
+        .find(|session| session.id == target)
+        .map(|session| session.actor.clone())
+    else {
+        return Effects::none();
+    };
+    if state
+        .runtime
+        .runs
+        .iter()
+        .any(|run| run.chat_id.as_deref() == Some(target) && run.status.is_active())
+    {
+        return Effects::none();
+    }
+    let Some(from) = latest_task(state, target, &actor) else {
+        return Effects::none();
+    };
+    let objective = format!(
+        "Continue the original task. Approved read-only web fetch for {}.",
+        origin.as_str()
+    );
+    let Ok(run) = continuation(state, target, from, objective, RunKind::AgentMessage, "web-grant") else {
+        return Effects::none();
+    };
+    let runtime = &mut *state.runtime;
+    let outcome = crate::application::approval_resume::record(
+        crate::application::approval_resume::Edit {
+            runs: &mut runtime.runs,
+            notice: &mut runtime.notice,
+            chats: &mut state.chats,
+        },
+        target,
+        Some(run),
+        format!("Web access approved: {}", origin.as_str()),
+    );
+    touch(state, target);
+    if matches!(outcome, crate::application::approval_resume::Outcome::Resumed(_)) {
+        Effects::wake()
+    } else {
+        Effects::none()
+    }
+}
+
 /// Typed operator grant decision inside a chat, shared by `/grant allow|deny ID`
 /// and `control.gate.decide` (`kind=grant`). Enforces `Action::Task` authority,
 /// checks team-scoped lineage, updates the chat transcript, and returns any
-/// follow-up deployment effect.
+/// follow-up deployment or wakeup effect.
 pub(crate) fn decide_grant_in_chat(
     state: &mut State,
     chat: &str,
@@ -552,15 +602,9 @@ pub(crate) fn decide_grant_in_chat(
         let team = lineage.team_root(chat);
         crate::grants::decide(&mut state.grants, |c| lineage.team_root(c) == team, request, allow, now)?
     };
-    let effects = match approved {
-        crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
-        crate::grants::Approved::VaultUnlock { chat, secret } => Effects::unlock_vault(chat, secret),
-        crate::grants::Approved::WebOrigin { chat: target, origin } => {
-            crate::web_access::grant_origin(state, &target, origin, now)?;
-            Effects::none()
-        }
-        crate::grants::Approved::None => Effects::none(),
-    };
+    if let crate::grants::Approved::WebOrigin { chat: target, origin } = &approved {
+        crate::web_access::grant_origin(state, target, origin.clone(), now)?;
+    }
     let session = state.chats.iter_mut().find(|session| session.id == chat).unwrap();
     session.messages.push(Message {
         speaker: Default::default(),
@@ -569,6 +613,14 @@ pub(crate) fn decide_grant_in_chat(
         reply: reply.into(),
     });
     session.revision = session.revision.saturating_add(1);
+    let effects = match approved {
+        crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
+        crate::grants::Approved::VaultUnlock { chat, secret } => Effects::unlock_vault(chat, secret),
+        crate::grants::Approved::WebOrigin { chat: target, origin } => {
+            resume_after_web_origin_grant(state, &target, &origin)
+        }
+        crate::grants::Approved::None => Effects::none(),
+    };
     Ok((reply, effects))
 }
 

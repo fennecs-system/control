@@ -947,7 +947,12 @@ fn gate_decide_with_save(
             let (reply, detail) = shared
                 .staged_with(
                     |state, mut stage| {
-                        let targets = [chat].into_iter().collect();
+                        let grant_chat = state
+                            .grants
+                            .waiting()
+                            .find(|pending| pending.id.0 == request)
+                            .map(|pending| pending.chat.0.as_str());
+                        let targets = [chat].into_iter().chain(grant_chat).collect();
                         let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
                         let grants_before = state.grants.clone();
                         match crate::chat::decide_grant_in_chat(
