@@ -1108,7 +1108,7 @@ impl Api for Rest {
     fn post_no_content(&self, path: &str, body: Value) -> io::Result<()> {
         let response = self.send_request("POST", path, Some(body))?;
         let status = response.status();
-        if status.as_u16() == 204 {
+        if is_dispatch_accepted(status.as_u16()) {
             return Ok(());
         }
         Err(io::Error::other(format!(
@@ -1116,6 +1116,10 @@ impl Api for Rest {
             status.as_u16()
         )))
     }
+}
+
+fn is_dispatch_accepted(status_code: u16) -> bool {
+    matches!(status_code, 200 | 204)
 }
 struct Scoped<'a> {
     rest: Rest,

@@ -730,3 +730,12 @@ fn multi_repo_configuration_preserves_legacy_json_inherits_credentials_and_resol
     assert!(cfg.resolve_repository(Some("example/secondary")).is_err());
     assert_eq!(cfg.authorized_repositories().len(), 2);
 }
+
+#[test]
+fn workflow_dispatch_accepts_http_200_and_204_only() {
+    assert!(is_dispatch_accepted(200));
+    assert!(is_dispatch_accepted(204));
+    for rejected in [201, 202, 400, 401, 403, 404, 422, 500] {
+        assert!(!is_dispatch_accepted(rejected), "HTTP {rejected} must not be accepted");
+    }
+}
