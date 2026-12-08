@@ -86,6 +86,7 @@ pub fn design_topic(value: &str) -> Option<(&'static str, &'static str)> {
         "discord-access" => ("discord-access", "Discord access"),
         "evolution" => ("evolution", "Self-improvement"),
         "integrations" => ("integrations", "Integrations"),
+        "secrets" => ("secrets", "Vault"),
         "models" => ("providers", "Models"),
         "providers" => ("providers", "Providers"),
         _ => return None,

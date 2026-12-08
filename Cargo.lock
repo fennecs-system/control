@@ -373,11 +373,13 @@ dependencies = [
  "control-identity",
  "control-ingress",
  "control-journal",
+ "control-secrets",
  "reqwest",
  "ring",
  "serde",
  "serde_json",
  "tungstenite",
+ "zeroize",
 ]
 
 [[package]]

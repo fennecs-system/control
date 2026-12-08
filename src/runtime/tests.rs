@@ -145,3 +145,89 @@ fn status_checkpoints_follow_persona_parents_from_active_runs() {
     );
     assert!(kept(RunStatusCheckpoint::capture(&runtime, |run| run.id() == "no-such-run")).is_empty());
 }
+
+#[test]
+fn discord_page_separates_setup_dms_and_channels_tabs() {
+    let status = DiscordStatus {
+        online: true,
+        bot_id: Some("123456789012345678".parse().unwrap()),
+    };
+    let policy = || -> Result<identity::Policy, &'static str> {
+        Ok(serde_json::from_str(
+            r#"{"channel_id":null,"principals":[{"label":"owner","user_id":"42","role":"architect"}]}"#,
+        )
+        .unwrap())
+    };
+    let forwarding = "<form action='/tools/channels'>forwarding</form>";
+    let bindings = "<form action='/tools/channels/bind'>bindings</form>";
+
+    let setup = DiscordPageView {
+        tab: DiscordTab::Setup,
+        notice: Some("Bot token saved."),
+        status: &status,
+        vault_available: true,
+        token_state: &DiscordTokenState::Vault(control_secrets::Tier::Everyday),
+        legacy_env: true,
+        policy: policy(),
+        forwarding_html: forwarding,
+        bindings_html: bindings,
+    }
+    .render();
+    assert!(setup.contains("href='/?view=integrations'"));
+    assert!(setup.contains("href='/discord' aria-current='page'>Setup</a>"));
+    assert!(setup.contains("Bot token saved."));
+    assert!(setup.contains("listening for DMs"));
+    assert!(setup.contains("vault · everyday"));
+    assert!(setup.contains("overrides discord.env"));
+    assert!(setup.contains("name='name' value='discord-bot-token'"));
+    assert!(setup.contains("name='tier' value='everyday'"));
+    assert!(setup.contains("name='return' value='discord'"));
+    assert!(setup.contains("action='/tools/channels'"));
+    assert!(!setup.contains("action='/tools/channels/bind'"));
+
+    let dms = DiscordPageView {
+        tab: DiscordTab::Dms,
+        notice: None,
+        status: &status,
+        vault_available: true,
+        token_state: &DiscordTokenState::Missing,
+        legacy_env: false,
+        policy: policy(),
+        forwarding_html: forwarding,
+        bindings_html: bindings,
+    }
+    .render();
+    assert!(dms.contains("href='/discord?tab=dms' aria-current='page'>Direct messages</a>"));
+    assert!(dms.contains("@owner"));
+    assert!(dms.contains("control --bind-discord"));
+    assert!(!dms.contains("Display names cannot grant permissions"));
+    assert!(!dms.contains("Server messages are ignored"));
+    assert!(!dms.contains("DMs only"));
+
+    let channels = DiscordPageView {
+        tab: DiscordTab::Channels,
+        notice: None,
+        status: &status,
+        vault_available: true,
+        token_state: &DiscordTokenState::Missing,
+        legacy_env: false,
+        policy: policy(),
+        forwarding_html: forwarding,
+        bindings_html: bindings,
+    }
+    .render();
+    assert!(channels.contains("href='/discord?tab=channels' aria-current='page'>Channels</a>"));
+    assert!(channels.contains("action='/tools/channels/bind'"));
+    assert!(!channels.contains("action='/secrets'"));
+}
+
+#[test]
+fn integrations_page_links_to_dedicated_pages_without_inline_channel_forms() {
+    let html = integrations();
+    assert!(html.contains("href='/github'"));
+    assert!(html.contains("href='/google'"));
+    assert!(html.contains("href='/discord'"));
+    assert!(!html.contains("href='/secrets'"));
+    assert!(!html.contains("action='/tools/channels'"));
+    assert!(!html.contains("action='/tools/channels/bind'"));
+}

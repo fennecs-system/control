@@ -407,9 +407,9 @@ pub(crate) fn http(
                 client_secret: stored.is_some_and(|s| s.client_secret),
                 callback: format!("{}{CALLBACK}", crate::config::server_url()),
                 note: match query {
-                    "connected" => "Google is connected.",
-                    "saved" => "Client id saved.",
-                    "unlocked" => "Standard secrets are unlocked.",
+                    "connected" => "Google connected.",
+                    "saved" => "Client ID saved.",
+                    "unlocked" => "Vault unlocked.",
                     _ => "",
                 },
             }))

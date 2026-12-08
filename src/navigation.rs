@@ -3,7 +3,7 @@
 //! only the state-backed DM picker projection.
 use control_journal::snapshot::Part;
 #[cfg(test)]
-use control_web::navigation::MANAGE;
+use control_web::navigation::{MANAGE, manage_href};
 pub use control_web::navigation::{bots_toolbar, heading, managed, primary, secondary};
 /// The DM picker: the newest ten threads and the active one's thread. All DMs
 /// are on Bots / History (`crate::history_view`). Built from the chat list

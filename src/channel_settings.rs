@@ -6,31 +6,66 @@ use crate::{server::routes::Response, store::Store};
 use control_protocol::channel;
 use std::collections::HashMap;
 
-/// Each adapter's forwarding toggle, prefix, and bound channels for the Connections page.
+fn binding_rows(settings: &channel::Settings) -> Vec<control_web::browser::ChannelBindingRow<'_>> {
+    settings
+        .bindings
+        .iter()
+        .map(|binding| control_web::browser::ChannelBindingRow {
+            channel_id: &binding.channel_id,
+            mode: binding.mode.as_str(),
+            chat_id: binding.chat_id.as_deref(),
+            label: binding.label.as_deref(),
+            allowed_senders: binding.allowed_senders.len(),
+        })
+        .collect()
+}
+
+fn adapter_title(adapter: &str) -> &str {
+    channel::ADAPTERS
+        .iter()
+        .find(|(name, _)| *name == adapter)
+        .map_or(adapter, |(_, title)| *title)
+}
+
+/// Forwarding toggle and command prefix form for one messaging adapter.
+pub(crate) fn forwarding_panel(adapter: &str) -> String {
+    let settings = channel::settings(adapter);
+    let bindings = binding_rows(&settings);
+    let row = control_web::browser::ChannelRow {
+        name: adapter,
+        title: adapter_title(adapter),
+        enabled: settings.enabled,
+        prefix: &settings.prefix,
+        bindings: &bindings,
+    };
+    control_web::browser::channel_forwarding_form(&row)
+}
+
+/// Bound channels list and bind/unbind forms for one messaging adapter.
+pub(crate) fn bindings_panel(adapter: &str) -> String {
+    let settings = channel::settings(adapter);
+    let bindings = binding_rows(&settings);
+    let row = control_web::browser::ChannelRow {
+        name: adapter,
+        title: adapter_title(adapter),
+        enabled: settings.enabled,
+        prefix: &settings.prefix,
+        bindings: &bindings,
+    };
+    control_web::browser::channel_bindings_panel(&row)
+}
+
+/// Each adapter's forwarding toggle, prefix, and bound channels.
+#[cfg(test)]
 pub(crate) fn panel() -> String {
     let loaded: Vec<_> = channel::ADAPTERS
         .iter()
         .map(|(name, title)| (*name, *title, channel::settings(name)))
         .collect();
-    let binding_rows: Vec<Vec<_>> = loaded
-        .iter()
-        .map(|(_, _, settings)| {
-            settings
-                .bindings
-                .iter()
-                .map(|binding| control_web::browser::ChannelBindingRow {
-                    channel_id: &binding.channel_id,
-                    mode: binding.mode.as_str(),
-                    chat_id: binding.chat_id.as_deref(),
-                    label: binding.label.as_deref(),
-                    allowed_senders: binding.allowed_senders.len(),
-                })
-                .collect()
-        })
-        .collect();
+    let rows_bindings: Vec<Vec<_>> = loaded.iter().map(|(_, _, settings)| binding_rows(settings)).collect();
     let rows: Vec<_> = loaded
         .iter()
-        .zip(&binding_rows)
+        .zip(&rows_bindings)
         .map(|((name, title, settings), bindings)| control_web::browser::ChannelRow {
             name,
             title,
@@ -67,7 +102,10 @@ pub(crate) fn http(state: &Store, method: &str, path: &str, body: &[u8]) -> Opti
         "/tools/channels/unbind" => unbind(method, &fields, channel::settings, channel::save_settings),
         _ => unreachable!(),
     };
-    let back = "/?view=integrations";
+    let back = match path {
+        "/tools/channels/bind" | "/tools/channels/unbind" => "/discord?tab=channels",
+        _ => "/discord",
+    };
     Some(match result {
         Ok(()) => Response::built(
             "303 See Other",

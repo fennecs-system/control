@@ -1,16 +1,40 @@
 //! Private operator forms over the same command service as `control secrets`.
+use crate::node_secrets::{NodeSecrets, Standing};
+use crate::pages::escape;
 use crate::server::routes::Response;
 use control_http::Policy;
+use control_secrets::{Tier, UnixSeconds};
 use serde_json::json;
+use std::fmt::Write;
 use zeroize::Zeroize;
 
-pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> {
+const TIER_SELECT: &str = "<label>Access tier<select name='tier' required>\
+<option value=''>Choose tier</option>\
+<option value='everyday'>Everyday · open while Control runs</option>\
+<option value='standard'>Standard · hardware unlock session</option>\
+<option value='guarded'>Guarded · hardware touch per use</option>\
+</select></label>";
+
+pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8]) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if !matches!(path, "/secrets" | "/secrets/value") {
+    if !matches!(path, "/secrets" | "/secrets/value" | "/secrets/unlock") {
         return None;
     }
     let response = match (method, path) {
-        ("GET", "/secrets") => page(""),
+        ("GET", "/secrets") => {
+            let params = crate::fields(query);
+            let just_unlocked = params.get("ok").is_some_and(|v| v == "unlocked");
+            render_page(secrets, None, just_unlocked, "200 OK")
+        }
+        ("POST", "/secrets/unlock") => match unlock(secrets) {
+            Ok(()) => redirect("/secrets?ok=unlocked"),
+            Err(error) => render_page(
+                secrets,
+                Some(Notice::Error(error.to_string())),
+                false,
+                "400 Bad Request",
+            ),
+        },
         ("POST", "/secrets/value") => {
             let fields = crate::fields(query);
             let name = fields.get("name").map(String::as_str).unwrap_or("");
@@ -39,24 +63,15 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
             let result = args.and_then(|args| crate::secrets_cli::operator(&args, value.as_bytes()));
             value.zeroize();
             if result.is_ok()
-                && let Some(location) = match fields.get("return").map(String::as_str) {
-                    Some("google") => Some("Location: /google\r\n"),
-                    Some("github") => Some("Location: /github?ok=secret_saved\r\n"),
-                    _ => None,
-                }
+                && let Some(location) = return_location(&fields)
             {
-                return Some(Response::built(
-                    "303 See Other",
-                    "text/plain",
-                    b"",
-                    location,
-                    Policy::Restricted,
-                ));
+                return Some(redirect(location));
             }
-            page(&match result {
-                Ok(message) => message,
-                Err(error) => error.to_string(),
-            })
+            let (status, notice) = match result {
+                Ok(message) => ("200 OK", Some(Notice::Ok(message))),
+                Err(error) => ("400 Bad Request", Some(Notice::Error(error.to_string()))),
+            };
+            render_page(secrets, notice, false, status)
         }
         _ => Response::built(
             "405 Method Not Allowed",
@@ -67,6 +82,33 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
         ),
     };
     Some(response)
+}
+
+fn return_location(fields: &std::collections::HashMap<String, String>) -> Option<&'static str> {
+    match fields.get("return").map(String::as_str) {
+        Some("google") => Some("/google"),
+        Some("github") => Some("/github?ok=secret_saved"),
+        Some("discord") | Some("discord-access") => Some("/discord?ok=token_saved"),
+        _ => None,
+    }
+}
+
+fn redirect(location: &str) -> Response {
+    Response::built(
+        "303 See Other",
+        "text/plain",
+        b"",
+        &format!("Location: {location}\r\n"),
+        Policy::Restricted,
+    )
+}
+
+fn unlock(secrets: &NodeSecrets) -> std::io::Result<()> {
+    crate::secrets_cli::with_factor(|factor| {
+        secrets
+            .unlock(factor, || UnixSeconds(crate::config::unix_seconds()))
+            .map_err(std::io::Error::other)
+    })
 }
 
 fn form_args(fields: &std::collections::HashMap<String, String>) -> std::io::Result<Vec<String>> {
@@ -93,31 +135,177 @@ fn form_args(fields: &std::collections::HashMap<String, String>) -> std::io::Res
     Ok(args)
 }
 
-fn page(note: &str) -> Response {
-    let metadata = crate::secrets_cli::operator(&["list".into()], b"")
-        .map(|text| {
-            if text.is_empty() {
-                "Vault available. No secrets stored yet.".into()
-            } else {
-                text
-            }
-        })
-        .unwrap_or_else(|error| {
-            format!(
-                "Vault unavailable: {error}. Initialize only if this is a new vault; otherwise recover or unlock it."
-            )
+#[derive(Clone, Debug)]
+pub(crate) enum Notice {
+    Ok(String),
+    Error(String),
+}
+
+/// One secret row for `/secrets`. Metadata only — never holds secret bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SecretRow {
+    pub(crate) name: String,
+    pub(crate) tier: Tier,
+    pub(crate) generation: u64,
+    pub(crate) updated: u64,
+}
+
+/// Pure view model for `/secrets`. Never holds secret bytes.
+pub(crate) struct VaultView {
+    pub(crate) standing: Standing,
+    pub(crate) entries: Option<Vec<SecretRow>>,
+    pub(crate) notice: Option<Notice>,
+    pub(crate) just_unlocked: bool,
+}
+
+impl VaultView {
+    pub(crate) fn load(secrets: &NodeSecrets, notice: Option<Notice>, just_unlocked: bool) -> Self {
+        let now = UnixSeconds(crate::config::unix_seconds());
+        let standing = secrets.standing(now);
+        let entries = secrets.store().and_then(|store| store.list().ok()).map(|list| {
+            list.into_iter()
+                .map(|(name, entry)| SecretRow {
+                    name: name.as_str().to_owned(),
+                    tier: entry.tier,
+                    generation: entry.generation.0,
+                    updated: entry.updated.0,
+                })
+                .collect()
         });
-    let metadata = crate::pages::escape(&metadata);
-    let note = crate::pages::escape(note);
-    let tier = "<label>Access tier<select name='tier' required><option value=''>Choose an access tier</option><option value='everyday'>Everyday · available while Control runs</option><option value='standard'>Standard · unlock session with hardware</option><option value='guarded'>Guarded · hardware approval per use</option></select></label>";
-    let body = crate::pages::shell(
-        "integrations",
-        &format!(
-            "<p><a href='/?view=integrations'>← Integrations</a> · <a href='/github'>Git &amp; GitHub</a> · <a href='/google'>Google Docs &amp; Sheets</a></p><h2>Secrets vault</h2><p>Every Control interface uses this vault. Values are accepted here or at a hidden terminal prompt and are never displayed. Touch ID unlocks the vault; it does not create an entry.</p><p role='status'>{note}</p><pre>{metadata}</pre><h3>Add or replace a secret</h3><form method='post' action='/secrets'><input type='hidden' name='action' value='add'><label>Name<input name='name' required maxlength='64'></label>{tier}<label>Value<input type='password' name='value' required autocomplete='new-password'></label><label><input type='checkbox' name='replace' value='yes'> Replace existing value</label><button class='primary'>Save secret</button></form><details><summary>Vault setup and recovery</summary><p>The recovery path is on the server. Move the recovery key off this machine after initialization. Rekey reseals all entries; recovery needs the offline recovery key.</p><form method='post' action='/secrets'><label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey existing vault</option><option value='recover'>Recover existing vault</option></select></label><label>Recovery key path (init / recover)<input name='recovery' placeholder='/absolute/path/recovery.key'></label><label><input type='checkbox' name='enclave' value='yes'> Require this Mac's Secure Enclave</label><button class='primary'>Apply vault action</button></form></details><details><summary>Change a secret’s access tier</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='retier'><label>Name<input name='name' required></label>{tier}<button>Change access tier</button></form></details><details><summary>Remove a secret</summary><form method='post' action='/secrets'><input type='hidden' name='action' value='remove'><label>Name<input name='name' required></label><button>Remove secret</button></form><p>Use Disconnect on the Google page to forget a Google sign-in.</p></details>"
-        ),
-    );
+        Self {
+            standing,
+            entries,
+            notice,
+            just_unlocked,
+        }
+    }
+
+    pub(crate) fn render(&self) -> String {
+        let bar_actions = match self.standing {
+            Standing::Locked => {
+                "<span class='tag'>locked</span><form class='vault-unlock-form' method='post' action='/secrets/unlock'><button class='primary'>Unlock</button></form>".to_owned()
+            }
+            Standing::Unlocked { seconds_left } => format!(
+                "<span class='vault-unlocked-badge'>Unlocked · {} min {} s</span>",
+                seconds_left / 60,
+                seconds_left % 60
+            ),
+            Standing::PerUse => "<span class='tag cyan'>open · key file</span>".to_owned(),
+            Standing::Unavailable => "<span class='tag'>unavailable</span>".to_owned(),
+        };
+
+        let unlocked_banner = match self.standing {
+            Standing::Unlocked { seconds_left } => {
+                let fresh = if self.just_unlocked { " fresh" } else { "" };
+                format!(
+                    "<div class='vault-unlocked-banner{fresh}' role='status'><strong>Unlocked</strong> · {} min {} s remaining</div>",
+                    seconds_left / 60,
+                    seconds_left % 60
+                )
+            }
+            Standing::PerUse if self.just_unlocked => {
+                "<div class='vault-unlocked-banner fresh' role='status'><strong>Vault open</strong> · key file mode</div>"
+                    .to_owned()
+            }
+            _ => String::new(),
+        };
+
+        let notice = match &self.notice {
+            None => String::new(),
+            Some(Notice::Ok(text)) => format!("<p class='save-confirmation' role='status'>{}</p>", escape(text)),
+            Some(Notice::Error(text)) => format!("<p class='save-error' role='alert'>{}</p>", escape(text)),
+        };
+
+        let table = match &self.entries {
+            None => {
+                "<div class='callout'>Vault unavailable. Initialize a new vault or recover an existing one below.</div>"
+                    .to_owned()
+            }
+            Some(rows) if rows.is_empty() => "<div class='empty'>No secrets stored.</div>".to_owned(),
+            Some(rows) => {
+                let mut html = String::from(
+                    "<section class='record'><div class='usage-scroll'><table class='vault-table'><thead><tr><th>Name</th><th>Tier</th><th>Generation</th><th>Updated</th></tr></thead><tbody>",
+                );
+                for row in rows {
+                    let tier_class = match row.tier {
+                        Tier::Everyday => "tag cyan",
+                        Tier::Standard | Tier::Guarded => "tag",
+                    };
+                    let _ = write!(
+                        html,
+                        "<tr><td><code>{}</code></td><td><span class='{tier_class}'>{}</span></td><td>#{}</td><td>{}</td></tr>",
+                        escape(&row.name),
+                        row.tier,
+                        row.generation,
+                        format_utc(row.updated),
+                    );
+                }
+                html.push_str("</tbody></table></div></section>");
+                html
+            }
+        };
+
+        let body_class = if matches!(self.standing, Standing::Locked) {
+            "vault-body vault-locked"
+        } else {
+            "vault-body"
+        };
+        let setup_open = if self.entries.is_none() { " open" } else { "" };
+
+        let content = format!(
+            "<div class='vault-topbar'><h2>Vault</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
+             {unlocked_banner}{notice}\
+             <div class='{body_class}'>\
+             {table}\
+             <section class='record'><h3>Add or replace secret</h3>\
+             <form method='post' action='/secrets'>\
+             <input type='hidden' name='action' value='add'>\
+             <label>Name<input name='name' required maxlength='64' placeholder='secret-name'></label>\
+             {TIER_SELECT}\
+             <label>Value<input type='password' name='value' required autocomplete='new-password'></label>\
+             <label><input type='checkbox' name='replace' value='yes'> Replace existing</label>\
+             <div class='actions'><button class='primary'>Save secret</button></div>\
+             </form></section>\
+             <details class='record vault-details'><summary>Change tier</summary>\
+             <form method='post' action='/secrets'>\
+             <input type='hidden' name='action' value='retier'>\
+             <label>Name<input name='name' required maxlength='64'></label>\
+             {TIER_SELECT}\
+             <div class='actions'><button>Change tier</button></div>\
+             </form></details>\
+             <details class='record vault-details'><summary>Remove secret</summary>\
+             <form method='post' action='/secrets'>\
+             <input type='hidden' name='action' value='remove'>\
+             <label>Name<input name='name' required maxlength='64'></label>\
+             <div class='actions'><button>Remove</button></div>\
+             </form></details>\
+             <details class='record vault-details'{setup_open}><summary>Setup &amp; recovery</summary>\
+             <form method='post' action='/secrets'>\
+             <label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey vault</option><option value='recover'>Recover vault</option></select></label>\
+             <label>Recovery key path (init / recover)<input name='recovery' placeholder='/absolute/path/recovery.key'></label>\
+             <label><input type='checkbox' name='enclave' value='yes'> Require Secure Enclave</label>\
+             <div class='actions'><button class='primary'>Apply</button></div>\
+             </form></details>\
+             </div>"
+        );
+        crate::pages::shell("secrets", &content)
+    }
+}
+
+fn format_utc(seconds: u64) -> String {
+    let day = seconds % 86_400;
+    format!(
+        "{} {:02}:{:02} UTC",
+        control_web::usage::day_label(seconds),
+        day / 3600,
+        day % 3600 / 60
+    )
+}
+
+fn render_page(secrets: &NodeSecrets, notice: Option<Notice>, just_unlocked: bool, status: &str) -> Response {
+    let body = VaultView::load(secrets, notice, just_unlocked).render();
     Response::built(
-        "200 OK",
+        status,
         "text/html; charset=utf-8",
         body.as_bytes(),
         "",
@@ -126,19 +314,4 @@ fn page(note: &str) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn form_preserves_paths_with_spaces_and_never_puts_values_in_args() {
-        let fields = crate::fields("action=init&recovery=%2Ftmp%2Fmy+offline+key&enclave=yes&value=CANARY");
-        assert_eq!(
-            form_args(&fields).unwrap(),
-            ["init", "--recovery-out", "/tmp/my offline key", "--secure-enclave"]
-        );
-        let fields = crate::fields("action=add&name=google-client-secret&tier=standard&replace=yes&value=CANARY");
-        assert_eq!(
-            form_args(&fields).unwrap(),
-            ["add", "google-client-secret", "--tier", "standard", "--replace"]
-        );
-    }
-}
+mod tests;

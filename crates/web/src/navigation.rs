@@ -15,9 +15,17 @@ pub const MANAGE: &[(&str, &str)] = &[
     ("authority", "Permissions"),
     ("models", "Models"),
     ("providers", "Providers"),
-    ("discord-access", "Discord access"),
     ("integrations", "Integrations"),
+    ("secrets", "Vault"),
 ];
+
+pub fn manage_href(id: &str) -> String {
+    if id == "secrets" {
+        "/secrets".to_owned()
+    } else {
+        format!("/?view={id}")
+    }
+}
 
 pub fn managed(view: &str) -> bool {
     MANAGE.iter().any(|(id, _)| *id == view)
@@ -62,7 +70,8 @@ pub fn secondary(view: &str) -> String {
         .iter()
         .map(|(id, label)| {
             let selected = if *id == view { " aria-current='page'" } else { "" };
-            format!("<a href='/?view={id}'{selected}>{label}</a>")
+            let href = manage_href(id);
+            format!("<a href='{href}'{selected}>{label}</a>")
         })
         .collect();
     format!("<aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'>{links}</nav></aside>")

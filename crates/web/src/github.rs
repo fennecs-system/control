@@ -121,7 +121,7 @@ pub struct Page {
 }
 
 const TIER_SELECT: &str = "<label>Vault tier<select name='tier' required>\
-<option value='everyday'>Everyday · available while Control runs</option>\
+<option value='everyday'>Everyday · open while Control runs</option>\
 <option value='standard' selected>Standard · hardware unlock session</option>\
 </select></label>";
 
@@ -133,15 +133,23 @@ impl Page {
             Some(Notice::Error(text)) => format!("<p class='save-error' role='alert'>{}</p>", escape(text)),
         };
 
-        let vault_banner = match self.standing {
-            VaultStanding::Unavailable => "<section class='record'><span class='tag'>vault unavailable</span><h3>Secrets vault unavailable</h3><p class='muted'>Open <a href='/secrets'>Secrets vault</a> to initialize or recover it before storing credentials.</p></section>".to_owned(),
-            VaultStanding::Locked => "<section class='record'><span class='tag'>locked</span><h3>Standard vault tier is locked</h3><p class='muted'>Unlock to use Standard-tier tokens or SSH keys.</p><form class='actions' method='post' action='/github/unlock'><button class='primary'>Unlock vault</button></form></section>".to_owned(),
+        let bar_actions = match self.standing {
+            VaultStanding::Unavailable => "<span class='tag'>vault unavailable</span>".to_owned(),
+            VaultStanding::Locked => {
+                "<span class='tag'>vault locked</span><form class='vault-unlock-form' method='post' action='/github/unlock'><button class='primary'>Unlock</button></form>".to_owned()
+            }
             VaultStanding::PerUse => String::new(),
             VaultStanding::Unlocked { seconds_left } => format!(
-                "<p class='muted'>Vault unlocked ({} min {} s remaining).</p>",
+                "<span class='vault-unlocked-badge' role='status'>Unlocked · {} min {} s</span>",
                 seconds_left / 60,
                 seconds_left % 60
             ),
+        };
+
+        let unavailable_banner = if matches!(self.standing, VaultStanding::Unavailable) {
+            "<div class='callout'>Vault unavailable. <a href='/secrets'>Open Vault</a> to initialize or recover.</div>"
+        } else {
+            ""
         };
 
         let tabs = [Tab::Overview, Tab::Repository, Tab::Token, Tab::Ssh, Tab::Merge]
@@ -161,10 +169,10 @@ impl Page {
         };
 
         format!(
-            "<p class='muted'><a href='/?view=integrations'>← Integrations</a> · <a href='/secrets'>Secrets vault</a></p>\
-             <h2>Git &amp; GitHub</h2>\
+            "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
+             <div class='vault-topbar'><h2>Git &amp; GitHub</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
              <nav class='tabs' aria-label='Git &amp; GitHub sections'>{tabs}</nav>\
-             {note}{vault_banner}{content}"
+             {note}{unavailable_banner}{content}"
         )
     }
 
@@ -176,15 +184,15 @@ impl Page {
         };
         let additional = self.repositories.iter().filter(|r| !r.primary).count();
         let repo_body = if self.repository.is_empty() {
-            "<p class='muted'>No repository bound yet. Required before opening or merging pull requests.</p>".to_owned()
+            "<p class='muted'>No repository bound.</p>".to_owned()
         } else {
             let extra = if additional > 0 {
-                format!("<dt>Additional repos</dt><dd>{additional}</dd>")
+                format!("<dt>Additional</dt><dd>{additional}</dd>")
             } else {
                 String::new()
             };
             format!(
-                "<dl><dt>Repository</dt><dd><code>{}</code></dd><dt>Base</dt><dd><code>{}</code></dd><dt>PR merges</dt><dd>{}</dd><dt>Workflow dispatch</dt><dd>{}</dd>{extra}</dl>",
+                "<dl><dt>Repository</dt><dd><code>{}</code></dd><dt>Base</dt><dd><code>{}</code></dd><dt>PR merges</dt><dd>{}</dd><dt>Dispatch</dt><dd>{}</dd>{extra}</dl>",
                 escape(&self.repository),
                 escape(&self.base),
                 if self.allow_merge { "Enabled" } else { "Disabled" },
@@ -195,18 +203,15 @@ impl Page {
         let (token_tag, token_detail) = match (&self.token_file_legacy, self.token_stored) {
             (Some(path), _) => (
                 "<span class='tag cyan'>legacy file</span>".to_owned(),
-                format!("Using legacy token file <code>{}</code>.", escape(path)),
+                format!("<code>{}</code>", escape(path)),
             ),
             (None, Some(tier)) => (
                 format!("<span class='tag cyan'>{}</span>", tier.tag()),
-                format!("Vault entry <code>{}</code>.", escape(&self.token_secret)),
+                format!("Vault entry <code>{}</code>", escape(&self.token_secret)),
             ),
             (None, None) => (
                 "<span class='tag'>required for PRs · not stored</span>".to_owned(),
-                format!(
-                    "Expected vault entry <code>{}</code> is not stored yet.",
-                    escape(&self.token_secret)
-                ),
+                format!("<code>{}</code> not stored", escape(&self.token_secret)),
             ),
         };
 
@@ -214,21 +219,20 @@ impl Page {
         let (ssh_tag, ssh_detail) = match self.ssh_stored {
             Some(tier) => (
                 format!("<span class='tag cyan'>{}</span>", tier.tag()),
-                format!("Vault entry <code>{}</code>.", escape(ssh_name)),
+                format!("Vault entry <code>{}</code>", escape(ssh_name)),
             ),
             None => (
                 "<span class='tag'>optional · not stored</span>".to_owned(),
-                "Not configured. Only needed if you want vault-backed git push, fetch, or private checkouts over SSH."
-                    .to_owned(),
+                "Not configured.".to_owned(),
             ),
         };
 
         let any_merge = self.allow_merge || self.repositories.iter().any(|r| r.allow_merge);
         let merge_card = if !self.repository.is_empty() && any_merge {
             format!(
-                "<section class='record'><span class='tag cyan'>enabled</span><h3>Pull request merge</h3>\
-                 <p class='muted'>Squash-merge an open, non-draft PR into <code>{}</code> by exact 40-character head SHA.</p>\
-                 <p><a href='/github?tab=merge'>Merge a pull request →</a></p></section>",
+                "<section class='record'><span class='tag cyan'>enabled</span><h3>Merge PR</h3>\
+                 <p class='muted'>Base <code>{}</code></p>\
+                 <p><a href='/github?tab=merge'>Merge pull request →</a></p></section>",
                 escape(&self.base)
             )
         } else {
@@ -236,22 +240,19 @@ impl Page {
         };
 
         format!(
-            "<p class='intro'>Configure only what you need: an <strong>API token</strong> is required for GitHub pull requests; an <strong>SSH key</strong> is optional and only used for git over SSH.</p>\
-             <section class='record'>{repo_tag}<h3>Repository binding</h3>{repo_body}\
+            "<section class='record'>{repo_tag}<h3>Repository</h3>{repo_body}\
              <p><a href='/github?tab=repository'>{}</a></p></section>\
-             <section class='record'>{token_tag}<h3>GitHub API token</h3>\
-             <p class='muted'>Required for opening and merging pull requests via the GitHub API.</p>\
+             <section class='record'>{token_tag}<h3>API token</h3>\
              <p>{token_detail}</p>\
              <p><a href='/github?tab=token'>{}</a></p></section>\
-             <section class='record'>{ssh_tag}<h3>Git SSH key</h3>\
-             <p class='muted'>Optional. Used only for vault-backed git operations over SSH; does not replace an API token for PRs.</p>\
+             <section class='record'>{ssh_tag}<h3>SSH key</h3>\
              <p>{ssh_detail}</p>\
              <p><a href='/github?tab=ssh'>{}</a></p></section>\
              {merge_card}",
             if self.repository.is_empty() {
                 "Bind repository →"
             } else {
-                "Edit repository binding →"
+                "Edit repositories →"
             },
             if self.token_stored.is_some() || self.token_file_legacy.is_some() {
                 "Replace API token →"
@@ -271,24 +272,23 @@ impl Page {
         let dispatch_checked = if self.allow_dispatch { " checked" } else { "" };
         let legacy_keep = match &self.token_file_legacy {
             Some(path) => format!(
-                "<label><input type='checkbox' name='keep_legacy_token_file' value='yes' checked> Keep legacy token file (<code>{}</code>); uncheck to use the vault secret</label>",
+                "<label><input type='checkbox' name='keep_legacy_token_file' value='yes' checked> Keep legacy file (<code>{}</code>)</label>",
                 escape(path)
             ),
             None => String::new(),
         };
         let default_ssh = self.default_ssh_secret;
         let primary_card = format!(
-            "<section class='record'><span class='tag'>required for PRs</span><h3>Primary repository binding</h3>\
-             <p class='muted'>Choose which GitHub repository Control targets and which vault entries it reads. Leave the SSH key name blank if you only use the API token.</p>\
+            "<section class='record'><span class='tag'>required for PRs</span><h3>Primary repository</h3>\
              <form method='post' action='{CONFIGURE}'>\
              <label>Repository (OWNER/REPO)<input name='repository' value='{}' placeholder='owner/repo' required maxlength='201'></label>\
              <label>Base branch<input name='base' value='{}' placeholder='main' required maxlength='200'></label>\
              <label>API token vault name (required for PRs)<input name='token_secret' value='{}' required maxlength='64'></label>\
              {legacy_keep}\
              <label>SSH key vault name (optional · git SSH only)<input name='ssh_secret' value='{}' placeholder='{default_ssh}' maxlength='64'></label>\
-             <label><input type='checkbox' name='allow_merge' value='yes'{merge_checked}> Allow PR merges (exact 40-char head SHA required)</label>\
+             <label><input type='checkbox' name='allow_merge' value='yes'{merge_checked}> Allow PR merges</label>\
              <label><input type='checkbox' name='allow_dispatch' value='yes'{dispatch_checked}> Allow GitHub Actions workflow dispatch</label>\
-             <div class='actions'><button class='primary'>Save repository binding</button></div>\
+             <div class='actions'><button class='primary'>Save binding</button></div>\
              </form></section>",
             escape(&self.repository),
             escape(&self.base),
@@ -307,7 +307,7 @@ impl Page {
                 let role = if entry.primary {
                     "<span class='tag cyan'>primary</span>"
                 } else {
-                    "<span class='tag'>shared credentials</span>"
+                    "<span class='tag'>authorized</span>"
                 };
                 let mut perms = Vec::new();
                 if entry.allow_merge {
@@ -322,9 +322,9 @@ impl Page {
                     perms.join(" · ")
                 };
                 let cred_note = match (&entry.token_secret, &entry.ssh_secret) {
-                    (None, None) => "inherits default vault token / SSH".to_owned(),
+                    (None, None) => "inherits credentials".to_owned(),
                     (Some(tok), None) => format!("token <code>{}</code>", escape(tok)),
-                    (None, Some(ssh)) => format!("default token · SSH <code>{}</code>", escape(ssh)),
+                    (None, Some(ssh)) => format!("SSH <code>{}</code>", escape(ssh)),
                     (Some(tok), Some(ssh)) => {
                         format!("token <code>{}</code> · SSH <code>{}</code>", escape(tok), escape(ssh))
                     }
@@ -340,7 +340,7 @@ impl Page {
                     )
                 };
                 format!(
-                    "<div class='row'>{role} <code>{}</code> <span class='muted'>base <code>{}</code> · {perm_text} · {cred_note}</span> {remove}</div>",
+                    "<div class='row'><span>{role} <code>{}</code> <span class='muted'>{} · {perm_text} · {cred_note}</span></span>{remove}</div>",
                     escape(&entry.repository),
                     escape(&entry.base),
                 )
@@ -349,10 +349,9 @@ impl Page {
 
         let authorized_card = format!(
             "<section class='record'><span class='tag cyan'>{} authorized</span><h3>Authorized repositories</h3>\
-             <p class='muted'>Additional repositories share the configured API token and SSH key unless an override vault name is supplied.</p>\
              {rows}\
              <form method='post' action='{REPO_ADD}'>\
-             <label>Add repository (OWNER/REPO)<input name='repository' placeholder='owner/other-repo' required maxlength='201'></label>\
+             <label>Repository (OWNER/REPO)<input name='repository' placeholder='owner/other-repo' required maxlength='201'></label>\
              <label>Base branch<input name='base' value='main' placeholder='main' required maxlength='200'></label>\
              <label>API token vault override (optional)<input name='token_secret' placeholder='inherit {}' maxlength='64'></label>\
              <label>SSH key vault override (optional)<input name='ssh_secret' placeholder='inherit default' maxlength='64'></label>\
@@ -369,23 +368,22 @@ impl Page {
 
     fn render_token(&self) -> String {
         if !self.vault_available {
-            return "<section class='record'><h3>GitHub API token</h3><p class='muted'>Initialize or recover the <a href='/secrets'>Secrets vault</a> first.</p></section>".to_owned();
+            return "<section class='record'><h3>GitHub API token</h3><p class='muted'>Initialize or recover <a href='/secrets'>Vault</a> first.</p></section>".to_owned();
         }
         let status_tag = match self.token_stored {
             Some(tier) => format!("<span class='tag cyan'>{}</span>", tier.tag()),
             None => "<span class='tag'>required for PRs</span>".to_owned(),
         };
         format!(
-            "<section class='record'>{status_tag}<h3>Store GitHub API token in vault</h3>\
-             <p class='muted'>Required for opening and merging pull requests. Stored encrypted in Control's vault and never displayed or mounted into worker containers.</p>\
+            "<section class='record'>{status_tag}<h3>GitHub API token</h3>\
              <form method='post' action='/secrets'>\
              <input type='hidden' name='action' value='add'>\
              <input type='hidden' name='return' value='github'>\
              <label>Secret name<input name='name' value='{}' required maxlength='64'></label>\
              {TIER_SELECT}\
-             <label>GitHub personal access token<input type='password' name='value' required autocomplete='new-password'></label>\
-             <label><input type='checkbox' name='replace' value='yes' checked> Replace existing secret</label>\
-             <div class='actions'><button class='primary'>Save API token to vault</button></div>\
+             <label>Personal access token<input type='password' name='value' required autocomplete='new-password'></label>\
+             <label><input type='checkbox' name='replace' value='yes' checked> Replace existing</label>\
+             <div class='actions'><button class='primary'>Save token</button></div>\
              </form></section>",
             escape(&self.token_secret),
         )
@@ -393,7 +391,7 @@ impl Page {
 
     fn render_ssh(&self) -> String {
         if !self.vault_available {
-            return "<section class='record'><h3>Git SSH key</h3><p class='muted'>Initialize or recover the <a href='/secrets'>Secrets vault</a> first.</p></section>".to_owned();
+            return "<section class='record'><h3>Git SSH key</h3><p class='muted'>Initialize or recover <a href='/secrets'>Vault</a> first.</p></section>".to_owned();
         }
         let ssh_default_name = self.ssh_secret.as_deref().unwrap_or(self.default_ssh_secret);
         let status_tag = match self.ssh_stored {
@@ -401,16 +399,15 @@ impl Page {
             None => "<span class='tag'>optional</span>".to_owned(),
         };
         format!(
-            "<section class='record'>{status_tag}<h3>Store Git SSH private key in vault</h3>\
-             <p class='muted'>Optional. Only needed for vault-backed git SSH operations (push, fetch, or private repo checkouts). Encrypted into the vault and zeroized from memory immediately.</p>\
+            "<section class='record'>{status_tag}<h3>Git SSH key</h3>\
              <form method='post' action='/secrets'>\
              <input type='hidden' name='action' value='add'>\
              <input type='hidden' name='return' value='github'>\
              <label>Secret name<input name='name' value='{}' required maxlength='64'></label>\
              {TIER_SELECT}\
              <label>SSH private key<textarea name='value' rows='6' required autocomplete='off' spellcheck='false' placeholder='-----BEGIN OPENSSH PRIVATE KEY-----'></textarea></label>\
-             <label><input type='checkbox' name='replace' value='yes' checked> Replace existing secret</label>\
-             <div class='actions'><button class='primary'>Save SSH key to vault</button></div>\
+             <label><input type='checkbox' name='replace' value='yes' checked> Replace existing</label>\
+             <div class='actions'><button class='primary'>Save SSH key</button></div>\
              </form></section>",
             escape(ssh_default_name),
         )
@@ -431,8 +428,8 @@ impl Page {
                 .collect()
         };
         if mergeable.is_empty() {
-            return "<section class='record'><span class='tag'>disabled</span><h3>Squash-merge pull request</h3>\
-                    <p class='muted'>Bind a repository and enable <strong>Allow PR merges</strong> in <a href='/github?tab=repository'>Repositories</a> first.</p></section>"
+            return "<section class='record'><span class='tag'>disabled</span><h3>Merge pull request</h3>\
+                    <p class='muted'>Enable <strong>Allow PR merges</strong> in <a href='/github?tab=repository'>Repositories</a> first.</p></section>"
                 .to_owned();
         }
         let repo_select = if mergeable.len() > 1 {
@@ -457,14 +454,14 @@ impl Page {
             )
         };
         format!(
-            "<section class='record'><span class='tag cyan'>enabled</span><h3>Squash-merge pull request</h3>\
-             <p class='muted'>Merges only an open, non-draft PR targeting the bound base branch (<code>{}</code>) whose current head matches the exact 40-character SHA.</p>\
+            "<section class='record'><span class='tag cyan'>enabled</span><h3>Merge pull request</h3>\
+             <p class='muted'>Base <code>{}</code> · exact 40-char head SHA required.</p>\
              <form method='post' action='{MERGE}'>\
              {repo_select}\
              <label>PR number<input type='number' name='pull_request' min='1' required></label>\
-             <label>Expected head SHA (40 hex chars)<input name='expected_head_sha' required pattern='[0-9a-fA-F]{{40}}' maxlength='40' placeholder='0123456789abcdef…'></label>\
+             <label>Expected head SHA<input name='expected_head_sha' required pattern='[0-9a-fA-F]{{40}}' maxlength='40' placeholder='40-char hex SHA'></label>\
              <label>Method<select name='method'><option value='squash' selected>Squash and merge</option><option value='merge'>Create merge commit</option><option value='rebase'>Rebase and merge</option></select></label>\
-             <div class='actions'><button class='primary'>Merge pull request</button></div>\
+             <div class='actions'><button class='primary'>Merge PR</button></div>\
              </form></section>",
             escape(mergeable[0].1),
         )
