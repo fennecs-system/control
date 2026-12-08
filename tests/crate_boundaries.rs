@@ -120,6 +120,7 @@ fn leaf_crates_and_clients_do_not_depend_upwards() {
         "control-grok",
         "control-antigravity",
         "control-local",
+        "control-policy",
     ]
     .iter()
     .for_each(|name| {
@@ -277,4 +278,45 @@ fn server_modules_do_not_import_control_client() {
         })
         .collect::<Vec<_>>();
     assert_eq!(violations, Vec::<String>::new());
+}
+
+/// `control-policy` ("Control eBPF") must stay a pure, zero-runtime leaf crate:
+/// no workspace crate dependencies and only `serde` / `serde_json` external deps.
+#[test]
+fn control_policy_is_a_pure_leaf_crate() {
+    let metadata = metadata();
+    let package = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|pkg| pkg["name"] == "control-policy")
+        .expect("control-policy is a workspace member");
+
+    let mut deps: Vec<String> = package["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|dep| dep["name"].as_str().map(str::to_owned))
+        .collect();
+    deps.sort();
+    deps.dedup();
+
+    assert_eq!(deps, vec!["serde".to_owned(), "serde_json".to_owned()]);
+
+    // Verify `crates/policy/src` stays 100% pure: zero OS process execution or I/O.
+    let policy_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/policy/src");
+    let forbidden = ["std::process", "Command::", "std::fs", "std::net"];
+    let mut impure = Vec::new();
+    for entry in std::fs::read_dir(&policy_src).expect("crates/policy/src is readable") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = std::fs::read_to_string(&path).expect("source is readable");
+            for token in forbidden {
+                if text.contains(token) {
+                    impure.push(format!("{}: contains `{token}`", path.display()));
+                }
+            }
+        }
+    }
+    assert_eq!(impure, Vec::<String>::new());
 }
