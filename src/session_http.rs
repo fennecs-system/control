@@ -648,7 +648,7 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
         ChatPage::Page { id, sidebar } => ChatView::Page {
             policy: crate::previews::dm_policy(&state.previews, &id),
             dms: crate::navigation::SidebarDms::of(state, &id),
-            page: chat::Page::of(&state.chats, &state.scores, &state.lens_library, &id).map_err(|message| {
+            page: chat::Page::of(state, &id).map_err(|message| {
                 if chat::discord_actor(&id)
                     .is_some_and(|actor| crate::identity::authorize(&actor, crate::identity::Action::Task).is_ok())
                 {
@@ -688,13 +688,7 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
             } => crate::Reply {
                 status: "200 OK",
                 mime: "text/html; charset=utf-8",
-                body: crate::web_assets::with_client(&session_page(&crate::shell_with_heading(
-                    "session",
-                    &crate::navigation::dm_heading(page.title()),
-                    &page.render(),
-                    sidebar,
-                    &dms,
-                ))),
+                body: crate::web_assets::with_client(&session_page(&crate::dm_shell(&page, sidebar, &dms))),
                 extra: format!("Set-Cookie: control_recent_chat={id}; Path=/; HttpOnly; SameSite=Strict\r\n"),
                 policy,
             },

@@ -671,33 +671,43 @@ fn update_drawers(document: &web_sys::Document, body: &web_sys::HtmlElement) {
     update_request_count(document, body);
     artifacts::notice(document, body);
 }
-/// Whether a pending-request count update opens the Requests drawer: only when
-/// new requests arrive after the initial count was recorded, and no other
-/// drawer is open.
-fn should_open_requests(previous: Option<usize>, current: usize, other_open: bool) -> bool {
-    !other_open && previous.is_some_and(|previous| current > previous)
-}
 fn update_request_count(document: &web_sys::Document, body: &web_sys::HtmlElement) {
     let Some(count) = body.get_attribute("data-request-count") else {
         return;
     };
-    let Ok(Some(toggle)) = document.query_selector(".chat-requests") else {
+    let Ok(Some(panel)) = document.query_selector(".dm-panel-toggle") else {
         return;
     };
-    let previous = toggle.get_attribute("data-count").and_then(|v| v.parse::<usize>().ok());
+    let previous = panel
+        .get_attribute("data-request-count")
+        .and_then(|v| v.parse::<usize>().ok());
     let current = count.parse::<usize>().unwrap_or(0);
-    if let Ok(Some(label)) = toggle.query_selector(".request-count") {
-        label.set_text_content(Some(&count));
+    let badge = drawer::request_badge_text(current);
+    if let Ok(labels) = panel.query_selector_all(".request-count") {
+        for index in 0..labels.length() {
+            if let Some(label) = labels
+                .item(index)
+                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+            {
+                label.set_text_content(badge.as_deref());
+            }
+        }
     }
-    let other_open = document
-        .query_selector("details[name=chat-drawer][open]:not(.chat-requests)")
-        .ok()
-        .flatten()
-        .is_some();
-    if should_open_requests(previous, current, other_open) {
-        let _ = toggle.set_attribute("open", "");
+    if current > 0 {
+        let _ = panel.set_attribute("data-has-requests", "");
+    } else {
+        let _ = panel.remove_attribute("data-has-requests");
     }
-    let _ = toggle.set_attribute("data-count", &count);
+    let panel_open = panel.has_attribute("open");
+    let tab_chosen = panel.has_attribute("data-tab-chosen");
+    let user_closed = panel.has_attribute("data-user-closed");
+    if drawer::should_open_for_requests(previous, current, panel_open, user_closed) {
+        drawer::select_tab(&panel, drawer::PanelTab::Requests);
+        let _ = panel.set_attribute("open", "");
+    } else if drawer::should_preselect_requests(previous, current, panel_open, tab_chosen) {
+        drawer::select_tab(&panel, drawer::PanelTab::Requests);
+    }
+    let _ = panel.set_attribute("data-request-count", &count);
 }
 fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
     let transcript = frame.matches(".chat-transcript")?;

@@ -84,25 +84,6 @@ fn refreshed_regions_read_fragments_only_for_new_slots() {
     assert!(slots_added(&[], &["svc-a".to_owned()]));
 }
 #[test]
-fn requests_drawer_opens_only_when_new_requests_arrive_and_no_other_drawer_is_open() {
-    assert!(
-        !should_open_requests(None, 3, false),
-        "initial load or reload with existing pending requests stays closed"
-    );
-    assert!(!should_open_requests(None, 0, false));
-    assert!(
-        should_open_requests(Some(0), 1, false),
-        "a newly arriving request opens the drawer"
-    );
-    assert!(should_open_requests(Some(2), 3, false));
-    assert!(!should_open_requests(Some(2), 2, false));
-    assert!(!should_open_requests(Some(2), 1, false));
-    assert!(
-        !should_open_requests(Some(0), 1, true),
-        "never steals focus from an open Artifacts drawer"
-    );
-}
-#[test]
 fn sidebar_dms_url_encodes_active_dm_context() {
     assert_eq!(
         sidebar_dms_url("/dm/c-18e8804178ab23f0-135"),

@@ -1323,8 +1323,8 @@ fn browser_fixture(case: BrowserCase) {
     // the parent or touching the draft. Once closed it stays closed while
     // the same requests are still pending.
     let page_body = b.element("body");
-    let request_toggle = b.element(".chat-requests > summary");
-    let toggle = b.element(".chat-requests");
+    let request_toggle = b.element(".dm-panel-toggle > summary");
+    let toggle = b.element(".dm-panel-toggle");
     if b.get(&format!("/element/{toggle}/property/open")) == true {
         b.post(&format!("/element/{request_toggle}/click"), json!({}));
     }

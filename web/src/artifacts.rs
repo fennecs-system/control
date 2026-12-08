@@ -101,13 +101,8 @@ pub(crate) fn notice(document: &web_sys::Document, body: &web_sys::HtmlElement) 
         let _ = document.dispatch_event(&event);
     }
 }
-/// Whether a listing of `current` files opens the drawer: only when files
-/// were added since a count the page already showed, and no other drawer
-/// is open (the drawers share a name, so opening one closes the others).
-fn opens(previous: Option<usize>, current: usize, other_open: bool) -> bool {
-    !other_open && previous.is_some_and(|previous| current > previous)
-}
-/// Shows `files` on the toggle and opens the drawer when files were added.
+/// Shows `files` on the toggle and opens the panel to Artifacts when files
+/// were added while the panel is closed.
 fn counted(drawer: &Drawer, files: usize) {
     let Ok(Some(details)) = drawer.document.query_selector(DETAILS) else {
         return;
@@ -115,13 +110,9 @@ fn counted(drawer: &Drawer, files: usize) {
     let previous = details.get_attribute("data-count").and_then(|count| count.parse().ok());
     let _ = details.set_attribute("data-count", &files.to_string());
     drawer::update_badge(&details);
-    let other_open = drawer
-        .document
-        .query_selector("details[name=chat-drawer][open]:not([data-artifacts])")
-        .ok()
-        .flatten()
-        .is_some();
-    if opens(previous, files, other_open) {
+    let already_open = details.has_attribute("open");
+    if drawer::should_open_on_increase(previous, files, already_open) {
+        drawer::select_tab(&details, drawer::PanelTab::Artifacts);
         let _ = details.set_attribute("open", "");
     }
 }

@@ -57,6 +57,13 @@ pub(crate) fn render_with_content(
             )
         })
     });
+    let dms = navigation::SidebarDms::of(state, if view == "session" { channel } else { "" });
+    if view == "session" && supplied.is_none() {
+        return match chat::Page::of(state, channel) {
+            Ok(page) => dm_shell(&page, sidebar, &dms),
+            Err(message) => shell_with_heading(view, &navigation::heading(view), &escape(message), sidebar, &dms),
+        };
+    }
     let content = supplied
         .or_else(|| {
             if view == "monitor" {
@@ -101,12 +108,7 @@ pub(crate) fn render_with_content(
             // Unknown views (including the retired Overview) show the Usage page.
             _ => usage::render(state),
         });
-    let dms = navigation::SidebarDms::of(state, if view == "session" { channel } else { "" });
-    let heading = if view == "session" && chat::viewable(&state.chats, channel).is_ok() {
-        navigation::dm_heading(&crate::callsigns::name_or_id(&state.chats, channel))
-    } else {
-        navigation::heading(view)
-    };
+    let heading = navigation::heading(view);
     shell_with_heading(view, &heading, &content, sidebar, &dms)
 }
 /// The page frame around content an internal route already rendered. It reads
@@ -154,6 +156,30 @@ pub(crate) fn shell_with_heading(
     sidebar: Sidebar,
     dms: &navigation::SidebarDms,
 ) -> String {
+    shell_with_chrome(view, heading, &chat::discussion_link(view), content, sidebar, dms)
+}
+/// Renders a viewable DM page inside the shared application shell with its
+/// breadcrumb heading and top-right header controls.
+pub(crate) fn dm_shell(page: &chat::Page, sidebar: Sidebar, dms: &navigation::SidebarDms) -> String {
+    shell_with_chrome(
+        "session",
+        &navigation::dm_heading(page.title()),
+        &page.header_controls(),
+        &page.render(),
+        sidebar,
+        dms,
+    )
+}
+/// [`shell_with_heading`] with explicit top-right header chrome (for example
+/// the DM overflow menu and full-height Artifacts/Requests panel toggle).
+fn shell_with_chrome(
+    view: &str,
+    heading: &str,
+    header_right: &str,
+    content: &str,
+    sidebar: Sidebar,
+    dms: &navigation::SidebarDms,
+) -> String {
     let chat_navigation = matches!(view, "session" | "session-list");
     let template = include_str!("../assets/index.html");
     let frame = match sidebar {
@@ -164,7 +190,6 @@ pub(crate) fn shell_with_heading(
         "</head>",
         "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>",
     );
-    let page_discussion = chat::discussion_link(view);
     let sidebar_new_dm = navigation::new_dm_link(view == "session-list");
     let sidebar_dms = dms.render();
     let sidebar_footer = navigation::sidebar_footer();
@@ -182,7 +207,7 @@ pub(crate) fn shell_with_heading(
         ""
     };
     let capacity = frame.len()
-        + page_discussion.len()
+        + header_right.len()
         + 2 * (sidebar_new_dm.len() + sidebar_dms.len() + sidebar_footer.len() + primary.len() + secondary.len())
         + layout_class.len()
         + heading.len()
@@ -191,7 +216,7 @@ pub(crate) fn shell_with_heading(
         &frame,
         capacity,
         &[
-            ("page_discussion", &page_discussion),
+            ("page_discussion", header_right),
             ("sidebar_new_dm", &sidebar_new_dm),
             ("sidebar_dms", &sidebar_dms),
             ("sidebar_footer", sidebar_footer),

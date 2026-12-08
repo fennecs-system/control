@@ -156,14 +156,16 @@ Rules:
 - Search ranking must prioritize exact/prefix/stemmed title, name, and route matches (with light typo tolerance) ahead of prose/description matches.
 - Catalog cards use compact CSS grid spacing (`gap: 8px`, zero extra margin on `.record` grid items, direct-page tools surfaced cleanly first).
 
-### 5.10 DM Workspace & Drawers (`/dm/{id}`)
+### 5.10 DM Workspace & Right Sidebar (`/dm/{id}`)
 - **Top-bar breadcrumb (`.header-context`):** carries `DM / <Title>` (e.g., `DM / Ebony`) on `/dm/{id}` and `DM / New DM` on `/dms`. No redundant `[☰ DMs]` picker button or duplicate `<h2>` inside the chat pane.
-- **DM Header (`.conversation-heading`):** keep minimal — optional `/improve`, scores, and goal on the left; `[Artifacts N] [Requests N] [⋯]` aligned cleanly on the right (omitted entirely on `/dms`).
+- **Top-right DM chrome (`.header-right`):** houses the borderless icon-only overflow menu (`.dm-menu`, `⋯`, `30×30px` desktop / `44×44px` mobile/zoom) and the borderless mirrored right-panel toggle (`.dm-panel-toggle > .panel-toggle` with `.panel-icon.panel-icon-right` `[  | . ]`, `30×30px` desktop / `44×44px` mobile/zoom), matching the borderless left workspace sidebar toggle (purple hover/open tint without a resting box border). Pending requests surface as a compact glowy purple count badge (`.dm-panel-badge`) on the toggle button.
+- **DM Status Strip (`.conversation-heading`):** stays empty (`display: none`) on ordinary DMs so the transcript and composer claim maximum vertical space; shows only optional `/improve`, scores, and goal when active (omitted entirely on `/dms`).
 - **Overflow menu (`.dm-menu`, `⋯`):** houses secondary DM links (`#room ↗`, `Parent DM ↗`, `Memory Tree ↗`, `Stats ↗`, `All artifacts ↗`), dismissible on outside click or `Escape`.
-- **Unified `Artifacts` drawer (`.chat-artifacts`):** single drawer showing live container previews & Google Docs at the top *only when present* (zero empty placeholder copy), above published files, sharing one viewer and all CSP/origin/sandbox checks.
-  - Open on desktop (`> 1100px`): **50% width** of `.conversation` (clean 50/50 split with chat, regardless of sidebar state).
-  - Focus mode (`[data-expanded]` via `Expand` / `Restore`): full viewport above pinned live composer.
-- **Requests drawer (`.chat-requests`):** never auto-opens on initial load/reload; opens only when count increases from a known previous count and no other drawer is open.
+- **Full-page-height right sidebar (`.dm-right-sidebar`):** mirrors the left `.sidebar` (`position: fixed`, full `100dvh` height, `1px solid var(--line)` left border, `var(--panel)` surface, `clamp(360px, 38vw, 560px)` desktop width, overlaying cleanly on `<= 1100px` and full-width on mobile). Collapsed by default when a DM has no pending requests; opens automatically to the `Requests` tab whenever pending requests exist (and stays closed once manually dismissed until a new request arrives).
+  - Canonical `.tabs` (`Artifacts` and `Requests`) align cleanly with the `73px` top header hairline beside `Expand` / `Close`.
+  - **Artifacts tab:** shows live container previews & Google Docs above published files *only when present*, sharing one viewer and all CSP/origin/sandbox checks.
+  - **Requests tab:** embeds pending approvals, design questions, grants, ports, bots, and folders inside the same right sidebar pane.
+  - **Focus mode (`[data-expanded]` via `Expand` / `Restore`):** full viewport above pinned live composer.
 - **Live turn feedback:** active turns show visible step progress (`.live-steps`) and parallel subagent status (`.dm-subagents`).
 
 ### 5.11 Disclosure Trees (DMs Picker & Knowledge Explorer)
