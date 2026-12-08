@@ -37,10 +37,17 @@ enum Entry {
     Notice(String),
     Turn(Box<Turn>),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnState {
+    Default,
+    Running,
+    Queued,
+}
 struct Turn {
     position: usize,
     input: (MessageSpeaker, String),
     status: &'static str,
+    state: TurnState,
     /// Why a queued turn waits: dispatch is paused, or its account is held.
     hold: Option<String>,
     body: Body,
@@ -99,6 +106,11 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
             if message.is_notice(run) {
                 return Entry::Notice(control_context::agent_policy::notice_line(&message.text));
             }
+            let state_kind = match run_status {
+                RunStatus::Running => TurnState::Running,
+                RunStatus::Queued => TurnState::Queued,
+                _ => TurnState::Default,
+            };
             let status = match run_status {
                 RunStatus::Queued if run.is_some_and(|r| r.kind == RunKind::Steering) => "Queued · next turn",
                 RunStatus::Queued if state.runtime.paused.is_some() => "Queued · dispatch paused",
@@ -199,6 +211,7 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
                 position,
                 input: (message.speaker(run), message.text.clone()),
                 status,
+                state: state_kind,
                 hold,
                 body,
                 project,
@@ -305,7 +318,12 @@ impl Turn {
         let status = if self.status.is_empty() {
             String::new()
         } else {
-            format!("<span class='message-status' role='status'>{}</span>", self.status)
+            let status_class = match self.state {
+                TurnState::Running => "message-status turn-status turn-working",
+                TurnState::Queued => "message-status turn-status turn-queued",
+                TurnState::Default => "message-status",
+            };
+            format!("<span class='{status_class}' role='status'>{}</span>", self.status)
         };
         let status = match &self.hold {
             Some(reason) => format!("{status}<p class='message-status'>{}</p>", escape(reason)),
@@ -343,8 +361,12 @@ impl Turn {
                 escape(text)
             ),
         };
+        let article_class = match self.state {
+            TurnState::Running => "assistant-message turn-running",
+            TurnState::Queued | TurnState::Default => "assistant-message",
+        };
         html.push_str(&format!(
-            "{input}<article class='assistant-message' aria-label='Control'>{status}{body}</article>"
+            "{input}<article class='{article_class}' aria-label='Control'>{status}{body}</article>"
         ));
         if let Some(child) = &self.delegated {
             html.push_str(&format!(

@@ -981,6 +981,104 @@ fn consumed_steering_does_not_launch_twice_and_racing_input_stays_queued() {
     );
 }
 #[test]
+fn queue_mode_deferred_user_turn_is_never_retired_when_later_peer_callback_is_consumed() {
+    use control_context::{
+        turn_mailbox::{Disposition, Handoff, Mailbox, Range},
+        working_state::Payload,
+    };
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "/queue on", "test").unwrap();
+    crate::chat::send(&mut state, &chat, "Build the tool", "test").unwrap();
+    checkpoint_next(&mut state, |_| Ok(())).unwrap();
+    state.chats[0].continuity = Some(Box::new(crate::turn_context::Managed::default()));
+    // User queues a follow-up while Run 0 is active (deferred by queue_mode).
+    crate::chat::send(&mut state, &chat, "Polish the CLI next", "test").unwrap();
+    assert_eq!(state.runtime.runs[1].kind, crate::runtime::RunKind::Steering);
+    // Later peer callback arrives after the deferred user message.
+    let peer = crate::chat::continuation(
+        &state,
+        &chat,
+        0,
+        "Peer finished verification".into(),
+        crate::runtime::RunKind::AgentCompletion,
+        "agent-completion",
+    )
+    .unwrap();
+    let peer_id = peer.id().as_str().to_owned();
+    state.runtime.runs.push(peer);
+    state.chats[0].messages.push(crate::chat::Message {
+        speaker: control_context::agent_policy::MessageSpeaker::Control,
+        text: "Peer finished verification".into(),
+        run_id: Some(peer_id),
+        reply: String::new(),
+    });
+    let mut mailbox = Mailbox::default();
+    mailbox.baseline.push(Range::Conversation {
+        chat: chat.clone(),
+        after: 0,
+        through: 2,
+    });
+    state.runtime.runs[0].attempts[0].turn_mailbox = Some(Box::new(mailbox)).into();
+    let id = state.runtime.runs[0].id().as_str().to_owned();
+    // Inbox delivers only the peer callback, advancing the delivery watermark past index 3.
+    let delivered = crate::turn_context::inbox(&mut state, &id, |_| Ok(())).unwrap();
+    assert!(delivered.contains("Peer finished verification"));
+    assert!(!delivered.contains("Polish the CLI next"));
+    let receipt = state.runtime.runs[0].attempts[0]
+        .turn_mailbox
+        .as_ref()
+        .unwrap()
+        .deliveries
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    state.runtime.runs[0].attempts[0]
+        .turn_mailbox
+        .as_mut()
+        .unwrap()
+        .stage(
+            "handoff".into(),
+            Handoff {
+                base_revision: 0,
+                payload: Payload {
+                    subgoal: "Complete active turn".into(),
+                    ..Default::default()
+                },
+                processed: vec![receipt],
+                resynchronised: vec![],
+                disposition: Disposition::Done,
+                progress: None,
+            },
+            0,
+        )
+        .unwrap();
+    let mut attempt = state.runtime.runs[0].attempts[0].clone();
+    attempt.artifact = Some("checkpoint".into());
+    commit(
+        &mut state,
+        &id,
+        Action::Task,
+        attempt,
+        Ok("Active turn complete".into()),
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        state.runtime.runs[1].status,
+        RunStatus::Queued,
+        "deferred queue_mode user turn must stay queued and never be retired"
+    );
+    assert_eq!(
+        state.runtime.runs[2].status,
+        RunStatus::Completed,
+        "consumed peer callback is retired cleanly"
+    );
+    assert_eq!(crate::scheduler::next(&state.runtime), Some(1));
+}
+#[test]
 fn reports_keep_valid_utf8_prefixes_but_reject_malformed_files_and_links() {
     let root = crate::test_support::scratch("control-report");
     fs::create_dir(&root).unwrap();

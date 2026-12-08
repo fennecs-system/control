@@ -26,6 +26,8 @@ pub enum Kind {
     Grant,
     /// `/stats`: this DM's run, attempt and token summary.
     Stats,
+    /// `/queue [on | off]`: opt into or out of queuing messages behind active turns.
+    Queue,
 }
 
 pub struct Definition {
@@ -185,6 +187,18 @@ pub const DEFINITIONS: &[Definition] = &[
         description: "Show this DM's token, attempt and model stats",
         architect: false,
     },
+    Definition {
+        id: "queue-on",
+        text: "/queue on",
+        description: "Queue follow-up messages behind running turns",
+        architect: false,
+    },
+    Definition {
+        id: "queue-off",
+        text: "/queue off",
+        description: "Disable message queue mode",
+        architect: false,
+    },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -216,11 +230,12 @@ pub fn parse(text: &str) -> Option<Parsed<'_>> {
         "/goal" => Kind::Goal,
         "/grant" => Kind::Grant,
         "/stats" => Kind::Stats,
+        "/queue" => Kind::Queue,
         _ => return None,
     };
     let tail = &trimmed[end..];
     let suffixes: &[&str] = match kind {
-        Kind::Improve | Kind::Memory => &[" off", " on"],
+        Kind::Improve | Kind::Memory | Kind::Queue => &[" off", " on"],
         Kind::Services => &[" stop"],
         Kind::Goal => &[" clear"],
         _ => &[],
