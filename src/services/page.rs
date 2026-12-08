@@ -17,6 +17,7 @@ pub(crate) fn http(
     method: &str,
     path: &str,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
     if path == "/tools/services/live" {
@@ -55,7 +56,7 @@ pub(crate) fn http(
         _ => Vec::new(),
     };
     let result = match method {
-        "GET" => render(shared).map(Some),
+        "GET" => render(shared, sidebar).map(Some),
         "POST" if matches!(fields.get("action").map(String::as_str), Some("delete" | "cleanup")) => {
             let id = fields
                 .get("id")
@@ -328,7 +329,7 @@ struct Live {
 /// a new service), so a finished stop moves its card to the stopped list
 /// without a reload. Stopped services need no clean-up step: they leave the
 /// cards, hold no capacity, and old records are dropped automatically.
-fn render(shared: &Store) -> io::Result<String> {
+fn render(shared: &Store, sidebar: crate::Sidebar) -> io::Result<String> {
     shared.read(|state| -> io::Result<String> {
         let services = listed(state);
         let budget = budget_bar(&state.services);
@@ -346,11 +347,12 @@ fn render(shared: &Store) -> io::Result<String> {
             .collect::<HashSet<_>>();
         let stopped = stopped_list(&services, &busy);
         let shapes = shapes_details();
-        let page = crate::shell(
+        let page = crate::shell_with(
             "tool-page",
             &format!(
                 "<h2>Persistent services</h2><div data-live-src='/tools/services/live' data-live-refresh>{budget}{empty}{cards}{stopped}{shapes}</div>"
             ),
+            sidebar,
         );
         Ok(crate::web_assets::with_client(&page))
     })?

@@ -199,7 +199,14 @@ fn live_port_controls_have_equal_buttons_and_themed_checkbox() {
             if let Some(stylesheet) = crate::stylesheet(path) {
                 let _ = crate::server::socket::write(&mut stream, &stylesheet);
             } else if path == "/tools/ports" {
-                if let Some(response) = http(&state, &crate::test_support::threads(), "GET", path, &[]) {
+                if let Some(response) = http(
+                    &state,
+                    &crate::test_support::threads(),
+                    "GET",
+                    path,
+                    &[],
+                    crate::Sidebar::Open,
+                ) {
                     let _ = crate::server::socket::write(&mut stream, &response);
                 }
             } else {

@@ -1,31 +1,23 @@
-//! The DM page's Preview drawer (`details[data-previews]`). Each time it
-//! opens it lists the chat's container previews; choosing a running one
-//! frames it at the origin the server listed, sandboxed with
+//! Live container and Google Doc previews inside the unified DM Artifacts
+//! drawer (`details[data-artifacts][data-previews]`). Choosing a running
+//! container preview frames it at the origin the server listed, sandboxed with
 //! [`SANDBOX`], beside an "open in new tab" link and a reload control. A
 //! preview that is not running is listed with its state and never framed.
-use crate::drawer::{self, Drawer, Slots};
+use crate::drawer::{self, Drawer};
 use control_context::preview_view::{Address, Document, Endpoint, Listing, SANDBOX, State};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
-const SLOTS: Slots = Slots {
-    base: "data-previews",
-    list: "[data-preview-list]",
-    view: "[data-preview-view]",
-};
-
-pub(crate) fn attach(document: &web_sys::Document) -> Result<(), JsValue> {
-    let Some(drawer) = drawer::attach(document, &SLOTS, list)? else {
+pub(crate) fn attach_to(artifacts: &Rc<Drawer>) -> Result<(), JsValue> {
+    let Some(drawer) = artifacts.attach_feed("data-previews", "[data-preview-list]", list)? else {
         return Ok(());
     };
+    if !drawer.details.open() {
+        list(&drawer);
+    }
+    let document = drawer.document.clone();
     let changed = Closure::<dyn FnMut()>::new(move || {
-        if drawer
-            .document
-            .query_selector("details[data-previews][open]")
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if drawer.details.open() {
             list(&drawer);
         }
     });
@@ -43,13 +35,17 @@ fn listed(drawer: &Rc<Drawer>, text: Option<String>) {
     // Parsing re-checks every address; a listing with any other URL is
     // refused whole.
     match text.and_then(|text| serde_json::from_str::<Listing>(&text).ok()) {
-        Some(listing) if listing.endpoints.is_empty() && listing.documents.is_empty() => {
-            drawer.say(&drawer.list, "No previews in this DM.")
-        }
         Some(listing) => {
+            let count = listing.endpoints.len() + listing.documents.len();
+            let _ = drawer.details.set_attribute("data-preview-count", &count.to_string());
+            drawer::update_badge(&drawer.details);
+            if count == 0 {
+                return;
+            }
             for document in listing.documents {
                 let key = format!("doc:{}", document.id);
-                if selected.as_deref() == Some(&key)
+                let active = selected.as_deref() == Some(key.as_str());
+                if active
                     && drawer
                         .view
                         .query_selector(".document-preview")
@@ -62,22 +58,35 @@ fn listed(drawer: &Rc<Drawer>, text: Option<String>) {
                     show_document(drawer, &document);
                 }
                 let title = document.title.clone();
-                drawer.named_choice(&key, &title, "Google Doc", move |drawer| {
+                if let Some(button) = drawer.named_choice(&key, &title, "Google Doc", move |drawer| {
                     show_document(drawer, &document)
-                });
+                }) && active
+                {
+                    let _ = button.set_attribute("aria-current", "true");
+                }
             }
-            listing.endpoints.into_iter().for_each(|endpoint| {
+            for endpoint in listing.endpoints {
                 let details = format!(":{} · {}", endpoint.port, endpoint.state.label());
+                let active = selected.as_deref() == Some(endpoint.id.as_str());
                 let (id, endpoint) = (endpoint.id.clone(), Rc::new(endpoint));
-                drawer.choice(&id, &details, move |drawer| show(drawer, &endpoint));
-            });
+                if let Some(button) = drawer.choice(&id, &details, move |drawer| show(drawer, &endpoint))
+                    && active
+                {
+                    let _ = button.set_attribute("aria-current", "true");
+                }
+            }
         }
-        None => drawer.say(&drawer.list, "Previews are unavailable."),
+        None => {
+            if drawer.details.open() {
+                drawer.say(&drawer.list, "Previews are unavailable.");
+            }
+        }
     }
 }
 
 fn show_document(drawer: &Rc<Drawer>, document: &Document) {
     drawer.begin(&document.title);
+    let _ = drawer.view.class_list().add_1("preview-pane-view");
     let (Some(tools), Some(body)) = (
         drawer.element("div", Some("preview-tools"), None),
         drawer.element("div", Some("document-preview-body"), None),
@@ -115,6 +124,7 @@ fn show_document(drawer: &Rc<Drawer>, document: &Document) {
 }
 fn show(drawer: &Rc<Drawer>, endpoint: &Endpoint) {
     let turn = drawer.begin(&endpoint.id);
+    let _ = drawer.view.class_list().add_1("preview-pane-view");
     match &endpoint.state {
         State::Running { address } => frame(drawer, turn, &endpoint.id, address),
         other => drawer.say(
@@ -205,30 +215,5 @@ fn frame_attributes(id: &str) -> [(&'static str, String); 3] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn frames_are_sandboxed_without_a_referrer() {
-        let attributes = frame_attributes("control-w-preview");
-        assert_eq!(attributes[0], ("sandbox", "allow-scripts allow-forms".to_owned()));
-        assert_eq!(attributes[1], ("referrerpolicy", "no-referrer".to_owned()));
-        assert!(attributes.iter().all(|(name, _)| *name != "src"));
-    }
-    #[test]
-    fn only_a_listed_preview_origin_reaches_a_frame() {
-        let listed = |address: &str| {
-            serde_json::from_value::<Listing>(
-                serde_json::json!({"endpoints":[{"id":"p","port":3000,"state":{"status":"running","address":address}}]}),
-            )
-        };
-        assert!(listed("http://p.localhost:41234/").is_ok());
-        for other in [
-            "http://127.0.0.1:8080/",
-            "http://localhost:8080/dm/c-1",
-            "https://example.com/",
-            "javascript:alert(1)",
-        ] {
-            assert!(listed(other).is_err(), "{other}");
-        }
-    }
-}
+#[path = "previews/tests.rs"]
+mod tests;

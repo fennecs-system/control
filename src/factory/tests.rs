@@ -156,7 +156,7 @@ fn factory_http_and_mcp_routes_answer_graph_and_search() {
     let parsed: Value = serde_json::from_str(&graph_reply.body).expect("valid factory json");
     assert_eq!(parsed["power"]["satisfaction_pct"], 100);
 
-    let page_reply = FACTORY_PAGE.reply(&state, String::new());
+    let page_reply = FACTORY_PAGE.reply(&state, (String::new(), crate::Sidebar::Open));
     assert_eq!(page_reply.status, "200 OK");
     assert!(page_reply.body.contains("/bots/factory.json"));
 

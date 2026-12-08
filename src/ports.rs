@@ -872,8 +872,9 @@ pub(crate) fn http(
     method: &str,
     path: &str,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
-    http_with_save(shared, spawner, method, path, body, crate::storage::submit)
+    http_with_save(shared, spawner, method, path, body, sidebar, crate::storage::submit)
 }
 /// Typed operator port decision shared by the web form (`/tools/ports`) and
 /// the operator MCP tool (`control.gate.decide`).
@@ -966,6 +967,7 @@ pub(crate) fn http_with_save(
     method: &str,
     path: &str,
     body: &[u8],
+    sidebar: crate::Sidebar,
     mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
@@ -1015,11 +1017,12 @@ pub(crate) fn http_with_save(
                 let auto=crate::auto_approval::rule(&state.auto_decisions,p.id.as_str()).map(|rule|format!("<span class='tag'>auto · {}</span>",crate::escape(&rule))).unwrap_or_default();
                 format!("<article>{auto}<h3>{}</h3><p>{detail}{address}</p><p>{:?} · {} · {} · {}</p><p>{}</p><form class='decision-form' method='post' action='/tools/ports'><input type='hidden' name='id' value='{}'>{action}</form></article>",crate::escape(&p.name.0),p.status,crate::escape(&p.chat),if p.ready{"ready"}else{"waiting"},crate::escape(p.service.as_str()),crate::escape(&p.diagnostic),crate::escape(p.id.as_str()))
             }).collect::<String>();
-            Ok(crate::shell(
+            Ok(crate::shell_with(
                 "tool-page",
                 &format!(
                     "<h2>TCP ports</h2>{ports}<p class='muted'>Request a named service port from a DM. Access remains limited to this service and lease.</p>"
                 ),
+                sidebar,
             ))
         })?
     })();

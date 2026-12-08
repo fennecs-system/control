@@ -172,7 +172,7 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
         forwarding_html: forwarding,
         bindings_html: bindings,
     }
-    .render();
+    .render_with(crate::Sidebar::Open);
     assert!(setup.contains("href='/?view=integrations'"));
     assert!(setup.contains("href='/discord' aria-current='page'>Setup</a>"));
     assert!(setup.contains("Bot token saved."));
@@ -196,7 +196,7 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
         forwarding_html: forwarding,
         bindings_html: bindings,
     }
-    .render();
+    .render_with(crate::Sidebar::Open);
     assert!(dms.contains("href='/discord?tab=dms' aria-current='page'>Direct messages</a>"));
     assert!(dms.contains("@owner"));
     assert!(dms.contains("control --bind-discord"));
@@ -215,7 +215,7 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
         forwarding_html: forwarding,
         bindings_html: bindings,
     }
-    .render();
+    .render_with(crate::Sidebar::Open);
     assert!(channels.contains("href='/discord?tab=channels' aria-current='page'>Channels</a>"));
     assert!(channels.contains("action='/tools/channels/bind'"));
     assert!(!channels.contains("action='/secrets'"));

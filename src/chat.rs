@@ -1670,23 +1670,18 @@ impl Page {
     }
     pub fn render(&self) -> String {
         let id = &self.id;
-        let room = self
-            .room
-            .as_deref()
-            .map(|r| format!(" · <a href='/?view=rooms&channel={r}'>#{r} ↗</a>"))
-            .unwrap_or_default();
-        let room = format!(
-            "{room}<a href='{}'>Memory Tree ↗</a><a href='{}'>Stats ↗</a>",
+        let mut menu_links = String::new();
+        if let Some(r) = self.room.as_deref() {
+            menu_links.push_str(&format!("<a href='/?view=rooms&channel={r}'>#{r} ↗</a>"));
+        }
+        if let Some(parent) = self.parent.as_deref() {
+            menu_links.push_str(&format!("<a href='/dm/{parent}'>Parent DM ↗</a>"));
+        }
+        menu_links.push_str(&format!(
+            "<a href='{}'>Memory Tree ↗</a><a href='{}'>Stats ↗</a><a href='/dm/{id}/artifacts'>All artifacts ↗</a>",
             crate::compaction::memory_url(id),
             crate::usage::chat_stats_url(id)
-        );
-        let room = format!(
-            "{room}{}",
-            self.parent
-                .as_deref()
-                .map(|parent| format!("<a href='/dm/{parent}'>Parent DM ↗</a>"))
-                .unwrap_or_default()
-        );
+        ));
         let mode = if self.improve {
             "<span class='chat-command active-command' title='Use /improve off to return to regular chat'>/improve</span>"
         } else {
@@ -1694,7 +1689,7 @@ impl Page {
         };
         let queue_checked = if self.queue_mode { " checked" } else { "" };
         format!(
-            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}<span class='conversation-links'>{room}</span>{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-previews' name='chat-drawer' data-previews='/dm/{id}/previews'><summary>Preview</summary><aside class='artifact-drawer' aria-label='Previews'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files' data-preview-list><p class='muted'>Running previews also link from the conversation.</p></div><div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
+            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts' data-previews='/dm/{id}/previews'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files'><div class='artifact-preview-list' data-preview-list></div><div class='artifact-file-list' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details><details class='dm-menu'><summary aria-label='More options' title='More options'>⋯</summary><div class='dm-menu-panel' role='menu'>{menu_links}</div></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
             self.picker.button(),
             escape(&self.title),
             crate::scores::line(&self.scores),

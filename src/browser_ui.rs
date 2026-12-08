@@ -33,7 +33,7 @@ fn artifact(name: &str) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> {
+pub(crate) fn http(method: &str, target: &str, body: &[u8], sidebar: crate::Sidebar) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !path.starts_with("/tools/browser") {
         return None;
@@ -55,7 +55,7 @@ pub(crate) fn http(method: &str, target: &str, body: &[u8]) -> Option<Response> 
             let query = crate::fields(query);
             let capture = query.get("capture").map(String::as_str).filter(|s| valid_name(s));
             let content = control_web::browser::capture_page(capture);
-            let page = crate::shell("browser", &content);
+            let page = crate::shell_with("browser", &content, sidebar);
             return Some(Response::built(
                 "200 OK",
                 "text/html; charset=utf-8",

@@ -465,6 +465,7 @@ fn page_response_head_is_pinned() {
         "/personas",
         &HashMap::new(),
         b"",
+        crate::Sidebar::Open,
     )
     .unwrap()
     .into_bytes();

@@ -99,7 +99,14 @@ impl SignIns {
     }
 }
 
-pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: &str, body: &[u8]) -> Option<Response> {
+pub(crate) fn http(
+    sign_ins: &SignIns,
+    spawner: &Spawner,
+    method: &str,
+    target: &str,
+    body: &[u8],
+    sidebar: crate::Sidebar,
+) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if method == "GET" && path == STATUS {
         let fields = crate::fields(query);
@@ -131,9 +138,9 @@ pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: 
             let fields = crate::fields(query);
             let name = field(&fields, "account");
             if path == KEYS {
-                key_page(field(&fields, "provider"), name, field(&fields, "saved"), "")
+                key_page(field(&fields, "provider"), name, field(&fields, "saved"), "", sidebar)
             } else {
-                page(sign_ins, name, "")
+                page(sign_ins, name, "", sidebar)
             }
         }
         "POST" => {
@@ -170,8 +177,10 @@ pub(crate) fn http(sign_ins: &SignIns, spawner: &Spawner, method: &str, target: 
                     &format!("Location: {location}\r\n"),
                     Policy::Restricted,
                 ),
-                Err(error) if path == KEYS || action == "key" => key_page(provider, name, "", &error.to_string()),
-                Err(error) => page(sign_ins, name, &error.to_string()),
+                Err(error) if path == KEYS || action == "key" => {
+                    key_page(provider, name, "", &error.to_string(), sidebar)
+                }
+                Err(error) => page(sign_ins, name, &error.to_string(), sidebar),
             }
         }
         _ => Response::built(
@@ -242,7 +251,7 @@ fn progress(attempt: &Attempt) -> (&'static str, bool, String) {
     (phase, progress.active(), html)
 }
 
-fn page(sign_ins: &SignIns, account: &str, error: &str) -> Response {
+fn page(sign_ins: &SignIns, account: &str, error: &str, sidebar: crate::Sidebar) -> Response {
     let account = crate::escape(account);
     let (active, progress) = sign_ins.latest().map_or_else(
         || (false, String::new()),
@@ -259,10 +268,10 @@ fn page(sign_ins: &SignIns, account: &str, error: &str) -> Response {
     let content = format!(
         "<section id='codex-subscription' class='provider-section'><p class='provider-description'>Choose an account nickname to sign in with ChatGPT.</p>{progress}<form class='provider-credentials provider-connect-form' method='post' action='{PAGE}'><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><div class='provider-actions'><button class='primary' name='action' value='codex'>Sign in with ChatGPT</button></div></form></section>"
     );
-    form_page("Connect a Codex subscription", &content, error, active)
+    form_page("Connect a Codex subscription", &content, error, active, sidebar)
 }
 
-fn key_page(provider: &str, account: &str, saved: &str, error: &str) -> Response {
+fn key_page(provider: &str, account: &str, saved: &str, error: &str, sidebar: crate::Sidebar) -> Response {
     let options: String = API_KEY_BACKENDS
         .into_iter()
         .map(|backend| {
@@ -283,20 +292,21 @@ fn key_page(provider: &str, account: &str, saved: &str, error: &str) -> Response
     let content = format!(
         "<section id='api-key' class='provider-section'><p class='provider-description'>Use an API key to run Codex or Claude Code. Usage is billed to the key owner.</p>{status}<form class='provider-credentials' method='post' action='{KEYS}'><label>Run turns with<select name='provider'>{options}</select></label><label>Account nickname<input placeholder='work' name='account' value='{account}' required maxlength='32' autocomplete='off'></label><label>API key<input type='password' name='key' required maxlength='4096' autocomplete='new-password'></label><div class='provider-actions'><button class='primary' name='action' value='key'>Save API key</button></div></form></section>"
     );
-    form_page("Add an API key", &content, error, false)
+    form_page("Add an API key", &content, error, false, sidebar)
 }
 
-fn form_page(title: &str, content: &str, error: &str, active: bool) -> Response {
+fn form_page(title: &str, content: &str, error: &str, active: bool, sidebar: crate::Sidebar) -> Response {
     let alert = if error.is_empty() {
         String::new()
     } else {
         format!("<p role='alert'>{}</p>", crate::escape(error))
     };
-    let body = crate::pages::shell(
+    let body = crate::pages::shell_with(
         "providers",
         &format!(
             "<div class='providers-page provider-sign-in'><p><a href='{PROVIDERS}'>← Providers</a></p><h2>{title}</h2>{alert}{content}</div>",
         ),
+        sidebar,
     );
     let (body, policy) = if active {
         (crate::web_assets::with_client(&body), Policy::Client)
@@ -350,6 +360,7 @@ mod tests {
             "POST",
             KEYS,
             b"action=key&provider=claude&account=test&key=PRIVATE-CANARY%20bad",
+            crate::Sidebar::Open,
         )
         .unwrap();
         let Response::Built(bytes) = response else {
@@ -365,7 +376,9 @@ mod tests {
     fn subscription_and_key_forms_have_separate_destinations() {
         let spawner = Spawner::new(Arc::new(Inline::default()));
         let get = |target| {
-            let Response::Built(bytes) = http(&SignIns::default(), &spawner, "GET", target, &[]).unwrap() else {
+            let Response::Built(bytes) =
+                http(&SignIns::default(), &spawner, "GET", target, &[], crate::Sidebar::Open).unwrap()
+            else {
                 panic!("expected a built page");
             };
             String::from_utf8(bytes).unwrap()
@@ -392,7 +405,7 @@ mod tests {
         assert!(sign_ins.make_primary("42").is_err());
         *attempt.progress() = Progress::Saved;
         assert!(sign_ins.make_primary("41").is_err());
-        let Response::Built(bytes) = page(&sign_ins, "", "") else {
+        let Response::Built(bytes) = page(&sign_ins, "", "", crate::Sidebar::Open) else {
             panic!("expected the sign-in page")
         };
         let page = String::from_utf8(bytes).unwrap();
@@ -417,11 +430,21 @@ mod tests {
             };
             String::from_utf8(bytes).unwrap()
         };
-        let page = body(page(&sign_ins, "", ""));
+        let page = body(page(&sign_ins, "", "", crate::Sidebar::Open));
         assert!(page.contains("data-sign-in-status='/providers/sign-in/status?attempt=42'"));
         assert!(!page.contains("Refresh:"));
         let status = |id| {
-            let response = body(http(&sign_ins, &spawner, "GET", &format!("{STATUS}?attempt={id}"), &[]).unwrap());
+            let response = body(
+                http(
+                    &sign_ins,
+                    &spawner,
+                    "GET",
+                    &format!("{STATUS}?attempt={id}"),
+                    &[],
+                    crate::Sidebar::Open,
+                )
+                .unwrap(),
+            );
             serde_json::from_str::<(String, bool, String)>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
         };
         assert_eq!(status(41).0, "ended");

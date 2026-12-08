@@ -129,8 +129,11 @@ mod worker_tools;
 
 pub use cli::run;
 pub(crate) use pages::{
-    error_page, escape, escape_into, fields, legacy_session_location, public_page, render, shell, stylesheet,
+    Sidebar, error_page, escape, escape_into, fields, legacy_session_location, public_page_with, render_with,
+    shell_with, stylesheet,
 };
+#[cfg(test)]
+pub(crate) use pages::{public_page, render};
 pub(crate) use server::routes::{Read, Reply, unavailable};
 pub(crate) use state::State;
 use store::Store;

@@ -511,6 +511,7 @@ fn a_proposal_is_an_operator_request_decided_only_through_review() {
             "/review",
             &Default::default(),
             body.as_bytes(),
+            crate::Sidebar::Open,
         )
         .unwrap()
         .into_bytes();

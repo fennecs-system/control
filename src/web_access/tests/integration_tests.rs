@@ -301,7 +301,15 @@ fn browser_access_post_releases_lock_during_disk_commit_and_rolls_back_on_refusa
     let body = format!("chat={chat}&origin=https%3A%2F%2Fexample.com&seconds=900");
 
     // Simulated save refusal rolls back web_grants cleanly.
-    let reply = http_with(&store, "POST", "/tools/browser/access", body.as_bytes(), refused).unwrap();
+    let reply = http_with(
+        &store,
+        "POST",
+        "/tools/browser/access",
+        body.as_bytes(),
+        crate::Sidebar::Open,
+        refused,
+    )
+    .unwrap();
     let crate::server::routes::Response::Built(bytes) = reply else {
         panic!("expected built HTTP response");
     };
@@ -326,8 +334,16 @@ fn browser_access_post_releases_lock_during_disk_commit_and_rolls_back_on_refusa
         quick,
     );
     std::thread::scope(|scope| {
-        let posting =
-            scope.spawn(|| http_with(&store, "POST", "/tools/browser/access", body.as_bytes(), stage(&writer)));
+        let posting = scope.spawn(|| {
+            http_with(
+                &store,
+                "POST",
+                "/tools/browser/access",
+                body.as_bytes(),
+                crate::Sidebar::Open,
+                stage(&writer),
+            )
+        });
         entered_rx.recv().unwrap();
         assert!(
             store.try_guard().is_some(),
@@ -346,9 +362,14 @@ fn browser_access_post_releases_lock_during_disk_commit_and_rolls_back_on_refusa
     });
 
     // GET reads off the published snapshot without invoking submit.
-    let get_reply = http_with(&store, "GET", "/tools/browser/access", b"", |_, _| {
-        panic!("GET must not submit a save")
-    })
+    let get_reply = http_with(
+        &store,
+        "GET",
+        "/tools/browser/access",
+        b"",
+        crate::Sidebar::Open,
+        |_, _| panic!("GET must not submit a save"),
+    )
     .unwrap();
     let crate::server::routes::Response::Built(bytes) = get_reply else {
         panic!("expected built HTTP response");

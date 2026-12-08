@@ -73,7 +73,8 @@ fn vault_view_renders_unlocked_purple_banner_and_undimmed_body() {
 #[test]
 fn post_secrets_unlock_redirects_and_handles_unavailable_vault() {
     let missing = NodeSecrets::at(None, Duration::from_secs(900));
-    let Response::Built(err_bytes) = http(&missing, "POST", "/secrets/unlock", b"").unwrap() else {
+    let Response::Built(err_bytes) = http(&missing, "POST", "/secrets/unlock", b"", crate::Sidebar::Open).unwrap()
+    else {
         panic!("expected built response");
     };
     let err_text = String::from_utf8(err_bytes).unwrap();
@@ -89,7 +90,8 @@ fn post_secrets_unlock_redirects_and_handles_unavailable_vault() {
     let mut rng = control_secrets::system_rng();
     control_secrets::Store::init(paths.clone(), &root.join("recovery.key"), None, &mut rng).unwrap();
     let secrets = NodeSecrets::at(Some(paths), Duration::from_secs(900));
-    let Response::Built(ok_bytes) = http(&secrets, "POST", "/secrets/unlock", b"").unwrap() else {
+    let Response::Built(ok_bytes) = http(&secrets, "POST", "/secrets/unlock", b"", crate::Sidebar::Open).unwrap()
+    else {
         panic!("expected built response");
     };
     let ok_text = String::from_utf8(ok_bytes).unwrap();
@@ -114,7 +116,7 @@ fn post_secrets_unlock_redirects_and_handles_unavailable_vault() {
             &mut rng,
         )
         .unwrap();
-    let Response::Built(page_bytes) = http(&secrets, "GET", "/secrets", b"").unwrap() else {
+    let Response::Built(page_bytes) = http(&secrets, "GET", "/secrets", b"", crate::Sidebar::Open).unwrap() else {
         panic!("expected built response");
     };
     let page_text = String::from_utf8(page_bytes).unwrap();

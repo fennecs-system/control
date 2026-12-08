@@ -481,6 +481,7 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
     html.push_str("</div>");
     html
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle(
     state: &mut State,
     mut save: impl crate::store::Save,
@@ -488,6 +489,7 @@ pub(crate) fn handle(
     path: &str,
     query: &HashMap<String, String>,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
     if path == "/personas" && method == "GET" {
@@ -509,7 +511,7 @@ pub(crate) fn handle(
         return Some(Response::built(
             "200 OK",
             "text/html; charset=utf-8",
-            crate::shell("persona-page", &content).as_bytes(),
+            crate::shell_with("persona-page", &content, sidebar).as_bytes(),
             "",
             control_http::Policy::Page,
         ));
@@ -536,7 +538,7 @@ pub(crate) fn handle(
                 Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
-                    crate::shell("persona-page", &html).as_bytes(),
+                    crate::shell_with("persona-page", &html, sidebar).as_bytes(),
                     "",
                     control_http::Policy::Page,
                 )

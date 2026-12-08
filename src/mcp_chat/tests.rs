@@ -1102,6 +1102,7 @@ fn operator_review(state: &mut crate::State, id: &str, decision: &str) -> String
         "/review",
         &Default::default(),
         body.as_bytes(),
+        crate::Sidebar::Open,
     )
     .unwrap()
     .into_bytes();

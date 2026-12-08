@@ -4,8 +4,8 @@
 use crate::{
     State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
     graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
-    pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
-    permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, services,
+    pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage, Sidebar},
+    permissions_page, personas, ports, posts, previews, projects, providers, public_page_with, rooms, services,
     session_http,
     store::{Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
@@ -309,6 +309,17 @@ fn host(header: &str) -> &str {
         .map_or("", |(_, v)| v.trim())
 }
 
+/// Value of the first `Cookie` entry named `name` in `header`.
+pub(crate) fn cookie<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    header
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case("cookie"))
+        .flat_map(|(_, value)| value.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(key, value)| (key == name).then_some(value))
+}
+
 /// The response to an admitted request and its `body`, with the work it asks for added to `effects`: the
 /// socket edge sends the reply, then starts the work. A handler never starts
 /// concurrent work itself; `spawner` reaches only the handlers that wait on
@@ -322,9 +333,10 @@ pub(crate) fn respond(
     effects: &mut Vec<Start>,
 ) -> Response {
     let Request { header, method, target } = *request;
-    let mut out = Vec::new();
+    let sidebar = Sidebar::of(header);
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if let Some((status, location)) = url_names::redirect(method, path, query) {
+        let mut out = Vec::new();
         let _ = control_http::respond(
             &mut out,
             status,
@@ -340,8 +352,8 @@ pub(crate) fn respond(
     if method == "GET"
         && let Some(grant) = access.render().open(path)
     {
-        let request = artifacts::pane::render::Request::of(grant, host(header));
-        return Response::Built(read_reply(state, &artifacts::pane::render::RENDER, request));
+        let render_request = artifacts::pane::render::Request::of(grant, host(header));
+        return Response::Built(read_reply(state, &artifacts::pane::render::RENDER, render_request));
     }
     // Routes below read state their own way: replies wait for released changes.
     if let Some(response) = compaction::http(state, method, path, query, body, effects) {
@@ -350,7 +362,7 @@ pub(crate) fn respond(
     if let Some(response) = providers::live_http(state, spawner, method, path) {
         return gated_response(state, response);
     }
-    if let Some(response) = ports::http(state, spawner, method, path, body) {
+    if let Some(response) = ports::http(state, spawner, method, path, body, sidebar) {
         return gated_response(state, response);
     }
     if let Some(response) = bots::http(state, method, path, body) {
@@ -362,10 +374,10 @@ pub(crate) fn respond(
     if let Some(response) = permissions_page::http(method, path, body) {
         return response;
     }
-    if let Some(response) = services::http(state, spawner, method, path, body) {
+    if let Some(response) = services::http(state, spawner, method, path, body, sidebar) {
         return gated_response(state, response);
     }
-    if let Some(response) = web_access::http(state, method, path, body) {
+    if let Some(response) = web_access::http(state, method, path, body, sidebar) {
         return gated_response(state, response);
     }
     if let Some(reply) = mcp_http::handle_with_effects(state, spawner, method, path, header, body, effects) {
@@ -377,33 +389,38 @@ pub(crate) fn respond(
     if let Some(response) = projects::http(state, method, path, query, body, effects) {
         return gated_response(state, response);
     }
-    if let Some(response) = tools_http::http(state.integrations(), spawner, method, target, body) {
+    if let Some(response) = tools_http::http(state.integrations(), spawner, method, target, body, sidebar) {
         return response;
     }
     if let Some(response) = crate::desktop_setup::http(method, path) {
         return response;
     }
-    if let Some(response) =
-        crate::provider_sign_in::http(state.integrations().provider_sign_ins(), spawner, method, target, body)
-    {
+    if let Some(response) = crate::provider_sign_in::http(
+        state.integrations().provider_sign_ins(),
+        spawner,
+        method,
+        target,
+        body,
+        sidebar,
+    ) {
         return response;
     }
-    if let Some(response) = crate::secrets_web::http(state.integrations().secrets(), method, target, body) {
+    if let Some(response) = crate::secrets_web::http(state.integrations().secrets(), method, target, body, sidebar) {
         return response;
     }
-    if let Some(response) = crate::github::web::http(state.integrations().secrets(), method, target, body) {
+    if let Some(response) = crate::github::web::http(state.integrations().secrets(), method, target, body, sidebar) {
         return response;
     }
-    if let Some(response) = crate::runtime::discord_http(method, target) {
+    if let Some(response) = crate::runtime::discord_http(method, target, sidebar) {
         return response;
     }
-    if let Some(response) = crate::operator_integrations::http(state, method, target, body) {
+    if let Some(response) = crate::operator_integrations::http(state, method, target, body, sidebar) {
         return response;
     }
-    if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body) {
+    if let Some(response) = crate::google_connect::http(state.integrations(), method, target, body, sidebar) {
         return response;
     }
-    if let Some(response) = browser_ui::http(method, target, body) {
+    if let Some(response) = browser_ui::http(method, target, body, sidebar) {
         return response;
     }
     if method == "GET" && path.starts_with("/tool-window/") {
@@ -418,7 +435,7 @@ pub(crate) fn respond(
     if let Some(page) = session_http::ChatPage::of(method, path, header) {
         return Response::Built(read_reply(state, &session_http::CHAT_PAGES, page));
     }
-    if let Some(page) = session_http::FilePage::of(method, path, &query) {
+    if let Some(page) = session_http::FilePage::of(method, path, &query, sidebar) {
         return Response::Built(read_reply(state, &session_http::FILE_PAGES, page));
     }
     if let Some(request) = artifacts::pane::Request::of(method, path, &query, access.render()) {
@@ -427,7 +444,7 @@ pub(crate) fn respond(
     if let Some(request) = previews::pane::Request::of(method, path) {
         return Response::Built(read_reply(state, &previews::pane::PANE, request));
     }
-    if let Some(page) = BotsPage::of(method, path, &query) {
+    if let Some(page) = BotsPage::of(method, path, &query, sidebar) {
         return Response::Built(read_reply(state, &BOTS_PAGE, page));
     }
     if method == "GET" && path == "/dms" {
@@ -437,7 +454,7 @@ pub(crate) fn respond(
     }
     if method == "GET" && path == "/bots/factory" {
         let search = query.get("q").cloned().unwrap_or_default();
-        return Response::Built(read_reply(state, &crate::factory::FACTORY_PAGE, search));
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_PAGE, (search, sidebar)));
     }
     if method == "GET" && path == "/bots/factory.json" {
         let search = query.get("q").cloned().unwrap_or_default();
@@ -447,7 +464,7 @@ pub(crate) fn respond(
         return Response::Built(read_reply(
             state,
             &history_view::HISTORY,
-            history_view::Filter::from(&query),
+            (history_view::Filter::from(&query), sidebar),
         ));
     }
     if method == "GET" && path == "/bots/history/turns" {
@@ -465,9 +482,13 @@ pub(crate) fn respond(
         return Response::Built(read_reply(state, &OPERATOR_PAGES, page));
     }
     if method == "GET" && path == "/knowledge" {
-        return Response::Built(read_reply(state, &knowledge::PAGE, knowledge::Request::from(&query)));
+        return Response::Built(read_reply(
+            state,
+            &knowledge::PAGE,
+            (knowledge::Request::from(&query), sidebar),
+        ));
     }
-    if let Some(reply) = lens_library::http(state, method, path, body) {
+    if let Some(reply) = lens_library::http(state, method, path, body, sidebar) {
         return Response::Built(reply);
     }
     if let Some(post) = posts::Post::of(method, path) {
@@ -591,15 +612,15 @@ pub(crate) fn respond(
             );
             return;
         }
-        if let Some(response) = personas::handle(state, &mut *stage, method, path, &query, body) {
+        if let Some(response) = personas::handle(state, &mut *stage, method, path, &query, body, sidebar) {
             *stream = response.into_bytes();
             return;
         }
-        if let Some(response) = lens_library::handle(state, method, path, &query) {
+        if let Some(response) = lens_library::handle(state, method, path, &query, sidebar) {
             *stream = response.into_bytes();
             return;
         }
-        if let Some(response) = knowledge::handle(state, &mut *stage, method, path, &query, body) {
+        if let Some(response) = knowledge::handle(state, &mut *stage, method, path, &query, body, sidebar) {
             *stream = response.into_bytes();
             return;
         }
@@ -682,7 +703,7 @@ pub(crate) fn respond(
             )
         } else if path == "/" {
             let page;
-            (page, policy) = public_page(state, &query, lens);
+            (page, policy) = public_page_with(state, &query, lens, sidebar);
             ("200 OK", "text/html; charset=utf-8", page, String::new())
         } else {
             ("404 Not Found", "text/plain", "Not found".into(), String::new())
@@ -802,3 +823,7 @@ pub(crate) fn read_reply<Q, V: 'static, B: AsRef<[u8]>>(state: &Store, route: &R
     }
     response
 }
+
+#[cfg(test)]
+#[path = "routes/tests.rs"]
+mod tests;

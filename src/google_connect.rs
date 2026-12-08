@@ -393,6 +393,7 @@ pub(crate) fn http(
     method: &str,
     target: &str,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<Response> {
     let (connection, secrets) = (integrations.google(), integrations.secrets());
     let now = UnixSeconds(crate::config::unix_seconds());
@@ -400,19 +401,22 @@ pub(crate) fn http(
     let reply = match (method, path) {
         ("GET", PAGE) => {
             let stored = Vault::new(secrets, now).stored();
-            Reply::Page(crate::pages::google(&crate::pages::GoogleView {
-                client_id: client_id().map(|c| c.as_str().to_owned()),
-                connected: stored.as_ref().map(|s| s.refresh_token),
-                standing: secrets.standing(control_secrets::UnixSeconds(now.0)),
-                client_secret: stored.is_some_and(|s| s.client_secret),
-                callback: format!("{}{CALLBACK}", crate::config::server_url()),
-                note: match query {
-                    "connected" => "Google connected.",
-                    "saved" => "Client ID saved.",
-                    "unlocked" => "Vault unlocked.",
-                    _ => "",
+            Reply::Page(crate::pages::google_with(
+                &crate::pages::GoogleView {
+                    client_id: client_id().map(|c| c.as_str().to_owned()),
+                    connected: stored.as_ref().map(|s| s.refresh_token),
+                    standing: secrets.standing(control_secrets::UnixSeconds(now.0)),
+                    client_secret: stored.is_some_and(|s| s.client_secret),
+                    callback: format!("{}{CALLBACK}", crate::config::server_url()),
+                    note: match query {
+                        "connected" => "Google connected.",
+                        "saved" => "Client ID saved.",
+                        "unlocked" => "Vault unlocked.",
+                        _ => "",
+                    },
                 },
-            }))
+                sidebar,
+            ))
         }
         ("POST", "/google/client") => {
             let fields = crate::fields(&String::from_utf8_lossy(body));

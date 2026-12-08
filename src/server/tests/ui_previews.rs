@@ -178,15 +178,15 @@ fn ui_previews() {
     let dm = crate::render(&state, "session", "none", chat)
         .replace("<body>", "<body class='session-view'>")
         .replace("<details class='conversation-toggle'", "<details open class='conversation-toggle'")
-        .replace("<details class='chat-previews'", "<details open class='chat-previews'")
-        .replace("<div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'></div>", "<div class='artifact-pane-view preview-pane-view' data-preview-view aria-live='polite'><h3>Project preview</h3><iframe title='Layout fixture' srcdoc='&lt;body style=&quot;background:#17151f;color:#b5a0ff;font:20px monospace;padding:24px&quot;&gt;Project preview&lt;/body&gt;'></iframe></div>");
+        .replace("<details class='chat-artifacts'", "<details open class='chat-artifacts'")
+        .replace("<div class='artifact-pane-view' data-artifact-view aria-live='polite'></div>", "<div class='artifact-pane-view preview-pane-view' data-artifact-view aria-live='polite'><h3>Project preview</h3><iframe title='Layout fixture' srcdoc='&lt;body style=&quot;background:#17151f;color:#b5a0ff;font:20px monospace;padding:24px&quot;&gt;Project preview&lt;/body&gt;'></iframe></div>");
     write(&directory, "dm_preview.html", &dm);
     write(
         &directory,
         "dm_preview_expanded.html",
         &dm.replace(
-            "<details open class='chat-previews'",
-            "<details open data-expanded class='chat-previews'",
+            "<details open class='chat-artifacts'",
+            "<details open data-expanded class='chat-artifacts'",
         ),
     );
 }

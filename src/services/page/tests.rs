@@ -454,7 +454,7 @@ fn preview_mixed_images_and_sizes() {
     assert!(default_sized.contains(">Full</span> (<code>"));
     assert!(!sized.contains(" · </p>"), "no dangling separator after the links");
 
-    let page = render(&crate::store::Store::new(state)).unwrap();
+    let page = render(&crate::store::Store::new(state), crate::Sidebar::Open).unwrap();
     // Budget bar and running services appear BEFORE recently stopped and collapsed Resource shapes.
     let budget_pos = page.find("class='service-budget'").unwrap();
     let card_pos = page.find("<article class='record service-record'").unwrap();
@@ -530,7 +530,7 @@ fn state_derived_controls_sit_inside_the_refreshed_region() {
     .unwrap();
     let shared = crate::store::Store::new(state);
     let region = || {
-        let page = render(&shared).unwrap();
+        let page = render(&shared, crate::Sidebar::Open).unwrap();
         let (outside, inside) = page
             .split_once("<div data-live-src='/tools/services/live' data-live-refresh>")
             .expect("one refreshable region");

@@ -8,7 +8,7 @@ use control_knowledge::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -519,6 +519,12 @@ impl Page {
                 *counts.entry(path).or_default() += count;
                 counts
             });
+        let expanded: HashSet<String> = selected
+            .map(|at| folders::path(&documents[at]))
+            .or_else(|| (!self.request.folder.is_empty()).then_some(self.request.folder.as_str()))
+            .and_then(control_knowledge::Folder::of)
+            .map(|folder| folder.ancestors().map(str::to_owned).collect())
+            .unwrap_or_default();
         let mut open = 0;
         for folder in &self.folders {
             let depth = folder.matches('/').count();
@@ -551,8 +557,13 @@ impl Page {
             } else {
                 name.to_owned()
             };
+            let open_attr = if hits.is_some() || expanded.contains(folder) {
+                " open"
+            } else {
+                ""
+            };
             html.push_str(&format!(
-                "<details class='vault-folder' open><summary>{} <small>{}</small><a class='folder-add' href='{}' aria-label='Create a note in {}' title='New note in this folder'>+</a></summary>",
+                "<details class='vault-folder'{open_attr}><summary>{} <small>{}</small><a class='folder-add' href='{}' aria-label='Create a note in {}' title='New note in this folder'>+</a></summary>",
                 escape(&name), counts.get(folder).copied().unwrap_or_default(), escape(&folders::link("new", folder)), escape(folder)
             ));
             open += 1;
@@ -891,10 +902,15 @@ pub(crate) fn render(
 ) -> String {
     Page::of(documents, collective, request).render()
 }
-pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
-    view: |state, request| Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
-    render: |page| {
-        let body = crate::shell("knowledge-page", &page.render());
+pub(crate) const PAGE: crate::Read<(Request, crate::Sidebar), (Page, crate::Sidebar)> = crate::Read {
+    view: |state, (request, sidebar)| {
+        (
+            Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
+            sidebar,
+        )
+    },
+    render: |(page, sidebar)| {
+        let body = crate::shell_with("knowledge-page", &page.render(), sidebar);
         let (body, policy) = if page.interactive() {
             (crate::web_assets::with_client(&body), control_http::Policy::Client)
         } else {
@@ -909,6 +925,7 @@ pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
         }
     },
 };
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle(
     state: &mut State,
     mut save: impl crate::store::Save,
@@ -916,6 +933,7 @@ pub(crate) fn handle(
     path: &str,
     query: &HashMap<String, String>,
     body: &[u8],
+    sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
     if ["/propose", "/review"].contains(&path) && method == "POST" {
@@ -963,7 +981,7 @@ pub(crate) fn handle(
     if path == "/knowledge" && method == "GET" {
         // The server serves this before taking the lock; a caller holding
         // state gets the same bytes.
-        return Some(PAGE.reply(state, Request::from(query)).into_response());
+        return Some(PAGE.reply(state, (Request::from(query), sidebar)).into_response());
     }
     if method == "POST" && ["/knowledge/folders/new", "/knowledge/move"].contains(&path) {
         let fields = crate::fields(&String::from_utf8_lossy(body));
@@ -1057,7 +1075,7 @@ pub(crate) fn handle(
                 Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
-                    crate::shell("knowledge-page", &content).as_bytes(),
+                    crate::shell_with("knowledge-page", &content, sidebar).as_bytes(),
                     "",
                     control_http::Policy::Page,
                 )

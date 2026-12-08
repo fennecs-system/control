@@ -97,8 +97,14 @@ fn operator_document_calls_require_a_real_chat_before_any_network_or_vault_acces
 #[test]
 fn private_entry_errors_never_reflect_the_body() {
     let secrets = crate::node_secrets::NodeSecrets::at(None, std::time::Duration::ZERO);
-    let response =
-        crate::secrets_web::http(&secrets, "POST", "/secrets/value?name=INVALID", b"CANARY-private-value").unwrap();
+    let response = crate::secrets_web::http(
+        &secrets,
+        "POST",
+        "/secrets/value?name=INVALID",
+        b"CANARY-private-value",
+        crate::Sidebar::Open,
+    )
+    .unwrap();
     let crate::server::routes::Response::Built(bytes) = response else {
         panic!("built reply")
     };

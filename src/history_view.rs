@@ -1012,12 +1012,12 @@ fn clip(text: &str, limit: usize) -> String {
 }
 
 /// `GET /bots/history`, served after the state lock is released.
-pub(crate) const HISTORY: crate::Read<Filter, Page> = crate::Read {
-    view: Page::of,
-    render: |page| crate::Reply {
+pub(crate) const HISTORY: crate::Read<(Filter, crate::Sidebar), (Page, crate::Sidebar)> = crate::Read {
+    view: |state, (filter, sidebar)| (Page::of(state, filter), sidebar),
+    render: |(page, sidebar)| crate::Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",
-        body: crate::web_assets::with_client(&crate::shell("history", &page.render())),
+        body: crate::web_assets::with_client(&crate::shell_with("history", &page.render(), sidebar)),
         extra: String::new(),
         policy: control_http::Policy::Client,
     },

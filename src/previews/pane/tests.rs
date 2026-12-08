@@ -193,9 +193,10 @@ fn a_dm_page_frames_exactly_its_running_previews_origins() {
     let page = get(&state, &format!("/dm/{}", seeded.chat));
     let html = String::from_utf8(page.body).unwrap();
     assert!(html.contains(&format!(
-        "<details class='chat-previews' name='chat-drawer' data-previews='/dm/{}/previews'>",
+        "<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{0}/artifacts' data-previews='/dm/{0}/previews'>",
         seeded.chat
     )));
+    assert!(!html.contains("chat-previews"));
     // The page itself never frames a preview; only the client does, from
     // the listing.
     assert!(!html.contains("localhost:41001"));

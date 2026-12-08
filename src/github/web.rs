@@ -10,7 +10,7 @@ use super::{
     configuration, remove_repository, save_configuration,
 };
 use crate::node_secrets::{NodeSecrets, Standing};
-use crate::pages::shell;
+use crate::pages::shell_with;
 use crate::server::routes::Response;
 use control_context::github::MergeMethod;
 use control_http::Policy;
@@ -26,7 +26,13 @@ const REPO_REMOVE: &str = view::REPO_REMOVE;
 const MERGE: &str = view::MERGE;
 const UNLOCK: &str = "/github/unlock";
 
-pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8]) -> Option<Response> {
+pub(crate) fn http(
+    secrets: &NodeSecrets,
+    method: &str,
+    target: &str,
+    body: &[u8],
+    sidebar: crate::Sidebar,
+) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !matches!(path, PAGE | CONFIGURE | REPO_ADD | REPO_REMOVE | MERGE | UNLOCK) {
         return None;
@@ -45,7 +51,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                 Some("already_merged") => Some(Notice::Ok("PR already merged.".to_owned())),
                 _ => None,
             };
-            render_page(secrets, tab, "200 OK", notice)
+            render_page(secrets, tab, "200 OK", notice, sidebar)
         }
         ("POST", CONFIGURE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
@@ -56,6 +62,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                     view::Tab::Repository,
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
+                    sidebar,
                 ),
             }
         }
@@ -68,6 +75,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                     view::Tab::Repository,
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
+                    sidebar,
                 ),
             }
         }
@@ -80,6 +88,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                     view::Tab::Repository,
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
+                    sidebar,
                 ),
             }
         }
@@ -90,6 +99,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                 view::Tab::Overview,
                 "400 Bad Request",
                 Some(Notice::Error(error.to_string())),
+                sidebar,
             ),
         },
         ("POST", MERGE) => {
@@ -102,6 +112,7 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
                     view::Tab::Merge,
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
+                    sidebar,
                 ),
             }
         }
@@ -361,7 +372,11 @@ impl GitView {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render(&self) -> String {
+        self.render_with(crate::Sidebar::Open)
+    }
+    pub(crate) fn render_with(&self, sidebar: crate::Sidebar) -> String {
         let standing = match self.standing {
             Standing::Unavailable => view::VaultStanding::Unavailable,
             Standing::PerUse => view::VaultStanding::PerUse,
@@ -396,12 +411,18 @@ impl GitView {
             repositories: self.repositories.clone(),
             notice,
         };
-        shell("integrations", &page.render_body())
+        shell_with("integrations", &page.render_body(), sidebar)
     }
 }
 
-fn render_page(secrets: &NodeSecrets, tab: view::Tab, status: &str, notice: Option<Notice>) -> Response {
-    let html = GitView::load(secrets, tab, notice).render();
+fn render_page(
+    secrets: &NodeSecrets,
+    tab: view::Tab,
+    status: &str,
+    notice: Option<Notice>,
+    sidebar: crate::Sidebar,
+) -> Response {
+    let html = GitView::load(secrets, tab, notice).render_with(sidebar);
     Response::built(
         status,
         "text/html; charset=utf-8",
