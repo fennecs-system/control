@@ -7,8 +7,9 @@
       <summary class="panel-toggle" aria-label="Workspace sidebar" aria-controls="workspace-sidebar" title="Toggle workspace sidebar"><span class="panel-icon" aria-hidden="true"></span></summary>
       <aside class="sidebar" id="workspace-sidebar">
         <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">⌘</span>CONTROL</a>
-        <div class="sidebar-dms" data-sidebar-dms>{{sidebar_dms}}</div>
+        {{sidebar_new_dm}}
         <nav class="workspace-navigation" aria-label="Workspace">{{navigation}}</nav>
+        <div class="sidebar-dms" data-sidebar-dms>{{sidebar_dms}}</div>
         <div class="sidebar-bottom"><div class="profile"><span class="avatar">OP</span><div>Operator</div></div></div>
       </aside>
     </details>
@@ -21,8 +22,9 @@
     <button type="button" class="panel-toggle" popovertarget="workspace-menu" popovertargetaction="hide" aria-label="Close workspace menu" title="Close workspace menu" autofocus><span class="panel-icon" aria-hidden="true"></span></button>
     <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">⌘</span>CONTROL</a>
   </div>
-  <div class="sidebar-dms" data-sidebar-dms>{{sidebar_dms}}</div>
+  {{sidebar_new_dm}}
   <nav class="workspace-navigation" aria-label="Workspace">{{navigation}}</nav>
+  <div class="sidebar-dms" data-sidebar-dms>{{sidebar_dms}}</div>
 {{section_navigation}}
 </div>
 </body></html>

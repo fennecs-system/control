@@ -64,7 +64,14 @@ fn only_a_get_to_the_exact_callback_skips_the_operator_cookie() {
 
 /// The callback route itself: what an unstarted, forged or replayed sign-in gets.
 fn callback(integrations: &crate::integrations::Integrations, target: &str) -> String {
-    match http(integrations, "GET", target, b"", crate::Sidebar::Open) {
+    match http(
+        integrations,
+        "GET",
+        target,
+        b"",
+        crate::Sidebar::Open,
+        crate::navigation::SidebarDms::empty,
+    ) {
         Some(Response::Built(bytes)) => String::from_utf8(bytes).unwrap(),
         _ => panic!("the callback route answers with a built page"),
     }

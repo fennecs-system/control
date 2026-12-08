@@ -39,6 +39,13 @@ fn manage_section(view: &str) -> Option<&'static str> {
     }
 }
 
+pub fn new_dm_link(current: bool) -> String {
+    let selected = if current { " aria-current='page'" } else { "" };
+    format!(
+        "<a class='sidebar-new-dm' href='/dms?new=1'{selected}><svg width='14' height='14' viewBox='0 0 16 16' fill='none' aria-hidden='true'><path d='M8 3v10M3 8h10' stroke='currentColor' stroke-width='1.5' stroke-linecap='round'/></svg><span>New DM</span></a>"
+    )
+}
+
 pub fn primary(view: &str) -> String {
     let current = if managed(view) {
         "manage"
@@ -97,8 +104,12 @@ fn crumbs(parents: &[(&str, &str)], current: &str) -> String {
             "<a href='{href}'>{label}</a><span class='slash' aria-hidden='true'>/</span>"
         ));
     }
-    html.push_str(&format!("<span>{current}</span>"));
+    html.push_str(&format!("<span>{}</span>", crate::html::escape(current)));
     html
+}
+
+pub fn dm_heading(title: &str) -> String {
+    crumbs(&[("/dms", "DM")], title)
 }
 
 pub fn heading(view: &str) -> String {
@@ -128,7 +139,8 @@ pub fn heading(view: &str) -> String {
         ),
         "factory" => crumbs(&[("/?view=agents", "Bots")], "Factory"),
         "history" | "runs" => crumbs(&[("/?view=agents", "Bots")], "History"),
-        "session" | "session-list" => crumbs(&[], "DMs"),
+        "session" => crumbs(&[], "DM"),
+        "session-list" => dm_heading("New DM"),
         "artifact-page" => crumbs(&[("/dms", "DMs")], "Artifacts"),
         "agents" => crumbs(&[], "Bots"),
         "knowledge" | "knowledge-page" | "editor" => crumbs(&[], "Knowledge"),

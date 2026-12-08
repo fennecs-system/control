@@ -130,7 +130,7 @@ mod worker_tools;
 pub use cli::run;
 pub(crate) use pages::{
     Sidebar, error_page, escape, escape_into, fields, legacy_session_location, public_page_with, render_with,
-    shell_with, shell_with_dms, stylesheet,
+    shell_with_dms, shell_with_heading, stylesheet,
 };
 #[cfg(test)]
 pub(crate) use pages::{public_page, render};

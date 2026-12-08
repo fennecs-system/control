@@ -394,6 +394,7 @@ pub(crate) fn http(
     target: &str,
     body: &[u8],
     sidebar: crate::Sidebar,
+    dms: impl FnOnce() -> crate::navigation::SidebarDms,
 ) -> Option<Response> {
     let (connection, secrets) = (integrations.google(), integrations.secrets());
     let now = UnixSeconds(crate::config::unix_seconds());
@@ -416,6 +417,7 @@ pub(crate) fn http(
                     },
                 },
                 sidebar,
+                &dms(),
             ))
         }
         ("POST", "/google/client") => {

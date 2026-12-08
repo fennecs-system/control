@@ -215,21 +215,24 @@ pub(crate) fn http(
     sidebar: crate::Sidebar,
 ) -> Option<crate::server::routes::Response> {
     if target == "/google/documents" && method == "GET" {
-        let chats = shared
+        let (chats, dms) = shared
             .read(|state| {
-                state
-                    .chats
-                    .iter()
-                    .map(|chat| {
-                        (
-                            chat.id.clone(),
-                            crate::callsigns::name_or_id(&state.chats, &chat.id).into_owned(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
+                (
+                    state
+                        .chats
+                        .iter()
+                        .map(|chat| {
+                            (
+                                chat.id.clone(),
+                                crate::callsigns::name_or_id(&state.chats, &chat.id).into_owned(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    crate::navigation::SidebarDms::of(state, ""),
+                )
             })
             .ok()?;
-        let page = crate::pages::google_documents_with(&chats, sidebar);
+        let page = crate::pages::google_documents_with(&chats, sidebar, &dms);
         return Some(crate::server::routes::Response::built(
             "200 OK",
             "text/html; charset=utf-8",
@@ -284,21 +287,29 @@ pub(crate) fn http(
         }
         execute(shared, name, &args)
     };
-    Some(document_result(result, sidebar))
+    let dms = shared
+        .read(|state| crate::navigation::SidebarDms::of(state, ""))
+        .unwrap_or_else(|_| crate::navigation::SidebarDms::empty());
+    Some(document_result(result, sidebar, &dms))
 }
 
-fn document_result(result: io::Result<Value>, sidebar: crate::Sidebar) -> crate::server::routes::Response {
+fn document_result(
+    result: io::Result<Value>,
+    sidebar: crate::Sidebar,
+    dms: &crate::navigation::SidebarDms,
+) -> crate::server::routes::Response {
     let text = match result {
         Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_default(),
         Err(error) => error.to_string(),
     };
-    let page = crate::pages::shell_with(
+    let page = crate::pages::shell_with_dms(
         "integrations-google-docs",
         &format!(
             "<p><a href='/google/documents'>← Google documents</a></p><h2>Google operation</h2><pre>{}</pre>",
             crate::pages::escape(&text)
         ),
         sidebar,
+        dms,
     );
     crate::server::routes::Response::built(
         "200 OK",

@@ -114,7 +114,6 @@ pub fn landing_mode(state: &State, lens: &str, topic: Option<&str>, improve: boo
 /// What the New DM page shows, copied out of state so it renders after the
 /// state lock is released.
 pub struct Landing {
-    picker: crate::navigation::Picker,
     /// Gene ids and names, alternating.
     genes: crate::texts::Texts,
     /// The browser's lens when the library has it: the gene shown chosen.
@@ -131,7 +130,6 @@ impl Landing {
     pub fn of(state: &State, lens: &str, topic: Option<&str>, improve: bool) -> Self {
         let may_improve = identity::authorize(&Actor::LocalOperator, Action::Improve).is_ok();
         Self {
-            picker: crate::navigation::Picker::of(&state.chats, ""),
             genes: crate::lens_library::names(&state.lens_library),
             lens: state.lens_library.get(lens).map(|_| lens.to_owned()),
             discussion: topic.and_then(design_topic).filter(|_| may_improve),
@@ -153,13 +151,20 @@ impl Landing {
         if self.improve {
             draft = format!("/improve {draft}");
         }
-        let mut html = format!(
-            "<section class='conversation'><div class='conversation-heading'>{}<h2>New DM</h2></div>",
-            self.picker.button()
-        );
         let selected = self.lens.iter().cloned().collect::<Vec<_>>();
-        html.push_str(&format!("<div class='conversation-empty'><h1>What are we working on?</h1>{context}</div><form class='conversation-composer' id='chat-list-new' method='post' action='/dms'><textarea name='message' rows='3' aria-label='First message' placeholder='Message Control…'>{}</textarea>{}{}<div class='composer-footer'>{}<div class='room-tabs' role='radiogroup' aria-label='Room'><label class='room-tab'><input type='radio' name='room' value='' checked><span>No room</span></label>{rooms}</div><button class='send-message' aria-label='Send message'>↑</button></div></form></section>",escape(&draft),command_menu_for(self.task, self.may_improve),discussion.map(|(key,_)|format!("<input type='hidden' name='design_context' value='{key}'>")).unwrap_or_default(),crate::lens_library::choices(&self.genes,&selected,"chat-list-new"),rooms=crate::rooms::NAMES.iter().map(|room|format!("<label class='room-tab'><input type='radio' name='room' value='{room}'><span>#{room}</span></label>")).collect::<String>()));
-        html
+        format!(
+            "<section class='conversation'><div class='conversation-empty'><h1>What are we working on?</h1>{context}</div><form class='conversation-composer' id='chat-list-new' method='post' action='/dms'><textarea name='message' rows='3' aria-label='First message' placeholder='Message Control…'>{}</textarea>{}{}<div class='composer-footer'>{}<div class='room-tabs' role='radiogroup' aria-label='Room'><label class='room-tab'><input type='radio' name='room' value='' checked><span>No room</span></label>{rooms}</div><button class='send-message' aria-label='Send message'>↑</button></div></form></section>",
+            escape(&draft),
+            command_menu_for(self.task, self.may_improve),
+            discussion
+                .map(|(key, _)| format!("<input type='hidden' name='design_context' value='{key}'>"))
+                .unwrap_or_default(),
+            crate::lens_library::choices(&self.genes, &selected, "chat-list-new"),
+            rooms = crate::rooms::NAMES
+                .iter()
+                .map(|room| format!("<label class='room-tab'><input type='radio' name='room' value='{room}'><span>#{room}</span></label>"))
+                .collect::<String>()
+        )
     }
 }
 /// Re-show a rejected composer submission: escaped error above the form and the draft restored.
@@ -1642,7 +1647,6 @@ pub struct Page {
     improve: bool,
     queue_mode: bool,
     commands: (bool, bool),
-    picker: crate::navigation::Picker,
     scores: Vec<String>,
     /// The goal's summary and condition (`/goal`).
     goal: Option<(String, String)>,
@@ -1668,7 +1672,6 @@ impl Page {
                 identity::authorize(&session.actor, Action::Task).is_ok(),
                 identity::authorize(&session.actor, Action::Improve).is_ok(),
             ),
-            picker: crate::navigation::Picker::of(chats, id),
             scores: crate::scores::summaries(scores, id),
             goal: session
                 .goal
@@ -1677,6 +1680,9 @@ impl Page {
             genes: crate::lens_library::names(library),
             selected: selected_lenses(session),
         })
+    }
+    pub fn title(&self) -> &str {
+        &self.title
     }
     pub fn render(&self) -> String {
         let id = &self.id;
@@ -1699,9 +1705,7 @@ impl Page {
         };
         let queue_checked = if self.queue_mode { " checked" } else { "" };
         format!(
-            "<section class='conversation'><div class='conversation-heading'>{}<h2>{}</h2>{mode}{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts' data-previews='/dm/{id}/previews'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files'><div class='artifact-preview-list' data-preview-list></div><div class='artifact-file-list' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details><details class='dm-menu'><summary aria-label='More options' title='More options'>⋯</summary><div class='dm-menu-panel' role='menu'>{menu_links}</div></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
-            self.picker.button(),
-            escape(&self.title),
+            "<section class='conversation'><div class='conversation-heading'>{mode}{}{}<details class='chat-artifacts' name='chat-drawer' data-artifacts='/dm/{id}/artifacts' data-previews='/dm/{id}/previews'><summary>Artifacts <span class='artifact-count' aria-live='polite'></span></summary><aside class='artifact-drawer' aria-label='Artifacts'><div class='drawer-toolbar'><button type='button' data-drawer-expand aria-pressed='false'>Expand</button><button type='button' data-drawer-close>Close</button></div><div class='artifact-pane-files'><div class='artifact-preview-list' data-preview-list></div><div class='artifact-file-list' data-artifact-files><a href='/dm/{id}/artifacts'>Open the artifacts page ↗</a></div></div><div class='artifact-pane-view' data-artifact-view aria-live='polite'></div></aside></details><details class='chat-requests' name='chat-drawer'><summary>Requests <span class='request-count' aria-live='polite'></span></summary><aside class='request-drawer' aria-label='Pending requests'><iframe class='chat-requests-frame' data-live-chat src='/dm/{id}/requests' title='Pending requests'></iframe></aside></details><details class='dm-menu'><summary aria-label='More options' title='More options'>⋯</summary><div class='dm-menu-panel' role='menu'>{menu_links}</div></details></div><div class='conversation-main'><iframe class='chat-transcript' data-live-chat src='/dm/{id}/transcript#latest' title='Conversation'></iframe><form class='conversation-composer' id='session-message' method='post' action='/dm/{id}/messages'><textarea name='message' required rows='3' aria-label='Message' placeholder='Message Control…'></textarea>{}<div class='composer-footer'>{}<input type='hidden' name='queue_mode_present' value='1'><label class='queue-toggle' title='Queue messages behind running turns instead of interrupting'><input type='checkbox' name='queue_mode' value='1'{queue_checked}><span>Queue</span></label><button class='send-message' aria-label='Send message'>↑</button></div></form></div></section>",
             crate::scores::line(&self.scores),
             self.goal.as_ref().map_or(String::new(), |(summary, condition)| format!(
                 "<p class='muted tiny chat-goal' title='{}'>{}</p>",

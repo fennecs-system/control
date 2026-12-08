@@ -7,29 +7,19 @@ use serde_json::{Value, json};
 pub(crate) mod reads;
 use reads::ReadTool;
 
-/// Whether the browser remembers the DMs picker as open.
-fn picker_open(header: &str) -> bool {
-    cookie(header, "control_conversations") == Some("open")
-}
-/// Render the remembered conversations panel state so it never flashes after load.
-fn session_page(page: &str, picker_open: bool) -> String {
-    let page = page.replace("<body>", "<body class='session-view'>");
-    if picker_open {
-        page.replacen(
-            "<details class='conversation-toggle'>",
-            "<details class='conversation-toggle' open>",
-            1,
-        )
-    } else {
-        page
-    }
+/// Mark the document body as a full-height chat session view.
+fn session_page(page: &str) -> String {
+    page.replace("<body>", "<body class='session-view'>")
 }
 /// A chat page; a rejected submission shows its escaped error and keeps the draft.
 fn chat_page(state: &State, lens: &str, id: &str, error: &str, draft: &str, header: &str) -> String {
-    let page = session_page(
-        &crate::render_with(state, "session", lens, id, crate::Sidebar::of(header)),
-        picker_open(header),
-    );
+    let page = session_page(&crate::render_with(
+        state,
+        "session",
+        lens,
+        id,
+        crate::Sidebar::of(header),
+    ));
     if error.is_empty() {
         page
     } else {
@@ -590,7 +580,6 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
 pub(crate) enum ChatPage {
     Page {
         id: String,
-        picker_open: bool,
         sidebar: crate::Sidebar,
     },
     Transcript(String),
@@ -609,7 +598,6 @@ impl ChatPage {
         match operation {
             "" => Some(Self::Page {
                 id,
-                picker_open: picker_open(header),
                 sidebar: crate::Sidebar::of(header),
             }),
             "transcript" => Some(Self::Transcript(id)),
@@ -625,7 +613,6 @@ impl ChatPage {
 pub(crate) enum ChatView {
     Page {
         id: String,
-        picker_open: bool,
         sidebar: crate::Sidebar,
         dms: crate::navigation::SidebarDms,
         page: Result<chat::Page, Absent>,
@@ -644,11 +631,7 @@ pub(crate) enum Absent {
 }
 pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
     view: |state, page| match page {
-        ChatPage::Page {
-            id,
-            picker_open,
-            sidebar,
-        } => ChatView::Page {
+        ChatPage::Page { id, sidebar } => ChatView::Page {
             policy: crate::previews::dm_policy(&state.previews, &id),
             dms: crate::navigation::SidebarDms::of(state, &id),
             page: chat::Page::of(&state.chats, &state.scores, &state.lens_library, &id).map_err(|message| {
@@ -661,7 +644,6 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
                 }
             }),
             id,
-            picker_open,
             sidebar,
         },
         ChatPage::Transcript(id) => ChatView::Transcript(chat::transcript(state, &id)),
@@ -685,7 +667,6 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
         match view {
             ChatView::Page {
                 id,
-                picker_open,
                 sidebar,
                 dms,
                 policy,
@@ -693,10 +674,13 @@ pub(crate) const CHAT_PAGES: crate::Read<ChatPage, ChatView> = crate::Read {
             } => crate::Reply {
                 status: "200 OK",
                 mime: "text/html; charset=utf-8",
-                body: crate::web_assets::with_client(&session_page(
-                    &crate::shell_with_dms("session", &page.render(), sidebar, &dms),
-                    picker_open,
-                )),
+                body: crate::web_assets::with_client(&session_page(&crate::shell_with_heading(
+                    "session",
+                    &crate::navigation::dm_heading(page.title()),
+                    &page.render(),
+                    sidebar,
+                    &dms,
+                ))),
                 extra: format!("Set-Cookie: control_recent_chat={id}; Path=/; HttpOnly; SameSite=Strict\r\n"),
                 policy,
             },
@@ -817,7 +801,6 @@ pub(crate) struct Dms {
     lens: String,
     discuss: Option<String>,
     improve: bool,
-    picker_open: bool,
     sidebar: crate::Sidebar,
 }
 impl Dms {
@@ -830,7 +813,6 @@ impl Dms {
             lens,
             discuss: query.get("discuss").cloned(),
             improve: query.get("improve").is_some_and(|v| v == "1"),
-            picker_open: picker_open(header),
             sidebar: crate::Sidebar::of(header),
         }
     }
@@ -839,7 +821,6 @@ pub(crate) enum DmsView {
     Recent(String),
     New {
         landing: Box<chat::Landing>,
-        picker_open: bool,
         sidebar: crate::Sidebar,
         dms: crate::navigation::SidebarDms,
     },
@@ -854,7 +835,6 @@ pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
                 dms.discuss.as_deref(),
                 dms.improve,
             )),
-            picker_open: dms.picker_open,
             sidebar: dms.sidebar,
             dms: crate::navigation::SidebarDms::of(state, ""),
         },
@@ -867,18 +847,15 @@ pub(crate) const DMS: crate::Read<Dms, DmsView> = crate::Read {
             extra: format!("Location: /dm/{id}\r\n"),
             policy: control_http::Policy::Embedded,
         },
-        DmsView::New {
-            landing,
-            picker_open,
-            sidebar,
-            dms,
-        } => crate::Reply {
+        DmsView::New { landing, sidebar, dms } => crate::Reply {
             status: "200 OK",
             mime: "text/html; charset=utf-8",
-            body: crate::web_assets::with_client(&session_page(
-                &crate::shell_with_dms("session-list", &landing.render(), sidebar, &dms),
-                picker_open,
-            )),
+            body: crate::web_assets::with_client(&session_page(&crate::shell_with_dms(
+                "session-list",
+                &landing.render(),
+                sidebar,
+                &dms,
+            ))),
             extra: String::new(),
             policy: control_http::Policy::Chat,
         },
@@ -997,10 +974,12 @@ pub(crate) fn handle_with(
                 let dms = crate::navigation::SidebarDms::of(state, "");
                 respond_chat(
                     "400 Bad Request",
-                    &session_page(
-                        &crate::shell_with_dms("session-list", &html, crate::Sidebar::of(header), &dms),
-                        picker_open(header),
-                    ),
+                    &session_page(&crate::shell_with_dms(
+                        "session-list",
+                        &html,
+                        crate::Sidebar::of(header),
+                        &dms,
+                    )),
                     "",
                     control_http::Policy::Chat,
                 )

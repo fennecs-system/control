@@ -10,7 +10,7 @@ use super::{
     configuration, remove_repository, save_configuration,
 };
 use crate::node_secrets::{NodeSecrets, Standing};
-use crate::pages::shell_with;
+use crate::pages::shell_with_dms;
 use crate::server::routes::Response;
 use control_context::github::MergeMethod;
 use control_http::Policy;
@@ -32,6 +32,7 @@ pub(crate) fn http(
     target: &str,
     body: &[u8],
     sidebar: crate::Sidebar,
+    dms: impl FnOnce() -> crate::navigation::SidebarDms,
 ) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !matches!(path, PAGE | CONFIGURE | REPO_ADD | REPO_REMOVE | MERGE | UNLOCK) {
@@ -51,7 +52,7 @@ pub(crate) fn http(
                 Some("already_merged") => Some(Notice::Ok("PR already merged.".to_owned())),
                 _ => None,
             };
-            render_page(secrets, tab, "200 OK", notice, sidebar)
+            render_page(secrets, tab, "200 OK", notice, sidebar, &dms())
         }
         ("POST", CONFIGURE) => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
@@ -63,6 +64,7 @@ pub(crate) fn http(
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
                     sidebar,
+                    &dms(),
                 ),
             }
         }
@@ -76,6 +78,7 @@ pub(crate) fn http(
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
                     sidebar,
+                    &dms(),
                 ),
             }
         }
@@ -89,6 +92,7 @@ pub(crate) fn http(
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
                     sidebar,
+                    &dms(),
                 ),
             }
         }
@@ -100,6 +104,7 @@ pub(crate) fn http(
                 "400 Bad Request",
                 Some(Notice::Error(error.to_string())),
                 sidebar,
+                &dms(),
             ),
         },
         ("POST", MERGE) => {
@@ -113,6 +118,7 @@ pub(crate) fn http(
                     "400 Bad Request",
                     Some(Notice::Error(error.to_string())),
                     sidebar,
+                    &dms(),
                 ),
             }
         }
@@ -374,9 +380,9 @@ impl GitView {
 
     #[cfg(test)]
     pub(crate) fn render(&self) -> String {
-        self.render_with(crate::Sidebar::Open)
+        self.render_with(crate::Sidebar::Open, &crate::navigation::SidebarDms::empty())
     }
-    pub(crate) fn render_with(&self, sidebar: crate::Sidebar) -> String {
+    pub(crate) fn render_with(&self, sidebar: crate::Sidebar, dms: &crate::navigation::SidebarDms) -> String {
         let standing = match self.standing {
             Standing::Unavailable => view::VaultStanding::Unavailable,
             Standing::PerUse => view::VaultStanding::PerUse,
@@ -411,7 +417,7 @@ impl GitView {
             repositories: self.repositories.clone(),
             notice,
         };
-        shell_with("integrations-github", &page.render_body(), sidebar)
+        shell_with_dms("integrations-github", &page.render_body(), sidebar, dms)
     }
 }
 
@@ -421,8 +427,9 @@ fn render_page(
     status: &str,
     notice: Option<Notice>,
     sidebar: crate::Sidebar,
+    dms: &crate::navigation::SidebarDms,
 ) -> Response {
-    let html = GitView::load(secrets, tab, notice).render_with(sidebar);
+    let html = GitView::load(secrets, tab, notice).render_with(sidebar, dms);
     Response::built(
         status,
         "text/html; charset=utf-8",
