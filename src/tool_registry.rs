@@ -477,7 +477,7 @@ fn session_definitions() -> Vec<Value> {
                 "name": "control.gates.list",
                 "description": concat!(
                     "List all pending operator approval gates across the node (grants, local model deployments, ",
-                    "design questions, ports, bots, and knowledge proposals)."
+                    "design questions, folders, ports, bots, and knowledge proposals)."
                 ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
             }

@@ -1763,7 +1763,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List all pending operator approval gates across the node (grants, local model deployments, design questions, ports, bots, and knowledge proposals).",
+      "description": "List all pending operator approval gates across the node (grants, local model deployments, design questions, folders, ports, bots, and knowledge proposals).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
