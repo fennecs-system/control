@@ -15,6 +15,11 @@ use control_context::{
     agent_policy::MessageSpeaker,
     commands::{self, Kind},
 };
+use std::collections::{HashMap, HashSet};
+
+const MAX_LIVE_STEPS: usize = 8;
+const LIVE_STEP_CHARS: usize = 100;
+const SUBAGENT_STEP_CHARS: usize = 80;
 
 pub struct Transcript {
     id: String,
@@ -23,6 +28,8 @@ pub struct Transcript {
     listener: Option<(String, String)>,
     bot: Option<String>,
     entries: Vec<Entry>,
+    parent_running: bool,
+    subagents: Vec<SubagentStatus>,
     agents: Vec<(String, Activity)>,
     /// Every attempt's events, already rendered (see [`events_html`]), back
     /// to back; each attempt keeps its range.
@@ -43,6 +50,103 @@ enum TurnState {
     Running,
     Queued,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepState {
+    Running,
+    Done,
+    Failed,
+}
+impl StepState {
+    fn parse(status: &str) -> Self {
+        match status.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "running" | "queued" | "pending" | "started" => Self::Running,
+            "failed" | "error" | "cancelled" | "blocked" | "interrupted" => Self::Failed,
+            _ => Self::Done,
+        }
+    }
+    fn class(self) -> &'static str {
+        match self {
+            Self::Running => "step-running",
+            Self::Done => "step-done",
+            Self::Failed => "step-failed",
+        }
+    }
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Running => "●",
+            Self::Done => "✓",
+            Self::Failed => "✕",
+        }
+    }
+}
+struct LiveStep {
+    state: StepState,
+    label: String,
+}
+struct LiveSteps {
+    earlier: usize,
+    steps: Vec<LiveStep>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubagentState {
+    Running,
+    Queued,
+    WaitingDecision,
+    Completed,
+    Failed,
+    Cancelled,
+}
+impl SubagentState {
+    fn from_run(status: &RunStatus) -> Self {
+        match status {
+            RunStatus::Running | RunStatus::Cancelling => Self::Running,
+            RunStatus::Queued => Self::Queued,
+            RunStatus::Waiting => Self::WaitingDecision,
+            RunStatus::Completed | RunStatus::Continued | RunStatus::Unrecognised(_) => Self::Completed,
+            RunStatus::Failed | RunStatus::Blocked | RunStatus::Interrupted => Self::Failed,
+            RunStatus::Cancelled => Self::Cancelled,
+        }
+    }
+    fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Queued | Self::WaitingDecision)
+    }
+    fn sort_key(self) -> u8 {
+        match self {
+            Self::Running => 0,
+            Self::WaitingDecision => 1,
+            Self::Queued => 2,
+            Self::Failed => 3,
+            Self::Cancelled => 4,
+            Self::Completed => 5,
+        }
+    }
+    fn row_class(self) -> &'static str {
+        match self {
+            Self::Running => "subagent-running",
+            Self::Queued => "subagent-queued",
+            Self::WaitingDecision => "subagent-waiting",
+            Self::Completed => "subagent-done",
+            Self::Failed => "subagent-failed",
+            Self::Cancelled => "subagent-cancelled",
+        }
+    }
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Running => "●",
+            Self::Queued => "◌",
+            Self::WaitingDecision => "?",
+            Self::Completed => "✓",
+            Self::Failed => "✕",
+            Self::Cancelled => "–",
+        }
+    }
+}
+struct SubagentStatus {
+    chat_id: String,
+    title: String,
+    state: SubagentState,
+    current_step: Option<String>,
+}
 struct Turn {
     position: usize,
     input: (MessageSpeaker, String),
@@ -50,6 +154,8 @@ struct Turn {
     state: TurnState,
     /// Why a queued turn waits: dispatch is paused, or its account is held.
     hold: Option<String>,
+    /// Live tool/command checklist for the latest attempt of an active turn.
+    live_steps: Option<LiveSteps>,
     body: Body,
     /// The folder request's panel, on the message that asked for it.
     project: Option<Project>,
@@ -87,6 +193,7 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
     let holds = crate::providers::accounts::Holds::of(&state.runtime);
     let project_message = crate::projects::message_index(session);
     let mut events = String::new();
+    let mut parent_running = false;
     let entries = session
         .messages
         .iter()
@@ -192,17 +299,30 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
                 .and_then(|r| r.chat_id.as_deref())
                 .filter(|child| valid_id(child))
                 .map(str::to_owned);
+            let active_turn = matches!(run_status, RunStatus::Running | RunStatus::Cancelling);
+            parent_running |= active_turn;
+            let mut live_steps = None;
             let attempts = run
                 .map(|run| {
+                    let attempt_count = run.attempts.len();
                     run.attempts
                         .iter()
                         .enumerate()
-                        .map(|(index, attempt)| Attempt {
-                            parts: attempt.status(index),
-                            traced: attempt.context_trace.is_some(),
-                            events: crate::history::activity(run.chat_id.as_deref(), attempt)
-                                .map(|activity| events_html(&mut events, position, index, run_reply, &activity))
-                                .map_err(|error| error.to_string()),
+                        .map(|(index, attempt)| {
+                            let is_live_attempt = active_turn && index + 1 == attempt_count;
+                            let attempt_events = crate::history::activity(run.chat_id.as_deref(), attempt)
+                                .map(|activity| {
+                                    if is_live_attempt {
+                                        live_steps = live_steps_from(&activity);
+                                    }
+                                    events_html(&mut events, position, index, run_reply, &activity, is_live_attempt)
+                                })
+                                .map_err(|error| error.to_string());
+                            Attempt {
+                                parts: attempt.status(index),
+                                traced: attempt.context_trace.is_some(),
+                                events: attempt_events,
+                            }
                         })
                         .collect()
                 })
@@ -213,6 +333,7 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
                 status,
                 state: state_kind,
                 hold,
+                live_steps,
                 body,
                 project,
                 delegated,
@@ -226,6 +347,14 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
             }))
         })
         .collect();
+    let subagents = collect_subagents(state, id, &session.actor);
+    if !parent_running && subagents.iter().any(|subagent| subagent.state.is_active()) {
+        parent_running = state.runtime.runs.iter().any(|run| {
+            run.chat_id.as_deref() == Some(id)
+                && run.actor == session.actor
+                && matches!(run.status, RunStatus::Running | RunStatus::Cancelling)
+        });
+    }
     Ok(Transcript {
         id: id.to_owned(),
         output: crate::artifacts::newest(state, session),
@@ -242,6 +371,8 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
         }),
         bot: crate::bots::status(state, id),
         entries,
+        parent_running,
+        subagents,
         events,
         agents: super::agent_activity(state, id)
             .into_iter()
@@ -285,6 +416,24 @@ impl Transcript {
                     escape(line)
                 )),
                 Entry::Turn(turn) => turn.render(id, &self.events, &mut html),
+            }
+        }
+        if !self.subagents.is_empty() {
+            let any_active = self.subagents.iter().any(|subagent| subagent.state.is_active());
+            if any_active {
+                let (summary, head_class) = subagents_summary(&self.subagents, self.parent_running);
+                html.push_str(&format!(
+                    "<section class='dm-subagents' aria-label='Subagents' data-transcript-key='dm-subagents'><p class='{head_class}' role='status'>{summary}</p>"
+                ));
+                render_subagent_list(&self.subagents, &mut html);
+                html.push_str("</section>");
+            } else {
+                html.push_str(&format!(
+                    "<details class='run-activity' data-transcript-key='subagents'><summary>Subagents · {} done</summary>",
+                    self.subagents.len()
+                ));
+                render_subagent_list(&self.subagents, &mut html);
+                html.push_str("</details>");
             }
         }
         if !self.agents.is_empty() {
@@ -361,12 +510,13 @@ impl Turn {
                 escape(text)
             ),
         };
+        let live_steps = self.live_steps.as_ref().map(render_live_steps).unwrap_or_default();
         let article_class = match self.state {
             TurnState::Running => "assistant-message turn-running",
             TurnState::Queued | TurnState::Default => "assistant-message",
         };
         html.push_str(&format!(
-            "{input}<article class='{article_class}' aria-label='Control'>{status}{body}</article>"
+            "{input}<article class='{article_class}' aria-label='Control'>{status}{live_steps}{body}</article>"
         ));
         if let Some(child) = &self.delegated {
             html.push_str(&format!(
@@ -414,6 +564,7 @@ fn events_html(
     index: usize,
     reply: &str,
     events: &[Activity],
+    is_live_attempt: bool,
 ) -> std::ops::Range<usize> {
     let start = html.len();
     for event in events.iter().filter(|event| event.kind == "file_change") {
@@ -443,19 +594,287 @@ fn events_html(
     {
         html.push_str(&format!("<article class='assistant-message' data-transcript-key='{position}-{index}-message-{}'><p class='preserve'>{}</p></article>",escape(&event.id),escape(&event.text)));
     }
-    let mut events = events
-        .iter()
-        .filter(|event| event.kind != "file_change" && event.kind != "message")
-        .enumerate()
-        .peekable();
-    if events.peek().is_some() {
+    let step_events: Vec<&Activity> = events.iter().filter(|event| is_step_activity(event)).collect();
+    if !step_events.is_empty() {
+        let label = if is_live_attempt { "Step output" } else { "Steps" };
+        let count = step_events.len();
+        let summary = if index == 0 {
+            format!("{label} · {count}")
+        } else {
+            format!("{label} · {count} · attempt {}", index + 1)
+        };
         html.push_str(&format!(
-            "<details class='run-activity' data-transcript-key='{position}-{index}-activity'><summary>Recent activity · attempt {}</summary>", index + 1
+            "<details class='run-activity' data-transcript-key='{position}-{index}-activity'><summary>{summary}</summary>"
         ));
-        for (event_index, event) in events {
+        for (event_index, event) in step_events.into_iter().enumerate() {
             html.push_str(&format!("<details class='command-activity' data-transcript-key='{position}-{index}-event-{event_index}'><summary><span>{}</span> <code>{}</code></summary><pre>{}</pre></details>", escape(&event.status), escape(&event.text), escape(&event.output)));
         }
         html.push_str("</details>");
     }
     start..html.len()
+}
+
+fn is_step_activity(event: &Activity) -> bool {
+    event.kind != "file_change" && event.kind != "message"
+}
+
+fn single_line_truncate(text: &str, max_chars: usize) -> String {
+    let mut single = String::new();
+    for part in text.split_whitespace() {
+        if !single.is_empty() {
+            single.push(' ');
+        }
+        single.push_str(part);
+    }
+    if single.chars().count() <= max_chars {
+        return single;
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut truncated: String = single.chars().take(keep).collect();
+    let trimmed_len = truncated.trim_end().len();
+    truncated.truncate(trimmed_len);
+    truncated.push('…');
+    truncated
+}
+
+fn step_label(event: &Activity, max_chars: usize) -> String {
+    let label = single_line_truncate(&event.text, max_chars);
+    if label.is_empty() {
+        single_line_truncate(&event.kind, max_chars)
+    } else {
+        label
+    }
+}
+
+fn live_steps_from(events: &[Activity]) -> Option<LiveSteps> {
+    let steps: Vec<&Activity> = events.iter().filter(|event| is_step_activity(event)).collect();
+    if steps.is_empty() {
+        return None;
+    }
+    let earlier = steps.len().saturating_sub(MAX_LIVE_STEPS);
+    let visible = steps[earlier..]
+        .iter()
+        .map(|event| LiveStep {
+            state: StepState::parse(&event.status),
+            label: step_label(event, LIVE_STEP_CHARS),
+        })
+        .collect();
+    Some(LiveSteps {
+        earlier,
+        steps: visible,
+    })
+}
+
+fn render_live_steps(live: &LiveSteps) -> String {
+    let mut out = String::from("<ol class='live-steps' aria-label='Current steps'>");
+    if live.earlier > 0 {
+        out.push_str(&format!(
+            "<li class='live-steps-earlier'>+{} earlier {}</li>",
+            live.earlier,
+            if live.earlier == 1 { "step" } else { "steps" }
+        ));
+    }
+    for step in &live.steps {
+        out.push_str(&format!(
+            "<li class='{}'><span class='step-icon' aria-hidden='true'>{}</span><code>{}</code></li>",
+            step.state.class(),
+            step.state.symbol(),
+            escape(&step.label)
+        ));
+    }
+    out.push_str("</ol>");
+    out
+}
+
+fn subagent_run_rank(status: &RunStatus) -> Option<u8> {
+    match status {
+        RunStatus::Queued => Some(0),
+        RunStatus::Cancelling => Some(1),
+        RunStatus::Waiting => Some(2),
+        RunStatus::Running => Some(3),
+        RunStatus::Completed
+        | RunStatus::Blocked
+        | RunStatus::Failed
+        | RunStatus::Interrupted
+        | RunStatus::Cancelled
+        | RunStatus::Continued
+        | RunStatus::Unrecognised(_) => None,
+    }
+}
+
+fn current_step_for_run(state: &State, run: &crate::runtime::Run) -> Option<String> {
+    if let Some(attempt) = run.attempts.last()
+        && let Ok(activity) = crate::history::activity(run.chat_id.as_deref(), attempt)
+    {
+        let running = activity
+            .iter()
+            .rev()
+            .find(|event| is_step_activity(event) && StepState::parse(&event.status) == StepState::Running);
+        let latest = running.or_else(|| activity.iter().rev().find(|event| is_step_activity(event)));
+        if let Some(event) = latest {
+            return Some(step_label(event, SUBAGENT_STEP_CHARS));
+        }
+    }
+    crate::services::command_activity(state, run.id())
+        .last()
+        .map(|event| step_label(&event, SUBAGENT_STEP_CHARS))
+}
+
+fn collect_subagents(state: &State, id: &str, actor: &crate::identity::Actor) -> Vec<SubagentStatus> {
+    if !state
+        .chats
+        .iter()
+        .any(|chat| chat.actor == *actor && chat.parent_chat.as_deref() == Some(id))
+    {
+        return Vec::new();
+    }
+    let mut descendant_ids = HashSet::from([id]);
+    loop {
+        let before = descendant_ids.len();
+        for chat in &state.chats {
+            if chat.actor == *actor
+                && valid_id(&chat.id)
+                && chat
+                    .parent_chat
+                    .as_deref()
+                    .is_some_and(|parent| descendant_ids.contains(parent))
+            {
+                descendant_ids.insert(chat.id.as_str());
+            }
+        }
+        if descendant_ids.len() == before {
+            break;
+        }
+    }
+    descendant_ids.remove(id);
+    if descendant_ids.is_empty() {
+        return Vec::new();
+    }
+
+    let mut active_runs: HashMap<&str, &crate::runtime::Run> = HashMap::new();
+    let mut latest_runs: HashMap<&str, &crate::runtime::Run> = HashMap::new();
+    for run in state.runtime.runs.iter() {
+        if run.actor != *actor {
+            continue;
+        }
+        let Some(chat_id) = run.chat_id.as_deref() else {
+            continue;
+        };
+        if !descendant_ids.contains(chat_id) {
+            continue;
+        }
+        latest_runs.insert(chat_id, run);
+        if let Some(rank) = subagent_run_rank(&run.status) {
+            let replace = active_runs
+                .get(chat_id)
+                .and_then(|current| subagent_run_rank(&current.status))
+                .is_none_or(|current_rank| rank >= current_rank);
+            if replace {
+                active_runs.insert(chat_id, run);
+            }
+        }
+    }
+
+    let callsigns = crate::callsigns::all(&state.chats);
+    let mut subagents = Vec::new();
+    for (index, chat) in state.chats.iter().enumerate() {
+        if chat.actor != *actor || !descendant_ids.contains(chat.id.as_str()) {
+            continue;
+        }
+        let run = active_runs
+            .get(chat.id.as_str())
+            .copied()
+            .or_else(|| {
+                chat.messages
+                    .iter()
+                    .rev()
+                    .find_map(|m| m.run_id.as_deref())
+                    .and_then(|run_id| state.runtime.runs.get(run_id))
+                    .filter(|r| r.actor == *actor)
+            })
+            .or_else(|| latest_runs.get(chat.id.as_str()).copied());
+        let Some(run) = run else {
+            continue;
+        };
+        let sub_state = SubagentState::from_run(&run.status);
+        let current_step = (sub_state == SubagentState::Running)
+            .then(|| current_step_for_run(state, run))
+            .flatten();
+        subagents.push(SubagentStatus {
+            chat_id: chat.id.clone(),
+            title: crate::callsigns::label(chat, callsigns[index]).into_owned(),
+            state: sub_state,
+            current_step,
+        });
+    }
+    subagents.sort_by_key(|subagent| subagent.state.sort_key());
+    subagents
+}
+
+fn subagents_summary(subagents: &[SubagentStatus], parent_running: bool) -> (String, &'static str) {
+    let mut running = 0usize;
+    let mut queued = 0usize;
+    let mut waiting = 0usize;
+    for subagent in subagents {
+        match subagent.state {
+            SubagentState::Running => running += 1,
+            SubagentState::Queued => queued += 1,
+            SubagentState::WaitingDecision => waiting += 1,
+            SubagentState::Completed | SubagentState::Failed | SubagentState::Cancelled => {}
+        }
+    }
+    let active = running + queued + waiting;
+    let mut parts = Vec::new();
+    if !parent_running {
+        parts.push(format!(
+            "Waiting on {active} {}",
+            if active == 1 { "subagent" } else { "subagents" }
+        ));
+    }
+    if running > 0 {
+        if running >= 2 {
+            parts.push(format!("{running} running in parallel"));
+        } else {
+            parts.push("1 running".to_owned());
+        }
+    }
+    if queued > 0 {
+        parts.push(format!("{queued} queued"));
+    }
+    if waiting > 0 {
+        parts.push(format!("{waiting} waiting on you"));
+    }
+    let head_class = if running > 0 {
+        "dm-subagents-head subagents-running"
+    } else if waiting > 0 {
+        "dm-subagents-head subagents-waiting"
+    } else {
+        "dm-subagents-head subagents-queued"
+    };
+    (parts.join(" · "), head_class)
+}
+
+fn render_subagent_list(subagents: &[SubagentStatus], html: &mut String) {
+    html.push_str("<ul class='subagent-list'>");
+    for subagent in subagents {
+        let detail = match subagent.state {
+            SubagentState::Running => match &subagent.current_step {
+                Some(step) => format!("Working · <code>{}</code>", escape(step)),
+                None => "Working…".to_owned(),
+            },
+            SubagentState::Queued => "Queued".to_owned(),
+            SubagentState::WaitingDecision => "Waiting for your decision".to_owned(),
+            SubagentState::Completed => "Done".to_owned(),
+            SubagentState::Failed => "Failed".to_owned(),
+            SubagentState::Cancelled => "Cancelled".to_owned(),
+        };
+        html.push_str(&format!(
+            "<li class='subagent-row {}'><span class='subagent-icon' aria-hidden='true'>{}</span><a target='_top' href='/dm/{}'>{}</a><span class='subagent-detail'>{detail}</span></li>",
+            subagent.state.row_class(),
+            subagent.state.symbol(),
+            escape(&subagent.chat_id),
+            escape(&subagent.title),
+        ));
+    }
+    html.push_str("</ul>");
 }

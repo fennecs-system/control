@@ -85,17 +85,17 @@ fn transcript_fixtures_keep_activity_collapsed_without_a_folder_picker() {
         (
             10,
             0,
-            "e4d426241c102b27b1137fad25743574355325166219ba96a2c905a8118d844a",
+            "ba24ab1e8f2bb3925d61ad5c0ac8a2e810dfd40bc72a93e79a7a2a403a8370ea",
         ),
         (
             100,
             1000,
-            "ae2a27be1e8705f20fe83ab49df89595f8b8555c9d0102c0d751088ce6a19036",
+            "30fe0891daa3c7ddbcea00b075a35044c1b883aa70986b3c5ed7b8bcce672ba9",
         ),
         (
             500,
             5000,
-            "157c19f43b69a545073cf21d4ffbe70058b8f4398e928243875f53dd76bd3d06",
+            "b51759d5d418f17ccb9886e5c8144b5653d3b42185db0c753d1044793f67c81a",
         ),
     ] {
         let state = fixture(messages, unrelated);
