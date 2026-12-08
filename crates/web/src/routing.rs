@@ -15,6 +15,9 @@ const CORNER_RADIUS: f64 = 6.0;
 const BEND_PENALTY: f64 = 48.0;
 const REUSE_PENALTY: f64 = 72.0;
 const COORD_MERGE_EPS: f64 = 1.5;
+const PORT_MIN: f64 = 0.15;
+const PORT_MAX: f64 = 0.85;
+const RESERVED_MARGIN: f64 = 0.08;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -169,21 +172,108 @@ pub fn route_edges(nodes: &[Rect], edges: &[EdgeSpec], bias: LayoutBias, reserve
     }
     let sides: Vec<(Side, Side)> = edges.iter().map(|edge| choose_sides(nodes, edge, bias)).collect();
     let (from_fracs, to_fracs) = spread_ports(nodes, edges, &sides, reserved);
-    let (base_xs, base_ys) = build_gutters(nodes);
-    let mut usage: UsageMap = HashMap::new();
+
+    // Precompute every edge's start/exit and end/entry stubs once so we can
+    // build a single unified coordinate grid and stamp obstacles once per call.
+    let mut endpoints = Vec::with_capacity(edges.len());
+    let (mut xs, mut ys) = build_gutters(nodes);
+    for (idx, edge) in edges.iter().enumerate() {
+        let (from_side, to_side) = sides[idx];
+        let start = from_side.port_point(nodes[edge.from], from_fracs[idx]);
+        let end = to_side.port_point(nodes[edge.to], to_fracs[idx]);
+        let (exit, exit_dist) = compute_stub(nodes, edge.from, start, from_side);
+        let (entry, entry_dist) = compute_stub(nodes, edge.to, end, to_side);
+        insert_exact(&mut xs, exit.x);
+        insert_exact(&mut xs, entry.x);
+        insert_exact(&mut ys, exit.y);
+        insert_exact(&mut ys, entry.y);
+        endpoints.push(EdgeEndpoints {
+            start,
+            exit,
+            exit_dist,
+            from_side,
+            end,
+            entry,
+            entry_dist,
+            to_side,
+        });
+    }
+
+    let primary_grid = BaseGrid::new(nodes, &xs, &ys, CLEARANCE);
+    let mut fallback_grids: Vec<(f64, BaseGrid)> = Vec::new();
+    let mut usage = GridUsage::new(xs.len(), ys.len());
+    let mut scratch = SearchScratch::new(xs.len(), ys.len());
     let mut placed_labels: Vec<Rect> = Vec::new();
     let mut routed = Vec::with_capacity(edges.len());
 
-    for (idx, edge) in edges.iter().enumerate() {
-        let (from_side, to_side) = sides[idx];
-        let from_rect = nodes[edge.from];
-        let to_rect = nodes[edge.to];
-        let start = from_side.port_point(from_rect, from_fracs[idx]);
-        let end = to_side.port_point(to_rect, to_fracs[idx]);
+    for (edge, ep) in edges.iter().zip(&endpoints) {
+        let sx = exact_index(&xs, ep.exit.x);
+        let sy = exact_index(&ys, ep.exit.y);
+        let tx = exact_index(&xs, ep.entry.x);
+        let ty = exact_index(&ys, ep.entry.y);
 
-        let points = route_single(
-            nodes, edge.from, edge.to, start, from_side, end, to_side, &base_xs, &base_ys, &mut usage,
-        );
+        let max_clearance = CLEARANCE.min(ep.exit_dist * 0.45).min(ep.entry_dist * 0.45).max(0.5);
+        let mut cell_path = if max_clearance >= CLEARANCE - 1e-6 {
+            dijkstra_grid(
+                &primary_grid,
+                &xs,
+                &ys,
+                sx,
+                sy,
+                tx,
+                ty,
+                ep.from_side,
+                ep.to_side,
+                &usage,
+                &mut scratch,
+            )
+        } else {
+            None
+        };
+
+        if cell_path.is_none() {
+            for clearance in [max_clearance, 2.0_f64.min(max_clearance), 0.5, 0.05] {
+                if (clearance - CLEARANCE).abs() < 1e-6 {
+                    continue;
+                }
+                let grid = get_or_build_grid(&mut fallback_grids, nodes, &xs, &ys, clearance);
+                if let Some(path) = dijkstra_grid(
+                    grid,
+                    &xs,
+                    &ys,
+                    sx,
+                    sy,
+                    tx,
+                    ty,
+                    ep.from_side,
+                    ep.to_side,
+                    &usage,
+                    &mut scratch,
+                ) {
+                    cell_path = Some(path);
+                    break;
+                }
+            }
+        }
+
+        let mut full = Vec::new();
+        full.push(ep.start);
+        if let Some(cells) = cell_path {
+            usage.record_cells(&cells);
+            for (ix, iy) in cells {
+                full.push(Point::new(xs[ix], ys[iy]));
+            }
+        } else {
+            // Perimeter fallback: guaranteed outside all node bounding boxes.
+            let top_y = ys.first().copied().unwrap_or(ep.start.y - PERIMETER_PAD);
+            full.push(ep.exit);
+            full.push(Point::new(ep.exit.x, top_y));
+            full.push(Point::new(ep.entry.x, top_y));
+            full.push(ep.entry);
+        }
+        full.push(ep.end);
+
+        let points = simplify_orthogonal(&full);
         let svg_path = format_rounded_path(&points);
         let label = place_label(&points, nodes, &placed_labels, edge.label_width);
         if edge.label_width > 0.0 {
@@ -264,17 +354,34 @@ fn choose_sides(nodes: &[Rect], edge: &EdgeSpec, bias: LayoutBias) -> (Side, Sid
 }
 
 #[derive(Clone, Copy)]
-enum Attachment {
+enum MovablePort {
     From(usize, f64),
     To(usize, f64),
-    Reserved(f64),
 }
-impl Attachment {
+impl MovablePort {
     fn sort_key(self) -> f64 {
         match self {
-            Self::From(_, key) | Self::To(_, key) | Self::Reserved(key) => key,
+            Self::From(_, key) | Self::To(_, key) => key,
         }
     }
+}
+
+fn open_intervals(reserved: &[f64], margin: f64) -> Vec<Option<(f64, f64)>> {
+    let mut intervals = Vec::with_capacity(reserved.len() + 1);
+    for idx in 0..=reserved.len() {
+        let lo = if idx == 0 {
+            PORT_MIN
+        } else {
+            (reserved[idx - 1] + margin).max(PORT_MIN)
+        };
+        let hi = if idx == reserved.len() {
+            PORT_MAX
+        } else {
+            (reserved[idx] - margin).min(PORT_MAX)
+        };
+        intervals.push((lo <= hi + 1e-9).then_some((lo, hi.max(lo))));
+    }
+    intervals
 }
 
 fn spread_ports(
@@ -283,17 +390,21 @@ fn spread_ports(
     sides: &[(Side, Side)],
     reserved: &[ReservedPort],
 ) -> (Vec<f64>, Vec<f64>) {
-    let mut groups: HashMap<(usize, Side), Vec<Attachment>> = HashMap::new();
+    let mut reserved_by_side: HashMap<(usize, Side), Vec<f64>> = HashMap::new();
     for &(node, side, frac) in reserved {
-        if let Some(&rect) = nodes.get(node) {
-            let key = if side.is_vertical_exit() {
-                rect.x + rect.w * frac
-            } else {
-                rect.y + rect.h * frac
-            };
-            groups.entry((node, side)).or_default().push(Attachment::Reserved(key));
+        if node < nodes.len() {
+            reserved_by_side
+                .entry((node, side))
+                .or_default()
+                .push(frac.clamp(PORT_MIN, PORT_MAX));
         }
     }
+    for list in reserved_by_side.values_mut() {
+        list.sort_by(f64::total_cmp);
+        list.dedup_by(|a, b| (*a - *b).abs() <= 1e-4);
+    }
+
+    let mut groups: HashMap<(usize, Side), Vec<MovablePort>> = HashMap::new();
     for (idx, (edge, &(from_side, to_side))) in edges.iter().zip(sides).enumerate() {
         let from_key = if from_side.is_vertical_exit() {
             nodes[edge.to].cx()
@@ -308,29 +419,78 @@ fn spread_ports(
         groups
             .entry((edge.from, from_side))
             .or_default()
-            .push(Attachment::From(idx, from_key));
+            .push(MovablePort::From(idx, from_key));
         groups
             .entry((edge.to, to_side))
             .or_default()
-            .push(Attachment::To(idx, to_key));
+            .push(MovablePort::To(idx, to_key));
     }
 
     let mut from_fracs = vec![0.5; edges.len()];
     let mut to_fracs = vec![0.5; edges.len()];
 
-    for list in groups.values_mut() {
+    for ((node, side), mut list) in groups {
         list.sort_by(|a, b| a.sort_key().total_cmp(&b.sort_key()));
-        let count = list.len();
-        for (slot, item) in list.iter().enumerate() {
-            let frac = if count == 1 {
-                0.5
-            } else {
-                0.2 + 0.6 * (slot as f64) / ((count - 1) as f64)
-            };
-            match *item {
-                Attachment::From(idx, _) => from_fracs[idx] = frac,
-                Attachment::To(idx, _) => to_fracs[idx] = frac,
-                Attachment::Reserved(_) => {}
+        let fixed = reserved_by_side.get(&(node, side)).map_or(&[][..], Vec::as_slice);
+        if fixed.is_empty() {
+            let count = list.len();
+            for (slot, item) in list.iter().enumerate() {
+                let frac = if count == 1 {
+                    0.5
+                } else {
+                    0.2 + 0.6 * (slot as f64) / ((count - 1) as f64)
+                };
+                match *item {
+                    MovablePort::From(idx, _) => from_fracs[idx] = frac,
+                    MovablePort::To(idx, _) => to_fracs[idx] = frac,
+                }
+            }
+            continue;
+        }
+
+        // Preserve every reserved fraction strictly by placing movable ports
+        // only inside the open intervals partitioned by `fixed`.
+        let mut intervals = open_intervals(fixed, RESERVED_MARGIN);
+        if intervals.iter().all(Option::is_none) {
+            intervals = open_intervals(fixed, 0.02);
+        }
+        let rect = nodes[node];
+        let (side_start, side_len) = if side.is_vertical_exit() {
+            (rect.x, rect.w)
+        } else {
+            (rect.y, rect.h)
+        };
+        let mut buckets: Vec<Vec<MovablePort>> = vec![Vec::new(); intervals.len()];
+        for item in list {
+            let mut bucket = fixed.partition_point(|&r| side_start + side_len * r <= item.sort_key());
+            if intervals[bucket].is_none() {
+                // Spill to the nearest non-empty open interval around the reserved ports.
+                if let Some(alt) = (0..intervals.len())
+                    .filter(|&b| intervals[b].is_some())
+                    .min_by_key(|&b| b.abs_diff(bucket))
+                {
+                    bucket = alt;
+                }
+            }
+            buckets[bucket].push(item);
+        }
+
+        for (bucket, items) in buckets.into_iter().enumerate() {
+            if items.is_empty() {
+                continue;
+            }
+            let (lo, hi) = intervals[bucket].unwrap_or((PORT_MIN, PORT_MAX));
+            let count = items.len();
+            for (slot, item) in items.iter().enumerate() {
+                let frac = if count == 1 {
+                    (lo + hi) * 0.5
+                } else {
+                    lo + (hi - lo) * (slot as f64) / ((count - 1) as f64)
+                };
+                match *item {
+                    MovablePort::From(idx, _) => from_fracs[idx] = frac,
+                    MovablePort::To(idx, _) => to_fracs[idx] = frac,
+                }
             }
         }
     }
@@ -462,84 +622,193 @@ fn compute_stub(nodes: &[Rect], owner: usize, start: Point, side: Side) -> (Poin
     (side.offset(start, dist), dist)
 }
 
-type UsageMap = HashMap<(bool, i32), Vec<(f64, f64)>>;
-
-fn insert_exact(sorted: &mut Vec<f64>, val: f64) -> usize {
-    for (i, &c) in sorted.iter().enumerate() {
-        if (c - val).abs() <= 1e-4 {
-            return i;
-        }
-        if c > val {
-            sorted.insert(i, val);
-            return i;
-        }
-    }
-    sorted.push(val);
-    sorted.len() - 1
-}
-
-#[allow(clippy::too_many_arguments)]
-fn route_single(
-    nodes: &[Rect],
-    from_idx: usize,
-    to_idx: usize,
+struct EdgeEndpoints {
     start: Point,
+    exit: Point,
+    exit_dist: f64,
     from_side: Side,
     end: Point,
+    entry: Point,
+    entry_dist: f64,
     to_side: Side,
-    base_xs: &[f64],
-    base_ys: &[f64],
-    usage: &mut UsageMap,
-) -> Vec<Point> {
-    let (exit, exit_dist) = compute_stub(nodes, from_idx, start, from_side);
-    let (entry, entry_dist) = compute_stub(nodes, to_idx, end, to_side);
-
-    let mut xs = base_xs.to_vec();
-    let mut ys = base_ys.to_vec();
-    insert_exact(&mut xs, exit.x);
-    insert_exact(&mut xs, entry.x);
-    insert_exact(&mut ys, exit.y);
-    insert_exact(&mut ys, entry.y);
-
-    let sx = nearest_index(&xs, exit.x);
-    let sy = nearest_index(&ys, exit.y);
-    let tx = nearest_index(&xs, entry.x);
-    let ty = nearest_index(&ys, entry.y);
-
-    let max_clearance = CLEARANCE.min(exit_dist * 0.45).min(entry_dist * 0.45).max(0.5);
-    let mut interior = None;
-    for clearance in [max_clearance, 2.0_f64.min(max_clearance), 0.5, 0.05] {
-        if let Some(path) = dijkstra_grid(nodes, &xs, &ys, sx, sy, tx, ty, from_side, to_side, clearance, usage) {
-            interior = Some(path);
-            break;
-        }
-    }
-
-    let mut full = Vec::new();
-    full.push(start);
-    if let Some(path) = interior {
-        full.extend(path);
-    } else {
-        // Perimeter fallback: guaranteed outside all node bounding boxes.
-        let top_y = ys.first().copied().unwrap_or(start.y - PERIMETER_PAD);
-        full.push(exit);
-        full.push(Point::new(exit.x, top_y));
-        full.push(Point::new(entry.x, top_y));
-        full.push(entry);
-    }
-    full.push(end);
-
-    let simplified = simplify_orthogonal(&full);
-    record_usage(&simplified, usage);
-    simplified
 }
 
-fn nearest_index(sorted: &[f64], target: f64) -> usize {
-    sorted
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (*a - target).abs().total_cmp(&(*b - target).abs()))
-        .map_or(0, |(i, _)| i)
+fn insert_exact(sorted: &mut Vec<f64>, val: f64) -> usize {
+    match sorted.binary_search_by(|c| c.total_cmp(&val)) {
+        Ok(i) => i,
+        Err(i) => {
+            if i > 0 && (sorted[i - 1] - val).abs() <= 1e-4 {
+                return i - 1;
+            }
+            if i < sorted.len() && (sorted[i] - val).abs() <= 1e-4 {
+                return i;
+            }
+            sorted.insert(i, val);
+            i
+        }
+    }
+}
+
+fn exact_index(sorted: &[f64], target: f64) -> usize {
+    let i = sorted.partition_point(|&c| c < target);
+    let left = i.saturating_sub(1);
+    let right = i.min(sorted.len().saturating_sub(1));
+    if (sorted[left] - target).abs() <= (sorted[right] - target).abs() {
+        left
+    } else {
+        right
+    }
+}
+
+/// Precomputed obstacle-free traversability over the shared orthogonal grid.
+/// Stamped once per layout via binary-search range bounds so routing `E` edges
+/// never re-scans `nodes` per edge.
+struct BaseGrid {
+    nx: usize,
+    ny: usize,
+    h_open: Vec<bool>,
+    v_open: Vec<bool>,
+}
+impl BaseGrid {
+    fn new(nodes: &[Rect], xs: &[f64], ys: &[f64], clearance: f64) -> Self {
+        let nx = xs.len();
+        let ny = ys.len();
+        let mut h_open = vec![true; ny * nx.saturating_sub(1)];
+        let mut v_open = vec![true; nx * ny.saturating_sub(1)];
+
+        if nx >= 2 && ny >= 1 {
+            for &rect in nodes {
+                let r = rect.expand(clearance);
+                let iy_start = ys.partition_point(|&y| y < r.y);
+                let iy_end = ys.partition_point(|&y| y <= r.bottom());
+                if iy_start < iy_end {
+                    let ix_lo = xs.partition_point(|&x| x < r.x).saturating_sub(1);
+                    let ix_hi = xs.partition_point(|&x| x <= r.right()).min(nx - 1);
+                    if ix_lo < ix_hi {
+                        for iy in iy_start..iy_end {
+                            let row = iy * (nx - 1);
+                            h_open[(row + ix_lo)..(row + ix_hi)].fill(false);
+                        }
+                    }
+                }
+            }
+        }
+        if ny >= 2 && nx >= 1 {
+            for &rect in nodes {
+                let r = rect.expand(clearance);
+                let ix_start = xs.partition_point(|&x| x < r.x);
+                let ix_end = xs.partition_point(|&x| x <= r.right());
+                if ix_start < ix_end {
+                    let iy_lo = ys.partition_point(|&y| y < r.y).saturating_sub(1);
+                    let iy_hi = ys.partition_point(|&y| y <= r.bottom()).min(ny - 1);
+                    if iy_lo < iy_hi {
+                        for ix in ix_start..ix_end {
+                            let col = ix * (ny - 1);
+                            v_open[(col + iy_lo)..(col + iy_hi)].fill(false);
+                        }
+                    }
+                }
+            }
+        }
+
+        Self { nx, ny, h_open, v_open }
+    }
+    #[inline]
+    fn h_idx(&self, iy: usize, ix: usize) -> usize {
+        iy * (self.nx - 1) + ix
+    }
+    #[inline]
+    fn v_idx(&self, ix: usize, iy: usize) -> usize {
+        ix * (self.ny - 1) + iy
+    }
+}
+
+fn get_or_build_grid<'a>(
+    cache: &'a mut Vec<(f64, BaseGrid)>,
+    nodes: &[Rect],
+    xs: &[f64],
+    ys: &[f64],
+    clearance: f64,
+) -> &'a BaseGrid {
+    if let Some(pos) = cache.iter().position(|(c, _)| (*c - clearance).abs() < 1e-6) {
+        return &cache[pos].1;
+    }
+    cache.push((clearance, BaseGrid::new(nodes, xs, ys, clearance)));
+    &cache.last().expect("just pushed").1
+}
+
+/// Incremental per-grid-segment lane usage so parallel edges fan out across
+/// separate tracks in O(1) without hashing or linear span scans.
+struct GridUsage {
+    nx: usize,
+    ny: usize,
+    h_count: Vec<u16>,
+    v_count: Vec<u16>,
+}
+impl GridUsage {
+    fn new(nx: usize, ny: usize) -> Self {
+        Self {
+            nx,
+            ny,
+            h_count: vec![0; ny * nx.saturating_sub(1)],
+            v_count: vec![0; nx * ny.saturating_sub(1)],
+        }
+    }
+    fn record_cells(&mut self, cells: &[(usize, usize)]) {
+        for win in cells.windows(2) {
+            let ((x0, y0), (x1, y1)) = (win[0], win[1]);
+            if y0 == y1 && x0 != x1 {
+                let idx = y0 * (self.nx - 1) + x0.min(x1);
+                self.h_count[idx] = self.h_count[idx].saturating_add(1);
+            } else if x0 == x1 && y0 != y1 {
+                let idx = x0 * (self.ny - 1) + y0.min(y1);
+                self.v_count[idx] = self.v_count[idx].saturating_add(1);
+            }
+        }
+    }
+}
+
+/// Reusable A* buffers across edges with O(1) epoch reset.
+struct SearchScratch {
+    dist: Vec<f64>,
+    prev: Vec<usize>,
+    seen: Vec<u32>,
+    epoch: u32,
+    heap: BinaryHeap<HeapState>,
+}
+impl SearchScratch {
+    fn new(nx: usize, ny: usize) -> Self {
+        let total = nx * ny * 2;
+        Self {
+            dist: vec![f64::INFINITY; total],
+            prev: vec![usize::MAX; total],
+            seen: vec![0; total],
+            epoch: 0,
+            heap: BinaryHeap::new(),
+        }
+    }
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.fill(0);
+            self.epoch = 1;
+        }
+        self.heap.clear();
+    }
+    #[inline]
+    fn dist(&self, id: usize) -> f64 {
+        if self.seen[id] == self.epoch {
+            self.dist[id]
+        } else {
+            f64::INFINITY
+        }
+    }
+    #[inline]
+    fn set(&mut self, id: usize, cost: f64, parent: usize) {
+        self.seen[id] = self.epoch;
+        self.dist[id] = cost;
+        self.prev[id] = parent;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -569,7 +838,7 @@ impl PartialOrd for HeapState {
 
 #[allow(clippy::too_many_arguments)]
 fn dijkstra_grid(
-    nodes: &[Rect],
+    grid: &BaseGrid,
     xs: &[f64],
     ys: &[f64],
     sx: usize,
@@ -578,51 +847,24 @@ fn dijkstra_grid(
     ty: usize,
     from_side: Side,
     to_side: Side,
-    clearance: f64,
-    usage: &UsageMap,
-) -> Option<Vec<Point>> {
-    let nx = xs.len();
-    let ny = ys.len();
+    usage: &GridUsage,
+    scratch: &mut SearchScratch,
+) -> Option<Vec<(usize, usize)>> {
+    let (nx, ny) = (grid.nx, grid.ny);
     if nx == 0 || ny == 0 {
         return None;
     }
 
-    // Precompute segment traversability once per grid pass.
-    let mut h_open = vec![false; ny * nx.saturating_sub(1)];
-    for iy in 0..ny {
-        let y = ys[iy];
-        for ix in 0..nx.saturating_sub(1) {
-            let a = Point::new(xs[ix], y);
-            let b = Point::new(xs[ix + 1], y);
-            let clear = !nodes.iter().any(|&r| segment_intersects_rect(a, b, r, clearance));
-            h_open[iy * (nx - 1) + ix] = clear;
-        }
-    }
-    let mut v_open = vec![false; nx * ny.saturating_sub(1)];
-    for ix in 0..nx {
-        let x = xs[ix];
-        for iy in 0..ny.saturating_sub(1) {
-            let a = Point::new(x, ys[iy]);
-            let b = Point::new(x, ys[iy + 1]);
-            let clear = !nodes.iter().any(|&r| segment_intersects_rect(a, b, r, clearance));
-            v_open[ix * (ny - 1) + iy] = clear;
-        }
-    }
-
-    let total = nx * ny * 2;
+    scratch.reset();
     let state_id = |ix: usize, iy: usize, dir: usize| (iy * nx + ix) * 2 + dir;
-    let mut dist = vec![f64::INFINITY; total];
-    let mut prev = vec![usize::MAX; total];
-    let mut heap = BinaryHeap::new();
-
     let start_dir = usize::from(from_side.is_vertical_exit());
     let goal_dir = usize::from(to_side.is_vertical_exit());
     let goal_x = xs[tx];
     let goal_y = ys[ty];
 
     let s_id = state_id(sx, sy, start_dir);
-    dist[s_id] = 0.0;
-    heap.push(HeapState {
+    scratch.set(s_id, 0.0, usize::MAX);
+    scratch.heap.push(HeapState {
         cost: 0.0,
         est: (xs[sx] - goal_x).abs() + (ys[sy] - goal_y).abs(),
         ix: sx,
@@ -633,9 +875,9 @@ fn dijkstra_grid(
     let mut best_goal_id = None;
     let mut best_goal_cost = f64::INFINITY;
 
-    while let Some(cur) = heap.pop() {
+    while let Some(cur) = scratch.heap.pop() {
         let cid = state_id(cur.ix, cur.iy, cur.dir);
-        if cur.cost > dist[cid] + 1e-9 {
+        if cur.cost > scratch.dist(cid) + 1e-9 {
             continue;
         }
         if cur.est > best_goal_cost {
@@ -651,143 +893,57 @@ fn dijkstra_grid(
             continue;
         }
 
-        // Horizontal neighbors (dir = 0)
-        if cur.ix > 0 && h_open[cur.iy * (nx - 1) + (cur.ix - 1)] {
-            let nix = cur.ix - 1;
-            let len = (xs[cur.ix] - xs[nix]).abs();
-            let reuse = overlap_count(usage, true, ys[cur.iy], xs[nix], xs[cur.ix]) as f64 * REUSE_PENALTY;
-            let bend = if cur.dir == 0 { 0.0 } else { BEND_PENALTY };
-            let ncost = cur.cost + len + bend + reuse;
-            let nid = state_id(nix, cur.iy, 0);
-            if ncost < dist[nid] {
-                dist[nid] = ncost;
-                prev[nid] = cid;
-                let h = (xs[nix] - goal_x).abs() + (ys[cur.iy] - goal_y).abs();
-                heap.push(HeapState {
+        let neighbors = [
+            (cur.ix > 0).then(|| (cur.ix - 1, cur.iy, 0usize, grid.h_idx(cur.iy, cur.ix - 1))),
+            (cur.ix + 1 < nx).then(|| (cur.ix + 1, cur.iy, 0usize, grid.h_idx(cur.iy, cur.ix))),
+            (cur.iy > 0).then(|| (cur.ix, cur.iy - 1, 1usize, grid.v_idx(cur.ix, cur.iy - 1))),
+            (cur.iy + 1 < ny).then(|| (cur.ix, cur.iy + 1, 1usize, grid.v_idx(cur.ix, cur.iy))),
+        ];
+        for (nix, niy, ndir, seg_idx) in neighbors.into_iter().flatten() {
+            let (open, used) = if ndir == 0 {
+                (grid.h_open[seg_idx], usage.h_count[seg_idx])
+            } else {
+                (grid.v_open[seg_idx], usage.v_count[seg_idx])
+            };
+            if !open {
+                continue;
+            }
+            let len = if ndir == 0 {
+                (xs[nix] - xs[cur.ix]).abs()
+            } else {
+                (ys[niy] - ys[cur.iy]).abs()
+            };
+            let bend = if cur.dir == ndir { 0.0 } else { BEND_PENALTY };
+            let ncost = cur.cost + len + bend + f64::from(used) * REUSE_PENALTY;
+            let nid = state_id(nix, niy, ndir);
+            if ncost < scratch.dist(nid) {
+                scratch.set(nid, ncost, cid);
+                let h = (xs[nix] - goal_x).abs() + (ys[niy] - goal_y).abs();
+                scratch.heap.push(HeapState {
                     cost: ncost,
                     est: ncost + h,
                     ix: nix,
-                    iy: cur.iy,
-                    dir: 0,
-                });
-            }
-        }
-        if cur.ix + 1 < nx && h_open[cur.iy * (nx - 1) + cur.ix] {
-            let nix = cur.ix + 1;
-            let len = (xs[nix] - xs[cur.ix]).abs();
-            let reuse = overlap_count(usage, true, ys[cur.iy], xs[cur.ix], xs[nix]) as f64 * REUSE_PENALTY;
-            let bend = if cur.dir == 0 { 0.0 } else { BEND_PENALTY };
-            let ncost = cur.cost + len + bend + reuse;
-            let nid = state_id(nix, cur.iy, 0);
-            if ncost < dist[nid] {
-                dist[nid] = ncost;
-                prev[nid] = cid;
-                let h = (xs[nix] - goal_x).abs() + (ys[cur.iy] - goal_y).abs();
-                heap.push(HeapState {
-                    cost: ncost,
-                    est: ncost + h,
-                    ix: nix,
-                    iy: cur.iy,
-                    dir: 0,
-                });
-            }
-        }
-
-        // Vertical neighbors (dir = 1)
-        if cur.iy > 0 && v_open[cur.ix * (ny - 1) + (cur.iy - 1)] {
-            let niy = cur.iy - 1;
-            let len = (ys[cur.iy] - ys[niy]).abs();
-            let reuse = overlap_count(usage, false, xs[cur.ix], ys[niy], ys[cur.iy]) as f64 * REUSE_PENALTY;
-            let bend = if cur.dir == 1 { 0.0 } else { BEND_PENALTY };
-            let ncost = cur.cost + len + bend + reuse;
-            let nid = state_id(cur.ix, niy, 1);
-            if ncost < dist[nid] {
-                dist[nid] = ncost;
-                prev[nid] = cid;
-                let h = (xs[cur.ix] - goal_x).abs() + (ys[niy] - goal_y).abs();
-                heap.push(HeapState {
-                    cost: ncost,
-                    est: ncost + h,
-                    ix: cur.ix,
                     iy: niy,
-                    dir: 1,
-                });
-            }
-        }
-        if cur.iy + 1 < ny && v_open[cur.ix * (ny - 1) + cur.iy] {
-            let niy = cur.iy + 1;
-            let len = (ys[niy] - ys[cur.iy]).abs();
-            let reuse = overlap_count(usage, false, xs[cur.ix], ys[cur.iy], ys[niy]) as f64 * REUSE_PENALTY;
-            let bend = if cur.dir == 1 { 0.0 } else { BEND_PENALTY };
-            let ncost = cur.cost + len + bend + reuse;
-            let nid = state_id(cur.ix, niy, 1);
-            if ncost < dist[nid] {
-                dist[nid] = ncost;
-                prev[nid] = cid;
-                let h = (xs[cur.ix] - goal_x).abs() + (ys[niy] - goal_y).abs();
-                heap.push(HeapState {
-                    cost: ncost,
-                    est: ncost + h,
-                    ix: cur.ix,
-                    iy: niy,
-                    dir: 1,
+                    dir: ndir,
                 });
             }
         }
     }
 
     let mut cur_id = best_goal_id?;
-    let mut rev_points = Vec::new();
+    let mut rev_cells = Vec::new();
     while cur_id != usize::MAX {
         let cell = cur_id / 2;
         let iy = cell / nx;
         let ix = cell % nx;
-        rev_points.push(Point::new(xs[ix], ys[iy]));
+        rev_cells.push((ix, iy));
         if cur_id == s_id {
             break;
         }
-        cur_id = prev[cur_id];
+        cur_id = scratch.prev[cur_id];
     }
-    rev_points.reverse();
-    Some(rev_points)
-}
-
-fn overlap_count(usage: &UsageMap, horiz: bool, fixed: f64, lo: f64, hi: f64) -> usize {
-    let bucket = fixed.round() as i32;
-    let mut count = 0;
-    for b in (bucket - 1)..=(bucket + 1) {
-        if let Some(spans) = usage.get(&(horiz, b)) {
-            for &(a, b) in spans {
-                if lo < b - 0.5 && hi > a + 0.5 {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
-}
-
-fn record_usage(points: &[Point], usage: &mut UsageMap) {
-    for win in points.windows(2) {
-        let (a, b) = (win[0], win[1]);
-        if (a.x - b.x).abs() + (a.y - b.y).abs() < 1.0 {
-            continue;
-        }
-        let horiz = (a.y - b.y).abs() <= 1e-6;
-        if horiz {
-            let bucket = a.y.round() as i32;
-            usage
-                .entry((true, bucket))
-                .or_default()
-                .push((a.x.min(b.x), a.x.max(b.x)));
-        } else {
-            let bucket = a.x.round() as i32;
-            usage
-                .entry((false, bucket))
-                .or_default()
-                .push((a.y.min(b.y), a.y.max(b.y)));
-        }
-    }
+    rev_cells.reverse();
+    Some(rev_cells)
 }
 
 fn simplify_orthogonal(points: &[Point]) -> Vec<Point> {
