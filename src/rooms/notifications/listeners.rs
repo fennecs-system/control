@@ -101,14 +101,17 @@ pub(crate) fn configure(state: &mut State, chat: &str, enabled: bool) -> Result<
     let index = if let Some(index) = existing {
         index
     } else {
+        let actor = session.actor.clone();
+        let room_name: String = room.into();
+        prune_stale_watches(state);
         if state.collective.room_watches.len() >= MAX_WATCHES {
             return Err("Room subscription limit reached (256 chats).");
         }
         let cursor = state.collective.posts.len();
         state.collective.room_watches.push(Watch {
             chat: chat.into(),
-            actor: session.actor.clone(),
-            room: room.into(),
+            actor,
+            room: room_name,
             cursor,
             wake: None,
             delivered: None,

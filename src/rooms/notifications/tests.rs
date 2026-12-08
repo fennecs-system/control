@@ -745,3 +745,141 @@ fn profile_idle_and_waiting_room_reconciliation() {
         );
     }
 }
+
+#[test]
+fn prune_stale_watches_removes_orphaned_and_stale_room_watches_across_entry_points() {
+    let mut state = State::default();
+    // Fill 256 watches.
+    for i in 0..MAX_WATCHES {
+        let chat = crate::chat::create(&mut state);
+        state.chats.last_mut().unwrap().room = Some("research".into());
+        crate::chat::send(&mut state, &chat, &format!("Historical task {i}"), "test").unwrap();
+        state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+        ensure_inbox(&mut state, &chat).unwrap();
+    }
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+
+    // Create 3 proven orphans:
+    // 1. Deleted chat
+    // 2. Chat whose room was cleared to None
+    // 3. Chat whose room changed to a different room
+    let deleted_chat = state.chats.remove(0).id.clone();
+    let cleared_chat = state.chats[0].id.clone();
+    state.chats[0].room = None;
+    let moved_chat = state.chats[1].id.clone();
+    state.chats[1].room = Some("engineering".into());
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+
+    // 1. ensure_inbox on a brand-new chat in a brand-new room prunes all 3 orphans and succeeds.
+    let fresh_chat = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().room = Some(format!("general/{fresh_chat}"));
+    ensure_inbox(&mut state, &fresh_chat).unwrap();
+    assert!(!state.collective.room_watches.iter().any(|w| w.chat == deleted_chat));
+    assert!(!state.collective.room_watches.iter().any(|w| w.chat == cleared_chat));
+    assert!(!state.collective.room_watches.iter().any(|w| w.chat == moved_chat));
+    assert!(state.collective.room_watches.iter().any(|w| w.chat == fresh_chat));
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES - 2);
+
+    // Refill to 256 and orphan one chat to verify control_room_watch prunes before the cap check.
+    for _ in 0..2 {
+        let filler = crate::chat::create(&mut state);
+        state.chats.last_mut().unwrap().room = Some(format!("research/{filler}"));
+        ensure_inbox(&mut state, &filler).unwrap();
+    }
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+    let orphan_for_watch = state.chats.remove(2).id.clone();
+
+    let watch_chat = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().room = Some(format!("engineering/{watch_chat}"));
+    crate::chat::send(&mut state, &watch_chat, "Watch work", "test").unwrap();
+    let watch_run = state.runtime.runs.last_mut().unwrap();
+    watch_run.status = RunStatus::Running;
+    watch_run.attempts.push(crate::usage::Attempt {
+        workspace_id: Some("watch-attempt".into()),
+        ..Default::default()
+    });
+    let watch_run_id = watch_run.id().as_str().to_owned();
+    call(
+        &mut state,
+        &watch_run_id,
+        "control_room_watch",
+        &json!({"enabled": true}),
+    )
+    .unwrap();
+    assert!(!state.collective.room_watches.iter().any(|w| w.chat == orphan_for_watch));
+    assert!(state.collective.room_watches.iter().any(|w| w.chat == watch_chat));
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+
+    // Orphan one more chat (cleared room) to verify listeners::configure (enable) prunes before the cap check.
+    let orphan_for_listen = state.chats[2].id.clone();
+    state.chats[2].room = None;
+    let listen_chat = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().room = Some(format!("research/{listen_chat}"));
+    crate::chat::send(&mut state, &listen_chat, "Listener work", "test").unwrap();
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+    listen(&mut state, &listen_chat, true).unwrap();
+    assert!(
+        !state
+            .collective
+            .room_watches
+            .iter()
+            .any(|w| w.chat == orphan_for_listen)
+    );
+    assert!(listening(&state, &listen_chat));
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+}
+
+#[test]
+fn prune_stale_watches_never_evicts_live_chats_and_fails_closed_at_capacity() {
+    let mut state = State::default();
+    let mut live_chats = Vec::new();
+    // Create 256 live idle, caught-up chats with valid room watches (no listeners, wakes, bots, or active runs).
+    for i in 0..MAX_WATCHES {
+        let chat = crate::chat::create(&mut state);
+        state.chats.last_mut().unwrap().room = Some(format!("research/{chat}"));
+        crate::chat::send(&mut state, &chat, &format!("Idle chat {i}"), "test").unwrap();
+        state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+        ensure_inbox(&mut state, &chat).unwrap();
+        live_chats.push(chat);
+    }
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+    assert_eq!(
+        prune_stale_watches(&mut state),
+        0,
+        "live chats' watches must never be silently evicted"
+    );
+
+    // Adding a 257th chat fails closed across ensure_inbox, control_room_watch, and listener enable.
+    let overflow = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().room = Some(format!("general/{overflow}"));
+    assert_eq!(
+        ensure_inbox(&mut state, &overflow),
+        Err("Room subscription limit reached (256 chats).")
+    );
+    crate::chat::send(&mut state, &overflow, "Overflow task", "test").unwrap();
+    let overflow_run = state.runtime.runs.last_mut().unwrap();
+    overflow_run.status = RunStatus::Running;
+    overflow_run.attempts.push(crate::usage::Attempt {
+        workspace_id: Some("overflow-attempt".into()),
+        ..Default::default()
+    });
+    let overflow_run_id = overflow_run.id().as_str().to_owned();
+    assert_eq!(
+        call(
+            &mut state,
+            &overflow_run_id,
+            "control_room_watch",
+            &json!({"enabled": true})
+        ),
+        Err("Room subscription limit reached (256 chats).")
+    );
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+    assert_eq!(
+        listen(&mut state, &overflow, true),
+        Err("Room subscription limit reached (256 chats).")
+    );
+    assert_eq!(state.collective.room_watches.len(), MAX_WATCHES);
+    for chat in &live_chats {
+        assert!(state.collective.room_watches.iter().any(|w| w.chat == *chat));
+    }
+}

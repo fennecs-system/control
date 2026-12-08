@@ -557,6 +557,7 @@ fn live_copy_streams_a_tree_into_a_real_service_as_its_user() {
             lease_seconds: 240,
             storage_limit_mb: None,
             shape: None,
+            reservation: None,
         },
         node.clone(),
         time,

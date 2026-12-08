@@ -435,12 +435,27 @@ fn record(state: &mut State, effects: Vec<Planned<BotId, Effect>>) {
 }
 
 pub(crate) fn defined(state: &State, chat: &str) -> bool {
-    state.bots.supervisor.status(&bot(chat)).is_some()
+    state.bots.defined(chat)
 }
 pub(crate) fn peer_pending(state: &State, chat: &str, through: u64) -> bool {
     state.bots.peer_pending(chat, through)
 }
 impl Bots {
+    pub(crate) fn defined(&self, chat: &str) -> bool {
+        self.supervisor.status(&bot(chat)).is_some()
+    }
+    /// Whether `chat` currently has a non-stopping ephemeral one-shot watch bot
+    /// (`Restart::Temporary`), which `control_bot_request` may upgrade into an
+    /// approved persistent bot.
+    pub(super) fn temporary(&self, chat: &str) -> bool {
+        self.supervisor
+            .status(&bot(chat))
+            .is_some_and(|status| status != Status::Stopping)
+            && self
+                .supervisor
+                .definitions()
+                .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Temporary)
+    }
     pub(crate) fn peer_pending(&self, chat: &str, through: u64) -> bool {
         self.supervisor
             .definitions()
