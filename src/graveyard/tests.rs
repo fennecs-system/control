@@ -727,13 +727,21 @@ fn one_search_filters_live_trees_and_graves() {
     }
 
     let searched = crate::pages::public_render(&state, &crate::fields("view=agents&q=TUNNEL"), "none");
+    let searched_scene = searched
+        .split("<div class='bots-scene'>")
+        .nth(1)
+        .and_then(|rest| rest.split("</main>").next())
+        .expect("one scene");
     assert!(searched.contains("value='TUNNEL'"));
     assert!(
-        searched.contains(&format!("href='/dm/{tunnel_live}'"))
-            && searched.contains(&format!("href='/dm/{tunnel_dead}'")),
+        searched_scene.contains(&format!("href='/dm/{tunnel_live}'"))
+            && searched_scene.contains(&format!("href='/dm/{tunnel_dead}'")),
         "hits live and dead"
     );
-    assert!(!searched.contains(&format!("/dm/{other_live}'")) && !searched.contains(&format!("/dm/{other_dead}'")));
+    assert!(
+        !searched_scene.contains(&format!("/dm/{other_live}'"))
+            && !searched_scene.contains(&format!("/dm/{other_dead}'"))
+    );
     assert!(
         searched.contains("<svg class='searching' preserveAspectRatio") && searched.contains(" pt-match'"),
         "the live hit is marked"

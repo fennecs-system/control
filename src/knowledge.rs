@@ -902,29 +902,31 @@ pub(crate) fn render(
 ) -> String {
     Page::of(documents, collective, request).render()
 }
-pub(crate) const PAGE: crate::Read<(Request, crate::Sidebar), (Page, crate::Sidebar)> = crate::Read {
-    view: |state, (request, sidebar)| {
-        (
-            Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
-            sidebar,
-        )
-    },
-    render: |(page, sidebar)| {
-        let body = crate::shell_with("knowledge-page", &page.render(), sidebar);
-        let (body, policy) = if page.interactive() {
-            (crate::web_assets::with_client(&body), control_http::Policy::Client)
-        } else {
-            (body, control_http::Policy::Page)
-        };
-        crate::Reply {
-            status: "200 OK",
-            mime: "text/html; charset=utf-8",
-            body,
-            extra: String::new(),
-            policy,
-        }
-    },
-};
+pub(crate) const PAGE: crate::Read<(Request, crate::Sidebar), (Page, crate::Sidebar, crate::navigation::SidebarDms)> =
+    crate::Read {
+        view: |state, (request, sidebar)| {
+            (
+                Page::of(&state.documents, &state.collective, request).with_folders(&state.note_folders),
+                sidebar,
+                crate::navigation::SidebarDms::of(state, ""),
+            )
+        },
+        render: |(page, sidebar, dms)| {
+            let body = crate::shell_with_dms("knowledge-page", &page.render(), sidebar, &dms);
+            let (body, policy) = if page.interactive() {
+                (crate::web_assets::with_client(&body), control_http::Policy::Client)
+            } else {
+                (body, control_http::Policy::Page)
+            };
+            crate::Reply {
+                status: "200 OK",
+                mime: "text/html; charset=utf-8",
+                body,
+                extra: String::new(),
+                policy,
+            }
+        },
+    };
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle(
     state: &mut State,
@@ -1072,10 +1074,11 @@ pub(crate) fn handle(
                         &folders::paths(&state.documents, &state.note_folders)
                     )
                 );
+                let dms = crate::navigation::SidebarDms::of(state, "");
                 Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
-                    crate::shell_with("knowledge-page", &content, sidebar).as_bytes(),
+                    crate::shell_with_dms("knowledge-page", &content, sidebar, &dms).as_bytes(),
                     "",
                     control_http::Policy::Page,
                 )

@@ -1017,12 +1017,14 @@ pub(crate) fn http_with_save(
                 let auto=crate::auto_approval::rule(&state.auto_decisions,p.id.as_str()).map(|rule|format!("<span class='tag'>auto · {}</span>",crate::escape(&rule))).unwrap_or_default();
                 format!("<article>{auto}<h3>{}</h3><p>{detail}{address}</p><p>{:?} · {} · {} · {}</p><p>{}</p><form class='decision-form' method='post' action='/tools/ports'><input type='hidden' name='id' value='{}'>{action}</form></article>",crate::escape(&p.name.0),p.status,crate::escape(&p.chat),if p.ready{"ready"}else{"waiting"},crate::escape(p.service.as_str()),crate::escape(&p.diagnostic),crate::escape(p.id.as_str()))
             }).collect::<String>();
-            Ok(crate::shell_with(
+            let dms = crate::navigation::SidebarDms::of(state, "");
+            Ok(crate::shell_with_dms(
                 "tool-page",
                 &format!(
                     "<h2>TCP ports</h2>{ports}<p class='muted'>Request a named service port from a DM. Access remains limited to this service and lease.</p>"
                 ),
                 sidebar,
+                &dms,
             ))
         })?
     })();
@@ -1111,11 +1113,11 @@ pub(crate) fn pending_for_chat<'a>(state: &'a State, id: &str) -> Vec<&'a Port> 
 }
 
 /// Owning chats of every pending port request, for the node-wide view.
-pub(crate) fn pending_chats(ports: &[Port]) -> impl Iterator<Item = &str> {
+pub(crate) fn pending_chats(ports: &[Port]) -> impl Iterator<Item = (&str, &crate::identity::Actor)> {
     ports
         .iter()
         .filter(|port| port.status == Status::Pending)
-        .map(|port| port.chat.as_str())
+        .map(|port| (port.chat.as_str(), &port.actor))
 }
 /// Every pending port request once across the node, as `(chat_id, summary)`.
 pub(crate) fn pending_all(ports: &[Port]) -> Vec<(String, Value)> {

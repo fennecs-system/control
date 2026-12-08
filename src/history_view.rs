@@ -1012,16 +1012,23 @@ fn clip(text: &str, limit: usize) -> String {
 }
 
 /// `GET /bots/history`, served after the state lock is released.
-pub(crate) const HISTORY: crate::Read<(Filter, crate::Sidebar), (Page, crate::Sidebar)> = crate::Read {
-    view: |state, (filter, sidebar)| (Page::of(state, filter), sidebar),
-    render: |(page, sidebar)| crate::Reply {
-        status: "200 OK",
-        mime: "text/html; charset=utf-8",
-        body: crate::web_assets::with_client(&crate::shell_with("history", &page.render(), sidebar)),
-        extra: String::new(),
-        policy: control_http::Policy::Client,
-    },
-};
+pub(crate) const HISTORY: crate::Read<(Filter, crate::Sidebar), (Page, crate::Sidebar, crate::navigation::SidebarDms)> =
+    crate::Read {
+        view: |state, (filter, sidebar)| {
+            (
+                Page::of(state, filter),
+                sidebar,
+                crate::navigation::SidebarDms::of(state, ""),
+            )
+        },
+        render: |(page, sidebar, dms)| crate::Reply {
+            status: "200 OK",
+            mime: "text/html; charset=utf-8",
+            body: crate::web_assets::with_client(&crate::shell_with_dms("history", &page.render(), sidebar, &dms)),
+            extra: String::new(),
+            policy: control_http::Policy::Client,
+        },
+    };
 /// `GET /bots/history/turns`, served after the state lock is released.
 pub(crate) const DM_TURNS: crate::Read<Filter, DmTurns> = crate::Read {
     view: DmTurns::of,

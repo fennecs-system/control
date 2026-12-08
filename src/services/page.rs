@@ -347,12 +347,14 @@ fn render(shared: &Store, sidebar: crate::Sidebar) -> io::Result<String> {
             .collect::<HashSet<_>>();
         let stopped = stopped_list(&services, &busy);
         let shapes = shapes_details();
-        let page = crate::shell_with(
+        let dms = crate::navigation::SidebarDms::of(state, "");
+        let page = crate::shell_with_dms(
             "tool-page",
             &format!(
                 "<h2>Persistent services</h2><div data-live-src='/tools/services/live' data-live-refresh>{budget}{empty}{cards}{stopped}{shapes}</div>"
             ),
             sidebar,
+            &dms,
         );
         Ok(crate::web_assets::with_client(&page))
     })?

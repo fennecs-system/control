@@ -1,6 +1,5 @@
 //! Pure global navigation chrome, Manage sidebar, and Bots/Factory/History tabs.
 const PRIMARY: &[(&str, &str, &str, &str)] = &[
-    ("session", "/dms", "⌁", "DMs"),
     ("agents", "/?view=agents", "⬡", "Bots"),
     ("knowledge", "/knowledge", "▤", "Knowledge"),
     ("rooms", "/?view=rooms", "#", "Rooms"),
@@ -46,7 +45,6 @@ pub fn primary(view: &str) -> String {
     } else {
         match view {
             "runs" | "history" | "factory" => "agents",
-            "session-list" | "artifact-page" => "session",
             "editor" | "knowledge-page" | "knowledge-review" => "knowledge",
             "lens-page" => "lenses",
             "persona-page" => "personas",

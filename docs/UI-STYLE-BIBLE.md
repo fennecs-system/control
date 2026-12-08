@@ -58,8 +58,7 @@ Semantic washes:
 - Height: `73px` desktop (`50px` mobile `<= 580px`), sticky, `border-bottom: 1px solid var(--line)`.
 - **Left cluster (`.header-left`):**
   1. Sidebar toggle (`.panel-toggle`, `34×34px`)
-  2. Primary creation shortcut (`+ New DM`, `.new-chat-link`, `min-height: 34px`)
-  3. **Clickable Breadcrumb (`.header-context`)** — present and consistent on **every** page (Manage pages do not use a different header style).
+  2. **Clickable Breadcrumb (`.header-context`)** — present and consistent on **every** page (Manage pages do not use a different header style).
 - **Right cluster (`.header-right`):**
   1. Optional context link (`.discuss-page`)
   2. Single `Local` node status link (`.node-link` + `.node-indicator`)
@@ -74,7 +73,12 @@ Semantic washes:
 - **No duplicated back-links:** Never render an in-body `← Integrations` crumb when the top header already shows the clickable breadcrumb.
 
 ### Sidebars & State Persistence
-- **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting).
+- **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` / `pages::shell_with_dms` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting).
+  - **Brand (`.brand`):** top-left brand is `⌘ CONTROL` (no `/ 0.1` version suffix), matching the mobile popover menu.
+  - **Live DMs section (`.sidebar-dms`):** placed at the top of the left workspace sidebar (and mobile `#workspace-menu`) directly above a hairline border and `<nav class="workspace-navigation">` (which omits a redundant `DMs` tab):
+    - Single `+ New DM` action link (`.sidebar-new-dm`, `aria-current='page'` when on `/dms`).
+    - Compact live tree of root DMs and their nested subagents (`.sidebar-dm-list`): all needs-attention DMs, all running DMs, and recent idle DMs up to 8 total when idle, plus `All DMs ↗` when more exist. Parent DMs with child subagents render as collapsible `<details class='sidebar-dm-branch'>` branches (indented up to 4 levels with a hairline left border, expanded by default when active or when any descendant is running/needs attention, collapsed when idle with a subtle `· N` subagent count and rolled-up live indicators; user-toggled branch state is preserved across live `GET /sidebar/dms` SSE updates).
+    - **Live status indicators:** glowing cyan pixel dot (`.dm-attention-dot`) for needs-attention DMs/subagents and pixelated retro CSS spinner (`.dm-pixel-spinner`, static dot under `prefers-reduced-motion: reduce`) for running/working DMs/subagents.
 - **DM conversation picker (`.conversation-toggle`, `240px`):** persisted via `control_conversations=open|closed` cookie.
 - **Manage section nav (`.section-navigation`, `200px`):** shown on all Manage and integration sub-pages; keeps the parent Manage section highlighted (`aria-current`) while viewing sub-pages.
 

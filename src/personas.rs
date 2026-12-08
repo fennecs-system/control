@@ -585,10 +585,11 @@ pub(crate) fn handle(
             None,
             saved.then_some(("✓ Persona saved. New spawns and messages capture this revision.", true)),
         );
+        let dms = crate::navigation::SidebarDms::of(state, "");
         return Some(Response::built(
             "200 OK",
             "text/html; charset=utf-8",
-            crate::shell_with("persona-page", &content, sidebar).as_bytes(),
+            crate::shell_with_dms("persona-page", &content, sidebar, &dms).as_bytes(),
             "",
             control_http::Policy::Page,
         ));
@@ -612,10 +613,11 @@ pub(crate) fn handle(
                     submitted.as_ref(),
                     Some((&error, false)),
                 );
+                let dms = crate::navigation::SidebarDms::of(state, "");
                 Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
-                    crate::shell_with("persona-page", &html, sidebar).as_bytes(),
+                    crate::shell_with_dms("persona-page", &html, sidebar, &dms).as_bytes(),
                     "",
                     control_http::Policy::Page,
                 )
