@@ -21,16 +21,9 @@ fn filter(query: &str) -> Filter {
     Filter::from(&crate::fields(query))
 }
 fn get(state: &mut State, target: &str) -> String {
-    let mut response = Vec::new();
-    assert!(crate::session_http::handle(
-        &mut response,
-        state,
-        "GET",
-        target,
-        "none",
-        "",
-        &[]
-    ));
+    let response = crate::session_http::handle(state, "GET", target, "none", "", &[])
+        .unwrap()
+        .into_bytes();
     String::from_utf8(response).unwrap()
 }
 fn rows(html: &str) -> usize {

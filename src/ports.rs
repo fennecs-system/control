@@ -866,8 +866,14 @@ impl Open {
     }
 }
 /// `spawner` bounds the DNS lookup that pins an approved target.
-pub fn http(stream: &mut impl Write, shared: &Store, spawner: &Spawner, method: &str, path: &str, body: &[u8]) -> bool {
-    http_with_save(stream, shared, spawner, method, path, body, crate::storage::submit)
+pub(crate) fn http(
+    shared: &Store,
+    spawner: &Spawner,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Option<crate::server::routes::Response> {
+    http_with_save(shared, spawner, method, path, body, crate::storage::submit)
 }
 /// Typed operator port decision shared by the web form (`/tools/ports`) and
 /// the operator MCP tool (`control.gate.decide`).
@@ -955,16 +961,16 @@ pub(crate) fn decide_operator(
 /// `http`, staging each decision's save by `submit` (tests script the disk);
 /// the reply leaves once the decision is durable.
 pub(crate) fn http_with_save(
-    stream: &mut impl Write,
     shared: &Store,
     spawner: &Spawner,
     method: &str,
     path: &str,
     body: &[u8],
     mut submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     if path != "/tools/ports" {
-        return false;
+        return None;
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
     let asynchronous = fields.get("response").is_some_and(|value| value == "json");
@@ -1022,43 +1028,37 @@ pub(crate) fn http_with_save(
             Ok(_) => ("200 OK", json!({"ok":true})),
             Err(error) => ("400 Bad Request", json!({"error":error.to_string()})),
         };
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             status,
             "application/json",
             value.to_string().as_bytes(),
             "",
             control_http::Policy::Page,
-        );
-        return true;
+        ));
     }
     if result.is_ok()
         && method == "POST"
         && let Some(chat) = return_chat
     {
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             "303 See Other",
             "text/plain",
             b"",
             &format!("Location: /dm/{chat}\r\n"),
             control_http::Policy::Page,
-        );
-        return true;
+        ));
     }
     let (status, page) = match result {
         Ok(p) => ("200 OK", p),
         Err(e) => ("400 Bad Request", crate::error_page(&e.to_string(), "/tools/ports")),
     };
-    let _ = control_http::respond(
-        stream,
+    Some(Response::built(
         status,
         "text/html; charset=utf-8",
         page.as_bytes(),
         "",
         control_http::Policy::Page,
-    );
-    true
+    ))
 }
 
 pub(crate) fn pending_for_chat<'a>(state: &'a State, id: &str) -> Vec<&'a Port> {

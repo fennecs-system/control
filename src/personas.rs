@@ -482,14 +482,14 @@ pub(crate) fn render(state: &State, id: &str, submitted: Option<&Definition>, no
     html
 }
 pub(crate) fn handle(
-    stream: &mut impl io::Write,
     state: &mut State,
     mut save: impl crate::store::Save,
     method: &str,
     path: &str,
     query: &HashMap<String, String>,
     body: &[u8],
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     if path == "/personas" && method == "GET" {
         let id = if query.contains_key("new") {
             ""
@@ -506,30 +506,25 @@ pub(crate) fn handle(
             None,
             saved.then_some(("✓ Persona saved. New spawns and messages capture this revision.", true)),
         );
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             "200 OK",
             "text/html; charset=utf-8",
             crate::shell("persona-page", &content).as_bytes(),
             "",
             control_http::Policy::Page,
-        );
-        return true;
+        ));
     }
     if path == "/personas/save" && method == "POST" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
         let result = draft(&fields).and_then(|d| save_with(state, d, |state| save.save(state)));
-        match result {
-            Ok(d) => {
-                let _ = control_http::respond(
-                    stream,
-                    "303 See Other",
-                    "text/plain",
-                    b"",
-                    &format!("Location: /personas?id={}&saved={}\r\n", d.id, d.revision),
-                    control_http::Policy::Page,
-                );
-            }
+        let response = match result {
+            Ok(d) => Response::built(
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!("Location: /personas?id={}&saved={}\r\n", d.id, d.revision),
+                control_http::Policy::Page,
+            ),
             Err(error) => {
                 let submitted = draft(&fields).ok();
                 let html = render(
@@ -538,19 +533,18 @@ pub(crate) fn handle(
                     submitted.as_ref(),
                     Some((&error, false)),
                 );
-                let _ = control_http::respond(
-                    stream,
+                Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
                     crate::shell("persona-page", &html).as_bytes(),
                     "",
                     control_http::Policy::Page,
-                );
+                )
             }
-        }
-        return true;
+        };
+        return Some(response);
     }
-    false
+    None
 }
 
 #[cfg(test)]

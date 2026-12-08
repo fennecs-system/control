@@ -171,7 +171,7 @@ fn the_log_compacts_once_it_outgrows_the_snapshot() {
     let mut state = State::default();
     scratch.save(&mut state);
     for i in 0..6 {
-        *state.note = format!("{i}").repeat(1 << 20);
+        *state.collective.notice = format!("{i}").repeat(1 << 20);
         scratch.save(&mut state);
     }
     assert!(
@@ -218,17 +218,17 @@ fn a_monolithic_state_json_migrates_and_compaction_keeps_it_readable_by_older_bu
 fn state_from_a_newer_schema_is_read_back_through_its_recorded_lenses() {
     let scratch = Scratch::new("lens");
     let (mut state, _) = with_chat();
-    *state.note = "kept".into();
-    // A hypothetical next version renamed `note` to `notes` and recorded the lens.
+    state.discord_seen.push("kept".into());
+    // A hypothetical next version renamed `discord_seen` to `discord_ids` and recorded the lens.
     let mut newer = schema();
     newer.version += 1;
     newer.lenses.push(vec![lens::Lens::Rename {
-        from: "note".into(),
-        to: "notes".into(),
+        from: "discord_seen".into(),
+        to: "discord_ids".into(),
     }]);
     let mut document = crate::history::persisting(|| serde_json::to_value(&state).unwrap());
     lens::document(&lens::route(&schema(), &newer).unwrap(), &mut document);
-    assert_eq!(document["notes"], "kept");
+    assert_eq!(document["discord_ids"], serde_json::json!(["kept"]));
     let newer_value = serde_json::to_value(&newer).unwrap();
     let encoded = snapshot::encode(&document).unwrap();
     fs::write(
@@ -236,14 +236,16 @@ fn state_from_a_newer_schema_is_read_back_through_its_recorded_lenses() {
         snapshot::snapshot(encoded.bytes(), "n", &newer_value),
     )
     .unwrap();
-    // Its log changed `notes`; this build reads it as `note`.
+    // Its log changed `discord_ids`; this build reads it as `discord_seen`.
     let mut log = snapshot::header("n", &newer_value);
     log.push(b'\n');
-    log.extend(snapshot::commit(br#"[["s",["notes"],"edited by the newer build"]]"#));
+    log.extend(snapshot::commit(
+        br#"[["s",["discord_ids"],["edited by the newer build"]]]"#,
+    ));
     log.push(b'\n');
     fs::write(scratch.0.join(LOG), log).unwrap();
     let restored = scratch.restart();
-    assert_eq!(*restored.note, "edited by the newer build");
+    assert_eq!(restored.discord_seen.as_slice(), ["edited by the newer build"]);
     assert_eq!(restored.chats.len(), 1);
 }
 
@@ -267,7 +269,7 @@ fn a_crash_at_every_byte_of_a_multi_entity_save_recovers_before_or_after_it() {
     state.runtime.runs[0].status = RunStatus::Completed;
     crate::chat::send(&mut state, &chat, "a reply and a receipt", "test").unwrap();
     state.runtime.notice = "receipt r-1 recorded".into();
-    *state.note = "edited".into();
+    state.note_folders.push("edited".into());
     scratch.save(&mut state);
     let after = crate::history::persisting(|| serde_json::to_value(&state).unwrap());
     let full = scratch.log();
@@ -806,21 +808,21 @@ fn a_fixed_sequence_of_saves_writes_the_same_log_bytes() {
             .replace(&schema, "\"SCHEMA\"")
     };
     let steps: [&dyn Fn(&mut State); 6] = [
-        &|s| *s.note = "first".into(),
+        &|s| *s.collective.notice = "first".into(),
         &|s| {
-            s.messages
-                .extend((0..40).map(|i| format!("message {i:02} of the fixture")))
+            s.note_folders
+                .extend((0..40).map(|i| format!("folder {i:02} of the fixture")))
         },
         &|s| {
-            s.messages[5] = "changed in place".into();
-            s.messages.drain(10..13);
+            s.note_folders[5] = "changed in place".into();
+            s.note_folders.drain(10..13);
         },
         &|s| {
-            s.agents.push(String::from("an agent").into());
+            s.documents.push(crate::knowledge::Document::scratchpad("a doc").into());
             s.runtime.notice = "a notice".into();
         },
         &|s| s.discord_seen.extend((0..100).map(|i| format!("seen-{i}"))),
-        &|s| s.messages.insert(0, "first again".into()),
+        &|s| s.note_folders.insert(0, "first again".into()),
     ];
     let mut state = State::default();
     scratch.save(&mut state);
@@ -831,8 +833,8 @@ fn a_fixed_sequence_of_saves_writes_the_same_log_bytes() {
     }
     let before = normalized(scratch.log());
     scratch.compact(&state);
-    *state.note = "after compaction".into();
-    state.messages.truncate(7);
+    *state.collective.notice = "after compaction".into();
+    state.note_folders.truncate(7);
     scratch.save(&mut state);
     let log = format!("{before}{}", normalized(scratch.log()));
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/tests/state-log.fixture.jsonl");

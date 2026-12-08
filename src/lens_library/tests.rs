@@ -238,8 +238,9 @@ fn editor_choices_sit_in_compact_rows() {
 fn export_response_bytes_are_pinned() {
     let mut state = State::default();
     let body = serde_json::to_string_pretty(&state.lens_library).unwrap();
-    let mut out = Vec::new();
-    assert!(handle(&mut out, &mut state, "GET", "/dna/export", &HashMap::new()));
+    let out = handle(&mut state, "GET", "/dna/export", &HashMap::new())
+        .unwrap()
+        .into_bytes();
     assert_eq!(
         String::from_utf8(out).unwrap(),
         format!(

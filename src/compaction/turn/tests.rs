@@ -141,14 +141,9 @@ fn compacted_steps_join_the_tree_and_recall_returns_their_verbatim_excerpts() {
         "{page}"
     );
     let get = |query: &str| {
-        let mut out = Vec::new();
-        assert!(super::super::recall::http(
-            &mut out,
-            &shared,
-            "GET",
-            &format!("/dm/{chat}/compaction/read"),
-            query
-        ));
+        let out = super::super::recall::http(&shared, "GET", &format!("/dm/{chat}/compaction/read"), query)
+            .unwrap()
+            .into_bytes();
         String::from_utf8(out).unwrap()
     };
     assert!(get("").contains(&format!("?root={parent}'>Local turn")));

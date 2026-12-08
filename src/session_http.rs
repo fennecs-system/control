@@ -2,7 +2,6 @@ use crate::application::{effects::Effects, runs::Tx};
 use crate::store::{Applied, Commit};
 use crate::{State, chat, storage};
 use serde_json::{Value, json};
-use std::io::Write;
 
 pub(crate) mod reads;
 use reads::ReadTool;
@@ -43,16 +42,14 @@ fn chat_page(state: &State, lens: &str, id: &str, error: &str, draft: &str, head
     }
 }
 /// A chat page that loads the Rust/WASM client.
-fn respond_chat(stream: &mut impl Write, status: &str, html: &str, extra: &str, policy: control_http::Policy) {
+fn respond_chat(
+    status: &str,
+    html: &str,
+    extra: &str,
+    policy: control_http::Policy,
+) -> crate::server::routes::Response {
     let page = crate::web_assets::with_client(html);
-    let _ = control_http::respond(
-        stream,
-        status,
-        "text/html; charset=utf-8",
-        page.as_bytes(),
-        extra,
-        policy,
-    );
+    crate::server::routes::Response::built(status, "text/html; charset=utf-8", page.as_bytes(), extra, policy)
 }
 
 /// Whether the client asked for the composer's JSON reply.
@@ -86,19 +83,17 @@ fn refused_send(
     fields: &std::collections::HashMap<String, String>,
     message: &str,
 ) -> Vec<u8> {
-    let mut reply = Vec::new();
     if accepts_json(header) {
-        let _ = control_http::respond(
-            &mut reply,
+        crate::server::routes::Response::built(
             "400 Bad Request",
             "application/json",
             json!({"error":message}).to_string().as_bytes(),
             "",
             control_http::Policy::Embedded,
-        );
+        )
+        .into_bytes()
     } else {
         respond_chat(
-            &mut reply,
             "400 Bad Request",
             &chat_page(
                 state,
@@ -110,9 +105,9 @@ fn refused_send(
             ),
             "",
             crate::previews::dm_policy(&state.previews, id),
-        );
+        )
+        .into_bytes()
     }
-    reply
 }
 /// What a saved send answers, copied under the lock and encoded after it.
 pub(crate) enum Answer {
@@ -164,27 +159,22 @@ fn send_change(
     tx: Tx,
 ) -> Sent {
     if fields.get("message").is_some_and(|message| message.trim() == "/open") {
-        let mut reply = Vec::new();
-        match chat::viewable(&state.chats, id) {
-            Ok(_) => {
-                let _ = control_http::respond(
-                    &mut reply,
-                    "303 See Other",
-                    "text/plain",
-                    b"",
-                    &format!("Location: /dm/{id}/project\r\n"),
-                    control_http::Policy::Embedded,
-                );
-            }
+        let response = match chat::viewable(&state.chats, id) {
+            Ok(_) => crate::server::routes::Response::built(
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!("Location: /dm/{id}/project\r\n"),
+                control_http::Policy::Embedded,
+            ),
             Err(message) => respond_chat(
-                &mut reply,
                 "400 Bad Request",
                 &chat_page(state, lens, id, message, "/open", header),
                 "",
                 crate::previews::dm_policy(&state.previews, id),
             ),
-        }
-        return Sent::Answered(reply);
+        };
+        return Sent::Answered(response.into_bytes());
     }
     let mut arguments = json!({"id":id,"message":fields.get("message").map(String::as_str).unwrap_or("")});
     if fields.contains_key("composition") {
@@ -205,14 +195,13 @@ fn send_change(
 /// `send_change` saved under the lock by `save`, for a caller that already
 /// holds the state; the server uses `messages`, which releases it first.
 fn send_message(
-    stream: &mut impl Write,
     state: &mut State,
     id: &str,
     lens: &str,
     header: &str,
     fields: &std::collections::HashMap<String, String>,
     mut save: impl crate::store::Save,
-) {
+) -> crate::server::routes::Response {
     let reply = match send_change(state, id, lens, header, fields, crate::store::legacy_tx()) {
         Sent::Answered(reply) => reply,
         Sent::Changed {
@@ -228,7 +217,7 @@ fn send_message(
             }
         }
     };
-    let _ = stream.write_all(&reply);
+    crate::server::routes::Response::Built(reply)
 }
 /// What a caller is told when its change was refused and rolled back.
 const SAVE_FAILED: &str = "Could not save the chat. Try again.";
@@ -850,21 +839,19 @@ pub fn rpc(state: &mut State, request: &Value) -> Value {
 
 /// `handle_with`, saving under the lock.
 #[cfg(test)]
-pub fn handle(
-    stream: &mut impl Write,
+pub(crate) fn handle(
     state: &mut State,
     method: &str,
     target: &str,
     lens: &str,
     header: &str,
     body: &[u8],
-) -> bool {
-    handle_with(stream, state, storage::save, method, target, lens, header, body)
+) -> Option<crate::server::routes::Response> {
+    handle_with(state, storage::save, method, target, lens, header, body)
 }
 /// The chat routes that change state, saving through `save`.
 #[allow(clippy::too_many_arguments)]
-pub fn handle_with(
-    stream: &mut impl Write,
+pub(crate) fn handle_with(
     state: &mut State,
     mut save: impl crate::store::Save,
     method: &str,
@@ -872,18 +859,17 @@ pub fn handle_with(
     lens: &str,
     header: &str,
     body: &[u8],
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if method == "GET" && path == "/" && crate::fields(query).get("view").is_some_and(|v| v == "evolution") {
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             "303 See Other",
             "text/plain",
             b"",
             "Location: /dms?improve=1\r\n",
             control_http::Policy::Embedded,
-        );
-        return true;
+        ));
     }
     if path == crate::history_view::PATH && method == "GET" {
         // Older history URLs redirect here (`url_names::history`). The client
@@ -891,28 +877,24 @@ pub fn handle_with(
         // the turns before taking the lock; a caller holding state gets the
         // same bytes.
         let filter = crate::history_view::Filter::from(&crate::fields(query));
-        let _ = crate::history_view::HISTORY.reply(state, filter).write(stream);
-        return true;
+        return Some(crate::history_view::HISTORY.reply(state, filter).into_response());
     }
     if path == "/bots/history/turns" && method == "GET" {
         let filter = crate::history_view::Filter::from(&crate::fields(query));
-        let _ = crate::history_view::DM_TURNS.reply(state, filter).write(stream);
-        return true;
+        return Some(crate::history_view::DM_TURNS.reply(state, filter).into_response());
     }
     if path == "/bots/graveyard" && method == "GET" {
         // The scroll loader's next page: rows only, no page shell. The server
         // serves it before taking the lock; a caller holding state gets the
         // same bytes.
         let query = crate::graveyard::Query::from(&crate::fields(query));
-        let _ = crate::graveyard::NEXT_PAGE.reply(state, query).write(stream);
-        return true;
+        return Some(crate::graveyard::NEXT_PAGE.reply(state, query).into_response());
     }
     if path == "/dms" && method == "GET" {
         // The server serves this before taking the lock; a caller holding
         // state gets the same bytes.
         let landing = Dms::of(&crate::fields(query), header, lens.to_owned());
-        let _ = DMS.reply(state, landing).write(stream);
-        return true;
+        return Some(DMS.reply(state, landing).into_response());
     }
     if ["/dms", "/improve"].contains(&path) && method == "POST" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
@@ -935,17 +917,14 @@ pub fn handle_with(
             },
             |state: &mut State| save.save(state),
         );
-        match result {
-            Ok(id) => {
-                let _ = control_http::respond(
-                    stream,
-                    "303 See Other",
-                    "text/plain",
-                    b"",
-                    &format!("Location: /dm/{}\r\n{}", id, crate::lens_ui::cookie(chosen)),
-                    control_http::Policy::Embedded,
-                );
-            }
+        let response = match result {
+            Ok(id) => Response::built(
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!("Location: /dm/{}\r\n{}", id, crate::lens_ui::cookie(chosen)),
+                control_http::Policy::Embedded,
+            ),
             Err(message) => {
                 let html = chat::rejected(
                     &chat::landing_mode(state, lens, fields.get("design_context").map(String::as_str), false),
@@ -953,56 +932,45 @@ pub fn handle_with(
                     text.map(String::as_str).unwrap_or(""),
                 );
                 respond_chat(
-                    stream,
                     "400 Bad Request",
                     &session_page(&crate::shell("session-list", &html), picker_open(header)),
                     "",
                     control_http::Policy::Chat,
-                );
+                )
             }
-        }
-        return true;
+        };
+        return Some(response);
     }
-    let Some(route) = path.strip_prefix("/dm/") else {
-        return false;
-    };
+    let route = path.strip_prefix("/dm/")?;
     // The server serves these before taking the lock (`read_reply`);
     // a caller already holding the state, such as a test, gets the same bytes.
     if let Some(page) = ChatPage::of(method, path, header) {
-        let _ = CHAT_PAGES.reply(state, page).write(stream);
-        return true;
+        return Some(CHAT_PAGES.reply(state, page).into_response());
     }
     if let Some(page) = FilePage::of(method, path, &crate::fields(query)) {
-        let _ = FILE_PAGES.reply(state, page).write(stream);
-        return true;
+        return Some(FILE_PAGES.reply(state, page).into_response());
     }
     let (id, operation) = route.split_once('/').unwrap_or((route, ""));
     if !chat::valid_id(id) {
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             "404 Not Found",
             "text/plain",
             b"Chat not found.",
             "",
             control_http::Policy::Embedded,
-        );
-        return true;
+        ));
     }
-    if method == "POST" && operation == "lenses" {
+    let response = if method == "POST" && operation == "lenses" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
         match change_lenses(state, id, &fields, |state: &mut State| save.save(state)) {
-            Ok(_) => {
-                let _ = control_http::respond(
-                    stream,
-                    "303 See Other",
-                    "text/plain",
-                    b"",
-                    &format!("Location: /dm/{id}\r\n"),
-                    control_http::Policy::Embedded,
-                );
-            }
+            Ok(_) => Response::built(
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!("Location: /dm/{id}\r\n"),
+                control_http::Policy::Embedded,
+            ),
             Err(message) => respond_chat(
-                stream,
                 "400 Bad Request",
                 &chat_page(state, lens, id, &message, "", header),
                 "",
@@ -1011,18 +979,17 @@ pub fn handle_with(
         }
     } else if method == "POST" && operation == "messages" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        send_message(stream, state, id, lens, header, &fields, save);
+        send_message(state, id, lens, header, &fields, save)
     } else {
-        let _ = control_http::respond(
-            stream,
+        Response::built(
             "405 Method Not Allowed",
             "text/plain",
             b"Unsupported chat operation.",
             "",
             control_http::Policy::Embedded,
-        );
-    }
-    true
+        )
+    };
+    Some(response)
 }
 
 #[cfg(test)]

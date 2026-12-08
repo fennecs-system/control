@@ -9,7 +9,7 @@ use control_knowledge::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
-    io::{self, Write},
+    io,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -23,22 +23,17 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
-pub fn migrate(state: &mut State) -> bool {
-    if !state.note.is_empty() && !state.documents.iter().any(|d| d.id == "scratchpad") {
-        state.documents.insert(
-            0,
-            Part::from(Document {
-                id: "scratchpad".into(),
-                title: "Scratchpad.md".into(),
-                body: (*state.note).clone(),
-                revision: u64::from(*state.saved),
-                saved_at: None,
-                folder: None,
-            }),
-        );
-        return true;
+impl Document {
+    pub(crate) fn scratchpad(body: impl Into<String>) -> Self {
+        Self {
+            id: "scratchpad".into(),
+            title: "Scratchpad.md".into(),
+            body: body.into(),
+            revision: 0,
+            saved_at: None,
+            folder: None,
+        }
     }
-    false
 }
 use crate::config::unix_seconds as now;
 pub(crate) mod folders;
@@ -914,15 +909,15 @@ pub(crate) const PAGE: crate::Read<Request, Page> = crate::Read {
         }
     },
 };
-pub fn handle(
-    stream: &mut impl Write,
+pub(crate) fn handle(
     state: &mut State,
     mut save: impl crate::store::Save,
     method: &str,
     path: &str,
     query: &HashMap<String, String>,
     body: &[u8],
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     if ["/propose", "/review"].contains(&path) && method == "POST" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
         let result = crate::knowledge_tools::review_action(state, path, &fields, now(), |state| save.save(state));
@@ -939,27 +934,23 @@ pub fn handle(
                 Ok(()) => ("200 OK", serde_json::json!({"ok":true})),
                 Err(error) => (status(error), serde_json::json!({"error":error})),
             };
-            let _ = control_http::respond(
-                stream,
+            return Some(Response::built(
                 status,
                 "application/json",
                 value.to_string().as_bytes(),
                 "",
                 control_http::Policy::Page,
-            );
-            return true;
+            ));
         }
-        let _ = match result {
-            Ok(()) => control_http::respond(
-                stream,
+        let response = match result {
+            Ok(()) => Response::built(
                 "303 See Other",
                 "text/html; charset=utf-8",
                 b"",
                 "Location: /knowledge?mode=review\r\n",
                 control_http::Policy::Page,
             ),
-            Err(message) => control_http::respond(
-                stream,
+            Err(message) => Response::built(
                 status(message),
                 "text/html; charset=utf-8",
                 crate::error_page(message, "/knowledge?mode=review").as_bytes(),
@@ -967,13 +958,12 @@ pub fn handle(
                 control_http::Policy::Page,
             ),
         };
-        return true;
+        return Some(response);
     }
     if path == "/knowledge" && method == "GET" {
         // The server serves this before taking the lock; a caller holding
         // state gets the same bytes.
-        let _ = PAGE.reply(state, Request::from(query)).write(stream);
-        return true;
+        return Some(PAGE.reply(state, Request::from(query)).into_response());
     }
     if method == "POST" && ["/knowledge/folders/new", "/knowledge/move"].contains(&path) {
         let fields = crate::fields(&String::from_utf8_lossy(body));
@@ -993,15 +983,14 @@ pub fn handle(
                 })
         };
         let result = edit.and_then(|edit| folders::commit(state, edit, |state| save.save(state)));
-        let _ = match result {
+        let response = match result {
             Ok(folder) => {
                 let location = if path == "/knowledge/move" {
                     format!("/knowledge?doc={}", escape(fields.get("id").map_or("", String::as_str)))
                 } else {
                     folders::link("new", &folder)
                 };
-                control_http::respond(
-                    stream,
+                Response::built(
                     "303 See Other",
                     "text/html; charset=utf-8",
                     b"",
@@ -1009,8 +998,7 @@ pub fn handle(
                     control_http::Policy::Page,
                 )
             }
-            Err(error) => control_http::respond(
-                stream,
+            Err(error) => Response::built(
                 "409 Conflict",
                 "text/html; charset=utf-8",
                 crate::error_page(error, "/knowledge").as_bytes(),
@@ -1018,22 +1006,19 @@ pub fn handle(
                 control_http::Policy::Page,
             ),
         };
-        return true;
+        return Some(response);
     }
     if ["/knowledge/save", "/save"].contains(&path) && method == "POST" {
         let mut fields = crate::fields(&String::from_utf8_lossy(body));
         if path == "/save" {
-            migrate(state);
             let Some(doc) = state.documents.iter().find(|d| d.id == "scratchpad") else {
-                let _ = control_http::respond(
-                    stream,
+                return Some(Response::built(
                     "400 Bad Request",
                     "text/html; charset=utf-8",
                     b"No draft to save.",
                     "",
                     control_http::Policy::Page,
-                );
-                return true;
+                ));
             };
             fields.insert("id".into(), doc.id.clone());
             fields.insert("title".into(), doc.title.clone());
@@ -1047,17 +1032,16 @@ pub fn handle(
             );
             fields.insert("body".into(), fields.get("note").cloned().unwrap_or_default());
         }
-        match save_with(state, &fields, |state| save.save(state)) {
+        let response = match save_with(state, &fields, |state| save.save(state)) {
             Ok(id) => {
                 let revision = state.documents.iter().find(|d| d.id == id).unwrap().revision;
-                let _ = control_http::respond(
-                    stream,
+                Response::built(
                     "303 See Other",
                     "text/html; charset=utf-8",
                     b"",
                     &format!("Location: /knowledge?doc={id}&saved={revision}#saved\r\n"),
                     control_http::Policy::Page,
-                );
+                )
             }
             Err(message) => {
                 let content = format!(
@@ -1070,19 +1054,18 @@ pub fn handle(
                         &folders::paths(&state.documents, &state.note_folders)
                     )
                 );
-                let _ = control_http::respond(
-                    stream,
+                Response::built(
                     "409 Conflict",
                     "text/html; charset=utf-8",
                     crate::shell("knowledge-page", &content).as_bytes(),
                     "",
                     control_http::Policy::Page,
-                );
+                )
             }
-        }
-        return true;
+        };
+        return Some(response);
     }
-    false
+    None
 }
 
 #[cfg(test)]

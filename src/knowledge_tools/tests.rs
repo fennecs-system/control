@@ -504,16 +504,16 @@ fn a_proposal_is_an_operator_request_decided_only_through_review() {
     );
     // A reply posts the Knowledge → Review form, so both change one state.
     let review = |state: &mut State, body: &str| {
-        let mut out = Vec::new();
-        assert!(crate::knowledge::handle(
-            &mut out,
+        let out = crate::knowledge::handle(
             state,
             crate::storage::save,
             "POST",
             "/review",
             &Default::default(),
-            body.as_bytes()
-        ));
+            body.as_bytes(),
+        )
+        .unwrap()
+        .into_bytes();
         String::from_utf8(out).unwrap()
     };
     assert!(review(&mut state, "id=0&decision=rejected&response=json").starts_with("HTTP/1.1 200"));

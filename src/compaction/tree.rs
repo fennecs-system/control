@@ -1136,25 +1136,21 @@ fn load_nodes(d: &Detail, directory: &std::path::Path) -> io::Result<Loaded> {
 /// Memory Tree routes that need the shared state handle: lazy block detail
 /// (disk reads outside the lock), operator edits, and retained evidence.
 pub(crate) fn http(
-    stream: &mut impl std::io::Write,
     state: &Store,
     method: &str,
     path: &str,
     query: &str,
     body: &[u8],
     effects: &mut Vec<Start>,
-) -> bool {
-    if recall::http(stream, state, method, path, query) {
-        return true;
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
+    if let Some(response) = recall::http(state, method, path, query) {
+        return Some(response);
     }
-    let Some(rest) = path.strip_prefix("/dm/") else {
-        return false;
-    };
-    let Some((chat, operation)) = rest.split_once('/') else {
-        return false;
-    };
+    let rest = path.strip_prefix("/dm/")?;
+    let (chat, operation) = rest.split_once('/')?;
     if !crate::application::valid_id(chat) {
-        return false;
+        return None;
     }
     match (method, operation) {
         ("GET", "memory/node") => {
@@ -1163,62 +1159,54 @@ pub(crate) fn http(
                 Ok(detail) => detail,
                 Err(_) => Err("State unavailable"),
             };
-            match detail {
+            let response = match detail {
                 Ok(detail) => {
                     let nodes = crate::config::state("summaries")
                         .map_err(io::Error::other)
                         .and_then(|dir| load_nodes(&detail, &dir));
-                    let _ = control_http::respond(
-                        stream,
+                    Response::built(
                         "200 OK",
                         "text/html; charset=utf-8",
                         detail_page(&detail, nodes).as_bytes(),
                         "",
                         control_http::Policy::Embedded,
-                    );
+                    )
                 }
-                Err(error) => {
-                    let _ = control_http::respond(
-                        stream,
-                        "404 Not Found",
-                        "text/html; charset=utf-8",
-                        crate::error_page(error, &memory_url(chat)).as_bytes(),
-                        "",
-                        control_http::Policy::Embedded,
-                    );
-                }
-            }
-            true
+                Err(error) => Response::built(
+                    "404 Not Found",
+                    "text/html; charset=utf-8",
+                    crate::error_page(error, &memory_url(chat)).as_bytes(),
+                    "",
+                    control_http::Policy::Embedded,
+                ),
+            };
+            Some(response)
         }
         ("POST", "memory") => {
             let fields = crate::fields(&String::from_utf8_lossy(body));
             let result = post(state, chat, &Actor::LocalOperator, &fields, effects);
-            match result {
+            let response = match result {
                 Ok(location) => {
                     crate::worker::wake();
-                    let _ = control_http::respond(
-                        stream,
+                    Response::built(
                         "303 See Other",
                         "text/html; charset=utf-8",
                         b"",
                         &format!("Location: {location}\r\n"),
                         control_http::Policy::Embedded,
-                    );
+                    )
                 }
-                Err(error) => {
-                    let _ = control_http::respond(
-                        stream,
-                        "400 Bad Request",
-                        "text/html; charset=utf-8",
-                        crate::error_page(error, &memory_url(chat)).as_bytes(),
-                        "",
-                        control_http::Policy::Embedded,
-                    );
-                }
-            }
-            true
+                Err(error) => Response::built(
+                    "400 Bad Request",
+                    "text/html; charset=utf-8",
+                    crate::error_page(error, &memory_url(chat)).as_bytes(),
+                    "",
+                    control_http::Policy::Embedded,
+                ),
+            };
+            Some(response)
         }
-        _ => false,
+        _ => None,
     }
 }
 

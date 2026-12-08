@@ -1,7 +1,7 @@
 use crate::{State, escape};
 use control_context::{Audience, Definition, DocumentInput, Resolved};
 use control_journal::snapshot::Part;
-use std::{collections::HashMap, io::Write};
+use std::collections::HashMap;
 
 pub fn inputs(documents: &[Part<crate::knowledge::Document>]) -> Vec<DocumentInput> {
     documents
@@ -504,23 +504,21 @@ pub fn render(
     html.push_str("</section></div>");
     html
 }
-pub fn handle(
-    stream: &mut impl Write,
+pub(crate) fn handle(
     state: &mut State,
     method: &str,
     path: &str,
     query: &HashMap<String, String>,
-) -> bool {
+) -> Option<crate::server::routes::Response> {
+    use crate::server::routes::Response;
     if path == "/dna/export" && method == "GET" {
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             "200 OK",
             "application/json",
             serde_json::to_string_pretty(&state.lens_library).unwrap().as_bytes(),
             "Content-Disposition: attachment; filename=control-lenses.json\r\n",
             control_http::Policy::Page,
-        );
-        return true;
+        ));
     }
     if path == "/dna" && method == "GET" {
         let id = if query.contains_key("new") {
@@ -543,17 +541,15 @@ pub fn handle(
             },
             saved,
         );
-        let _ = control_http::respond(
-            stream,
+        return Some(Response::built(
             "200 OK",
             "text/html; charset=utf-8",
             crate::shell("lens-page", &content).as_bytes(),
             "",
             control_http::Policy::Page,
-        );
-        return true;
+        ));
     }
-    false
+    None
 }
 /// `POST /dna/save`. The edit is staged under the state lock and its save is
 /// waited for after releasing it, so other requests do not queue behind the

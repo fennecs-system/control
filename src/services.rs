@@ -6,7 +6,7 @@ mod copy;
 pub(crate) mod operator;
 mod page;
 pub(crate) use page::command;
-pub use page::http;
+pub(crate) use page::http;
 #[cfg(test)]
 pub(crate) use page::stop;
 mod tools;

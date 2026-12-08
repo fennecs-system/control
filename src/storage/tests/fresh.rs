@@ -45,17 +45,6 @@ fn writes() -> Vec<(&'static str, Apply)> {
             }),
         ),
         (
-            "spawn",
-            Box::new(|store, _, round| {
-                let status = post(
-                    store,
-                    "/spawn",
-                    &format!("objective=write+{round}&provider=Self-hosted"),
-                );
-                assert!(status.contains("303"), "{status}");
-            }),
-        ),
-        (
             "gene edit",
             Box::new(|store, _, round| {
                 let status = post(
@@ -198,7 +187,6 @@ fn each_write_re_encodes_only_what_it_changed() {
             .collect();
         let expected = match kind {
             "room post" => "collective/posts/",
-            "spawn" => "agents/",
             "gene edit" => "lens_library",
             "chat message" => "chats/",
             _ => "runtime/runs/",

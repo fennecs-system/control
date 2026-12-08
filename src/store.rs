@@ -559,34 +559,3 @@ fn perform_with(released: Released, store: Option<&Store>, wake: impl FnOnce()) 
         }
     }
 }
-
-/// A reply stream for routes that read state their own way (MCP, bots,
-/// ports, services, projects, …) and so take no `Seen` with their view.
-/// Before its first byte it waits for the newest released change, which
-/// covers everything the handler could have read.
-pub(crate) struct Gated<'a, W> {
-    inner: W,
-    store: &'a Store,
-    open: bool,
-}
-impl<'a, W: std::io::Write> Gated<'a, W> {
-    pub(crate) fn new(inner: W, store: &'a Store) -> Self {
-        Self {
-            inner,
-            store,
-            open: false,
-        }
-    }
-}
-impl<W: std::io::Write> std::io::Write for Gated<'_, W> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if !self.open {
-            self.open = true;
-            self.store.pending().wait();
-        }
-        self.inner.write(bytes)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}

@@ -458,16 +458,16 @@ fn the_personas_page_lists_built_ins_and_saves_revisions() {
 #[test]
 fn page_response_head_is_pinned() {
     let mut state = State::default();
-    let mut out = Vec::new();
-    assert!(handle(
-        &mut out,
+    let out = handle(
         &mut state,
         crate::storage::save,
         "GET",
         "/personas",
         &HashMap::new(),
-        b""
-    ));
+        b"",
+    )
+    .unwrap()
+    .into_bytes();
     let text = String::from_utf8(out).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     assert!(body.starts_with("<!doctype html>"), "{body}");

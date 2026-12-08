@@ -7,7 +7,7 @@ use crate::{
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage},
     permissions_page, personas, ports, posts, previews, projects, providers, public_page, rooms, services,
     session_http,
-    store::{self, Stage, Staged, Store},
+    store::{Stage, Staged, Store},
     stylesheet, tools_http, url_names, web_access, web_assets,
 };
 use control_effect::spawn::{Spawner, Start};
@@ -60,6 +60,17 @@ impl Response {
         let mut out = Vec::new();
         let _ = control_http::respond(&mut out, status, mime, body, extra, policy);
         Self::Built(out)
+    }
+    /// Materialize the response into raw HTTP bytes.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Built(bytes) => bytes,
+            Self::Static { head, body } => {
+                let mut out = head.into_bytes();
+                out.extend_from_slice(body);
+                out
+            }
+        }
     }
 }
 
@@ -165,8 +176,8 @@ pub(crate) fn admit_with(request: &Request<'_>, access: &access::Access, policy:
         );
         return Admission::Answer(answer);
     }
-    if access.gate(&mut answer, method, target, header) {
-        return Admission::Answer(answer);
+    if let Some(response) = access.gate(method, target, header) {
+        return Admission::Answer(response.into_bytes());
     }
     if !policy.allows_target(method, target, access) {
         let _ = control_http::respond(
@@ -282,7 +293,7 @@ fn gated(state: &Store, reply: Vec<u8>) -> Vec<u8> {
     reply
 }
 
-fn gated_response(state: &Store, response: Response) -> Response {
+pub(crate) fn gated_response(state: &Store, response: Response) -> Response {
     match response {
         Response::Built(reply) => Response::Built(gated(state, reply)),
         other => other,
@@ -333,15 +344,14 @@ pub(crate) fn respond(
         return Response::Built(read_reply(state, &artifacts::pane::render::RENDER, request));
     }
     // Routes below read state their own way: replies wait for released changes.
-    let mut gated_out = store::Gated::new(&mut out, state);
-    if compaction::http(&mut gated_out, state, method, path, query, body, effects) {
-        return Response::Built(out);
+    if let Some(response) = compaction::http(state, method, path, query, body, effects) {
+        return gated_response(state, response);
     }
     if let Some(response) = providers::live_http(state, spawner, method, path) {
         return gated_response(state, response);
     }
-    if ports::http(&mut gated_out, state, spawner, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = ports::http(state, spawner, method, path, body) {
+        return gated_response(state, response);
     }
     if let Some(response) = bots::http(state, method, path, body) {
         return gated_response(state, response);
@@ -352,8 +362,8 @@ pub(crate) fn respond(
     if let Some(response) = permissions_page::http(method, path, body) {
         return response;
     }
-    if services::http(&mut gated_out, state, spawner, method, path, body) {
-        return Response::Built(out);
+    if let Some(response) = services::http(state, spawner, method, path, body) {
+        return gated_response(state, response);
     }
     if let Some(response) = web_access::http(state, method, path, body) {
         return gated_response(state, response);
@@ -364,8 +374,8 @@ pub(crate) fn respond(
     if let Some(response) = github::http(state, method, path, body) {
         return gated_response(state, response);
     }
-    if projects::http(&mut gated_out, state, method, path, query, body, effects) {
-        return Response::Built(out);
+    if let Some(response) = projects::http(state, method, path, query, body, effects) {
+        return gated_response(state, response);
     }
     if let Some(response) = tools_http::http(state.integrations(), spawner, method, target, body) {
         return response;
@@ -531,7 +541,7 @@ pub(crate) fn respond(
     {
         return Response::Built(reply);
     }
-    Response::Built(state_reply(state, |mut stream, state, stage| {
+    Response::Built(state_reply(state, |stream, state, stage| {
         let lens = lens_ui::selected(&state.lens_library, header, query.get("lens").map(String::as_str));
         if method == "POST" && path == "/lens" {
             let f = fields(&String::from_utf8_lossy(body));
@@ -578,16 +588,20 @@ pub(crate) fn respond(
             );
             return;
         }
-        if personas::handle(&mut stream, state, &mut *stage, method, path, &query, body) {
+        if let Some(response) = personas::handle(state, &mut *stage, method, path, &query, body) {
+            *stream = response.into_bytes();
             return;
         }
-        if lens_library::handle(&mut stream, state, method, path, &query) {
+        if let Some(response) = lens_library::handle(state, method, path, &query) {
+            *stream = response.into_bytes();
             return;
         }
-        if knowledge::handle(&mut stream, state, &mut *stage, method, path, &query, body) {
+        if let Some(response) = knowledge::handle(state, &mut *stage, method, path, &query, body) {
+            *stream = response.into_bytes();
             return;
         }
-        if session_http::handle_with(&mut stream, state, &mut *stage, method, target, lens, header, body) {
+        if let Some(response) = session_http::handle_with(state, &mut *stage, method, target, lens, header, body) {
+            *stream = response.into_bytes();
             return;
         }
         let mut policy = control_http::Policy::Page;
@@ -758,6 +772,9 @@ impl<B: AsRef<[u8]>> Reply<B> {
             &self.extra,
             self.policy.clone(),
         )
+    }
+    pub(crate) fn into_response(self) -> Response {
+        Response::built(self.status, self.mime, self.body.as_ref(), &self.extra, self.policy)
     }
 }
 impl<Q, V: 'static, B> Read<Q, V, B> {

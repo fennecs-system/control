@@ -542,9 +542,8 @@ fn history_page() {
         ];
         for (name, target) in targets {
             let request = |state: &mut State| {
-                let mut response = Vec::new();
-                crate::session_http::handle(&mut response, state, "GET", &target, "none", "", &[]);
-                response.len()
+                crate::session_http::handle(state, "GET", &target, "none", "", &[])
+                    .map_or(0, |response| response.into_bytes().len())
             };
             let mut samples = Vec::new();
             for _ in 0..rounds {

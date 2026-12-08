@@ -328,11 +328,7 @@ fn profile_encode_by_field() {
         lens_library,
         personas,
         packages,
-        auto_decisions,
-        messages,
-        agents,
-        note,
-        saved
+        auto_decisions
     );
     let mut previous = parts(&state);
     let n = previous.len();
@@ -369,7 +365,9 @@ fn profile_encode_by_field() {
         .collect();
         match step % 3 {
             0 => drop(state.collective.post_room(&f["channel"], &f["message"])),
-            1 => state.agents.push(format!("{} · Self-hosted", f["objective"]).into()),
+            1 => state
+                .documents
+                .push(crate::knowledge::Document::scratchpad(format!("{} · Self-hosted", f["objective"])).into()),
             _ if state.lens_library.definitions.len() < 128 => {
                 state.lens_library.definitions.push(crate::lens_library::draft(&f))
             }

@@ -282,16 +282,16 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
     assert!(searched.contains("value='job 5'"));
     assert_eq!(searched.matches("<li class='grave'").count(), 11, "Job 5 and Job 50–59");
     let cursor = dead(&state, "")[PAGE - 1].chat.id.clone();
-    let mut response = Vec::new();
-    assert!(crate::session_http::handle(
-        &mut response,
+    let response = crate::session_http::handle(
         &mut state,
         "GET",
         &format!("/bots/graveyard?older={cursor}"),
         "none",
         "",
-        &[]
-    ));
+        &[],
+    )
+    .unwrap()
+    .into_bytes();
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     assert_eq!(response.matches("<li class='grave'").count(), 3);
@@ -302,16 +302,9 @@ fn bots_page_routes_serve_the_graveyard_and_its_next_pages() {
 }
 
 fn get(state: &mut State, target: &str) -> String {
-    let mut response = Vec::new();
-    assert!(crate::session_http::handle(
-        &mut response,
-        state,
-        "GET",
-        target,
-        "none",
-        "",
-        &[]
-    ));
+    let response = crate::session_http::handle(state, "GET", target, "none", "", &[])
+        .unwrap()
+        .into_bytes();
     String::from_utf8(response).unwrap()
 }
 /// The chats whose stones `html` lists, in order.
@@ -818,16 +811,9 @@ fn one_toolbar_row_holds_the_tabs_search_and_zoom_slot() {
     let empty = crate::bots::page(&State::default(), &Query::default());
     assert!(empty.contains("<div class='bots-toolbar'><nav class='tabs'") && !empty.contains("data-canvas-controls"));
     // History shares the row: its tabs and filters, but no canvas to zoom.
-    let mut response = Vec::new();
-    assert!(crate::session_http::handle(
-        &mut response,
-        &mut state,
-        "GET",
-        "/bots/history",
-        "none",
-        "",
-        &[]
-    ));
+    let response = crate::session_http::handle(&mut state, "GET", "/bots/history", "none", "", &[])
+        .unwrap()
+        .into_bytes();
     let history = String::from_utf8(response).unwrap();
     let toolbar = history
         .split("<div class='bots-toolbar'>")
