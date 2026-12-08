@@ -8,8 +8,9 @@ only after all of the following gates pass:
 - All relevant local checks pass (`fmt`, strict `clippy -D warnings`, workspace
   tests, and `--no-default-features` check).
 - A Control Codex review subagent has reviewed the PR for zero unnecessary
-  duplication, adherence to functional design, core driving philosophy, and the
-  roadmap, strong typing, lifted effects, and avoiding boxing future work in.
+  duplication, adherence to functional design, core driving philosophy, the
+  roadmap, and (for UI changes) [docs/UI-STYLE-BIBLE.md](docs/UI-STYLE-BIBLE.md),
+  strong typing, lifted effects, and avoiding boxing future work in.
 - Significant runtime, state, or hot-path changes pass `control-perf` flamegraph
   and latency/lock-hold regression checks against `main`.
 
