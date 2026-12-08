@@ -230,7 +230,6 @@ impl Runtime {
     }
     pub fn render(&self, view: &str, _lens: &str) -> Option<String> {
         match view {
-            "discord-access" => Some(discord_access()),
             "agents" => Some(Queued::of(self).render()),
             "integrations" => Some(integrations()),
             _ => None,
@@ -458,56 +457,288 @@ pub fn workspace(id: &str) -> Result<PathBuf, &'static str> {
     }
     Ok(crate::config::state("runs")?.join(id).join("workspace"))
 }
-/// The Discord access page. It reads the access policy file and no state.
-pub(crate) fn discord_access() -> String {
-    let mut h =
-        "<h2>Discord access</h2><p class='muted'>Access uses Discord IDs. Display names cannot grant permissions.</p>"
-            .to_owned();
-    match identity::Policy::load() {
-        Ok(policy) => {
-            h.push_str("<p>DMs only. Server messages are ignored.</p>");
-            for p in policy.principals {
-                h.push_str(&format!("<article class='record'><span class='tag'>{:?}</span><h3>@{}</h3><p>Discord ID: {}</p><p class='muted'>{}</p></article>",p.role,escape(&p.label),p.user_id.map(|id|id.to_string()).unwrap_or_else(||"not bound — no access".into()),if p.role==identity::Role::Architect {"Can run tasks and request source changes for local review."}else{"Can run tasks. Cannot change Control, access settings, or deploy."}));
-            }
-        }
-        Err(message) => h.push_str(&format!("<div class='callout'>{}</div>", escape(message))),
-    }
-    h.push_str("<div class='callout'>Bind IDs locally with <code>cargo run -- --bind-discord &lt;label&gt; &lt;ID&gt;</code>. Access settings cannot be changed through Discord.</div>");
-    h
+struct DiscordStatus {
+    online: bool,
+    bot_id: Option<identity::DiscordId>,
 }
+
+impl DiscordStatus {
+    fn load() -> Self {
+        let status: serde_json::Value = crate::config::state("discord-status.json")
+            .ok()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let timestamp = status["updated_unix"].as_u64().unwrap_or(0);
+        let age = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_sub(timestamp);
+        let online = age < 30 && status["ready"].as_bool() == Some(true);
+        let bot_id = status["bot_id"]
+            .as_str()
+            .and_then(|s| s.parse::<identity::DiscordId>().ok());
+        Self { online, bot_id }
+    }
+
+    fn tag(&self) -> (&'static str, &'static str) {
+        if self.online {
+            (" cyan", "listening for DMs")
+        } else {
+            ("", "offline")
+        }
+    }
+
+    fn profile_link(&self) -> String {
+        self.bot_id
+            .map(|id| {
+                format!(
+                    "<p class='record-meta'><a href='https://discord.com/users/{id}' rel='noreferrer'>Open in Discord ↗</a></p>"
+                )
+            })
+            .unwrap_or_default()
+    }
+}
+
+enum DiscordTokenState {
+    Vault(control_secrets::Tier),
+    LegacyEnv,
+    Missing,
+}
+
+fn discord_token_state() -> (bool, DiscordTokenState, bool) {
+    let legacy_env = crate::config::directory()
+        .ok()
+        .is_some_and(|dir| dir.join("discord.env").exists());
+    let entries = crate::secrets_cli::node_paths()
+        .ok()
+        .and_then(|paths| control_secrets::Store::unlock(paths).ok())
+        .and_then(|store| store.list().ok());
+    let vault_available = entries.is_some();
+    let vault_tier = entries.as_ref().and_then(|list| {
+        list.iter()
+            .find(|(name, _)| name.as_str() == control_discord::DISCORD_TOKEN_SECRET)
+            .map(|(_, entry)| entry.tier)
+    });
+    let state = match vault_tier {
+        Some(tier) => DiscordTokenState::Vault(tier),
+        None if legacy_env => DiscordTokenState::LegacyEnv,
+        None => DiscordTokenState::Missing,
+    };
+    (vault_available, state, legacy_env)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiscordTab {
+    Setup,
+    Dms,
+    Channels,
+}
+
+impl DiscordTab {
+    fn parse(raw: Option<&str>) -> Self {
+        match raw.unwrap_or("") {
+            "dms" => Self::Dms,
+            "channels" => Self::Channels,
+            _ => Self::Setup,
+        }
+    }
+
+    fn href(self) -> &'static str {
+        match self {
+            Self::Setup => "/discord",
+            Self::Dms => "/discord?tab=dms",
+            Self::Channels => "/discord?tab=channels",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "Setup",
+            Self::Dms => "Direct messages",
+            Self::Channels => "Channels",
+        }
+    }
+}
+
+struct DiscordPageView<'a> {
+    tab: DiscordTab,
+    notice: Option<&'a str>,
+    status: &'a DiscordStatus,
+    vault_available: bool,
+    token_state: &'a DiscordTokenState,
+    legacy_env: bool,
+    policy: Result<identity::Policy, &'static str>,
+    forwarding_html: &'a str,
+    bindings_html: &'a str,
+}
+
+impl DiscordPageView<'_> {
+    fn render(&self) -> String {
+        let tabs: String = [DiscordTab::Setup, DiscordTab::Dms, DiscordTab::Channels]
+            .into_iter()
+            .map(|entry| {
+                let current = if entry == self.tab { " aria-current='page'" } else { "" };
+                format!("<a href='{}'{current}>{}</a>", entry.href(), entry.label())
+            })
+            .collect();
+        let note = self
+            .notice
+            .map(|text| format!("<p class='save-confirmation' role='status'>{}</p>", escape(text)))
+            .unwrap_or_default();
+
+        let content = match self.tab {
+            DiscordTab::Setup => {
+                let (tag_class, tag_label) = self.status.tag();
+                let profile = self.status.profile_link();
+                let secret_name = control_discord::DISCORD_TOKEN_SECRET;
+                let token_status = match self.token_state {
+                    DiscordTokenState::Vault(control_secrets::Tier::Everyday) => {
+                        let override_note = if self.legacy_env {
+                            " <span class='muted'>· overrides discord.env</span>"
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "<p class='record-meta'><span class='tag cyan'>vault · everyday</span> <code>{secret_name}</code>{override_note}</p>"
+                        )
+                    }
+                    DiscordTokenState::Vault(tier) => format!(
+                        "<p class='record-meta'><span class='tag'>vault · {tier}</span> <code>{secret_name}</code> · retier to everyday in <a href='/secrets'>Vault</a></p>"
+                    ),
+                    DiscordTokenState::LegacyEnv => {
+                        "<p class='record-meta'><span class='tag cyan'>legacy file</span> <code>discord.env</code></p>"
+                            .to_owned()
+                    }
+                    DiscordTokenState::Missing => {
+                        "<p class='record-meta'><span class='tag'>not stored</span> No bot token configured.</p>"
+                            .to_owned()
+                    }
+                };
+                let token_form = if self.vault_available {
+                    format!(
+                        "<form method='post' action='/secrets'>\
+                         <input type='hidden' name='action' value='add'>\
+                         <input type='hidden' name='name' value='{secret_name}'>\
+                         <input type='hidden' name='tier' value='everyday'>\
+                         <input type='hidden' name='return' value='discord'>\
+                         <label>Bot token<input type='password' name='value' required autocomplete='new-password'></label>\
+                         <label><input type='checkbox' name='replace' value='yes' checked> Replace existing</label>\
+                         <div class='actions'><button class='primary'>Save token to vault</button></div>\
+                         </form>"
+                    )
+                } else {
+                    "<p class='record-meta'><a href='/secrets'>Initialize Vault</a> to store the bot token.</p>"
+                        .to_owned()
+                };
+                format!(
+                    "<section class='record'><span class='tag{tag_class}'>{tag_label}</span><h3>Bot &amp; token</h3>{profile}{token_status}{token_form}</section>\
+                     <section class='record'><h3>Forwarding &amp; commands</h3>{}</section>",
+                    self.forwarding_html,
+                )
+            }
+            DiscordTab::Dms => {
+                let mut h = String::new();
+                match &self.policy {
+                    Ok(policy) => {
+                        for p in &policy.principals {
+                            let id = p
+                                .user_id
+                                .map(|id| format!("<code>{id}</code>"))
+                                .unwrap_or_else(|| "not bound".into());
+                            let scope = if p.role == identity::Role::Architect {
+                                "Tasks + source review"
+                            } else {
+                                "Tasks only"
+                            };
+                            h.push_str(&format!(
+                                "<article class='record'><span class='tag'>{:?}</span><h3>@{}</h3><p class='record-meta'>ID: {id} · {scope}</p></article>",
+                                p.role,
+                                escape(&p.label),
+                            ));
+                        }
+                    }
+                    Err(message) => h.push_str(&format!("<div class='callout'>{}</div>", escape(message))),
+                }
+                h.push_str(
+                    "<div class='callout'>Bind IDs locally with <code>control --bind-discord &lt;label&gt; &lt;ID&gt;</code></div>",
+                );
+                h
+            }
+            DiscordTab::Channels => self.bindings_html.to_owned(),
+        };
+
+        crate::pages::shell(
+            "integrations",
+            &format!(
+                "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
+                 <h2>Discord</h2>\
+                 <nav class='tabs' aria-label='Discord sections'>{tabs}</nav>\
+                 {note}{content}"
+            ),
+        )
+    }
+}
+
+/// Dedicated Discord integration page (`/discord`, tabs: Setup, Direct messages, Channels).
+pub(crate) fn discord_http(method: &str, target: &str) -> Option<crate::server::routes::Response> {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if path != "/discord" {
+        return None;
+    }
+    if method != "GET" {
+        return Some(crate::server::routes::Response::built(
+            "405 Method Not Allowed",
+            "text/plain",
+            b"Method not allowed",
+            "",
+            control_http::Policy::Page,
+        ));
+    }
+    let params = crate::fields(query);
+    let tab = DiscordTab::parse(params.get("tab").map(String::as_str));
+    let notice = match params.get("ok").map(String::as_str) {
+        Some("token_saved") => Some("Bot token saved."),
+        _ => None,
+    };
+    let status = DiscordStatus::load();
+    let (vault_available, token_state, legacy_env) = discord_token_state();
+    let forwarding = crate::channel_settings::forwarding_panel("discord");
+    let bindings = crate::channel_settings::bindings_panel("discord");
+    let html = DiscordPageView {
+        tab,
+        notice,
+        status: &status,
+        vault_available,
+        token_state: &token_state,
+        legacy_env,
+        policy: identity::Policy::load(),
+        forwarding_html: &forwarding,
+        bindings_html: &bindings,
+    }
+    .render();
+    Some(crate::server::routes::Response::built(
+        "200 OK",
+        "text/html; charset=utf-8",
+        html.as_bytes(),
+        "",
+        control_http::Policy::Page,
+    ))
+}
+
 /// The Integrations page. It reads Discord's status and login files, and no state.
 pub(crate) fn integrations() -> String {
-    let status: serde_json::Value = crate::config::state("discord-status.json")
-        .ok()
-        .and_then(|p| fs::read(p).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let timestamp = status["updated_unix"].as_u64().unwrap_or(0);
-    let age = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .saturating_sub(timestamp);
-    let online = age < 30 && status["ready"].as_bool() == Some(true);
-    let label = if online {
-        "listening for DMs"
-    } else {
-        "offline / starting"
-    };
-    let profile = status["bot_id"]
-        .as_str()
-        .and_then(|s| s.parse::<identity::DiscordId>().ok())
-        .map(|id| {
-            format!("<p><a href='https://discord.com/users/{id}' rel='noreferrer'>Open Control in Discord ↗</a></p>")
-        })
-        .unwrap_or_default();
+    let status = DiscordStatus::load();
+    let (tag_class, label) = status.tag();
+    let profile = status.profile_link();
     let backends: String = crate::backend::Backend::hosted()
         .map(|backend| {
             // The product name: the label without its vendor.
             let name = backend.label().rsplit(" / ").next().unwrap_or_default();
             let login = crate::logins::ready(backend).is_ok();
             format!(
-                "<div class='record'><h3>{name}</h3><p>{} · {}</p></div>",
+                "<div class='record'><h3>{name}</h3><p class='record-meta'>{} · {}</p></div>",
                 if backend.image().is_some() {
                     "Image pinned"
                 } else {
@@ -518,8 +749,12 @@ pub(crate) fn integrations() -> String {
         })
         .collect();
     format!(
-        "<h2>Integrations</h2><div class='record'><h3><a href='/github'>Git &amp; GitHub ↗</a></h3><p class='muted'>Store a GitHub API token or Git SSH key in the vault, bind a repository, and squash-merge pull requests.</p><a href='/github'>Set up or manage Git &amp; GitHub ↗</a> · <a href='/secrets'>Secrets vault ↗</a></div><div class='record'><h3><a href='/google'>Google Docs &amp; Sheets ↗</a></h3><p class='muted'>Connect your Google account to work with documents and spreadsheets you allow per DM.</p><a href='/google'>Set up or manage Google ↗</a> · <a href='/secrets'>Secrets vault ↗</a></div><div class='record'><h3>Local service</h3><p>Running on this laptop</p></div><div class='section-heading'><h3>Agent backends</h3><a href='/?view=providers'>Providers ↗</a></div>{backends}<div class='record'><h3>Control MCP</h3><p>Local stdio · <code>control mcp</code></p></div><div class='record'><span class='tag'>{label}</span><h3>Discord · direct messages</h3>{profile}<p class='muted'>Only approved users can chat. DMs are not shared with rooms.</p>{}<a href='/?view=discord-access'>Manage access ↗</a></div>",
-        crate::channel_settings::panel()
+        "<h2>Integrations</h2>\
+         <div class='record'><div class='record-head'><h3><a href='/github'>Git &amp; GitHub ↗</a></h3></div><p class='record-meta'>Repositories, API token, SSH key, PR merges.</p></div>\
+         <div class='record'><div class='record-head'><h3><a href='/google'>Google Docs &amp; Sheets ↗</a></h3></div><p class='record-meta'>OAuth connection and per-DM document access.</p></div>\
+         <div class='record'><span class='tag{tag_class}'>{label}</span><div class='record-head'><h3><a href='/discord'>Discord ↗</a></h3></div><p class='record-meta'>Direct messages, bound channels, bot token.</p>{profile}</div>\
+         <div class='section-heading'><h3>Agent backends</h3><a href='/?view=providers'>Providers ↗</a></div>{backends}\
+         <div class='record'><h3>Local &amp; MCP</h3><p class='record-meta'>Running locally · stdio <code>control mcp</code></p></div>"
     )
 }
 

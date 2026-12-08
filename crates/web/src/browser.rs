@@ -31,46 +31,55 @@ pub struct ChannelRow<'a> {
     pub bindings: &'a [ChannelBindingRow<'a>],
 }
 
+pub fn channel_forwarding_form(row: &ChannelRow<'_>) -> String {
+    let adapter = escape(row.name);
+    let prefix = escape(row.prefix);
+    format!(
+        "<form class='decision-form channel-settings' method='post' action='/tools/channels'><input type='hidden' name='channel' value='{adapter}'><label><input type='checkbox' name='enabled' value='yes'{}> Forward operator requests to {} (architects only)</label><label>Command prefix <input name='prefix' value='{prefix}' size='3' maxlength='3' required pattern='[!-/:-@\\[-`{{-~]{{1,3}}'></label><button>Save</button><p class='muted'>Commands and steering work for architects with forwarding on or off. Type {prefix}help in a DM to see them.</p></form>",
+        if row.enabled { " checked" } else { "" },
+        escape(row.title),
+    )
+}
+
+pub fn channel_bindings_panel(row: &ChannelRow<'_>) -> String {
+    let adapter = escape(row.name);
+    let bound_card = if row.bindings.is_empty() {
+        "<section class='record'><h3>Bound channels</h3><div class='empty'>No bound channels.</div></section>"
+            .to_owned()
+    } else {
+        let rows_html = row
+            .bindings
+            .iter()
+            .map(|binding| {
+                let channel_id = escape(binding.channel_id);
+                let label = binding
+                    .label
+                    .map(escape)
+                    .unwrap_or_else(|| "<span class='muted'>—</span>".to_owned());
+                let chat = match (binding.chat_id, binding.allowed_senders) {
+                    (Some(id), 0) => format!("<code>{}</code>", escape(id)),
+                    (Some(id), n) => format!("<code>{}</code> <span class='muted'>+{n}</span>", escape(id)),
+                    (None, 0) => "<span class='muted'>—</span>".to_owned(),
+                    (None, n) => format!("<span class='muted'>— +{n}</span>"),
+                };
+                format!(
+                    "<tr><td>{label}</td><td><code>{channel_id}</code></td><td><span class='tag'>{}</span></td><td>{chat}</td><td class='vault-table-action'><form class='inline' method='post' action='/tools/channels/unbind'><input type='hidden' name='channel' value='{adapter}'><input type='hidden' name='channel_id' value='{channel_id}'><button>Remove</button></form></td></tr>",
+                    escape(binding.mode)
+                )
+            })
+            .collect::<String>();
+        format!(
+            "<section class='record'><h3>Bound channels</h3><div class='usage-scroll'><table class='vault-table'><thead><tr><th>Channel</th><th>Channel ID</th><th>Mode</th><th>Linked DM</th><th></th></tr></thead><tbody>{rows_html}</tbody></table></div></section>"
+        )
+    };
+    format!(
+        "{bound_card}<section class='record'><h3>Bind channel</h3><form method='post' action='/tools/channels/bind'><input type='hidden' name='channel' value='{adapter}'><label>Discord channel ID<input name='channel_id' required maxlength='64' placeholder='123456789012345678'></label><label>Mode<select name='mode'><option value='post_only'>Post only (outbound)</option><option value='mention_only'>Mention only (@control)</option><option value='respond_all'>Respond to all</option></select></label><label>Linked Control DM (optional · only needed for mention/respond)<input name='chat_id' maxlength='100' placeholder='Leave blank for post-only'></label><label>Label (optional)<input name='label' maxlength='64' placeholder='#news'></label><div class='actions'><button class='primary'>Bind channel</button></div></form></section>"
+    )
+}
+
 pub fn channels_panel(rows: &[ChannelRow<'_>]) -> String {
     rows.iter()
-        .map(|row| {
-            let adapter = escape(row.name);
-            let prefix = escape(row.prefix);
-            let bound_list = if row.bindings.is_empty() {
-                "<p class='muted'>No bound channels yet.</p>".to_owned()
-            } else {
-                let items = row
-                    .bindings
-                    .iter()
-                    .map(|binding| {
-                        let channel_id = escape(binding.channel_id);
-                        let label = binding
-                            .label
-                            .map(|l| format!("<strong>{}</strong> · ", escape(l)))
-                            .unwrap_or_default();
-                        let chat = binding
-                            .chat_id
-                            .map(|id| format!(" · DM <code>{}</code>", escape(id)))
-                            .unwrap_or_default();
-                        let senders = if binding.allowed_senders > 0 {
-                            format!(" · +{} sender(s)", binding.allowed_senders)
-                        } else {
-                            String::new()
-                        };
-                        format!(
-                            "<li>{label}<code>{channel_id}</code> · <span class='tag'>{}</span>{chat}{senders} <form class='decision-form inline-form' method='post' action='/tools/channels/unbind'><input type='hidden' name='channel' value='{adapter}'><input type='hidden' name='channel_id' value='{channel_id}'><button>Remove</button></form></li>",
-                            escape(binding.mode)
-                        )
-                    })
-                    .collect::<String>();
-                format!("<ul class='channel-bindings'>{items}</ul>")
-            };
-            format!(
-                "<form class='decision-form channel-settings' method='post' action='/tools/channels'><input type='hidden' name='channel' value='{adapter}'><label><input type='checkbox' name='enabled' value='yes'{}> Forward operator requests to {} (architects only)</label><label>Command prefix <input name='prefix' value='{prefix}' size='3' maxlength='3' required pattern='[!-/:-@\\[-`{{-~]{{1,3}}'></label><button>Save</button><p class='muted'>Commands and steering work for architects with forwarding on or off. Type {prefix}help in a DM to see them.</p></form><div class='channel-bindings-section'><h4>Bound channels</h4>{bound_list}<form class='decision-form channel-binding-form' method='post' action='/tools/channels/bind'><input type='hidden' name='channel' value='{adapter}'><label>Channel ID <input name='channel_id' required maxlength='64' placeholder='123456789012345678'></label><label>Mode <select name='mode'><option value='post_only'>post_only</option><option value='mention_only'>mention_only</option><option value='respond_all'>respond_all</option></select></label><label>Chat ID <input name='chat_id' maxlength='100' placeholder='Required for inbound routing'></label><label>Label <input name='label' maxlength='64' placeholder='Optional label'></label><button>Bind channel</button><p class='muted'>Inbound guild routing requires an explicit Chat ID; unlinked channels fail closed.</p></form></div>",
-                if row.enabled { " checked" } else { "" },
-                escape(row.title),
-            )
-        })
+        .map(|row| format!("{}{}", channel_forwarding_form(row), channel_bindings_panel(row)))
         .collect()
 }
 

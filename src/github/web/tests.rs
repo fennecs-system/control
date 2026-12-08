@@ -57,8 +57,8 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
     let token = make(view::Tab::Token).render();
     assert!(token.contains("action='/secrets'"));
     assert!(token.contains("name='return' value='github'"));
-    assert!(token.contains("Store GitHub API token in vault"));
-    assert!(!token.contains("Store Git SSH private key in vault"));
+    assert!(token.contains("<h3>GitHub API token</h3>"));
+    assert!(!token.contains("<h3>Git SSH key</h3>"));
     assert!(
         !token.contains("value='guarded'"),
         "unusable Guarded tier must not be offered"
@@ -66,9 +66,9 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
 
     let ssh = make(view::Tab::Ssh).render();
     assert!(ssh.contains("action='/secrets'"));
-    assert!(ssh.contains("Store Git SSH private key in vault"));
+    assert!(ssh.contains("<h3>Git SSH key</h3>"));
     assert!(ssh.contains("<span class='tag'>optional</span>"));
-    assert!(!ssh.contains("Store GitHub API token in vault"));
+    assert!(!ssh.contains("<h3>GitHub API token</h3>"));
     assert!(!ssh.contains("value='guarded'"));
 
     let merge = make(view::Tab::Merge).render();
@@ -76,6 +76,18 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
     assert!(merge.contains("<select name='repository'>"));
     assert!(merge.contains("fennecs-system/infra"));
     assert!(merge.contains("<option value='squash' selected>"));
+
+    let mut locked = make(view::Tab::Overview);
+    locked.standing = Standing::Locked;
+    let locked_html = locked.render();
+    assert!(locked_html.contains("<div class='vault-topbar'>"));
+    assert!(locked_html.contains("action='/github/unlock'"));
+
+    let mut unlocked = make(view::Tab::Overview);
+    unlocked.standing = Standing::Unlocked { seconds_left: 125 };
+    let unlocked_html = unlocked.render();
+    assert!(unlocked_html.contains("vault-unlocked-badge"));
+    assert!(unlocked_html.contains("2 min 5 s"));
 }
 
 #[test]

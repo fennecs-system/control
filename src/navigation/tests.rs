@@ -42,9 +42,10 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
         let (shell, mobile_menu) = html
             .split_once("id=\"workspace-menu\" role=\"dialog\" aria-label=\"Workspace menu\" popover")
             .unwrap();
+        let href = super::manage_href(view);
         for layout in [shell, mobile_menu] {
             assert_eq!(layout.matches("aria-label='Manage'").count(), 1);
-            assert!(layout.contains(&format!("href='/?view={view}' aria-current='page'>{label}</a>")));
+            assert!(layout.contains(&format!("href='{href}' aria-current='page'>{label}</a>")));
         }
         assert!(!html.contains("nav-more"));
     }
@@ -117,6 +118,8 @@ fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
     assert_eq!(location("lens=research").as_deref(), Some("/dms?new=1"));
     assert_eq!(location("view=hub").as_deref(), Some("/?view=monitor"));
     assert_eq!(location("view=overview").as_deref(), Some("/?view=monitor"));
+    assert_eq!(location("view=discord-access").as_deref(), Some("/discord?tab=dms"));
+    assert_eq!(location("view=secrets").as_deref(), Some("/secrets"));
     assert_eq!(location("view=monitor"), None);
     let response = crate::session_http::handle(&mut state, "GET", "/dms?new=1", "none", "", &[])
         .unwrap()

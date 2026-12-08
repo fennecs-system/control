@@ -471,3 +471,139 @@ fn unlinked_guild_channel_fails_closed_and_never_routes_to_operator_private_dm()
         );
     }
 }
+
+#[test]
+fn credential_reads_everyday_vault_secret_first_and_falls_back_to_legacy_env() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "control-discord-credential-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config_dir = root.join("config");
+    let state_dir = root.join("state");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    // Neither vault nor discord.env present.
+    assert!(credential_in(&config_dir, &state_dir).is_err());
+
+    // Legacy discord.env fallback works when vault is absent.
+    let env_path = config_dir.join("discord.env");
+    fs::write(&env_path, "DISCORD_TOKEN=\"legacy-token-123\"\n").unwrap();
+    fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        credential_in(&config_dir, &state_dir).unwrap().as_str(),
+        "legacy-token-123"
+    );
+
+    // Initialized vault without the secret still falls back cleanly.
+    let paths = vault_paths(&config_dir, &state_dir);
+    let mut rng = control_secrets::system_rng();
+    let store = control_secrets::Store::init(paths, &root.join("recovery.key"), None, &mut rng).unwrap();
+    assert_eq!(
+        credential_in(&config_dir, &state_dir).unwrap().as_str(),
+        "legacy-token-123"
+    );
+
+    // Everyday vault secret takes precedence over legacy discord.env.
+    let name = control_secrets::SecretName::try_from(DISCORD_TOKEN_SECRET).unwrap();
+    let secret = control_secrets::Secret::read_from(&b"vault-token-456\n"[..]).unwrap();
+    store
+        .put(
+            name.clone(),
+            control_secrets::Tier::Everyday,
+            &secret,
+            control_secrets::Expect::Absent,
+            control_secrets::UnixSeconds(1_800_000_000),
+            &mut rng,
+        )
+        .unwrap();
+    assert_eq!(
+        credential_in(&config_dir, &state_dir).unwrap().as_str(),
+        "vault-token-456"
+    );
+
+    // Works with vault alone (no discord.env).
+    fs::remove_file(&env_path).unwrap();
+    assert_eq!(
+        credential_in(&config_dir, &state_dir).unwrap().as_str(),
+        "vault-token-456"
+    );
+
+    // Removing vault secret without legacy file errors cleanly.
+    store.remove(&name).unwrap();
+    assert!(credential_in(&config_dir, &state_dir).is_err());
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn credential_refuses_fallback_on_wrong_tier_corrupt_vault_or_invalid_utf8() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "control-discord-vault-errors-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config_dir = root.join("config");
+    let state_dir = root.join("state");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    // Place a valid legacy discord.env so any accidental fallback is caught.
+    let env_path = config_dir.join("discord.env");
+    fs::write(&env_path, "DISCORD_TOKEN=\"stale-legacy-token\"\n").unwrap();
+    fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let paths = vault_paths(&config_dir, &state_dir);
+    let mut rng = control_secrets::system_rng();
+    let store = control_secrets::Store::init(paths.clone(), &root.join("recovery.key"), None, &mut rng).unwrap();
+    let name = control_secrets::SecretName::try_from(DISCORD_TOKEN_SECRET).unwrap();
+
+    // Standard-tier secret must fail explicitly and never fall back to stale discord.env.
+    let standard_secret = control_secrets::Secret::read_from(&b"standard-token"[..]).unwrap();
+    store
+        .put(
+            name.clone(),
+            control_secrets::Tier::Standard,
+            &standard_secret,
+            control_secrets::Expect::Absent,
+            control_secrets::UnixSeconds(1_800_000_000),
+            &mut rng,
+        )
+        .unwrap();
+    let tier_err = credential_in(&config_dir, &state_dir).unwrap_err();
+    assert!(tier_err.contains("everyday"), "{tier_err}");
+
+    // Invalid UTF-8 secret must fail explicitly and never fall back to discord.env.
+    store.remove(&name).unwrap();
+    let bad_utf8 = control_secrets::Secret::read_from(&[0xffu8, 0xfeu8][..]).unwrap();
+    store
+        .put(
+            name.clone(),
+            control_secrets::Tier::Everyday,
+            &bad_utf8,
+            control_secrets::Expect::Absent,
+            control_secrets::UnixSeconds(1_800_000_000),
+            &mut rng,
+        )
+        .unwrap();
+    let utf8_err = credential_in(&config_dir, &state_dir).unwrap_err();
+    assert!(utf8_err.contains("UTF-8"), "{utf8_err}");
+
+    // Corrupt vault anchor/key must fail explicitly and never fall back to discord.env.
+    fs::write(&paths.anchor, b"corrupt-anchor").unwrap();
+    let corrupt_err = credential_in(&config_dir, &state_dir).unwrap_err();
+    assert!(corrupt_err.contains("secrets vault"), "{corrupt_err}");
+
+    fs::remove_dir_all(&root).unwrap();
+}

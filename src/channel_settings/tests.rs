@@ -155,8 +155,34 @@ fn the_panel_offers_each_adapter_with_its_prefix_hint_and_bound_channel_forms() 
     // The toggle is about forwarding only; commands do not depend on it.
     assert!(html.contains("Forward operator requests to") && !html.contains("allow steering"));
     assert!(html.contains("forwarding on or off"));
-    // Bound channels controls are pure HTML forms with zero JS.
+    // Bound channels controls are pure HTML forms with zero JS or inline styles.
     assert!(html.contains("Bound channels") && html.contains("action='/tools/channels/bind'"));
     assert!(html.contains("name='channel_id'") && html.contains("name='mode'") && html.contains("mention_only"));
+    assert!(html.contains("Discord channel ID"));
+    assert!(html.contains("Linked Control DM (optional · only needed for mention/respond)"));
     assert!(!html.contains("<script"));
+    assert!(!html.contains("style="));
+
+    // Bound channels render in a clean structured table with Remove action.
+    let bindings = [control_web::browser::ChannelBindingRow {
+        channel_id: "123456789012345678",
+        mode: "mention_only",
+        chat_id: Some("chat-1"),
+        label: Some("#ops"),
+        allowed_senders: 2,
+    }];
+    let row = control_web::browser::ChannelRow {
+        name: "discord",
+        title: "Discord",
+        enabled: false,
+        prefix: "!",
+        bindings: &bindings,
+    };
+    let table = control_web::browser::channel_bindings_panel(&row);
+    assert!(table.contains("<table class='vault-table'>"));
+    assert!(table.contains("<th>Channel</th><th>Channel ID</th><th>Mode</th><th>Linked DM</th>"));
+    assert!(table.contains("#ops") && table.contains("<code>123456789012345678</code>"));
+    assert!(table.contains("<code>chat-1</code>") && table.contains("+2"));
+    assert!(table.contains("action='/tools/channels/unbind'"));
+    assert!(!table.contains("style="));
 }

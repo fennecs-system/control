@@ -36,13 +36,13 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
             let params = crate::fields(query);
             let tab = view::Tab::parse(params.get("tab").map(String::as_str));
             let notice = match params.get("ok").map(String::as_str) {
-                Some("configured") => Some(Notice::Ok("Saved GitHub repository binding.".to_owned())),
-                Some("repo_added") => Some(Notice::Ok("Authorized GitHub repository.".to_owned())),
-                Some("repo_removed") => Some(Notice::Ok("Removed GitHub repository binding.".to_owned())),
-                Some("secret_saved") => Some(Notice::Ok("Saved credential to secrets vault.".to_owned())),
-                Some("unlocked") => Some(Notice::Ok("Standard vault tier unlocked.".to_owned())),
-                Some("merged") => Some(Notice::Ok("Pull request merged.".to_owned())),
-                Some("already_merged") => Some(Notice::Ok("Pull request was already merged.".to_owned())),
+                Some("configured") => Some(Notice::Ok("Repository binding saved.".to_owned())),
+                Some("repo_added") => Some(Notice::Ok("Repository added.".to_owned())),
+                Some("repo_removed") => Some(Notice::Ok("Repository removed.".to_owned())),
+                Some("secret_saved") => Some(Notice::Ok("Credential saved.".to_owned())),
+                Some("unlocked") => Some(Notice::Ok("Vault unlocked.".to_owned())),
+                Some("merged") => Some(Notice::Ok("PR merged.".to_owned())),
+                Some("already_merged") => Some(Notice::Ok("PR already merged.".to_owned())),
                 _ => None,
             };
             render_page(secrets, tab, "200 OK", notice)

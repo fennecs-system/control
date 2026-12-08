@@ -12,6 +12,8 @@ control-ingress = { path = "../ingress" }
 control-config = { path = "../config" }
 control-identity = { path = "../identity" }
 control-context = { path = "../context" }
+control-secrets = { path = "../secrets" }
+zeroize = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

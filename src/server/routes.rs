@@ -388,10 +388,13 @@ pub(crate) fn respond(
     {
         return response;
     }
-    if let Some(response) = crate::secrets_web::http(method, target, body) {
+    if let Some(response) = crate::secrets_web::http(state.integrations().secrets(), method, target, body) {
         return response;
     }
     if let Some(response) = crate::github::web::http(state.integrations().secrets(), method, target, body) {
+        return response;
+    }
+    if let Some(response) = crate::runtime::discord_http(method, target) {
         return response;
     }
     if let Some(response) = crate::operator_integrations::http(state, method, target, body) {

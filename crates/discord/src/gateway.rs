@@ -150,7 +150,7 @@ fn effective_intents(desired: &AtomicU64, disallowed_guild_intents: bool) -> u64
 /// Starts the gateway service; button presses and guild messages arrive on the returned receiver.
 pub(super) fn spawn(
     spawner: &Spawner,
-    token: String,
+    token: zeroize::Zeroizing<String>,
     tag: String,
     bot_id: DiscordId,
     desired_intents: Arc<AtomicU64>,
