@@ -1004,6 +1004,50 @@ fn auto_approval_policy_matches_typed_resources_never_prose_and_guards_privilege
     assert!(matches!(escalated_dq.status, GateStatus::EscalatedToLead { .. }));
 }
 
+#[test]
+fn vault_unlock_gate_is_never_auto_approved_or_lead_escalated() {
+    let policy = AutoApprovalPolicy::new()
+        .with_rule(AutoApprovalRule::new("any-grant-no-matcher", GateKind::Grant).allow_privileged())
+        .with_rule(
+            AutoApprovalRule::new("grant-exact-vault", GateKind::Grant)
+                .allow_privileged()
+                .with_resource_matchers([ResourceMatcher::GrantExact {
+                    capability: "vault_unlock:standard".to_owned(),
+                    target: "github-token".to_owned(),
+                }]),
+        );
+
+    for (id, tier, secret) in [
+        ("v-std", "standard", Some("github-token".to_owned())),
+        ("v-grd", "guarded", None),
+    ] {
+        let mut gate = Gate::open(
+            id,
+            GateResource::VaultUnlock {
+                tier: tier.to_owned(),
+                secret,
+            },
+            lineage("root-1", "worker-1", Some("lead-1")),
+            "Vault unlock",
+            100,
+            None,
+        );
+        assert_eq!(gate.kind, GateKind::Grant);
+        assert!(!gate.resource.allows_auto_approval());
+        assert_eq!(gate.apply_policy(&policy, 110), Ok(None));
+        assert_eq!(gate.status, GateStatus::Pending);
+        assert!(matches!(
+            gate.escalate_to_lead(1, 110, None),
+            Err(GateError::InvalidEscalation(_))
+        ));
+        assert_eq!(
+            gate.decide(1, GateActor::Operator, DecisionKind::Approve, 120, None),
+            Ok(())
+        );
+        assert_eq!(gate.status, GateStatus::Approved);
+    }
+}
+
 #[cfg(feature = "serde")]
 mod serde_roundtrip {
     use super::*;
@@ -1491,6 +1535,11 @@ mod serde_roundtrip {
             let resource = sample_resource(kind);
             assert_eq!(roundtrip(&resource), resource);
         }
+        let vault = GateResource::VaultUnlock {
+            tier: "standard".to_owned(),
+            secret: Some("github-token".to_owned()),
+        };
+        assert_eq!(roundtrip(&vault), vault);
 
         for decision in [DecisionKind::Approve, DecisionKind::Deny, DecisionKind::Withdraw] {
             assert_eq!(roundtrip(&decision), decision);

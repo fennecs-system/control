@@ -526,10 +526,17 @@ fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
     for role in [Audience::Member, Audience::Lead] {
         let off = facts(role);
         let on = Facts {
-            connected: control_context::Connected { google: true },
+            connected: control_context::Connected {
+                google: true,
+                vault: true,
+            },
             ..facts(role)
         };
-        for tool in ["control_google_doc", "control_google_sheet"] {
+        for tool in [
+            "control_google_doc",
+            "control_google_sheet",
+            "control_vault_request_unlock",
+        ] {
             assert!(!names(&offered(&off)).contains(&tool), "{role:?} {tool}");
             assert!(names(&offered(&on)).contains(&tool), "{role:?} {tool}");
             // The CLI's tools/list carries them as ordinary tools when connected.
@@ -538,7 +545,9 @@ fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
         }
         for facts in [&off, &on] {
             assert!(!index(facts).contains("google"), "{}", index(facts));
+            assert!(!index(facts).contains("vault"), "{}", index(facts));
             assert!(!names(&deferred(facts)).iter().any(|n| n.contains("google")));
+            assert!(!names(&deferred(facts)).iter().any(|n| n.contains("vault")));
         }
         for query in ["google", "doc", "sheet"] {
             let found = |facts: &Facts| search(facts, &json!({"query": query})).unwrap().to_string();
@@ -562,12 +571,20 @@ fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
     }
     // An advisor (read-only judge) never gets them.
     let advisor = Facts {
-        connected: control_context::Connected { google: true },
+        connected: control_context::Connected {
+            google: true,
+            vault: true,
+        },
         ..facts(Audience::Advisor)
     };
     assert!(!names(&offered(&advisor)).iter().any(|n| n.contains("google")));
+    assert!(!names(&offered(&advisor)).iter().any(|n| n.contains("vault")));
     // Provider allow lists follow the same predicate.
     let off = control_context::worker_mcp_names(control_context::Connected::default());
-    let on = control_context::worker_mcp_names(control_context::Connected { google: true });
+    let on = control_context::worker_mcp_names(control_context::Connected {
+        google: true,
+        vault: true,
+    });
     assert!(!off.contains(&"control_google_doc") && on.contains(&"control_google_doc"));
+    assert!(!off.contains(&"control_vault_request_unlock") && on.contains(&"control_vault_request_unlock"));
 }

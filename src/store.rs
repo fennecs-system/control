@@ -160,9 +160,18 @@ pub(crate) enum Commit<T, R> {
 
 impl Store {
     pub(crate) fn new(state: State) -> Self {
+        Self::from_integrations(state, crate::integrations::Integrations::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_secrets(state: State, secrets: crate::node_secrets::NodeSecrets) -> Self {
+        Self::from_integrations(state, crate::integrations::Integrations::with_secrets(secrets))
+    }
+
+    fn from_integrations(state: State, integrations: crate::integrations::Integrations) -> Self {
         Self(Arc::new(Shared {
             state: Mutex::new(state),
-            integrations: crate::integrations::Integrations::new(),
+            integrations,
             seen: Mutex::new(None),
             published: Mutex::new(None),
         }))
@@ -554,6 +563,19 @@ fn perform_with(released: Released, store: Option<&Store>, wake: impl FnOnce()) 
                     .name(format!("control-model-deploy-{}", spec.alias))
                     .spawn(move || {
                         crate::inference::deploy_and_register(&shared, &crate::inference::HostRunner, &chat_id, &spec);
+                    });
+            }
+            for (chat_id, secret) in released.vault_unlocks {
+                let shared = store.clone();
+                let _ = std::thread::Builder::new()
+                    .name("control-vault-unlock".into())
+                    .spawn(move || {
+                        crate::vault_gate::unlock_and_report(
+                            &shared,
+                            &crate::vault_gate::HostUnlocker,
+                            &chat_id,
+                            secret.as_deref(),
+                        );
                     });
             }
         }

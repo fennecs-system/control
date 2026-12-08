@@ -13,7 +13,13 @@ pub(crate) struct Integrations {
 }
 impl Integrations {
     pub(crate) fn new() -> Self {
-        let secrets = NodeSecrets::node();
+        Self::from_secrets(NodeSecrets::node())
+    }
+    #[cfg(test)]
+    pub(crate) fn with_secrets(secrets: NodeSecrets) -> Self {
+        Self::from_secrets(secrets)
+    }
+    fn from_secrets(secrets: NodeSecrets) -> Self {
         Self {
             search: Searcher::default(),
             google: crate::google_connect::Connection::detected(&secrets),
@@ -40,6 +46,7 @@ impl Integrations {
     pub(crate) fn connected(&self) -> control_context::Connected {
         control_context::Connected {
             google: self.google.connected(),
+            vault: self.secrets.store().is_some(),
         }
     }
 }

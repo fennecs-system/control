@@ -119,6 +119,7 @@ mod tool_registry;
 mod toolbox;
 mod tools_http;
 mod usage;
+mod vault_gate;
 mod web_access;
 mod web_assets;
 mod worker;

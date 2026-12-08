@@ -500,5 +500,20 @@ fn integration_tools_are_allowed_only_while_connected() {
     };
     let tool = "mcp__control__control_google_doc";
     assert!(!allowed(control_context::Connected::default()).contains(tool));
-    assert!(allowed(control_context::Connected { google: true }).contains(tool));
+    assert!(
+        allowed(control_context::Connected {
+            google: true,
+            ..Default::default()
+        })
+        .contains(tool)
+    );
+    let vault_tool = "mcp__control__control_vault_request_unlock";
+    assert!(!allowed(control_context::Connected::default()).contains(vault_tool));
+    assert!(
+        allowed(control_context::Connected {
+            vault: true,
+            ..Default::default()
+        })
+        .contains(vault_tool)
+    );
 }

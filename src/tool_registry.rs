@@ -44,7 +44,7 @@ impl From<io::Result<Value>> for Answer {
         }
     }
 }
-static ATTEMPT_TOOLS: [&dyn AttemptTools; 17] = [
+static ATTEMPT_TOOLS: [&dyn AttemptTools; 18] = [
     &crate::github::inspection::Tools,
     &crate::compaction::Tools,
     &crate::recovery::Tools,
@@ -62,6 +62,7 @@ static ATTEMPT_TOOLS: [&dyn AttemptTools; 17] = [
     &crate::intel::Tools,
     &crate::mcp_chat::AgentTools,
     &crate::inference::Tools,
+    &crate::vault_gate::Tools,
 ];
 /// Every family, in registration order.
 pub fn attempt_families() -> &'static [&'static dyn AttemptTools] {

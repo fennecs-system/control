@@ -71,6 +71,7 @@ macro_rules! policies {
 policies! {
     "control.google" => (Integration,false,Forward,true),
     "control.secrets" => (Integration,false,Forward,true),
+    "control.vault.request_unlock" => (Integration,false,Forward,true),
     "control.github.merge_pr" => (Integration,false,Hidden,true),
     "control.github.workflow_dispatch" => (Integration,false,Hidden,true),
     "control_google_doc" => (Integration,false,Forward,true),
