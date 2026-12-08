@@ -109,6 +109,13 @@ impl SidebarDms {
             .collect();
         Self { texts, candidates }
     }
+    /// The projected title for `chat_id` (already derived via `callsigns::all`),
+    /// if `chat_id` was present in state.
+    pub(crate) fn title(&self, chat_id: &str) -> Option<&str> {
+        (0..self.candidates.len())
+            .find(|&index| self.texts.get(3 * index) == chat_id)
+            .map(|index| self.texts.get(3 * index + 1))
+    }
     pub(crate) fn render(&self) -> String {
         let mut html = String::new();
         if self.candidates.is_empty() {

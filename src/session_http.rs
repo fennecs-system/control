@@ -753,10 +753,19 @@ pub(crate) enum Located {
     Context(std::io::Result<crate::turn_context::Trace>),
     Stats(Result<Box<crate::identity::Unchecked<control_web::usage::ChatStats>>, &'static str>),
 }
+impl Located {
+    fn section(&self) -> crate::navigation::DmSubpage {
+        use crate::navigation::DmSubpage;
+        match self {
+            Self::Artifacts(_) => DmSubpage::Artifacts,
+            Self::Memory(_) => DmSubpage::Memory,
+            Self::Context(_) => DmSubpage::Context,
+            Self::Stats(_) => DmSubpage::Stats,
+        }
+    }
+}
 pub(crate) struct FileView {
     chat_id: String,
-    chat_title: String,
-    section: crate::navigation::DmSubpage,
     located: Located,
     sidebar: crate::Sidebar,
     dms: crate::navigation::SidebarDms,
@@ -770,7 +779,6 @@ pub(crate) const FILE_PAGES: crate::Read<FilePage, FileView> = crate::Read {
                sidebar,
            }| {
         use crate::navigation::DmSubpage;
-        let chat_title = crate::callsigns::name_or_id(&state.chats, &id).into_owned();
         let located = match kind {
             DmSubpage::Artifacts => Located::Artifacts(crate::artifacts::Page::of(state, &id, &query)),
             DmSubpage::Memory => Located::Memory(crate::compaction::overview(state, &id, &query).map(Box::new)),
@@ -780,8 +788,6 @@ pub(crate) const FILE_PAGES: crate::Read<FilePage, FileView> = crate::Read {
         let dms = crate::navigation::SidebarDms::of(state, &id);
         FileView {
             chat_id: id,
-            chat_title,
-            section: kind,
             located,
             sidebar,
             dms,
@@ -789,12 +795,11 @@ pub(crate) const FILE_PAGES: crate::Read<FilePage, FileView> = crate::Read {
     },
     render: |FileView {
                  chat_id,
-                 chat_title,
-                 section,
                  located,
                  sidebar,
                  dms,
              }| {
+        let section = located.section();
         let html = match located {
             Located::Artifacts(page) => page.and_then(|page| page.read()).map_err(str::to_owned),
             Located::Memory(overview) => overview
@@ -809,7 +814,8 @@ pub(crate) const FILE_PAGES: crate::Read<FilePage, FileView> = crate::Read {
         };
         let (status, mime, body) = match html {
             Ok(html) => {
-                let heading = crate::navigation::dm_subpage_heading(&chat_id, &chat_title, section);
+                let chat_title = dms.title(&chat_id).unwrap_or(&chat_id);
+                let heading = crate::navigation::dm_subpage_heading(&chat_id, chat_title, section);
                 (
                     "200 OK",
                     "text/html; charset=utf-8",

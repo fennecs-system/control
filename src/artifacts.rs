@@ -865,9 +865,7 @@ fn render(chat: &str, ids: &[&str], artifact: Option<&str>, file: Option<&str>) 
     use crate::escape;
     let outputs = visible_outputs(ids.iter().copied(), manifest).map_err(|_| "Artifact unavailable or invalid")?;
     let selected = artifact.or_else(|| outputs.last().map(|output| output.id.as_str()));
-    let mut html = format!(
-        "<section class='artifacts'><div class='section-heading'><h2>Artifacts</h2><a href='/dm/{chat}'>Back to DM ↗</a></div>"
-    );
+    let mut html = String::from("<section class='artifacts'><div class='section-heading'><h2>Artifacts</h2></div>");
     let Some(id) = selected.filter(|id| ids.contains(id)) else {
         html.push_str("<p class='muted'>No published files yet.</p></section>");
         return Ok(html);

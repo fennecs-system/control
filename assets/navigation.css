@@ -19,6 +19,8 @@
 .header-context a{color:var(--muted);flex-shrink:0}
 .header-context a:hover,.header-context a:focus-visible{color:var(--purple)}
 .header-context>span:last-child{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.header-context a.header-context-dm{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.header-context:has(.header-context-dm)>span:last-child{flex-shrink:0;overflow:visible;text-overflow:clip}
 .header-context .slash{margin:0 8px;flex-shrink:0}
 .header-right{flex-shrink:0;letter-spacing:0}
 .header-right>a{display:inline-flex;align-items:center;gap:7px;min-height:34px;line-height:20px;white-space:nowrap}
@@ -101,7 +103,7 @@
   body:has(.workspace-menu:popover-open)>.shell{visibility:hidden}
   .header-left{flex:1}
   .header-context{display:none}
-  .session-view .header-context{display:inline-flex}
+  .session-view .header-context,.header-context:has(.header-context-dm){display:inline-flex}
   header .slash{margin:0 8px}
   header{height:auto;min-height:50px;flex-wrap:wrap;gap:10px;padding:12px 16px}
 }

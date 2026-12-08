@@ -460,11 +460,13 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
     assert!(html.starts_with("HTTP/1.1 200 OK\r\n"), "{html}");
     assert!(
         html.contains(&format!(
-            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a href='/dm/{parent}'>{}</a><span class='slash' aria-hidden='true'>/</span><span>Stats</span></span>",
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a class='header-context-dm' href='/dm/{parent}'>{}</a><span class='slash' aria-hidden='true'>/</span><span>Stats</span></span>",
             crate::escape(&parent_title)
         )),
         "GET /dm/{{id}}/stats must render DM / <Title> / Stats breadcrumb: {html}"
     );
+    assert!(html.contains("<h2>Stats</h2>"), "{html}");
+    assert!(!html.contains("Return to DM"), "{html}");
     assert!(!html.contains("<span>Artifacts</span>"), "{html}");
     assert!(!html.contains("class='eyebrow'"), "{html}");
     assert!(html.contains("<b>1/2</b><span>MEASURED ATTEMPTS</span>"), "{html}");
@@ -476,7 +478,8 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
     assert!(html.contains("Spawned team chats (1)"), "{html}");
     assert!(html.contains(&format!("href='/dm/{child}/stats'")), "{html}");
 
-    // Memory Tree and Artifacts subpages also carry clickable DM / <Title> / <Section> breadcrumbs.
+    // Memory Tree and Artifacts subpages also carry clickable DM / <Title> / <Section> breadcrumbs
+    // without duplicated in-body Return/Back to DM links.
     for (suffix, section) in [("memory", "Memory Tree"), ("artifacts", "Artifacts")] {
         let subpage = crate::session_http::handle(&mut state, "GET", &format!("/dm/{parent}/{suffix}"), "", "", b"")
             .unwrap()
@@ -485,12 +488,53 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
         assert!(subpage_html.starts_with("HTTP/1.1 200 OK\r\n"), "{subpage_html}");
         assert!(
             subpage_html.contains(&format!(
-                "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a href='/dm/{parent}'>{}</a><span class='slash' aria-hidden='true'>/</span><span>{section}</span></span>",
+                "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a class='header-context-dm' href='/dm/{parent}'>{}</a><span class='slash' aria-hidden='true'>/</span><span>{section}</span></span>",
                 crate::escape(&parent_title)
             )),
             "GET /dm/{{id}}/{suffix} must render DM / <Title> / {section} breadcrumb: {subpage_html}"
         );
+        assert!(
+            !subpage_html.contains("Return to DM") && !subpage_html.contains("Back to DM"),
+            "GET /dm/{{id}}/{suffix} must not duplicate the clickable header breadcrumb: {subpage_html}"
+        );
     }
+
+    // Regression: a DM titled `{{content}}` must never trigger template double-substitution.
+    state.chats.iter_mut().find(|c| c.id == parent).unwrap().name = Some("{{content}}".into());
+    for (target, expected_crumb) in [
+        (
+            format!("/dm/{parent}"),
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>{{content}}</span></span>".to_owned(),
+        ),
+        (
+            chat_stats_url(&parent),
+            format!(
+                "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a class='header-context-dm' href='/dm/{parent}'>{{{{content}}}}</a><span class='slash' aria-hidden='true'>/</span><span>Stats</span></span>"
+            ),
+        ),
+    ] {
+        let reply = String::from_utf8(
+            crate::session_http::handle(&mut state, "GET", &target, "", "", b"")
+                .unwrap()
+                .into_bytes(),
+        )
+        .unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "{target}: {reply}");
+        let header = reply
+            .split_once("<header>")
+            .and_then(|(_, rest)| rest.split_once("</header>"))
+            .expect("rendered header")
+            .0;
+        assert!(
+            header.contains(&expected_crumb),
+            "{target} header must preserve literal {{{{content}}}} title: {header}"
+        );
+        assert!(
+            !header.contains("<section class='chat-stats'>") && !header.contains("class='conversation'"),
+            "{target} header must not contain substituted page body: {header}"
+        );
+    }
+    state.chats.iter_mut().find(|c| c.id == parent).unwrap().name = None;
 
     // Unknown chat returns 404.
     let missing = crate::session_http::handle(&mut state, "GET", "/dm/c-999-0/stats", "", "", b"")

@@ -588,13 +588,17 @@ fn build_chat_stats(state: &crate::State, session: &crate::chat::Session) -> vie
         }
     }
 
-    let titles: std::collections::HashMap<&str, String> = state
-        .chats
-        .iter()
-        .zip(crate::callsigns::all(&state.chats))
-        .filter(|(c, _)| c.id == chat_id || child_stats.contains_key(c.id.as_str()))
-        .map(|(chat, cs)| (chat.id.as_str(), crate::callsigns::label(chat, cs).into_owned()))
-        .collect();
+    let titles: std::collections::HashMap<&str, String> = if child_stats.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        state
+            .chats
+            .iter()
+            .zip(crate::callsigns::all(&state.chats))
+            .filter(|(c, _)| child_stats.contains_key(c.id.as_str()))
+            .map(|(chat, cs)| (chat.id.as_str(), crate::callsigns::label(chat, cs).into_owned()))
+            .collect()
+    };
 
     let mut model_rows: Vec<((String, String, String), StatsBucket)> = by_model.into_iter().collect();
     model_rows.sort_by(|a, b| {
@@ -657,7 +661,6 @@ fn build_chat_stats(state: &crate::State, session: &crate::chat::Session) -> vie
 
     view::ChatStats {
         chat_id: session.id.clone(),
-        title: titles.get(chat_id).cloned().unwrap_or_else(|| session.id.clone()),
         runs,
         summary: to_view_summary(&totals.summary),
         elapsed_ms: totals.elapsed_ms,

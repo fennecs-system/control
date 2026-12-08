@@ -97,14 +97,19 @@ pub fn secondary(view: &str) -> String {
     format!("<aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'>{links}</nav></aside>")
 }
 
+fn crumb_link(href: &str, label: &str, class: Option<&str>) -> String {
+    let class = class.map(|name| format!(" class='{name}'")).unwrap_or_default();
+    format!(
+        "<a{class} href='{}'>{}</a><span class='slash' aria-hidden='true'>/</span>",
+        crate::html::escape(href),
+        crate::html::escape(label)
+    )
+}
+
 fn crumbs(parents: &[(&str, &str)], current: &str) -> String {
     let mut html = String::new();
     for (href, label) in parents {
-        html.push_str(&format!(
-            "<a href='{}'>{}</a><span class='slash' aria-hidden='true'>/</span>",
-            crate::html::escape(href),
-            crate::html::escape(label)
-        ));
+        html.push_str(&crumb_link(href, label, None));
     }
     html.push_str(&format!("<span>{}</span>", crate::html::escape(current)));
     html
@@ -134,8 +139,12 @@ pub fn dm_heading(title: &str) -> String {
 }
 
 pub fn dm_subpage_heading(chat_id: &str, title: &str, section: DmSubpage) -> String {
-    let href = format!("/dm/{chat_id}");
-    crumbs(&[("/dms", "DM"), (href.as_str(), title)], section.label())
+    format!(
+        "{}{}<span>{}</span>",
+        crumb_link("/dms", "DM", None),
+        crumb_link(&control_url_names::dm(chat_id), title, Some("header-context-dm")),
+        crate::html::escape(section.label())
+    )
 }
 
 pub fn heading(view: &str) -> String {
