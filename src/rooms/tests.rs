@@ -182,7 +182,9 @@ fn room_sidebar_scopes_activity_and_keeps_message_chat_links() {
         .and_then(|(_, rest)| rest.split_once("</aside>"))
         .unwrap()
         .0;
-    let (participants, links) = sidebar.split_once("<details class='room-linked-dms'>").unwrap();
+    let (participants, links) = sidebar
+        .split_once("<details class='room-section room-linked-dms'>")
+        .unwrap();
     assert!(page.contains("body-grid rooms-workspace"));
     assert!(page.contains("channel=research' aria-current='page'"));
     assert!(page.contains("An update &lt;script&gt;"));
@@ -820,4 +822,39 @@ fn claim_state_reads_every_saved_status_abandoned_and_blocked_on() {
     for (state, name) in named {
         assert_eq!(StateName::from(state).as_str(), name);
     }
+}
+
+#[test]
+fn room_sidebar_places_consistent_new_dm_action_above_sections() {
+    let mut state = State::default();
+    let (lead, _) = active(&mut state, None);
+    let thread = format!("general/{lead}");
+
+    let channel_page = render(&state, "general");
+    let channel_sidebar = channel_page
+        .split_once("aria-label='Room details'>")
+        .and_then(|(_, rest)| rest.split_once("</aside>"))
+        .unwrap()
+        .0;
+    assert!(
+        channel_sidebar.starts_with(
+            "<form class='room-new-chat' method='post' action='/dms'><input type='hidden' name='room' value='general'><input type='hidden' name='lens' value='none'><button>+ New DM in #general</button></form><section class='room-section'><h2>Active participants</h2>"
+        ),
+        "{channel_sidebar}"
+    );
+    assert!(channel_sidebar.contains("<details class='room-section room-linked-dms'>"));
+    assert!(channel_sidebar.contains("<details class='room-section room-claims-section'>"));
+
+    let thread_page = render(&state, &thread);
+    let thread_sidebar = thread_page
+        .split_once("aria-label='Room details'>")
+        .and_then(|(_, rest)| rest.split_once("</aside>"))
+        .unwrap()
+        .0;
+    assert!(
+        thread_sidebar.contains(&format!(
+            "<form class='room-new-chat' method='post' action='/dms'><input type='hidden' name='room' value='{thread}'><input type='hidden' name='lens' value='none'><button>+ New DM in thread</button></form>"
+        )),
+        "{thread_sidebar}"
+    );
 }
