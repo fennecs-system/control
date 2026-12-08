@@ -101,15 +101,41 @@ fn crumbs(parents: &[(&str, &str)], current: &str) -> String {
     let mut html = String::new();
     for (href, label) in parents {
         html.push_str(&format!(
-            "<a href='{href}'>{label}</a><span class='slash' aria-hidden='true'>/</span>"
+            "<a href='{}'>{}</a><span class='slash' aria-hidden='true'>/</span>",
+            crate::html::escape(href),
+            crate::html::escape(label)
         ));
     }
     html.push_str(&format!("<span>{}</span>", crate::html::escape(current)));
     html
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmSubpage {
+    Artifacts,
+    Memory,
+    Context,
+    Stats,
+}
+
+impl DmSubpage {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Artifacts => "Artifacts",
+            Self::Memory => "Memory Tree",
+            Self::Context => "Context",
+            Self::Stats => "Stats",
+        }
+    }
+}
+
 pub fn dm_heading(title: &str) -> String {
     crumbs(&[("/dms", "DM")], title)
+}
+
+pub fn dm_subpage_heading(chat_id: &str, title: &str, section: DmSubpage) -> String {
+    let href = format!("/dm/{chat_id}");
+    crumbs(&[("/dms", "DM"), (href.as_str(), title)], section.label())
 }
 
 pub fn heading(view: &str) -> String {
@@ -141,7 +167,7 @@ pub fn heading(view: &str) -> String {
         "history" | "runs" => crumbs(&[("/?view=agents", "Bots")], "History"),
         "session" => crumbs(&[], "DM"),
         "session-list" => dm_heading("New DM"),
-        "artifact-page" => crumbs(&[("/dms", "DMs")], "Artifacts"),
+        "artifact-page" => crumbs(&[("/dms", "DM")], "Artifacts"),
         "agents" => crumbs(&[], "Bots"),
         "knowledge" | "knowledge-page" | "editor" => crumbs(&[], "Knowledge"),
         "knowledge-review" => crumbs(&[("/knowledge", "Knowledge")], "Review"),

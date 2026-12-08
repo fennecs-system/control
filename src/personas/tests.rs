@@ -491,6 +491,37 @@ fn personas_page_tucks_advanced_config_and_compiled_prompt_collapsed_by_default(
     }
 }
 
+#[test]
+fn persona_dna_selector_uses_aligned_grid_and_resets_field_label_margin() {
+    let state = State::default();
+    let html = render(&state, "lead", None, None);
+    assert!(
+        html.contains("<fieldset><legend>DNA</legend><div class='library-choices'>"),
+        "Personas DNA choices render inside the DNA fieldset"
+    );
+    assert!(
+        html.contains("<label class='library-choice'><input type='checkbox' name='gene_swarm' checked><span>"),
+        "Selected DNA gene renders checked inside a .library-choice label"
+    );
+    let css = include_str!("../../assets/workspace.css");
+    assert!(
+        css.contains(".persona-definition .library-choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr));gap:8px}"),
+        "Personas DNA choices must lay out in a uniform responsive CSS grid"
+    );
+    assert!(
+        css.contains(".persona-definition .library-choice{margin:0;min-height:36px;min-width:0;"),
+        "Persona DNA choice items must override .persona-definition label margin and keep uniform height"
+    );
+    assert!(
+        css.contains(".persona-definition .library-choice input{flex-shrink:0}"),
+        "Checkbox must not shrink in narrow grid tracks"
+    );
+    assert!(
+        css.contains("@media(max-width:580px){.persona-definition .library-choices{grid-template-columns:1fr}}"),
+        "Narrow mobile screens must stack DNA choices into a single column"
+    );
+}
+
 /// Every header of the persona page, so a change to how it responds cannot
 /// move a byte; the body is the rendered page, passed through unchanged.
 #[test]

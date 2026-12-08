@@ -451,12 +451,21 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
     state.runtime.runs[0].attempts.push(unrecorded_attempt);
     state.runtime.runs[1].attempts.push(child_attempt);
 
-    // Lock-free FILE_PAGES serves GET /dm/{id}/stats.
+    // Lock-free FILE_PAGES serves GET /dm/{id}/stats with the DM / <Title> / Stats breadcrumb.
+    let parent_title = crate::callsigns::name_or_id(&state.chats, &parent).into_owned();
     let response = crate::session_http::handle(&mut state, "GET", &chat_stats_url(&parent), "", "", b"")
         .unwrap()
         .into_bytes();
     let html = String::from_utf8(response).unwrap();
     assert!(html.starts_with("HTTP/1.1 200 OK\r\n"), "{html}");
+    assert!(
+        html.contains(&format!(
+            "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a href='/dm/{parent}'>{}</a><span class='slash' aria-hidden='true'>/</span><span>Stats</span></span>",
+            crate::escape(&parent_title)
+        )),
+        "GET /dm/{{id}}/stats must render DM / <Title> / Stats breadcrumb: {html}"
+    );
+    assert!(!html.contains("<span>Artifacts</span>"), "{html}");
     assert!(!html.contains("class='eyebrow'"), "{html}");
     assert!(html.contains("<b>1/2</b><span>MEASURED ATTEMPTS</span>"), "{html}");
     assert!(html.contains("<b>2000</b><span>INPUT TOKENS</span>"), "{html}");
@@ -466,6 +475,22 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
     assert!(html.contains("Anthropic / Claude · claude-sonnet-4-5"), "{html}");
     assert!(html.contains("Spawned team chats (1)"), "{html}");
     assert!(html.contains(&format!("href='/dm/{child}/stats'")), "{html}");
+
+    // Memory Tree and Artifacts subpages also carry clickable DM / <Title> / <Section> breadcrumbs.
+    for (suffix, section) in [("memory", "Memory Tree"), ("artifacts", "Artifacts")] {
+        let subpage = crate::session_http::handle(&mut state, "GET", &format!("/dm/{parent}/{suffix}"), "", "", b"")
+            .unwrap()
+            .into_bytes();
+        let subpage_html = String::from_utf8(subpage).unwrap();
+        assert!(subpage_html.starts_with("HTTP/1.1 200 OK\r\n"), "{subpage_html}");
+        assert!(
+            subpage_html.contains(&format!(
+                "<span class=\"header-context\"><a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a href='/dm/{parent}'>{}</a><span class='slash' aria-hidden='true'>/</span><span>{section}</span></span>",
+                crate::escape(&parent_title)
+            )),
+            "GET /dm/{{id}}/{suffix} must render DM / <Title> / {section} breadcrumb: {subpage_html}"
+        );
+    }
 
     // Unknown chat returns 404.
     let missing = crate::session_http::handle(&mut state, "GET", "/dm/c-999-0/stats", "", "", b"")

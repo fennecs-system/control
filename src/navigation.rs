@@ -2,9 +2,11 @@
 //! Pure chrome rendering lives in `control_web::navigation`; this module keeps
 //! the state-backed DM picker and live sidebar DM list projections.
 use control_journal::snapshot::Part;
+pub use control_web::navigation::{
+    DmSubpage, bots_toolbar, dm_heading, dm_subpage_heading, heading, managed, new_dm_link, primary, secondary,
+};
 #[cfg(test)]
 use control_web::navigation::{MANAGE, manage_href};
-pub use control_web::navigation::{bots_toolbar, dm_heading, heading, managed, new_dm_link, primary, secondary};
 use std::collections::HashMap;
 
 /// Maximum number of idle/recent root DMs shown in the workspace sidebar when

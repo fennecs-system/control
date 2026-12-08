@@ -175,6 +175,31 @@ fn breadcrumbs_and_integration_subpages_stay_consistent_and_clickable() {
             && escaped.contains("&lt;script&gt;&amp;"),
         "DM breadcrumb title must be HTML-escaped: {escaped}"
     );
+    for (section, label) in [
+        (super::DmSubpage::Stats, "Stats"),
+        (super::DmSubpage::Memory, "Memory Tree"),
+        (super::DmSubpage::Artifacts, "Artifacts"),
+        (super::DmSubpage::Context, "Context"),
+    ] {
+        assert_eq!(
+            super::dm_subpage_heading("c-100-0", "Ebony", section),
+            format!(
+                "<a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><a href='/dm/c-100-0'>Ebony</a><span class='slash' aria-hidden='true'>/</span><span>{label}</span>"
+            )
+        );
+    }
+    let escaped_subpage = super::dm_subpage_heading("c-'\"<1>", "<script>&'\"", super::DmSubpage::Stats);
+    assert!(
+        !escaped_subpage.contains("<script>")
+            && escaped_subpage.contains("href='/dm/c-&#39;&quot;&lt;1&gt;'")
+            && escaped_subpage.contains("&lt;script&gt;&amp;&#39;&quot;</a>")
+            && escaped_subpage.ends_with("<span>Stats</span>"),
+        "DM subpage breadcrumb must HTML-escape both chat_id and title: {escaped_subpage}"
+    );
+    assert_eq!(
+        super::heading("artifact-page"),
+        "<a href='/dms'>DM</a><span class='slash' aria-hidden='true'>/</span><span>Artifacts</span>"
+    );
     assert_eq!(
         super::heading("factory"),
         "<a href='/?view=agents'>Bots</a><span class='slash' aria-hidden='true'>/</span><span>Factory</span>"
