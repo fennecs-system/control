@@ -60,7 +60,7 @@ pub struct Project {
     pub also: Vec<Mount>,
 }
 impl Project {
-    fn needs_approval(&self) -> bool {
+    pub(crate) fn needs_approval(&self) -> bool {
         self.pending || self.grant.is_none()
     }
     /// Every folder this request opens, as (name, path): its own, then `also`.
@@ -784,10 +784,11 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
         let mut names = crate::artifacts::directory_names(source, None)?;
         names.sort();
         // Process regular files before recursing into subdirectories so the
-        // per-directory clone fd is closed before descending (bounding open fds).
+        // per-directory clone fd is closed before descending, and store only
+        // subdirectory names (never open handles) so peak open fds stay O(depth).
         #[cfg(target_os = "macos")]
         let mut destination_fd: Option<fs::File> = None;
-        let mut subdirs: Vec<(std::ffi::OsString, fs::File, bool)> = Vec::new();
+        let mut subdirs: Vec<(std::ffi::OsString, bool)> = Vec::new();
         for name in names {
             if name == "." || name == ".." {
                 continue;
@@ -804,13 +805,19 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                 // openat is relative to the pinned parent and never follows links.
                 // Both dangling and directory links return ELOOP on supported hosts.
                 Err(error) if error.raw_os_error() == Some(libc::ELOOP) => continue,
-                Err(_) => return Err(io::Error::other(format!("Project entry {label} is unreadable"))),
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Project entry {label} is unreadable ({})",
+                        error.kind()
+                    )));
+                }
             };
             let info = input.metadata()?;
             let target = destination.join(&name);
             if info.is_dir() {
+                drop(input);
                 let child_git = git_metadata || matches!(label, ".git" | ".control-git");
-                subdirs.push((name, input, child_git));
+                subdirs.push((name, child_git));
             } else if info.is_file() {
                 #[cfg(target_os = "macos")]
                 {
@@ -873,7 +880,23 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
         }
         #[cfg(target_os = "macos")]
         drop(destination_fd);
-        for (name, input, child_git) in subdirs {
+        for (name, child_git) in subdirs {
+            let label = name.to_str().unwrap_or_default();
+            let input = match crate::artifacts::diff_open_child(source, &name) {
+                Ok(input) => input,
+                Err(error) if error.raw_os_error() == Some(libc::ELOOP) => continue,
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Project entry {label} is unreadable ({})",
+                        error.kind()
+                    )));
+                }
+            };
+            if !input.metadata()?.is_dir() {
+                return Err(io::Error::other(
+                    "Project files changed while being copied; retry after saving the folder",
+                ));
+            }
             walk(
                 &input,
                 &destination.join(&name),
@@ -882,6 +905,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                 child_git,
                 durability,
             )?;
+            drop(input);
         }
         if durability == Durability::Checkpoint {
             crate::artifacts::fsync_file(&fs::File::open(destination)?)?;

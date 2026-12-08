@@ -1781,3 +1781,65 @@ fn approval_returns_the_import_as_a_job_and_a_refused_start_is_shown_for_retry()
     );
     assert!(project.grant.is_none());
 }
+
+/// Regression test for EMFILE under macOS launchd's 256-fd soft limit when
+/// copying wide directories such as `.git/objects/00..ff` (258+ siblings).
+#[test]
+fn copy_tree_and_working_copy_bound_open_fds_across_300_sibling_subdirs() {
+    let fixture = Fixture::new();
+    let source = fixture.source();
+    let git_objects = source.join(".git/objects");
+    let regular_parent = source.join("shards");
+    fs::create_dir_all(&git_objects).unwrap();
+    fs::create_dir_all(&regular_parent).unwrap();
+
+    // 300 sibling subdirectories under `.git/objects` (00..ff + info + pack + extra)
+    // and 300 under a regular directory, each containing a file.
+    let mut git_names: Vec<String> = (0u8..=255).map(|b| format!("{b:02x}")).collect();
+    git_names.push("info".into());
+    git_names.push("pack".into());
+    for i in 0..42 {
+        git_names.push(format!("extra-{i:02}"));
+    }
+    assert_eq!(git_names.len(), 300);
+
+    for name in &git_names {
+        let dir = git_objects.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("entry.dat"), format!("git-{name}")).unwrap();
+    }
+    for i in 0..300 {
+        let dir = regular_parent.join(format!("dir-{i:03}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("payload.txt"), format!("payload-{i:03}")).unwrap();
+    }
+    // Symlink sibling must still be skipped safely via O_NOFOLLOW (ELOOP).
+    std::os::unix::fs::symlink(fixture.0.as_path(), regular_parent.join("escape-link")).unwrap();
+
+    let checkpoint_dest = fixture.0.join("checkpoint");
+    copy_tree(&source, &checkpoint_dest, true).expect("copy_tree succeeds across 300 sibling subdirs");
+    for name in &git_names {
+        assert_eq!(
+            fs::read_to_string(checkpoint_dest.join(".git/objects").join(name).join("entry.dat")).unwrap(),
+            format!("git-{name}")
+        );
+    }
+    for i in 0..300 {
+        assert_eq!(
+            fs::read_to_string(checkpoint_dest.join("shards").join(format!("dir-{i:03}/payload.txt"))).unwrap(),
+            format!("payload-{i:03}")
+        );
+    }
+    assert!(!checkpoint_dest.join("shards/escape-link").exists());
+
+    let working_dest = fixture.0.join("working");
+    copy_working(&source, &working_dest).expect("copy_working succeeds across 300 sibling subdirs");
+    for i in 0..300 {
+        assert_eq!(
+            fs::read_to_string(working_dest.join("shards").join(format!("dir-{i:03}/payload.txt"))).unwrap(),
+            format!("payload-{i:03}")
+        );
+    }
+    assert!(!working_dest.join("shards/escape-link").exists());
+    assert!(!working_dest.join(".git").exists());
+}

@@ -9,6 +9,7 @@
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>ExitTimeOut</key><integer>60</integer>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
   <key>StandardOutPath</key><string>@CONTROL_STATE_DIR@/web.log</string>
   <key>StandardErrorPath</key><string>@CONTROL_STATE_DIR@/web-error.log</string>
 </dict></plist>

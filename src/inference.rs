@@ -472,6 +472,35 @@ impl Gates {
                 ));
             }
         }
+        for chat in &state.chats {
+            if let Some(project) = chat.project.as_ref().filter(|p| p.needs_approval()) {
+                let mount = if project.name.is_empty() {
+                    "/workspace".to_owned()
+                } else {
+                    format!("/workspace/{}", project.name)
+                };
+                let summary = if project.also.is_empty() {
+                    format!("{} → {mount}", project.path)
+                } else {
+                    format!("{} → {mount} (+{} more)", project.path, project.also.len())
+                };
+                items.push(crate::identity::Unchecked::new(
+                    chat.actor.clone(),
+                    json!({
+                        "kind": "folder",
+                        "id": project.request,
+                        "request": project.request,
+                        "chat_id": chat.id,
+                        "chat": chat.id,
+                        "path": project.path,
+                        "name": project.name,
+                        "subject": project.path,
+                        "detail": mount,
+                        "summary": summary,
+                    }),
+                ));
+            }
+        }
         for (chat_id, port) in crate::ports::pending_all(&state.ports) {
             items.push(crate::identity::Unchecked::new(
                 actor_for(Some(chat_id.as_str())),

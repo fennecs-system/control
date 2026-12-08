@@ -293,3 +293,88 @@ fn chat_model_sets_and_resets_without_slash_commands_and_validates_inputs() {
         assert!(chat_model(&mut state, &bad).is_err(), "must reject {bad}");
     }
 }
+
+#[test]
+fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_approve() {
+    fn call_tool(state: &mut State, name: &str, arguments: Value) -> Value {
+        let response = crate::session_http::rpc_with(
+            state,
+            |_: &mut State| Ok(()),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            }),
+        );
+        assert_ne!(
+            response["result"]["isError"], true,
+            "tool {name} returned error: {response}"
+        );
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+
+    // 1) Request a staged folder via `control.project.request`.
+    let requested = call_tool(
+        &mut state,
+        "control.project.request",
+        json!({"id": chat, "path": "/tmp/demo-project"}),
+    );
+    assert_eq!(requested["approval_required"], true);
+    let request_id = requested["request"].as_str().unwrap().to_owned();
+
+    // 2) `control.gates.list` surfaces the pending folder request.
+    let listed = call_tool(&mut state, "control.gates.list", json!({}));
+    assert_eq!(listed["count"], 1);
+    let gate = &listed["gates"][0];
+    assert_eq!(gate["kind"], "folder");
+    assert_eq!(gate["chat"], chat);
+    assert_eq!(gate["chat_id"], chat);
+    assert_eq!(gate["request"], request_id);
+    assert_eq!(gate["id"], request_id);
+    assert_eq!(gate["path"], "/tmp/demo-project");
+    assert_eq!(gate["name"], "demo-project");
+    assert!(gate["summary"].as_str().unwrap().contains("/tmp/demo-project"));
+
+    // 3) Dismissing the folder gate removes it from `control.gates.list`.
+    let store = Store::new(state);
+    let spawner = crate::test_support::threads();
+    let mut effects = Vec::new();
+    let dismissed = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "folder", "chat": chat, "request": request_id, "decision": "dismiss"}),
+        &mut effects,
+        crate::store::scripted::durable,
+    )
+    .expect("dismiss succeeds");
+    assert_eq!(dismissed["ok"], true);
+    assert_eq!(dismissed["decision"], "dismiss");
+
+    let mut state = store.guard().unwrap().clone();
+    let after_dismiss = call_tool(&mut state, "control.gates.list", json!({}));
+    assert_eq!(after_dismiss["count"], 0);
+    assert_eq!(after_dismiss["gates"].as_array().unwrap().len(), 0);
+
+    // 4) Request again, then mark approved -> disappears from `control.gates.list`.
+    let requested_again = call_tool(
+        &mut state,
+        "control.project.request",
+        json!({"id": chat, "path": "/tmp/demo-project-2"}),
+    );
+    let req2 = requested_again["request"].as_str().unwrap().to_owned();
+    let listed_again = call_tool(&mut state, "control.gates.list", json!({}));
+    assert_eq!(listed_again["count"], 1);
+    assert_eq!(listed_again["gates"][0]["request"], req2);
+
+    let project = state.chats[0].project.as_mut().unwrap();
+    project.pending = false;
+    project.grant = Some("grant-1".into());
+    let after_approve = call_tool(&mut state, "control.gates.list", json!({}));
+    assert_eq!(after_approve["count"], 0);
+    assert_eq!(after_approve["gates"].as_array().unwrap().len(), 0);
+}
