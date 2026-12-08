@@ -31,6 +31,14 @@ impl Api for Mock {
         }
         Ok(self.response.clone())
     }
+
+    fn post_no_content(&self, path: &str, body: Value) -> io::Result<()> {
+        self.calls.borrow_mut().push(("POST".into(), path.into(), Some(body)));
+        if self.reject_write {
+            return Err(io::Error::other("GitHub rejected the workflow dispatch (HTTP 422)"));
+        }
+        Ok(())
+    }
 }
 fn merge() -> Operation {
     Operation::Merge {
@@ -221,4 +229,148 @@ fn write_authority_is_lost_when_a_handoff_or_decision_is_staged() {
     )
     .unwrap();
     assert!(!binding.allow_merge, "old bindings must not acquire merge permission");
+    assert!(
+        !binding.allow_dispatch,
+        "old bindings must not acquire workflow dispatch permission"
+    );
+}
+
+#[test]
+fn workflow_dispatch_validates_inputs_enforces_opt_in_and_posts_to_expected_endpoint() {
+    let api = Mock::new(Value::Null);
+    let mut inputs = BTreeMap::new();
+    inputs.insert("environment".into(), "staging".into());
+    inputs.insert("dry_run".into(), "true".into());
+    let req = WorkflowDispatchInput {
+        workflow: "deploy-staging.yml".into(),
+        git_ref: None,
+        repository: None,
+        inputs: inputs.clone(),
+    };
+
+    // Opt-in guard stops before any network request.
+    assert!(dispatch_workflow(&api, "example/secondary", "release", false, &req).is_err());
+    assert!(api.calls.borrow().is_empty());
+
+    // Valid dispatch defaults ref to the repository's base branch and posts exact payload.
+    let result = dispatch_workflow(&api, "example/secondary", "release", true, &req).unwrap();
+    assert_eq!(result["repository"], "example/secondary");
+    assert_eq!(result["workflow"], "deploy-staging.yml");
+    assert_eq!(result["ref"], "release");
+    assert_eq!(result["dispatched"], true);
+    assert_eq!(api.calls.borrow().len(), 1);
+    assert_eq!(
+        api.calls.borrow()[0],
+        (
+            "POST".into(),
+            "/repos/example/secondary/actions/workflows/deploy-staging.yml/dispatches".into(),
+            Some(json!({
+                "ref": "release",
+                "inputs": {"dry_run": "true", "environment": "staging"}
+            }))
+        )
+    );
+
+    // Explicit ref overrides base branch.
+    let explicit = WorkflowDispatchInput {
+        workflow: "ci.yaml".into(),
+        git_ref: Some("feat/multi-repo".into()),
+        repository: Some("example/secondary".into()),
+        inputs: BTreeMap::new(),
+    };
+    let result = dispatch_workflow(&api, "example/secondary", "main", true, &explicit).unwrap();
+    assert_eq!(result["ref"], "feat/multi-repo");
+
+    // Non-204 failure is surfaced without retrying.
+    let mut failing = Mock::new(Value::Null);
+    failing.reject_write = true;
+    assert!(dispatch_workflow(&failing, "example/secondary", "main", true, &explicit).is_err());
+    assert_eq!(failing.calls.borrow().len(), 1);
+}
+
+#[test]
+fn workflow_dispatch_rejects_path_traversal_bad_refs_and_oversized_inputs() {
+    let api = Mock::new(Value::Null);
+    for bad_workflow in [
+        "",
+        ".",
+        "..",
+        "../evil.yml",
+        "a/b.yml",
+        "a..b.yml",
+        "ci.yml?ref=x",
+        "bad space.yml",
+        &"a".repeat(129),
+    ] {
+        let req = WorkflowDispatchInput {
+            workflow: bad_workflow.into(),
+            git_ref: Some("main".into()),
+            repository: None,
+            inputs: BTreeMap::new(),
+        };
+        assert!(
+            dispatch_workflow(&api, "example/project", "main", true, &req).is_err(),
+            "workflow must be rejected: {bad_workflow:?}"
+        );
+    }
+
+    for bad_ref in [
+        "",
+        "main branch",
+        "main\nnext",
+        "main\x00",
+        "a..b",
+        "/leading",
+        "trailing/",
+        &"r".repeat(257),
+    ] {
+        let req = WorkflowDispatchInput {
+            workflow: "ci.yml".into(),
+            git_ref: Some(bad_ref.into()),
+            repository: None,
+            inputs: BTreeMap::new(),
+        };
+        assert!(
+            dispatch_workflow(&api, "example/project", "main", true, &req).is_err(),
+            "ref must be rejected: {bad_ref:?}"
+        );
+    }
+
+    // > 10 entries rejected.
+    let too_many: BTreeMap<String, String> = (0..11).map(|i| (format!("k{i}"), "v".into())).collect();
+    let req = WorkflowDispatchInput {
+        workflow: "ci.yml".into(),
+        git_ref: Some("main".into()),
+        repository: None,
+        inputs: too_many,
+    };
+    assert!(dispatch_workflow(&api, "example/project", "main", true, &req).is_err());
+
+    // Oversized key, bad key, oversized value, and control char value rejected.
+    for (k, v) in [
+        ("".to_owned(), "v".to_owned()),
+        ("bad key".to_owned(), "v".to_owned()),
+        ("k".repeat(65), "v".to_owned()),
+        ("ok".to_owned(), "v".repeat(1025)),
+        ("ok".to_owned(), "bad\x07val".to_owned()),
+    ] {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(k.clone(), v.clone());
+        let req = WorkflowDispatchInput {
+            workflow: "ci.yml".into(),
+            git_ref: Some("main".into()),
+            repository: None,
+            inputs,
+        };
+        assert!(
+            dispatch_workflow(&api, "example/project", "main", true, &req).is_err(),
+            "input ({k:?}, len={}) must be rejected",
+            v.len()
+        );
+    }
+
+    assert!(
+        api.calls.borrow().is_empty(),
+        "validation must fail before any API call"
+    );
 }

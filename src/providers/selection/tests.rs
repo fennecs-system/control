@@ -76,8 +76,10 @@ fn chat_selection_is_durable_does_not_wake_models_and_preserves_active_turns() {
     crate::chat::send(&mut state, &chat, "/model default", "test").unwrap();
     assert_eq!(state.runtime.runs[0].target.backend, Backend::Claude);
     assert!(crate::chat::send(&mut state, &chat, "/model unavailable", "test").is_err());
-    let restored: crate::State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    assert_eq!(restored.chats[0].model.as_ref().unwrap().backend, Backend::Codex);
+    let mut restored: crate::State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(restored.chats[0].model.is_none());
+    crate::chat::send(&mut restored, &chat, "Follow node default", "test").unwrap();
+    assert_eq!(restored.runtime.runs.last().unwrap().target.backend, Backend::Codex);
     let conversation = crate::conversation::Conversation::of(&state, &state.chats[0]);
     for index in [0, 1, 3] {
         assert_eq!(conversation.entry(index).unwrap().render(), "");
@@ -522,4 +524,89 @@ fn the_operator_chooses_an_api_key_and_agents_inherit_it_but_never_reach_another
         Some("codex+default:gpt-6.1-sol"),
     );
     assert!(subscription.unwrap().account.is_implicit());
+}
+
+#[test]
+fn slash_model_and_mcp_chat_model_share_reset_semantics_and_roll_back_on_save_failure() {
+    use serde_json::json;
+
+    let mut state = crate::State::default();
+    state
+        .runtime
+        .models
+        .push(Model::captured(Backend::Claude, "reviewer".into()));
+    let slash_chat = crate::chat::create(&mut state);
+    let mcp_chat = crate::chat::create(&mut state);
+
+    // Both surfaces set the exact same explicit model state.
+    crate::session_http::change_with_save(
+        &mut state,
+        "control.chat.send",
+        &json!({"id": slash_chat, "message": "/model claude:reviewer"}),
+        |_: &mut crate::State| Ok(()),
+    )
+    .unwrap();
+    crate::session_http::change_with_save(
+        &mut state,
+        "control.chat.model",
+        &json!({"id": mcp_chat, "model": "claude:reviewer"}),
+        |_: &mut crate::State| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(state.chats[0].model, state.chats[1].model);
+    assert_eq!(
+        state.chats[0].model,
+        Some(Model::captured(Backend::Claude, "reviewer".into()))
+    );
+
+    // Failed persistence rolls back both /model default and control.chat.model { model: null }.
+    let before = serde_json::to_vec(&state).unwrap();
+    assert!(
+        crate::session_http::change_with_save(
+            &mut state,
+            "control.chat.send",
+            &json!({"id": slash_chat, "message": "/model default"}),
+            |_: &mut crate::State| Err(std::io::Error::other("disk full")),
+        )
+        .is_err()
+    );
+    assert_eq!(serde_json::to_vec(&state).unwrap(), before);
+    assert!(
+        crate::session_http::change_with_save(
+            &mut state,
+            "control.chat.model",
+            &json!({"id": mcp_chat, "model": null}),
+            |_: &mut crate::State| Err(std::io::Error::other("disk full")),
+        )
+        .is_err()
+    );
+    assert_eq!(serde_json::to_vec(&state).unwrap(), before);
+
+    // Equivalent resets clear session.model to None on both surfaces.
+    crate::session_http::change_with_save(
+        &mut state,
+        "control.chat.send",
+        &json!({"id": slash_chat, "message": "/model default"}),
+        |_: &mut crate::State| Ok(()),
+    )
+    .unwrap();
+    crate::session_http::change_with_save(
+        &mut state,
+        "control.chat.model",
+        &json!({"id": mcp_chat, "model": null}),
+        |_: &mut crate::State| Ok(()),
+    )
+    .unwrap();
+    assert!(state.chats[0].model.is_none());
+    assert!(state.chats[1].model.is_none());
+
+    // After changing the node default, both reset chats follow the new default identically.
+    state.runtime.backend = Backend::Claude;
+    state.runtime.model = Some("reviewer".into());
+    crate::chat::send(&mut state, &slash_chat, "Slash turn", "test").unwrap();
+    crate::chat::send(&mut state, &mcp_chat, "MCP turn", "test").unwrap();
+    assert_eq!(state.runtime.runs[0].target.backend, Backend::Claude);
+    assert_eq!(state.runtime.runs[0].target.model.as_deref(), Some("reviewer"));
+    assert_eq!(state.runtime.runs[1].target.backend, Backend::Claude);
+    assert_eq!(state.runtime.runs[1].target.model.as_deref(), Some("reviewer"));
 }

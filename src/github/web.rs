@@ -6,7 +6,8 @@
 //! This module reads only vault metadata (`list()`) to display presence/tier
 //! and delegates merges to `super::operations::operator_merge`.
 use super::{
-    Configuration, CredentialSource, DEFAULT_SSH_SECRET, DEFAULT_TOKEN_SECRET, configuration, save_configuration,
+    Configuration, CredentialSource, DEFAULT_SSH_SECRET, DEFAULT_TOKEN_SECRET, RepositoryBinding, add_repository,
+    configuration, remove_repository, save_configuration,
 };
 use crate::node_secrets::{NodeSecrets, Standing};
 use crate::pages::shell;
@@ -20,12 +21,14 @@ use std::io;
 
 const PAGE: &str = "/github";
 const CONFIGURE: &str = view::CONFIGURE;
+const REPO_ADD: &str = view::REPO_ADD;
+const REPO_REMOVE: &str = view::REPO_REMOVE;
 const MERGE: &str = view::MERGE;
 const UNLOCK: &str = "/github/unlock";
 
 pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8]) -> Option<Response> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if !matches!(path, PAGE | CONFIGURE | MERGE | UNLOCK) {
+    if !matches!(path, PAGE | CONFIGURE | REPO_ADD | REPO_REMOVE | MERGE | UNLOCK) {
         return None;
     }
     let response = match (method, path) {
@@ -34,6 +37,8 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
             let tab = view::Tab::parse(params.get("tab").map(String::as_str));
             let notice = match params.get("ok").map(String::as_str) {
                 Some("configured") => Some(Notice::Ok("Saved GitHub repository binding.".to_owned())),
+                Some("repo_added") => Some(Notice::Ok("Authorized GitHub repository.".to_owned())),
+                Some("repo_removed") => Some(Notice::Ok("Removed GitHub repository binding.".to_owned())),
                 Some("secret_saved") => Some(Notice::Ok("Saved credential to secrets vault.".to_owned())),
                 Some("unlocked") => Some(Notice::Ok("Standard vault tier unlocked.".to_owned())),
                 Some("merged") => Some(Notice::Ok("Pull request merged.".to_owned())),
@@ -46,6 +51,30 @@ pub(crate) fn http(secrets: &NodeSecrets, method: &str, target: &str, body: &[u8
             let fields = crate::fields(&String::from_utf8_lossy(body));
             match configure_from_form(&fields) {
                 Ok(()) => redirect("/github?ok=configured"),
+                Err(error) => render_page(
+                    secrets,
+                    view::Tab::Repository,
+                    "400 Bad Request",
+                    Some(Notice::Error(error.to_string())),
+                ),
+            }
+        }
+        ("POST", REPO_ADD) => {
+            let fields = crate::fields(&String::from_utf8_lossy(body));
+            match add_repo_from_form(&fields) {
+                Ok(()) => redirect("/github?tab=repository&ok=repo_added"),
+                Err(error) => render_page(
+                    secrets,
+                    view::Tab::Repository,
+                    "400 Bad Request",
+                    Some(Notice::Error(error.to_string())),
+                ),
+            }
+        }
+        ("POST", REPO_REMOVE) => {
+            let fields = crate::fields(&String::from_utf8_lossy(body));
+            match remove_repo_from_form(&fields) {
+                Ok(()) => redirect("/github?tab=repository&ok=repo_removed"),
                 Err(error) => render_page(
                     secrets,
                     view::Tab::Repository,
@@ -143,6 +172,15 @@ fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
         other => Some(other.to_owned()),
     };
     let allow_merge = field("allow_merge") == "yes";
+    let allow_dispatch = field("allow_dispatch") == "yes";
+    let repositories = existing
+        .map(|cfg| {
+            cfg.repositories
+                .into_iter()
+                .filter(|entry| !entry.repository.eq_ignore_ascii_case(repository))
+                .collect()
+        })
+        .unwrap_or_default();
     let config = Configuration {
         repository: repository.to_owned(),
         source_root: crate::config::source_root()?,
@@ -151,7 +189,41 @@ fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
         ssh_secret,
         base: base.to_owned(),
         allow_merge,
+        allow_dispatch,
+        repositories,
     };
+    save_configuration(&config)
+}
+
+fn add_repo_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
+    let field = |name: &str| fields.get(name).map(|v| v.trim()).unwrap_or("");
+    let mut config = configuration()?
+        .ok_or_else(|| io::Error::other("Bind a primary repository first before adding additional repositories."))?;
+    let binding = RepositoryBinding {
+        repository: field("repository").to_owned(),
+        base: match field("base") {
+            "" => "main".to_owned(),
+            other => other.to_owned(),
+        },
+        token_secret: match field("token_secret") {
+            "" => None,
+            other => Some(other.to_owned()),
+        },
+        ssh_secret: match field("ssh_secret") {
+            "" => None,
+            other => Some(other.to_owned()),
+        },
+        allow_merge: field("allow_merge") == "yes",
+        allow_dispatch: field("allow_dispatch") == "yes",
+    };
+    add_repository(&mut config, binding)?;
+    save_configuration(&config)
+}
+
+fn remove_repo_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
+    let repository = fields.get("repository").map(|v| v.trim()).unwrap_or("");
+    let mut config = configuration()?.ok_or_else(|| io::Error::other("GitHub binding is not configured."))?;
+    remove_repository(&mut config, repository)?;
     save_configuration(&config)
 }
 
@@ -172,12 +244,17 @@ fn merge_from_form(
         "rebase" => MergeMethod::Rebase,
         _ => return Err(io::Error::other("Choose squash, merge or rebase.")),
     };
+    let repository = match field("repository") {
+        "" => None,
+        other => Some(other.to_owned()),
+    };
     super::operations::operator_merge_typed(
         secrets,
         super::operations::MergeInput {
             pull_request,
             expected_head_sha,
             method,
+            repository,
         },
     )
 }
@@ -196,6 +273,8 @@ pub(crate) struct GitView {
     pub(crate) ssh_secret: Option<String>,
     pub(crate) ssh_stored: Option<Tier>,
     pub(crate) allow_merge: bool,
+    pub(crate) allow_dispatch: bool,
+    pub(crate) repositories: Vec<view::RepoEntry>,
     pub(crate) notice: Option<Notice>,
 }
 
@@ -204,26 +283,56 @@ impl GitView {
         let now = UnixSeconds(crate::config::unix_seconds());
         let standing = secrets.standing(now);
         let config = configuration().ok().flatten();
-        let (repository, base, token_secret, token_file_legacy, ssh_secret, allow_merge) = match config {
-            Some(cfg) => {
-                let (secret, file) = match cfg.credential() {
-                    Ok(CredentialSource::Vault(name)) => (name.as_str().to_owned(), None),
-                    Ok(CredentialSource::File(path)) => {
-                        (DEFAULT_TOKEN_SECRET.to_owned(), Some(path.display().to_string()))
-                    }
-                    Err(_) => (DEFAULT_TOKEN_SECRET.to_owned(), None),
-                };
-                (cfg.repository, cfg.base, secret, file, cfg.ssh_secret, cfg.allow_merge)
-            }
-            None => (
-                String::new(),
-                "main".to_owned(),
-                DEFAULT_TOKEN_SECRET.to_owned(),
-                None,
-                None,
-                false,
-            ),
-        };
+        let (repository, base, token_secret, token_file_legacy, ssh_secret, allow_merge, allow_dispatch, repositories) =
+            match config {
+                Some(cfg) => {
+                    let (secret, file) = match cfg.credential() {
+                        Ok(CredentialSource::Vault(name)) => (name.as_str().to_owned(), None),
+                        Ok(CredentialSource::File(path)) => {
+                            (DEFAULT_TOKEN_SECRET.to_owned(), Some(path.display().to_string()))
+                        }
+                        Err(_) => (DEFAULT_TOKEN_SECRET.to_owned(), None),
+                    };
+                    let repos: Vec<view::RepoEntry> = cfg
+                        .authorized_repositories()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, entry)| view::RepoEntry {
+                            repository: entry.repository,
+                            base: entry.base,
+                            token_secret: (idx > 0 && entry.token_secret != cfg.token_secret)
+                                .then_some(entry.token_secret)
+                                .flatten(),
+                            ssh_secret: (idx > 0 && entry.ssh_secret != cfg.ssh_secret)
+                                .then_some(entry.ssh_secret)
+                                .flatten(),
+                            allow_merge: entry.allow_merge,
+                            allow_dispatch: entry.allow_dispatch,
+                            primary: idx == 0,
+                        })
+                        .collect();
+                    (
+                        cfg.repository,
+                        cfg.base,
+                        secret,
+                        file,
+                        cfg.ssh_secret,
+                        cfg.allow_merge,
+                        cfg.allow_dispatch,
+                        repos,
+                    )
+                }
+                None => (
+                    String::new(),
+                    "main".to_owned(),
+                    DEFAULT_TOKEN_SECRET.to_owned(),
+                    None,
+                    None,
+                    false,
+                    false,
+                    Vec::new(),
+                ),
+            };
         let entries = secrets.store().and_then(|store| store.list().ok());
         let vault_available = entries.is_some();
         let find_tier = |target: &str| {
@@ -246,6 +355,8 @@ impl GitView {
             ssh_stored: find_tier(ssh_lookup),
             ssh_secret,
             allow_merge,
+            allow_dispatch,
+            repositories,
             notice,
         }
     }
@@ -281,6 +392,8 @@ impl GitView {
             ssh_stored: map_tier(self.ssh_stored),
             default_ssh_secret: DEFAULT_SSH_SECRET,
             allow_merge: self.allow_merge,
+            allow_dispatch: self.allow_dispatch,
+            repositories: self.repositories.clone(),
             notice,
         };
         shell("integrations", &page.render_body())

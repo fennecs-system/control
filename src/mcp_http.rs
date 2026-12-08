@@ -98,13 +98,14 @@ pub(crate) fn handle_with_effects(
     if method == "POST"
         && request.as_ref().is_some_and(|request| {
             request["method"] == "tools/call"
-                && request["params"]["name"] == "control.chat.send"
-                && request["params"]["arguments"]["message"]
-                    .as_str()
-                    .is_some_and(|message| {
-                        control_context::commands::tail(message.trim(), control_context::commands::Kind::Model)
-                            .is_some()
-                    })
+                && (request["params"]["name"] == "control.chat.model"
+                    || (request["params"]["name"] == "control.chat.send"
+                        && request["params"]["arguments"]["message"]
+                            .as_str()
+                            .is_some_and(|message| {
+                                control_context::commands::tail(message.trim(), control_context::commands::Kind::Model)
+                                    .is_some()
+                            })))
         })
     {
         crate::providers::accounts::refresh(shared);

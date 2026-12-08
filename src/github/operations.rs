@@ -247,6 +247,8 @@ pub(crate) struct MergeInput {
     pub(crate) expected_head_sha: String,
     #[serde(default)]
     pub(crate) method: control_context::github::MergeMethod,
+    #[serde(default)]
+    pub(crate) repository: Option<String>,
 }
 
 /// Typed merge result so callers do not probe untyped JSON shapes.
@@ -273,13 +275,14 @@ pub(crate) fn operator_merge_typed(
     let config = configuration()?.ok_or_else(|| {
         io::Error::other("Configure GitHub tools at /github or with control github configure before merging")
     })?;
-    if !config.allow_merge {
+    let target = config.resolve_repository(input.repository.as_deref())?;
+    if !target.allow_merge {
         return Err(io::Error::other(
-            "Merge is disabled in this node's GitHub binding; enable allow_merge at /github or with --allow-merge",
+            "Merge is disabled in this repository's GitHub binding; enable allow_merge at /github or with --allow-merge",
         ));
     }
-    let rest = Rest::new(secrets, &config)?;
-    let raw = mutate(&rest, &config.repository, &config.base, config.allow_merge, &operation)?;
+    let rest = Rest::for_repository(secrets, &target)?;
+    let raw = mutate(&rest, &target.repository, &target.base, target.allow_merge, &operation)?;
     let already_merged = raw["result"]["already_merged"] == true || raw["already_merged"] == true;
     Ok(MergeOutcome { already_merged, raw })
 }
@@ -289,6 +292,143 @@ pub(crate) fn operator_merge_typed(
 /// preflight, exact-SHA, base-branch, and non-draft guards as `control_github_write`.
 pub(crate) fn operator_merge(secrets: &crate::node_secrets::NodeSecrets, input: MergeInput) -> io::Result<Value> {
     operator_merge_typed(secrets, input).map(|outcome| outcome.raw)
+}
+
+const MAX_DISPATCH_INPUTS: usize = 10;
+const MAX_DISPATCH_KEY_LEN: usize = 64;
+const MAX_DISPATCH_VALUE_LEN: usize = 1024;
+
+/// Typed input for `control.github.workflow_dispatch` and `control github dispatch`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkflowDispatchInput {
+    pub(crate) workflow: String,
+    #[serde(rename = "ref", default)]
+    pub(crate) git_ref: Option<String>,
+    #[serde(default)]
+    pub(crate) repository: Option<String>,
+    #[serde(default)]
+    pub(crate) inputs: BTreeMap<String, String>,
+}
+
+fn valid_workflow(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value != "."
+        && value != ".."
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_git_ref(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && !value.contains("..")
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn validate_dispatch_inputs(inputs: &BTreeMap<String, String>) -> io::Result<()> {
+    if inputs.len() > MAX_DISPATCH_INPUTS {
+        return Err(io::Error::other("Workflow dispatch accepts at most 10 input entries"));
+    }
+    for (key, value) in inputs {
+        if key.is_empty()
+            || key.len() > MAX_DISPATCH_KEY_LEN
+            || key.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(io::Error::other(
+                "Workflow input keys must be 1–64 non-whitespace, non-control characters",
+            ));
+        }
+        if value.len() > MAX_DISPATCH_VALUE_LEN || value.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+            return Err(io::Error::other(
+                "Workflow input values must be at most 1024 bytes without control characters",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_dispatch_request(input: &WorkflowDispatchInput) -> io::Result<()> {
+    if !valid_workflow(&input.workflow) {
+        return Err(io::Error::other(
+            "Workflow must be 1–128 characters of [A-Za-z0-9._-] without path traversal",
+        ));
+    }
+    if let Some(git_ref) = input.git_ref.as_deref()
+        && !valid_git_ref(git_ref)
+    {
+        return Err(io::Error::other(
+            "Git ref must be 1–256 non-whitespace, non-control characters without path traversal",
+        ));
+    }
+    validate_dispatch_inputs(&input.inputs)
+}
+
+fn dispatch_workflow(
+    api: &impl Api,
+    repo: &str,
+    base: &str,
+    allow_dispatch: bool,
+    input: &WorkflowDispatchInput,
+) -> io::Result<Value> {
+    if !repository(repo) {
+        return Err(io::Error::other("Invalid repository binding"));
+    }
+    validate_dispatch_request(input)?;
+    let git_ref = input.git_ref.as_deref().unwrap_or(base);
+    if !valid_git_ref(git_ref) {
+        return Err(io::Error::other(
+            "Git ref must be 1–256 non-whitespace, non-control characters without path traversal",
+        ));
+    }
+    if !allow_dispatch {
+        return Err(io::Error::other(
+            "Workflow dispatch is disabled in this repository's GitHub binding; enable allow_dispatch at /github or with --allow-dispatch",
+        ));
+    }
+    let path = request_path(
+        repo,
+        &format!("actions/workflows/{}/dispatches", encoded(&input.workflow)),
+    );
+    let body = json!({
+        "ref": git_ref,
+        "inputs": input.inputs,
+    });
+    api.post_no_content(&path, body)?;
+    Ok(json!({
+        "repository": repo,
+        "workflow": input.workflow,
+        "ref": git_ref,
+        "inputs": input.inputs,
+        "dispatched": true,
+        "notice": "Explicit external effect; workflow dispatch was accepted (HTTP 204). Inspect GitHub Actions runs to observe execution."
+    }))
+}
+
+/// Direct operator workflow dispatch (from `/mcp` `control.github.workflow_dispatch`
+/// or CLI `control github dispatch`) using the node's vault-backed GitHub binding.
+pub(crate) fn operator_dispatch_workflow(
+    secrets: &crate::node_secrets::NodeSecrets,
+    input: WorkflowDispatchInput,
+) -> io::Result<Value> {
+    validate_dispatch_request(&input)?;
+    let _guard = MUTATION
+        .try_lock()
+        .map_err(|_| io::Error::other("A GitHub mutation is already running; inspect remote state before retrying"))?;
+    let config = configuration()?.ok_or_else(|| {
+        io::Error::other("Configure GitHub tools at /github or with control github configure before dispatching")
+    })?;
+    let target = config.resolve_repository(input.repository.as_deref())?;
+    if !target.allow_dispatch {
+        return Err(io::Error::other(
+            "Workflow dispatch is disabled in this repository's GitHub binding; enable allow_dispatch at /github or with --allow-dispatch",
+        ));
+    }
+    let rest = Rest::for_repository(secrets, &target)?;
+    dispatch_workflow(&rest, &target.repository, &target.base, target.allow_dispatch, &input)
 }
 
 #[cfg(test)]

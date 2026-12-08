@@ -304,6 +304,7 @@ impl Hive {
                             "control_github_read"
                                 | "control_github_write"
                                 | "control.github.merge_pr"
+                                | "control.github.workflow_dispatch"
                                 | "control.google"
                                 | "control.secrets"
                                 | "control_google_doc"

@@ -238,3 +238,53 @@ fn usage_and_knowledge_save_cli_parsers_map_to_canonical_mcp_tools() {
         })
     );
 }
+
+#[test]
+fn github_dispatch_and_models_list_cli_parsers_map_to_canonical_mcp_tools() {
+    assert_eq!(
+        parse_models_list_command(&words(&[])).unwrap(),
+        ("control.models.list", json!({}))
+    );
+    assert!(parse_models_list_command(&words(&["extra"])).is_err());
+
+    assert_eq!(
+        parse_github_dispatch_command(&words(&["ci.yml"])).unwrap(),
+        ("control.github.workflow_dispatch", json!({"workflow": "ci.yml"}))
+    );
+    assert_eq!(
+        parse_github_dispatch_command(&words(&[
+            "deploy.yml",
+            "--repo",
+            "fennecs-system/infra",
+            "--ref",
+            "release/v2",
+            "--input",
+            "env=prod",
+            "--input",
+            "flags=a=b",
+        ]))
+        .unwrap(),
+        (
+            "control.github.workflow_dispatch",
+            json!({
+                "workflow": "deploy.yml",
+                "repository": "fennecs-system/infra",
+                "ref": "release/v2",
+                "inputs": {
+                    "env": "prod",
+                    "flags": "a=b",
+                }
+            })
+        )
+    );
+
+    for bad in [
+        vec![],
+        vec!["--repo", "owner/repo"],
+        vec!["ci.yml", "--input", "missing-equals"],
+        vec!["ci.yml", "--input", "=no-key"],
+        vec!["ci.yml", "--unknown", "x"],
+    ] {
+        assert!(parse_github_dispatch_command(&words(&bad)).is_err(), "{bad:?}");
+    }
+}

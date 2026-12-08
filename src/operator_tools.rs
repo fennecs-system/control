@@ -217,6 +217,20 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
+        json!({
+            "name": "control.chat.model",
+            "description": "Select the model (e.g. claude:sonnet or codex:gpt-6.1-sol) for a chat's future turns, or null to reset to the node default. Active attempts keep their captured model.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "model": {"type": ["string", "null"], "maxLength": 128}
+                },
+                "required": ["id", "model"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
     ]
 }
 
@@ -828,6 +842,47 @@ pub(crate) fn limits_set(state: &mut State, arguments: &Value) -> Result<(Value,
     Ok((
         serde_json::to_value(validated).expect("limits serialize"),
         Effects::wake(),
+    ))
+}
+
+pub(crate) fn chat_model(
+    state: &mut State,
+    arguments: &Value,
+) -> Result<(Value, Effects), std::borrow::Cow<'static, str>> {
+    let map = arguments
+        .as_object()
+        .ok_or("Expected an object with id and model (string or null).")?;
+    if !map.keys().all(|k| matches!(k.as_str(), "id" | "model")) {
+        return Err("Unexpected parameter for control.chat.model; only id and model are accepted.".into());
+    }
+    let id = map
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| crate::chat::valid_id(id))
+        .ok_or("Invalid chat ID.")?;
+    let selector = match map.get("model") {
+        None => return Err("Specify a model selector (e.g. claude:sonnet), or null to reset to default.".into()),
+        Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err("Expected model to be a selector string or null.".into()),
+    };
+    let State { chats, runtime, .. } = state;
+    let session = chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+    let update = crate::providers::selection::set_chat_model(session, runtime, selector)?;
+    session.revision = session.revision.saturating_add(1);
+    Ok((
+        json!({
+            "ok": true,
+            "id": id,
+            "model": update.chosen.as_ref().map(ToString::to_string),
+            "effective": {
+                "backend": update.effective.backend.id(),
+                "model": update.effective.model,
+                "selector": update.effective.to_string(),
+                "default": update.chosen.is_none(),
+            },
+        }),
+        Effects::none(),
     ))
 }
 

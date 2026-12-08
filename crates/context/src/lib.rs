@@ -294,6 +294,7 @@ pub const TOOLS: [Tool; 39] = [
         aliases: "github git pull request draft publish review merge squash ssh vault",
         mcp_names: &[
             op("control.github.merge_pr"),
+            op("control.github.workflow_dispatch"),
             w("control_github_open_pr", "draft PR"),
             w("control_github_read", "read PR, reviews, checks"),
             w("control_github_write", "comment, edit or merge"),
@@ -792,6 +793,7 @@ pub const TOOLS: [Tool; 39] = [
             op("control.limits.read"),
             op("control.limits.set"),
             op("control.usage.stats"),
+            op("control.chat.model"),
             w("control_chat", "drive DMs in its own task (operator opt-in)"),
         ],
         execution: "local Rust / chat service",

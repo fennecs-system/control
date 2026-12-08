@@ -28,12 +28,42 @@ pub(crate) mod web;
 /// Default vault secret names offered in the `/github` setup UI.
 pub(crate) const DEFAULT_TOKEN_SECRET: &str = "github-api-token";
 pub(crate) const DEFAULT_SSH_SECRET: &str = "git-ssh-key";
+const MAX_REPOSITORIES: usize = 32;
 
 /// How the trusted GitHub adapter obtains its bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialSource {
     Vault(control_secrets::SecretName),
     File(PathBuf),
+}
+
+/// An additional authorized GitHub repository sharing the node's default vault
+/// credentials unless per-repository secret names are specified.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryBinding {
+    pub repository: String,
+    pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_secret: Option<String>,
+    #[serde(default)]
+    pub allow_merge: bool,
+    #[serde(default)]
+    pub allow_dispatch: bool,
+}
+
+/// A resolved authorized repository binding with effective credentials and permissions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedRepository {
+    pub repository: String,
+    pub base: String,
+    pub credential: CredentialSource,
+    pub ssh_secret: Option<String>,
+    pub allow_merge: bool,
+    pub allow_dispatch: bool,
+    pub primary: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -50,6 +80,10 @@ pub struct Configuration {
     pub base: String,
     #[serde(default)]
     pub allow_merge: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_dispatch: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<RepositoryBinding>,
 }
 
 impl Configuration {
@@ -69,6 +103,17 @@ impl Configuration {
         }
     }
 
+    /// Resolves the bearer-token source for a repository, using its vault override
+    /// when configured and otherwise inheriting the primary binding's credential.
+    pub fn credential_for(&self, token_secret_override: Option<&str>) -> io::Result<CredentialSource> {
+        match token_secret_override.filter(|s| !s.is_empty()) {
+            Some(secret) => control_secrets::SecretName::try_from(secret)
+                .map(CredentialSource::Vault)
+                .map_err(|_| io::Error::other("Invalid GitHub token vault secret name")),
+            None => self.credential(),
+        }
+    }
+
     pub fn ssh_key_secret(&self) -> io::Result<Option<control_secrets::SecretName>> {
         self.ssh_secret
             .as_deref()
@@ -78,6 +123,75 @@ impl Configuration {
                     .map_err(|_| io::Error::other("Invalid Git SSH key vault secret name"))
             })
             .transpose()
+    }
+
+    /// Every authorized repository in this binding (primary first), with unset
+    /// per-repository secret overrides inherited from the primary configuration.
+    pub fn authorized_repositories(&self) -> Vec<RepositoryBinding> {
+        let mut all = Vec::with_capacity(1 + self.repositories.len());
+        all.push(RepositoryBinding {
+            repository: self.repository.clone(),
+            base: self.base.clone(),
+            token_secret: self.token_secret.clone(),
+            ssh_secret: self.ssh_secret.clone(),
+            allow_merge: self.allow_merge,
+            allow_dispatch: self.allow_dispatch,
+        });
+        for binding in &self.repositories {
+            all.push(RepositoryBinding {
+                repository: binding.repository.clone(),
+                base: binding.base.clone(),
+                token_secret: binding.token_secret.clone().or_else(|| self.token_secret.clone()),
+                ssh_secret: binding.ssh_secret.clone().or_else(|| self.ssh_secret.clone()),
+                allow_merge: binding.allow_merge,
+                allow_dispatch: binding.allow_dispatch,
+            });
+        }
+        all
+    }
+
+    /// Resolves an optional target repository against the explicitly authorized list,
+    /// falling back to the primary repository when omitted and inheriting default
+    /// vault credentials when per-repository overrides are unset.
+    pub fn resolve_repository(&self, target: Option<&str>) -> io::Result<ResolvedRepository> {
+        let primary = || -> io::Result<ResolvedRepository> {
+            Ok(ResolvedRepository {
+                repository: self.repository.clone(),
+                base: self.base.clone(),
+                credential: self.credential()?,
+                ssh_secret: self.ssh_secret.clone(),
+                allow_merge: self.allow_merge,
+                allow_dispatch: self.allow_dispatch,
+                primary: true,
+            })
+        };
+        let Some(target) = target else {
+            return primary();
+        };
+        if !repository(target) {
+            return Err(io::Error::other("Invalid repository; expected OWNER/REPO"));
+        }
+        if target.eq_ignore_ascii_case(&self.repository) {
+            return primary();
+        }
+        if let Some(binding) = self
+            .repositories
+            .iter()
+            .find(|entry| entry.repository.eq_ignore_ascii_case(target))
+        {
+            return Ok(ResolvedRepository {
+                repository: binding.repository.clone(),
+                base: binding.base.clone(),
+                credential: self.credential_for(binding.token_secret.as_deref())?,
+                ssh_secret: binding.ssh_secret.clone().or_else(|| self.ssh_secret.clone()),
+                allow_merge: binding.allow_merge,
+                allow_dispatch: binding.allow_dispatch,
+                primary: false,
+            });
+        }
+        Err(io::Error::other(format!(
+            "Repository '{target}' is not authorized in Control's GitHub configuration; add it at /github or with control github add-repo"
+        )))
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,6 +282,80 @@ fn configuration() -> io::Result<Option<Configuration>> {
     validate_configuration(&value)?;
     Ok(Some(value))
 }
+fn validate_binding(binding: &RepositoryBinding) -> io::Result<()> {
+    if !repository(&binding.repository) || !branch(&binding.base) {
+        return Err(io::Error::other(
+            "Repository binding requires OWNER/REPO and a valid base branch",
+        ));
+    }
+    if let Some(secret) = binding.token_secret.as_deref()
+        && (secret.is_empty() || control_secrets::SecretName::try_from(secret).is_err())
+    {
+        return Err(io::Error::other("Invalid GitHub token vault secret name"));
+    }
+    if let Some(secret) = binding.ssh_secret.as_deref()
+        && (secret.is_empty() || control_secrets::SecretName::try_from(secret).is_err())
+    {
+        return Err(io::Error::other("Invalid Git SSH key vault secret name"));
+    }
+    Ok(())
+}
+
+pub(crate) fn add_repository(config: &mut Configuration, mut binding: RepositoryBinding) -> io::Result<()> {
+    binding.repository = binding.repository.trim().to_owned();
+    binding.base = binding.base.trim().to_owned();
+    binding.token_secret = binding
+        .token_secret
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    binding.ssh_secret = binding
+        .ssh_secret
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    validate_binding(&binding)?;
+    if binding.repository.eq_ignore_ascii_case(&config.repository) {
+        return Err(io::Error::other(
+            "Repository is already configured as the primary repository; edit the primary binding instead",
+        ));
+    }
+    if let Some(existing) = config
+        .repositories
+        .iter_mut()
+        .find(|entry| entry.repository.eq_ignore_ascii_case(&binding.repository))
+    {
+        *existing = binding;
+        return Ok(());
+    }
+    if config.repositories.len() >= MAX_REPOSITORIES {
+        return Err(io::Error::other(
+            "Too many authorized GitHub repositories configured (limit 32)",
+        ));
+    }
+    config.repositories.push(binding);
+    Ok(())
+}
+
+pub(crate) fn remove_repository(config: &mut Configuration, target: &str) -> io::Result<()> {
+    let target = target.trim();
+    if !repository(target) {
+        return Err(io::Error::other("Invalid repository; expected OWNER/REPO"));
+    }
+    if target.eq_ignore_ascii_case(&config.repository) {
+        return Err(io::Error::other(
+            "Cannot remove the primary repository binding; edit it instead",
+        ));
+    }
+    let Some(pos) = config
+        .repositories
+        .iter()
+        .position(|entry| entry.repository.eq_ignore_ascii_case(target))
+    else {
+        return Err(io::Error::other("Repository binding not found"));
+    };
+    config.repositories.remove(pos);
+    Ok(())
+}
+
 fn validate_configuration(value: &Configuration) -> io::Result<()> {
     if !repository(&value.repository) || !branch(&value.base) || !value.source_root.is_absolute() {
         return Err(io::Error::other(
@@ -179,6 +367,19 @@ fn validate_configuration(value: &Configuration) -> io::Result<()> {
         return Err(io::Error::other(
             "GitHub source must match the authorized improvement root",
         ));
+    }
+    if value.repositories.len() > MAX_REPOSITORIES {
+        return Err(io::Error::other(
+            "Too many authorized GitHub repositories configured (limit 32)",
+        ));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(1 + value.repositories.len());
+    seen.insert(value.repository.to_ascii_lowercase());
+    for binding in &value.repositories {
+        validate_binding(binding)?;
+        if !seen.insert(binding.repository.to_ascii_lowercase()) {
+            return Err(io::Error::other("Duplicate GitHub repository binding"));
+        }
     }
     let _ = value.ssh_key_secret()?;
     match value.credential()? {
@@ -219,7 +420,12 @@ pub(crate) fn save_configuration(value: &Configuration) -> io::Result<()> {
 
 pub fn cli(args: &[String]) -> io::Result<()> {
     const CHECKOUT_USAGE: &str = "control github allow-checkout OWNER/REPO --secret NAME";
-    const MERGE_USAGE: &str = "control github merge PR_NUMBER --sha 40_HEX_SHA [--method squash|merge|rebase]";
+    const MERGE_USAGE: &str =
+        "control github merge PR_NUMBER --sha 40_HEX_SHA [--repo OWNER/REPO] [--method squash|merge|rebase]";
+    const DISPATCH_USAGE: &str =
+        "control github dispatch WORKFLOW [--repo OWNER/REPO] [--ref REF] [--input KEY=VAL]...";
+    const ADD_REPO_USAGE: &str = "control github add-repo OWNER/REPO [--base main] [--token-secret NAME] [--ssh-secret NAME] [--allow-merge] [--allow-dispatch]";
+    const REMOVE_REPO_USAGE: &str = "control github remove-repo OWNER/REPO";
     if args.first().map(String::as_str) == Some("allow-checkout") {
         if let [_, repository, flag, secret] = args
             && flag == "--secret"
@@ -227,6 +433,76 @@ pub fn cli(args: &[String]) -> io::Result<()> {
             return crate::projects::configure_github_checkout(repository, secret);
         }
         return Err(io::Error::other(CHECKOUT_USAGE));
+    }
+    if args.first().map(String::as_str) == Some("add-repo") {
+        let repo = args
+            .get(1)
+            .filter(|s| !s.starts_with('-'))
+            .ok_or_else(|| io::Error::other(ADD_REPO_USAGE))?;
+        let rest = &args[2..];
+        let mut base = "main".to_owned();
+        let mut token_secret = None;
+        let mut ssh_secret = None;
+        let mut allow_merge = false;
+        let mut allow_dispatch = false;
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i].as_str() {
+                "--base" => {
+                    base = rest.get(i + 1).ok_or_else(|| io::Error::other(ADD_REPO_USAGE))?.clone();
+                    i += 2;
+                }
+                "--token-secret" => {
+                    token_secret = Some(rest.get(i + 1).ok_or_else(|| io::Error::other(ADD_REPO_USAGE))?.clone());
+                    i += 2;
+                }
+                "--ssh-secret" => {
+                    ssh_secret = Some(rest.get(i + 1).ok_or_else(|| io::Error::other(ADD_REPO_USAGE))?.clone());
+                    i += 2;
+                }
+                "--allow-merge" => {
+                    allow_merge = true;
+                    i += 1;
+                }
+                "--allow-dispatch" => {
+                    allow_dispatch = true;
+                    i += 1;
+                }
+                _ => return Err(io::Error::other(ADD_REPO_USAGE)),
+            }
+        }
+        let mut config = configuration()?.ok_or_else(|| {
+            io::Error::other("Configure a primary GitHub repository first with control github configure")
+        })?;
+        add_repository(
+            &mut config,
+            RepositoryBinding {
+                repository: repo.clone(),
+                base: base.clone(),
+                token_secret,
+                ssh_secret,
+                allow_merge,
+                allow_dispatch,
+            },
+        )?;
+        save_configuration(&config)?;
+        println!(
+            "Authorized GitHub repository {} (base: {}, merge: {}, dispatch: {}).",
+            repo, base, allow_merge, allow_dispatch
+        );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("remove-repo") {
+        let [_, repo] = args else {
+            return Err(io::Error::other(REMOVE_REPO_USAGE));
+        };
+        let mut config = configuration()?.ok_or_else(|| {
+            io::Error::other("Configure a primary GitHub repository first with control github configure")
+        })?;
+        remove_repository(&mut config, repo)?;
+        save_configuration(&config)?;
+        println!("Removed GitHub repository binding for {repo}.");
+        return Ok(());
     }
     if args.first().map(String::as_str) == Some("merge") {
         let option = |name: &str| args.windows(2).find(|p| p[0] == name).map(|p| p[1].clone());
@@ -237,20 +513,21 @@ pub fn cli(args: &[String]) -> io::Result<()> {
             .ok_or_else(|| io::Error::other(MERGE_USAGE))?;
         let expected_head_sha = option("--sha").ok_or_else(|| io::Error::other(MERGE_USAGE))?;
         let method = option("--method").unwrap_or_else(|| "squash".into());
-        let result = control_client::Hive::connect_configured()?.tool(
-            "control.github.merge_pr",
-            json!({
-                "pull_request": pull_request,
-                "expected_head_sha": expected_head_sha,
-                "method": method,
-            }),
-        )?;
+        let mut payload = json!({
+            "pull_request": pull_request,
+            "expected_head_sha": expected_head_sha,
+            "method": method,
+        });
+        if let Some(repo) = option("--repo").or_else(|| option("--repository")) {
+            payload["repository"] = json!(repo);
+        }
+        let result = control_client::Hive::connect_configured()?.tool("control.github.merge_pr", payload)?;
         println!("{}", serde_json::to_string_pretty(&result).map_err(io::Error::other)?);
         return Ok(());
     }
     if args.first().map(String::as_str) != Some("configure") {
         println!(
-            "control github configure --repository OWNER/REPO (--token-secret NAME | --token-file /private/path) [--ssh-secret NAME] [--base main] [--allow-merge]\nBinds GitHub tools to the configured improvement source. Merge is disabled unless explicitly enabled. Credential contents are never displayed.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
+            "control github configure --repository OWNER/REPO (--token-secret NAME | --token-file /private/path) [--ssh-secret NAME] [--base main] [--allow-merge] [--allow-dispatch]\nBinds GitHub tools to the configured improvement source. Merge and workflow dispatch are disabled unless explicitly enabled. Credential contents are never displayed.\n{ADD_REPO_USAGE}\nAuthorize an additional repository sharing the configured vault credentials.\n{REMOVE_REPO_USAGE}\nRemove an additional authorized repository.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{DISPATCH_USAGE}\nDispatch a GitHub Actions workflow on an authorized repository.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
         );
         return Ok(());
     }
@@ -262,19 +539,33 @@ pub fn cli(args: &[String]) -> io::Result<()> {
             "Supply --token-secret NAME (recommended, stored in vault) or --token-file /private/path",
         ));
     }
+    let repo = option("--repository").ok_or_else(|| io::Error::other("Supply --repository OWNER/REPO"))?;
+    let repositories = configuration()
+        .ok()
+        .flatten()
+        .map(|existing| {
+            existing
+                .repositories
+                .into_iter()
+                .filter(|entry| !entry.repository.eq_ignore_ascii_case(&repo))
+                .collect()
+        })
+        .unwrap_or_default();
     let value = Configuration {
-        repository: option("--repository").ok_or_else(|| io::Error::other("Supply --repository OWNER/REPO"))?,
+        repository: repo,
         source_root: crate::config::source_root()?,
         token_file,
         token_secret,
         ssh_secret: option("--ssh-secret"),
         base: option("--base").unwrap_or_else(|| "main".into()),
         allow_merge: args.iter().any(|arg| arg == "--allow-merge"),
+        allow_dispatch: args.iter().any(|arg| arg == "--allow-dispatch"),
+        repositories,
     };
     save_configuration(&value)?;
     println!(
-        "GitHub tools configured for {}. Merge permission: {}. No deployment permission was granted.",
-        value.repository, value.allow_merge
+        "GitHub tools configured for {}. Merge permission: {}. Dispatch permission: {}.",
+        value.repository, value.allow_merge, value.allow_dispatch
     );
     Ok(())
 }
@@ -566,6 +857,9 @@ fn git_blob(bytes: &[u8]) -> String {
 }
 trait Api {
     fn request(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<Value>;
+    fn post_no_content(&self, _path: &str, _body: Value) -> io::Result<()> {
+        Err(io::Error::other("No-content POST is not supported by this API client"))
+    }
 }
 /// Reads an Everyday or unlocked Standard secret from the node vault, passing
 /// its `Secret` directly to `use_secret` without persisting plaintext.
@@ -717,6 +1011,18 @@ struct Rest {
 }
 impl Rest {
     fn new(secrets: &crate::node_secrets::NodeSecrets, config: &Configuration) -> io::Result<Self> {
+        Self::for_target(secrets, &config.repository, &config.credential()?)
+    }
+
+    fn for_repository(secrets: &crate::node_secrets::NodeSecrets, target: &ResolvedRepository) -> io::Result<Self> {
+        Self::for_target(secrets, &target.repository, &target.credential)
+    }
+
+    fn for_target(
+        secrets: &crate::node_secrets::NodeSecrets,
+        repository: &str,
+        credential: &CredentialSource,
+    ) -> io::Result<Self> {
         let build = |raw: &[u8]| -> io::Result<reqwest::header::HeaderValue> {
             let token = std::str::from_utf8(raw)
                 .map_err(|_| io::Error::other("Invalid GitHub credential"))?
@@ -730,10 +1036,10 @@ impl Rest {
             authorization.set_sensitive(true);
             Ok(authorization)
         };
-        let authorization = match config.credential()? {
-            CredentialSource::Vault(name) => with_vault_secret(secrets, &name, |secret| build(secret.expose()))?,
+        let authorization = match credential {
+            CredentialSource::Vault(name) => with_vault_secret(secrets, name, |secret| build(secret.expose()))?,
             CredentialSource::File(path) => {
-                let bytes = zeroize::Zeroizing::new(read_private(&path, 4096)?);
+                let bytes = zeroize::Zeroizing::new(read_private(path, 4096)?);
                 build(&bytes)?
             }
         };
@@ -744,14 +1050,13 @@ impl Rest {
             .build()
             .map_err(|_| io::Error::other("Cannot initialize GitHub client"))?;
         Ok(Self {
-            repository: config.repository.clone(),
+            repository: repository.to_owned(),
             client,
             authorization,
         })
     }
-}
-impl Api for Rest {
-    fn request(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<Value> {
+
+    fn send_request(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<reqwest::blocking::Response> {
         if !path.starts_with(&format!("/repos/{}/", self.repository))
             || !["GET", "POST", "PATCH", "PUT"].contains(&method)
         {
@@ -771,9 +1076,14 @@ impl Api for Rest {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().map_err(|_| {
+        request.send().map_err(|_| {
             io::Error::other("GitHub request outcome is unknown; inspect remote state before any explicit retry")
-        })?;
+        })
+    }
+}
+impl Api for Rest {
+    fn request(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<Value> {
+        let response = self.send_request(method, path, body)?;
         let status = response.status();
         if status.as_u16() == 404 {
             return Ok(Value::Null);
@@ -793,6 +1103,18 @@ impl Api for Rest {
             return Err(io::Error::other("GitHub response exceeds its bound"));
         }
         serde_json::from_slice(&bytes).map_err(|_| io::Error::other("Invalid GitHub response"))
+    }
+
+    fn post_no_content(&self, path: &str, body: Value) -> io::Result<()> {
+        let response = self.send_request("POST", path, Some(body))?;
+        let status = response.status();
+        if status.as_u16() == 204 {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "GitHub rejected the workflow dispatch (HTTP {}); check permissions, workflow file name, ref and inputs",
+            status.as_u16()
+        )))
     }
 }
 struct Scoped<'a> {

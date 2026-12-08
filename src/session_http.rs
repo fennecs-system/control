@@ -459,6 +459,8 @@ fn tool_change(
         crate::operator_tools::run_retry(state, arguments).map_err(Into::into)
     } else if name == "control.limits.set" {
         crate::operator_tools::limits_set(state, arguments).map_err(Into::into)
+    } else if name == "control.chat.model" {
+        crate::operator_tools::chat_model(state, arguments)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
