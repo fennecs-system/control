@@ -35,6 +35,7 @@ pub(crate) enum ReadTool {
     RunsList(Value),
     LimitsRead,
     UsageStats(Value),
+    ChannelsBindings(Value),
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -78,6 +79,7 @@ impl ReadTool {
             "control.runs.list" => Self::RunsList(arguments.clone()),
             "control.limits.read" => Self::LimitsRead,
             "control.usage.stats" => Self::UsageStats(arguments.clone()),
+            "control.channels.bindings" => Self::ChannelsBindings(arguments.clone()),
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -115,6 +117,7 @@ impl ReadTool {
             Self::RunsList(args) => Viewed::Value(crate::operator_tools::runs_list(state, &args)?),
             Self::LimitsRead => Viewed::Value(crate::operator_tools::limits_read(state)),
             Self::UsageStats(args) => Viewed::Value(crate::operator_tools::usage_stats(state, &args)?),
+            Self::ChannelsBindings(args) => Viewed::ChannelsBindings(args),
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),
@@ -138,6 +141,7 @@ pub(crate) enum Viewed {
     Gates(crate::inference::Gates),
     Artifacts(crate::artifacts::Listed),
     FactoryGraph(crate::factory::Graph),
+    ChannelsBindings(Value),
 }
 impl Viewed {
     /// The tool's data, after the checks and file reads that need no state.
@@ -152,6 +156,7 @@ impl Viewed {
             Self::Gates(gates) => Ok(gates.authorized()),
             Self::Artifacts(listed) => listed.answer(),
             Self::FactoryGraph(graph) => Ok(serde_json::to_value(graph).expect("factory graph encodes")),
+            Self::ChannelsBindings(args) => crate::operator_tools::channels_bindings(&args),
         }
     }
     /// The data encoded once, as `value(..).to_string()` writes it.

@@ -332,3 +332,63 @@ fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
     );
     assert!(parse_knowledge_command(&words(&["stale", "extra"])).is_err());
 }
+
+#[test]
+fn channels_cli_parsers_map_to_canonical_mcp_tools() {
+    assert_eq!(
+        parse_channels_command(&words(&["bindings"])).unwrap(),
+        ("control.channels.bindings", json!({}))
+    );
+    assert_eq!(
+        parse_channels_command(&words(&["bindings", "--adapter", "discord"])).unwrap(),
+        ("control.channels.bindings", json!({"adapter": "discord"}))
+    );
+    assert_eq!(
+        parse_channels_command(&words(&[
+            "bind",
+            "123456789",
+            "--mode",
+            "mention_only",
+            "--chat",
+            "chat-daily",
+            "--label",
+            "#briefs",
+            "--adapter",
+            "discord",
+            "--allow-sender",
+            "42",
+        ]))
+        .unwrap(),
+        (
+            "control.channel.bind",
+            json!({
+                "channel_id": "123456789",
+                "mode": "mention_only",
+                "chat_id": "chat-daily",
+                "label": "#briefs",
+                "adapter": "discord",
+                "allowed_senders": ["42"],
+            })
+        )
+    );
+    assert_eq!(
+        parse_channels_command(&words(&["unbind", "123456789", "--adapter", "discord"])).unwrap(),
+        (
+            "control.channel.unbind",
+            json!({"channel_id": "123456789", "adapter": "discord"})
+        )
+    );
+
+    for bad in [
+        vec![],
+        vec!["unknown"],
+        vec!["bindings", "--unknown", "x"],
+        vec!["bind"],
+        vec!["bind", "123456789"],
+        vec!["bind", "123456789", "--mode", "bogus"],
+        vec!["unbind"],
+        vec!["unbind", "123456789", "--extra"],
+    ] {
+        assert!(parse_channels_command(&words(&bad)).is_err(), "{bad:?}");
+    }
+}

@@ -558,3 +558,94 @@ fn the_bounded_ledger_drops_settled_notices_before_an_open_requests_notice() {
     );
     assert_eq!(ledger.notices[1].message, "m6");
 }
+
+#[test]
+fn bound_chat_delivery_chunks_markdown_and_survives_restarts_without_double_posting() {
+    let fake = Fake::default();
+    let mut channel = self::channel();
+    let long_body = (0..12)
+        .map(|i| format!("Line {i}: {}", "alpha ".repeat(10)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let detail = json!({
+        "messages": [
+            {"status": "completed", "reply": long_body}
+        ]
+    });
+
+    // Deliver to two channels bound to the same chat_id.
+    assert!(!channel.deliver_bound_chat(&fake, "500", "chat-feed", "Briefing", &json!(1), &detail));
+    assert!(!channel.deliver_bound_chat(&fake, "501", "chat-feed", "Briefing", &json!(1), &detail));
+    let first_pass_count = fake.posts.borrow().len();
+    assert!(
+        first_pass_count >= 4,
+        "long reply must split into multiple chunks per bound channel"
+    );
+    assert!(fake.posts.borrow().iter().any(|(ch, _, _)| ch == "500"));
+    assert!(fake.posts.borrow().iter().any(|(ch, _, _)| ch == "501"));
+
+    // Simulated restart: round-trip the persisted Ledger through JSON.
+    let persisted = serde_json::to_vec(&channel.ledger).unwrap();
+    let restored_ledger: Ledger = serde_json::from_slice(&persisted).unwrap();
+    let mut restarted = Channel {
+        ledger: restored_ledger,
+        ..self::channel()
+    };
+
+    // Re-running with the same chat state must not double-post.
+    assert!(!restarted.deliver_bound_chat(&fake, "500", "chat-feed", "Briefing", &json!(1), &detail));
+    assert!(!restarted.deliver_bound_chat(&fake, "501", "chat-feed", "Briefing", &json!(1), &detail));
+    assert_eq!(fake.posts.borrow().len(), first_pass_count);
+
+    // A new finished reply delivers only the new reply, not the previous one.
+    let updated = json!({
+        "messages": [
+            {"status": "completed", "reply": long_body},
+            {"status": "completed", "reply": "Second briefing update."}
+        ]
+    });
+    assert!(!restarted.deliver_bound_chat(&fake, "500", "chat-feed", "Briefing", &json!(2), &updated));
+    assert_eq!(fake.posts.borrow().len(), first_pass_count + 1);
+    assert!(
+        fake.posts
+            .borrow()
+            .last()
+            .unwrap()
+            .1
+            .contains("Second briefing update.")
+    );
+}
+
+#[test]
+fn bound_chat_delivery_holds_cursor_on_retry_and_recovers_cleanly() {
+    let fake = Fake::default();
+    let mut channel = self::channel();
+    let detail = json!({
+        "messages": [
+            {"status": "completed", "reply": "First update"}
+        ]
+    });
+    *fake.failing.borrow_mut() = Some(Posted::Retry);
+    assert!(channel.deliver_bound_chat(&fake, "700", "chat-bot", "Bot", &json!(3), &detail));
+    assert_eq!(channel.ledger.bound_cursor("700", "chat-bot").unwrap().delivered, 0);
+    assert!(fake.posts.borrow().is_empty());
+
+    *fake.failing.borrow_mut() = None;
+    assert!(!channel.deliver_bound_chat(&fake, "700", "chat-bot", "Bot", &json!(3), &detail));
+    assert_eq!(channel.ledger.bound_cursor("700", "chat-bot").unwrap().delivered, 1);
+    assert_eq!(fake.posts.borrow().len(), 1);
+}
+
+#[test]
+fn send_bound_chat_refuses_commands_for_non_operators_and_never_touches_active_dms() {
+    let mut channel = self::channel();
+    let settings = Settings::default();
+    for bad in ["!delete c-1", "!resume c-1", "/cancel", "/answer q-1 1"] {
+        let reply = channel.send_bound_chat(&settings, "chat-team", bad, false);
+        assert!(
+            reply.contains("restricted to node operators"),
+            "unexpected reply for {bad}: {reply}"
+        );
+    }
+    assert!(channel.ledger.active.is_empty());
+}

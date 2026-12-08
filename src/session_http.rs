@@ -560,6 +560,10 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
             read.view(state).and_then(reads::Viewed::value).map_err(Into::into)
         } else if name == "control.accounts.clear" {
             crate::operator_tools::accounts_clear(state, arguments).map_err(Into::into)
+        } else if name == "control.channel.bind" {
+            crate::operator_tools::channel_bind(state, arguments).map_err(Into::into)
+        } else if name == "control.channel.unbind" {
+            crate::operator_tools::channel_unbind(arguments).map_err(Into::into)
         } else if name == "control.chat.delete" {
             crate::cleanup::delete_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
         } else if name == "control.state.prune" {

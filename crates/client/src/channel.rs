@@ -99,7 +99,8 @@ pub trait Transport {
 }
 
 pub use control_protocol::channel::{
-    ADAPTERS, Settings, all_settings, brief_due, save_settings, settings, split, utc_date,
+    ADAPTERS, BindingMode, ChannelBinding, MAX_ALLOWED_SENDERS, MAX_BINDINGS, Settings, all_settings, brief_due,
+    save_settings, settings, split, utc_date,
 };
 
 /// Notifications and relayed replies kept for reply routing; older ones age out.
@@ -174,6 +175,19 @@ pub struct Relayed {
     pub chat: String,
 }
 
+/// Delivery cursor for an explicitly bound external channel linked to a Control chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundCursor {
+    pub channel_id: String,
+    pub chat_id: String,
+    /// The next message index whose finished reply will be delivered.
+    pub delivered: usize,
+    /// The chat's `control.chats.list` revision when last read.
+    #[serde(default)]
+    pub revision: Value,
+}
+
 /// One channel's routing table.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -181,6 +195,9 @@ pub struct Ledger {
     pub notices: Vec<Notice>,
     pub active: Vec<Active>,
     pub relayed: Vec<Relayed>,
+    /// Delivery cursors for explicitly bound channels (`ChannelBinding::chat_id`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound: Vec<BoundCursor>,
     /// The UTC date (`YYYY-MM-DD`) of the last intel brief delivered.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub briefed: String,
@@ -240,6 +257,27 @@ impl Ledger {
                 revision: Value::Null,
             });
         }
+    }
+    pub fn bound_cursor(&self, channel_id: &str, chat_id: &str) -> Option<&BoundCursor> {
+        self.bound
+            .iter()
+            .find(|cursor| cursor.channel_id == channel_id && cursor.chat_id == chat_id)
+    }
+    pub fn bound_cursor_mut(&mut self, channel_id: &str, chat_id: &str) -> &mut BoundCursor {
+        if let Some(position) = self
+            .bound
+            .iter()
+            .position(|cursor| cursor.channel_id == channel_id && cursor.chat_id == chat_id)
+        {
+            return &mut self.bound[position];
+        }
+        self.bound.push(BoundCursor {
+            channel_id: channel_id.into(),
+            chat_id: chat_id.into(),
+            delivered: 0,
+            revision: Value::Null,
+        });
+        self.bound.last_mut().expect("just pushed bound cursor")
     }
     pub fn relay(&mut self, relayed: Relayed) {
         self.relayed.push(relayed);
@@ -710,18 +748,50 @@ impl Channel {
         }
     }
 
+    /// Sends a message from an explicitly bound external channel strictly to
+    /// its pinned `chat_id`. Never writes to `ledger.active` (replies for bound
+    /// channels come exclusively from [`Channel::deliver_bound_chat`]). When
+    /// `allow_commands` is `false`, command-prefix translation is disabled and
+    /// slash/prefix commands are refused as defense in depth.
+    pub fn send_bound_chat(&mut self, settings: &Settings, chat_id: &str, text: &str, allow_commands: bool) -> String {
+        let payload = if allow_commands {
+            settings.command(text)
+        } else {
+            let trimmed = text.trim();
+            if trimmed.starts_with('/') || settings.command(trimmed).starts_with('/') {
+                return settings.present("Control: commands are restricted to node operators.");
+            }
+            std::borrow::Cow::Borrowed(trimmed)
+        };
+        let result = if payload.is_empty() {
+            Ok(format!("Control: send the message as text.\n{}", Self::link(chat_id)))
+        } else {
+            self.hive()
+                .map_err(str::to_owned)
+                .and_then(|hive| {
+                    operator::execute(hive, chat_id, &operator::Command::Send(payload.as_ref().into()))
+                        .map_err(|e| e.to_string())
+                })
+                .map(|()| format!("Sent.\n{}", Self::link(chat_id)))
+        };
+        self.answer(settings, result)
+    }
+
     /// Follows the node as the TUI does: on the server's change hints (or
     /// every 10 s while they are disconnected) it reads `control.chats.list`,
     /// then re-reads only what moved: pending requests when a decision revision
-    /// changed and forwarding is on, and a selected chat when its revision
-    /// changed (relayed whether or not requests are forwarded).
+    /// changed and forwarding is on, selected DM chats, and chats explicitly
+    /// bound via `settings.bindings` (`chat_id`).
     pub fn follow(
         &mut self,
         transport: &impl Transport,
         settings: &Settings,
         recipients: &[Recipient],
     ) -> Result<(), &'static str> {
-        if recipients.is_empty() || (!settings.enabled && !settings.brief && self.ledger.active.is_empty()) {
+        let has_bound_chats = settings.bindings.iter().any(|binding| binding.chat_id.is_some());
+        if (recipients.is_empty() && !has_bound_chats)
+            || (!settings.enabled && !settings.brief && self.ledger.active.is_empty() && !has_bound_chats)
+        {
             self.hive = None;
             return Ok(());
         }
@@ -729,7 +799,8 @@ impl Channel {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
-        if let Some(today) = brief_due(settings, &self.ledger.briefed, now)
+        if !recipients.is_empty()
+            && let Some(today) = brief_due(settings, &self.ledger.briefed, now)
             && let Some((hive, _)) = self.hive.as_mut()
             && let Ok(brief) = hive.tool("control.intel.brief", json!({"save":true}))
             && self.brief(transport, recipients, &today, brief["markdown"].as_str().unwrap_or(""))
@@ -756,7 +827,7 @@ impl Channel {
             list[0]["port_revision"],
             list[0]["bot_revision"]
         ]);
-        if !settings.enabled {
+        if !settings.enabled || recipients.is_empty() {
             // Turning forwarding on later reads the pending requests afresh.
             self.revisions = Value::Null;
         } else if first || revisions != self.revisions {
@@ -769,8 +840,14 @@ impl Channel {
             }
         }
         let entries = chats::entries(list.as_array().map(Vec::as_slice).unwrap_or(&[]));
+        let mut details: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
         for index in 0..self.ledger.active.len() {
             let active = self.ledger.active[index].clone();
+            // Active-DM relay never posts into bound server channels; bound
+            // channels only receive deliveries from their explicitly pinned chat_id.
+            if settings.allows_outbound(&active.conversation) {
+                continue;
+            }
             let Some(to) = recipients
                 .iter()
                 .find(|to| mine(to)(&active.person, &active.conversation))
@@ -783,12 +860,58 @@ impl Channel {
             if *entry.revision == active.revision {
                 continue;
             }
-            let Some((hive, _)) = self.hive.as_mut() else { break };
-            let Ok(detail) = hive.tool("control.chat.read", json!({"id":active.chat})) else {
-                retry = true;
-                continue;
+            let detail = if let Some(cached) = details.get(&active.chat) {
+                cached.clone()
+            } else {
+                let Some((hive, _)) = self.hive.as_mut() else { break };
+                let Ok(detail) = hive.tool("control.chat.read", json!({"id":active.chat})) else {
+                    retry = true;
+                    continue;
+                };
+                details.insert(active.chat.clone(), detail.clone());
+                detail
             };
             retry |= self.relay(transport, to, index, entry.title, entry.revision, &detail);
+        }
+        // Prune cursors for bindings that were removed or pointed elsewhere.
+        self.ledger.bound.retain(|cursor| {
+            settings
+                .binding(&cursor.channel_id)
+                .is_some_and(|b| b.chat_id.as_deref() == Some(cursor.chat_id.as_str()))
+        });
+        for binding in &settings.bindings {
+            let Some(chat_id) = binding.chat_id.as_deref() else {
+                continue;
+            };
+            let Some(entry) = entries.iter().find(|entry| entry.id == chat_id) else {
+                continue;
+            };
+            if self
+                .ledger
+                .bound_cursor(&binding.channel_id, chat_id)
+                .is_some_and(|cursor| cursor.revision == *entry.revision)
+            {
+                continue;
+            }
+            let detail = if let Some(cached) = details.get(chat_id) {
+                cached.clone()
+            } else {
+                let Some((hive, _)) = self.hive.as_mut() else { break };
+                let Ok(detail) = hive.tool("control.chat.read", json!({"id": chat_id})) else {
+                    retry = true;
+                    continue;
+                };
+                details.insert(chat_id.to_owned(), detail.clone());
+                detail
+            };
+            retry |= self.deliver_bound_chat(
+                transport,
+                &binding.channel_id,
+                chat_id,
+                entry.title,
+                entry.revision,
+                &detail,
+            );
         }
         self.save();
         if retry {
@@ -977,6 +1100,77 @@ impl Channel {
         }
         delivered != next
     }
+    /// Delivers newly finished replies of `chat_id` to an explicitly bound
+    /// `channel_id` using Markdown chunking, updating the persistent
+    /// [`BoundCursor`] so restarts and retries never double-post.
+    pub fn deliver_bound_chat(
+        &mut self,
+        transport: &impl Transport,
+        channel_id: &str,
+        chat_id: &str,
+        title: &str,
+        revision: &Value,
+        detail: &Value,
+    ) -> bool {
+        let from = self
+            .ledger
+            .bound_cursor(channel_id, chat_id)
+            .map_or(0, |cursor| cursor.delivered);
+        let (replies, next) = chats::replies(detail, from);
+        let link = Self::link(chat_id);
+        let max = transport.capabilities().max_text.max(200);
+        let to = Recipient {
+            person: String::new(),
+            conversation: channel_id.into(),
+            home: Some(chat_id.into()),
+        };
+        let mut delivered = next;
+        for reply in replies {
+            let full = full_reply_text(title, reply.status, &link, reply.text);
+            let parts = split(&full, max);
+            let mut failed = false;
+            for (part_index, part) in parts.iter().enumerate() {
+                let key = format!(
+                    "{}:bound:{channel_id}:{chat_id}:{}:{part_index}",
+                    self.name, reply.index
+                );
+                match transport.post(&to, part, None, &key) {
+                    Posted::Sent(_) => {}
+                    Posted::Refused => {
+                        eprintln!("A channel refused a bound chat delivery.");
+                        break;
+                    }
+                    Posted::Retry => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                delivered = reply.index;
+                break;
+            }
+        }
+        let cursor = self.ledger.bound_cursor_mut(channel_id, chat_id);
+        cursor.delivered = delivered;
+        if delivered == next {
+            cursor.revision = revision.clone();
+        }
+        delivered != next
+    }
+}
+
+/// Formats a finished chat reply in full for Markdown chunked delivery.
+fn full_reply_text(title: &str, status: &str, link: &str, reply: &str) -> String {
+    let body = if reply.is_empty() {
+        "No report was produced."
+    } else {
+        reply
+    };
+    format!(
+        "Control · {} · {status}\n{link}\n\n{body}",
+        title.chars().take(100).collect::<String>()
+    )
 }
 
 #[cfg(test)]
