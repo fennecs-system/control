@@ -632,7 +632,7 @@ impl Page {
         // The Live tab's toolbar with these filters as its search; no canvas, so no zoom slot.
         let toolbar = crate::navigation::bots_toolbar(true, &form(filter, &self.models), "");
         let mut html = format!(
-            "<div class='section-heading'><h2>Bots<span class='slash' aria-hidden='true'>/</span>History</h2><div class='history-actions'><form class='decision-form' method='post' action='/bots/history/prune'><button>Prune unused files</button></form><a href='/dms?new=1'>+ New DM</a></div></div>{toolbar}"
+            "<div class='section-heading'><h2>Bots</h2><div class='history-actions'><form class='decision-form' method='post' action='/bots/history/prune'><button>Prune unused files</button></form></div></div>{toolbar}"
         );
         if !self.notice.is_empty() {
             html.push_str(&format!("<p role='status'>{}</p>", escape(&self.notice)));

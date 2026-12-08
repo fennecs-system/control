@@ -411,7 +411,7 @@ impl GitView {
             repositories: self.repositories.clone(),
             notice,
         };
-        shell_with("integrations", &page.render_body(), sidebar)
+        shell_with("integrations-github", &page.render_body(), sidebar)
     }
 }
 

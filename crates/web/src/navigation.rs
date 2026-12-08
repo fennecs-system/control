@@ -28,7 +28,16 @@ pub fn manage_href(id: &str) -> String {
 }
 
 pub fn managed(view: &str) -> bool {
-    MANAGE.iter().any(|(id, _)| *id == view)
+    manage_section(view).is_some()
+}
+
+fn manage_section(view: &str) -> Option<&'static str> {
+    match view {
+        "integrations-discord" | "integrations-github" | "integrations-google" | "integrations-google-docs" => {
+            Some("integrations")
+        }
+        _ => MANAGE.iter().find(|(id, _)| *id == view).map(|(id, _)| *id),
+    }
 }
 
 pub fn primary(view: &str) -> String {
@@ -36,9 +45,9 @@ pub fn primary(view: &str) -> String {
         "manage"
     } else {
         match view {
-            "runs" | "history" => "agents",
+            "runs" | "history" | "factory" => "agents",
             "session-list" | "artifact-page" => "session",
-            "editor" | "knowledge-page" => "knowledge",
+            "editor" | "knowledge-page" | "knowledge-review" => "knowledge",
             "lens-page" => "lenses",
             "persona-page" => "personas",
             "browser" | "tool-page" => "tools",
@@ -63,13 +72,19 @@ pub fn primary(view: &str) -> String {
 }
 
 pub fn secondary(view: &str) -> String {
-    if !managed(view) {
+    let Some(section) = manage_section(view) else {
         return String::new();
-    }
+    };
     let links: String = MANAGE
         .iter()
         .map(|(id, label)| {
-            let selected = if *id == view { " aria-current='page'" } else { "" };
+            let selected = if *id == view {
+                " aria-current='page'"
+            } else if *id == section {
+                " aria-current='location'"
+            } else {
+                ""
+            };
             let href = manage_href(id);
             format!("<a href='{href}'{selected}>{label}</a>")
         })
@@ -77,11 +92,57 @@ pub fn secondary(view: &str) -> String {
     format!("<aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'>{links}</nav></aside>")
 }
 
+fn crumbs(parents: &[(&str, &str)], current: &str) -> String {
+    let mut html = String::new();
+    for (href, label) in parents {
+        html.push_str(&format!(
+            "<a href='{href}'>{label}</a><span class='slash' aria-hidden='true'>/</span>"
+        ));
+    }
+    html.push_str(&format!("<span>{current}</span>"));
+    html
+}
+
 pub fn heading(view: &str) -> String {
     if let Some((_, label)) = MANAGE.iter().find(|(id, _)| *id == view) {
-        return format!("Manage<span class='slash' aria-hidden='true'>/</span>{label}");
+        return crumbs(&[("/?view=manage", "Manage")], label);
     }
-    String::new()
+    match view {
+        "integrations-discord" => crumbs(
+            &[("/?view=manage", "Manage"), ("/?view=integrations", "Integrations")],
+            "Discord",
+        ),
+        "integrations-github" => crumbs(
+            &[("/?view=manage", "Manage"), ("/?view=integrations", "Integrations")],
+            "GitHub",
+        ),
+        "integrations-google" => crumbs(
+            &[("/?view=manage", "Manage"), ("/?view=integrations", "Integrations")],
+            "Google",
+        ),
+        "integrations-google-docs" => crumbs(
+            &[
+                ("/?view=manage", "Manage"),
+                ("/?view=integrations", "Integrations"),
+                ("/google", "Google"),
+            ],
+            "Documents",
+        ),
+        "factory" => crumbs(&[("/?view=agents", "Bots")], "Factory"),
+        "history" | "runs" => crumbs(&[("/?view=agents", "Bots")], "History"),
+        "session" | "session-list" => crumbs(&[], "DMs"),
+        "artifact-page" => crumbs(&[("/dms", "DMs")], "Artifacts"),
+        "agents" => crumbs(&[], "Bots"),
+        "knowledge" | "knowledge-page" | "editor" => crumbs(&[], "Knowledge"),
+        "knowledge-review" => crumbs(&[("/knowledge", "Knowledge")], "Review"),
+        "rooms" => crumbs(&[], "Rooms"),
+        "tools" | "tool-page" => crumbs(&[], "Tools"),
+        "browser" => crumbs(&[("/?view=tools", "Tools")], "Browser"),
+        "lenses" | "lens-page" => crumbs(&[], "DNA"),
+        "personas" | "persona-page" => crumbs(&[], "Personas"),
+        "monitor" => crumbs(&[], "Usage"),
+        _ => String::new(),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

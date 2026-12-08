@@ -40,6 +40,10 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
 
     let overview = make(view::Tab::Overview).render();
     assert!(overview.contains("fennecs-system/control"));
+    assert!(!overview.contains("vault-crumb"));
+    assert!(overview.contains(
+        "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><a href='/?view=integrations'>Integrations</a><span class='slash' aria-hidden='true'>/</span><span>GitHub</span>"
+    ));
     assert!(overview.contains("/github?tab=token"));
     assert!(overview.contains("/github?tab=ssh"));
     assert!(overview.contains("optional · not stored"));

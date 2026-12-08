@@ -293,7 +293,7 @@ fn document_result(result: io::Result<Value>, sidebar: crate::Sidebar) -> crate:
         Err(error) => error.to_string(),
     };
     let page = crate::pages::shell_with(
-        "integrations",
+        "integrations-google-docs",
         &format!(
             "<p><a href='/google/documents'>← Google documents</a></p><h2>Google operation</h2><pre>{}</pre>",
             crate::pages::escape(&text)

@@ -169,8 +169,7 @@ impl Page {
         };
 
         format!(
-            "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
-             <div class='vault-topbar'><h2>Git &amp; GitHub</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
+            "<div class='vault-topbar'><h2>Git &amp; GitHub</h2><div class='vault-bar-actions'>{bar_actions}</div></div>\
              <nav class='tabs' aria-label='Git &amp; GitHub sections'>{tabs}</nav>\
              {note}{unavailable_banner}{content}"
         )

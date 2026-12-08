@@ -75,7 +75,7 @@ pub fn design_topic(value: &str) -> Option<(&'static str, &'static str)> {
         "hub" | "overview" => ("overview", "Overview"),
         "knowledge" | "knowledge-page" | "editor" => ("knowledge", "Knowledge"),
         "runs" => ("runs", "Runs"),
-        "agents" => ("agents", "Bots"),
+        "agents" | "factory" => ("agents", "Bots"),
         "rooms" => ("rooms", "Rooms"),
         "lenses" | "lens-page" => ("lenses", "DNA"),
         "monitor" => ("monitor", "Usage"),
@@ -85,7 +85,11 @@ pub fn design_topic(value: &str) -> Option<(&'static str, &'static str)> {
         "personas" | "persona-page" => ("personas", "Personas"),
         "discord-access" => ("discord-access", "Discord access"),
         "evolution" => ("evolution", "Self-improvement"),
-        "integrations" => ("integrations", "Integrations"),
+        "integrations"
+        | "integrations-discord"
+        | "integrations-github"
+        | "integrations-google"
+        | "integrations-google-docs" => ("integrations", "Integrations"),
         "secrets" => ("secrets", "Vault"),
         "models" => ("providers", "Models"),
         "providers" => ("providers", "Providers"),

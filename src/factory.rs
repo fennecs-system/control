@@ -834,12 +834,12 @@ pub(crate) const FACTORY_PAGE: crate::Read<(String, crate::Sidebar), FactoryView
         status: "200 OK",
         mime: "text/html; charset=utf-8",
         body: crate::web_assets::with_client(&crate::shell_with(
-            "agents",
+            "factory",
             &svg::render_page(&view.graph, &view.search),
             view.sidebar,
         )),
         extra: String::new(),
-        policy: control_http::Policy::Page,
+        policy: control_http::Policy::Client,
     },
 };
 

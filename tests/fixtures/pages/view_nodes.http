@@ -1,6 +1,6 @@
 HTTP/1.1 200 OK
 Content-Type: text/html; charset=utf-8
-Content-Length: 5284
+Content-Length: 4964
 Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
@@ -21,8 +21,8 @@ Content-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'
       </aside>
     </details>
     <button type="button" class="panel-toggle workspace-menu-toggle" popovertarget="workspace-menu" aria-label="Open workspace menu" title="Open workspace menu"><span class="panel-icon" aria-hidden="true"></span></button>
-    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context">Manage<span class='slash' aria-hidden='true'>/</span>Nodes</span></div><div class="header-right"><a class='discuss-page' href='/dms?discuss=nodes'>Discuss design ↗</a><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
-  <div class="body-grid with-section-nav"><aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'><a href='/?view=nodes' aria-current='page'>Nodes</a><a href='/?view=authority'>Permissions</a><a href='/?view=models'>Models</a><a href='/?view=providers'>Providers</a><a href='/?view=integrations'>Integrations</a><a href='/secrets'>Vault</a></nav></aside><main><span class='eyebrow'>NODES · PLANNED</span><h2>Nodes</h2><p class='muted'>Remote nodes are not connected.</p><div class='node-grid'><article><span class='node-icon'>⌘</span><h3>control.local</h3><p>This laptop</p><span class='tag'>local</span></article><article><span class='node-icon'>◇</span><h3>forge.tailnet</h3><p>Development · planned</p><span class='tag'>not connected</span></article><article><span class='node-icon'>◈</span><h3>archive.tailnet</h3><p>Knowledge · planned</p><span class='tag'>not connected</span></article></div><div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
+    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context"><a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><span>Nodes</span></span></div><div class="header-right"><a class='discuss-page' href='/dms?discuss=nodes'>Discuss design ↗</a><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
+  <div class="body-grid with-section-nav"><aside class='section-navigation'><h2>Manage</h2><nav aria-label='Manage'><a href='/?view=nodes' aria-current='page'>Nodes</a><a href='/?view=authority'>Permissions</a><a href='/?view=models'>Models</a><a href='/?view=providers'>Providers</a><a href='/?view=integrations'>Integrations</a><a href='/secrets'>Vault</a></nav></aside><main><h2>Nodes</h2><div class='node-grid'><article><span class='node-icon'>⌘</span><h3>control.local</h3><p class='muted'>This machine</p><span class='tag cyan'>local</span></article></div><div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
 </div>
 <div class="workspace-menu" id="workspace-menu" role="dialog" aria-label="Workspace menu" popover>
   <div class="workspace-menu-bar">

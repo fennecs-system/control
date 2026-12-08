@@ -174,6 +174,11 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
     }
     .render_with(crate::Sidebar::Open);
     assert!(setup.contains("href='/?view=integrations'"));
+    assert!(setup.contains("<div class='vault-topbar'><h2>Discord</h2>"));
+    assert!(!setup.contains("vault-crumb"));
+    assert!(setup.contains(
+        "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><a href='/?view=integrations'>Integrations</a><span class='slash' aria-hidden='true'>/</span><span>Discord</span>"
+    ));
     assert!(setup.contains("href='/discord' aria-current='page'>Setup</a>"));
     assert!(setup.contains("Bot token saved."));
     assert!(setup.contains("listening for DMs"));

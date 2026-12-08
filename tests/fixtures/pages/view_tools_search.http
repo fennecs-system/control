@@ -1,6 +1,6 @@
 HTTP/1.1 200 OK
 Content-Type: text/html; charset=utf-8
-Content-Length: 4455
+Content-Length: 4473
 Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
@@ -21,7 +21,7 @@ Content-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'
       </aside>
     </details>
     <button type="button" class="panel-toggle workspace-menu-toggle" popovertarget="workspace-menu" aria-label="Open workspace menu" title="Open workspace menu"><span class="panel-icon" aria-hidden="true"></span></button>
-    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context"></span></div><div class="header-right"><a class='discuss-page' href='/dms?discuss=tools'>Discuss design ↗</a><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
+    <a class="new-chat-link" href="/dms?new=1"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New DM</a><span class="header-context"><span>Tools</span></span></div><div class="header-right"><a class='discuss-page' href='/dms?discuss=tools'>Discuss design ↗</a><a class="node-link" href="/?view=nodes"><span class="node-indicator" aria-hidden="true"></span>Local</a></div></header>
   <div class="body-grid "><main><h2>Tools</h2><form class='tool-search' method='get' action='/' role='search'><input type='hidden' name='view' value='tools'><input name='q' value='room read' placeholder='Search tools · lens:engineering' aria-label='Search tools' maxlength='500'><button class='primary'>Search</button></form><div class='tool-cards'><article class='record'><h3><a href='/?view=rooms'>Rooms ↗</a></h3><p class='muted'>Shared updates · room-linked agents</p></article></div><div class="bottom-note"><span>⌘ CONTROL</span></div></main></div>
 </div>
 <div class="workspace-menu" id="workspace-menu" role="dialog" aria-label="Workspace menu" popover>

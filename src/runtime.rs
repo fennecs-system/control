@@ -588,9 +588,9 @@ impl DiscordPageView<'_> {
             .map(|text| format!("<p class='save-confirmation' role='status'>{}</p>", escape(text)))
             .unwrap_or_default();
 
+        let (tag_class, tag_label) = self.status.tag();
         let content = match self.tab {
             DiscordTab::Setup => {
-                let (tag_class, tag_label) = self.status.tag();
                 let profile = self.status.profile_link();
                 let secret_name = control_discord::DISCORD_TOKEN_SECRET;
                 let token_status = match self.token_state {
@@ -633,7 +633,7 @@ impl DiscordPageView<'_> {
                         .to_owned()
                 };
                 format!(
-                    "<section class='record'><span class='tag{tag_class}'>{tag_label}</span><h3>Bot &amp; token</h3>{profile}{token_status}{token_form}</section>\
+                    "<section class='record'><h3>Bot &amp; token</h3>{profile}{token_status}{token_form}</section>\
                      <section class='record'><h3>Forwarding &amp; commands</h3>{}</section>",
                     self.forwarding_html,
                 )
@@ -670,10 +670,9 @@ impl DiscordPageView<'_> {
         };
 
         crate::pages::shell_with(
-            "integrations",
+            "integrations-discord",
             &format!(
-                "<p class='vault-crumb'><a href='/?view=integrations'>← Integrations</a></p>\
-                 <h2>Discord</h2>\
+                "<div class='vault-topbar'><h2>Discord</h2><div class='vault-bar-actions'><span class='tag{tag_class}'>{tag_label}</span></div></div>\
                  <nav class='tabs' aria-label='Discord sections'>{tabs}</nav>\
                  {note}{content}"
             ),

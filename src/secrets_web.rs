@@ -8,12 +8,22 @@ use serde_json::json;
 use std::fmt::Write;
 use zeroize::Zeroize;
 
-const TIER_SELECT: &str = "<label>Access tier<select name='tier' required>\
-<option value=''>Choose tier</option>\
-<option value='everyday'>Everyday · open while Control runs</option>\
-<option value='standard'>Standard · hardware unlock session</option>\
-<option value='guarded'>Guarded · hardware touch per use</option>\
-</select></label>";
+fn tier_select(selected: Option<Tier>) -> String {
+    let mut html = String::from("<label>Access tier<select name='tier' required>");
+    if selected.is_none() {
+        html.push_str("<option value=''>Choose tier</option>");
+    }
+    for (tier, label) in [
+        (Tier::Everyday, "Everyday · open while Control runs"),
+        (Tier::Standard, "Standard · hardware unlock session"),
+        (Tier::Guarded, "Guarded · hardware touch per use"),
+    ] {
+        let attr = if selected == Some(tier) { " selected" } else { "" };
+        let _ = write!(html, "<option value='{tier}'{attr}>{label}</option>");
+    }
+    html.push_str("</select></label>");
+    html
+}
 
 pub(crate) fn http(
     secrets: &NodeSecrets,
@@ -227,28 +237,78 @@ impl VaultView {
             Some(Notice::Error(text)) => format!("<p class='save-error' role='alert'>{}</p>", escape(text)),
         };
 
+        let add_disclosure = format!(
+            "<details class='vault-add'><summary class='primary'>＋ Add secret</summary>\
+             <div class='vault-add-panel'>\
+             <form method='post' action='/secrets'>\
+             <input type='hidden' name='action' value='add'>\
+             <label>Name<input name='name' required maxlength='64' placeholder='secret-name'></label>\
+             {}\
+             <label>Value<input type='password' name='value' required autocomplete='new-password'></label>\
+             <label><input type='checkbox' name='replace' value='yes'> Replace existing</label>\
+             <div class='actions'><button class='primary'>Save secret</button></div>\
+             </form></div></details>",
+            tier_select(None),
+        );
+
         let table = match &self.entries {
             None => {
                 "<div class='callout'>Vault unavailable. Initialize a new vault or recover an existing one below.</div>"
                     .to_owned()
             }
-            Some(rows) if rows.is_empty() => "<div class='empty'>No secrets stored.</div>".to_owned(),
+            Some(rows) if rows.is_empty() => format!(
+                "<section class='record'><div class='record-head'><h3>Secrets</h3>{add_disclosure}</div>\
+                 <div class='empty'>No secrets stored.</div></section>"
+            ),
             Some(rows) => {
-                let mut html = String::from(
-                    "<section class='record'><div class='usage-scroll'><table class='vault-table'><thead><tr><th>Name</th><th>Tier</th><th>Generation</th><th>Updated</th></tr></thead><tbody>",
+                let mut html = format!(
+                    "<section class='record'><div class='record-head'><h3>Secrets</h3>{add_disclosure}</div>\
+                     <div class='vault-table-wrap'><table class='vault-table'><thead><tr>\
+                     <th>Name</th><th>Tier</th><th>Generation</th><th>Updated</th><th class='vault-table-action'>Actions</th>\
+                     </tr></thead><tbody>"
                 );
                 for row in rows {
                     let tier_class = match row.tier {
                         Tier::Everyday => "tag cyan",
                         Tier::Standard | Tier::Guarded => "tag",
                     };
+                    let escaped_name = escape(&row.name);
+                    let retier_select = tier_select(Some(row.tier));
                     let _ = write!(
                         html,
-                        "<tr><td><code>{}</code></td><td><span class='{tier_class}'>{}</span></td><td>#{}</td><td>{}</td></tr>",
-                        escape(&row.name),
+                        "<tr><td><code>{escaped_name}</code></td>\
+                         <td><span class='{tier_class}'>{}</span></td>\
+                         <td>#{}</td>\
+                         <td>{}</td>\
+                         <td class='vault-table-action'>\
+                         <details class='vault-row-menu'>\
+                         <summary aria-label='Edit secret'>Edit</summary>\
+                         <div class='vault-row-panel'>\
+                         <div class='vault-row-title'><code>{escaped_name}</code></div>\
+                         <form class='vault-row-form' method='post' action='/secrets'>\
+                         <input type='hidden' name='action' value='add'>\
+                         <input type='hidden' name='name' value='{escaped_name}'>\
+                         <input type='hidden' name='tier' value='{}'>\
+                         <input type='hidden' name='replace' value='yes'>\
+                         <label>Replace value<input type='password' name='value' required autocomplete='new-password' placeholder='New secret value'></label>\
+                         <button class='primary'>Replace</button>\
+                         </form>\
+                         <form class='vault-row-form' method='post' action='/secrets'>\
+                         <input type='hidden' name='action' value='retier'>\
+                         <input type='hidden' name='name' value='{escaped_name}'>\
+                         {retier_select}\
+                         <button>Change tier</button>\
+                         </form>\
+                         <form class='vault-row-form vault-row-remove' method='post' action='/secrets'>\
+                         <input type='hidden' name='action' value='remove'>\
+                         <input type='hidden' name='name' value='{escaped_name}'>\
+                         <button class='vault-danger'>Remove</button>\
+                         </form>\
+                         </div></details></td></tr>",
                         row.tier,
                         row.generation,
                         format_utc(row.updated),
+                        row.tier,
                     );
                 }
                 html.push_str("</tbody></table></div></section>");
@@ -268,28 +328,6 @@ impl VaultView {
              {unlocked_banner}{notice}\
              <div class='{body_class}'>\
              {table}\
-             <section class='record'><h3>Add or replace secret</h3>\
-             <form method='post' action='/secrets'>\
-             <input type='hidden' name='action' value='add'>\
-             <label>Name<input name='name' required maxlength='64' placeholder='secret-name'></label>\
-             {TIER_SELECT}\
-             <label>Value<input type='password' name='value' required autocomplete='new-password'></label>\
-             <label><input type='checkbox' name='replace' value='yes'> Replace existing</label>\
-             <div class='actions'><button class='primary'>Save secret</button></div>\
-             </form></section>\
-             <details class='record vault-details'><summary>Change tier</summary>\
-             <form method='post' action='/secrets'>\
-             <input type='hidden' name='action' value='retier'>\
-             <label>Name<input name='name' required maxlength='64'></label>\
-             {TIER_SELECT}\
-             <div class='actions'><button>Change tier</button></div>\
-             </form></details>\
-             <details class='record vault-details'><summary>Remove secret</summary>\
-             <form method='post' action='/secrets'>\
-             <input type='hidden' name='action' value='remove'>\
-             <label>Name<input name='name' required maxlength='64'></label>\
-             <div class='actions'><button>Remove</button></div>\
-             </form></details>\
              <details class='record vault-details'{setup_open}><summary>Setup &amp; recovery</summary>\
              <form method='post' action='/secrets'>\
              <label>Action<select name='action'><option value='init'>Initialize new vault</option><option value='rekey'>Rekey vault</option><option value='recover'>Recover vault</option></select></label>\

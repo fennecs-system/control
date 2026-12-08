@@ -47,7 +47,7 @@ pub fn layout(tab: Tab, permissions: String, access: String) -> String {
     })
     .collect::<String>();
     format!(
-        "<div class='authority-page' data-tab='{}'><h2>Permissions</h2><nav class='authority-tabs' aria-label='Permissions'>{tabs}</nav>{permissions}<details class='authority-requests legacy-access'><summary>Recorded access requests · preview</summary>{access}</details></div>",
+        "<div class='authority-page' data-tab='{}'><h2>Permissions</h2><nav class='tabs' aria-label='Permissions'>{tabs}</nav>{permissions}<details class='authority-requests legacy-access'><summary>Recorded access requests · preview</summary>{access}</details></div>",
         tab.id()
     )
 }
