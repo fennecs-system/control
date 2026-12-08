@@ -287,3 +287,180 @@ fn grant_requests_project_into_unified_gate_and_enforce_authority() {
     assert_eq!(approved.history.len(), 1);
     assert_eq!(approved.history[0].actor, GateActor::Operator);
 }
+
+#[test]
+fn vault_tier_rejects_everyday_and_invalid_values() {
+    assert_eq!(VaultTier::parse("standard"), Ok(VaultTier::Standard));
+    assert_eq!(VaultTier::parse("guarded"), Ok(VaultTier::Guarded));
+    for bad in ["everyday", "Everyday", "", "admin", "root", "standard\nextra"] {
+        assert!(VaultTier::parse(bad).is_err(), "tier {bad:?} must be rejected");
+    }
+    assert!(serde_json::from_value::<VaultTier>(json!("everyday")).is_err());
+    assert!(serde_json::from_value::<VaultTier>(json!("unknown")).is_err());
+}
+
+#[test]
+fn vault_unlock_subject_never_covers_future_requests_or_auto_approves() {
+    use control_core::gate::{AutoApprovalPolicy, AutoApprovalRule, GateKind, GateResource, ResourceMatcher};
+
+    let std_req = Access::VaultUnlock {
+        tier: VaultTier::Standard,
+        secret: Some("github-token".into()),
+        reason: "Open PR\nwith\tcleaned   reason".into(),
+    };
+    let grd_req = Access::VaultUnlock {
+        tier: VaultTier::Guarded,
+        secret: None,
+        reason: "Authorize one-shot card checkout".into(),
+    };
+    let std_tier_only = Access::VaultUnlock {
+        tier: VaultTier::Standard,
+        secret: None,
+        reason: "Refresh Google OAuth token".into(),
+    };
+
+    assert_eq!(std_req.kind(), "Vault unlock (standard)");
+    assert_eq!(std_req.subject(), "github-token");
+    assert_eq!(std_req.detail(), "Open PR with cleaned reason");
+    assert_eq!(std_tier_only.subject(), "Standard tier");
+    assert_eq!(grd_req.kind(), "Vault unlock (guarded)");
+    assert_eq!(grd_req.subject(), "Guarded tier");
+
+    // Prior approval NEVER silently covers a future unlock request.
+    assert!(!std_req.covered_by(&std_req));
+    assert!(!grd_req.covered_by(&grd_req));
+    assert!(!std_req.covered_by(&grd_req));
+    assert!(!grd_req.covered_by(&std_req));
+
+    // Unified gate projection is never auto-approvable.
+    assert_eq!(
+        std_req.gate_resource(),
+        GateResource::VaultUnlock {
+            tier: "standard".into(),
+            secret: Some("github-token".into()),
+        }
+    );
+    assert!(!std_req.gate_resource().allows_auto_approval());
+    assert!(!grd_req.gate_resource().allows_auto_approval());
+
+    let mut state = State::default();
+    let chat = chat_of(&mut state);
+    ask(&mut state, &chat, std_req.clone(), "v-1");
+    let mut gate = pending_gates(&state.grants, |c| c == chat)
+        .get(&control_core::gate::GateId::new("v-1"))
+        .unwrap()
+        .clone();
+    let policy = AutoApprovalPolicy::new().with_rule(
+        AutoApprovalRule::new("try-all-grants", GateKind::Grant)
+            .allow_privileged()
+            .with_resource_matchers([ResourceMatcher::GrantExact {
+                capability: "vault_unlock:standard".into(),
+                target: "github-token".into(),
+            }]),
+    );
+    assert_eq!(gate.apply_policy(&policy, 100), Ok(None));
+}
+
+#[test]
+fn vault_unlock_survives_save_and_rejects_tampered_fields() {
+    let mut state = State::default();
+    let chat = chat_of(&mut state);
+    ask(
+        &mut state,
+        &chat,
+        Access::VaultUnlock {
+            tier: VaultTier::Standard,
+            secret: Some("github-token".into()),
+            reason: "Push feature branch".into(),
+        },
+        "v-save-1",
+    );
+    let saved = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        saved["grants"]["requests"][0]["subject"],
+        json!({
+            "vault_unlock": {
+                "tier": "standard",
+                "secret": "github-token",
+                "reason": "Push feature branch"
+            }
+        })
+    );
+    let loaded: State = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(loaded.grants.waiting().count(), 1);
+
+    // Tampered secret name, card security code, everyday tier, or oversized reason fail closed.
+    let mut bad_secret = saved.clone();
+    bad_secret["grants"]["requests"][0]["subject"]["vault_unlock"]["secret"] = json!("../escape");
+    assert!(serde_json::from_value::<State>(bad_secret).is_err());
+
+    let mut bad_cvv = saved.clone();
+    bad_cvv["grants"]["requests"][0]["subject"]["vault_unlock"]["secret"] = json!("visa-cvv");
+    assert!(serde_json::from_value::<State>(bad_cvv).is_err());
+
+    let mut bad_tier = saved.clone();
+    bad_tier["grants"]["requests"][0]["subject"]["vault_unlock"]["tier"] = json!("everyday");
+    assert!(serde_json::from_value::<State>(bad_tier).is_err());
+
+    let mut long_reason = saved;
+    long_reason["grants"]["requests"][0]["subject"]["vault_unlock"]["reason"] = json!("x".repeat(161));
+    assert!(serde_json::from_value::<State>(long_reason).is_err());
+}
+
+#[test]
+fn decide_distinguishes_standard_unlock_effect_and_guarded_acknowledgement() {
+    let mut state = State::default();
+    let chat = chat_of(&mut state);
+    ask(
+        &mut state,
+        &chat,
+        Access::VaultUnlock {
+            tier: VaultTier::Standard,
+            secret: Some("github-token".into()),
+            reason: "Open PR".into(),
+        },
+        "v-std",
+    );
+    ask(
+        &mut state,
+        &chat,
+        Access::VaultUnlock {
+            tier: VaultTier::Guarded,
+            secret: Some("visa-2031".into()),
+            reason: "Checkout confirmation".into(),
+        },
+        "v-grd",
+    );
+
+    let (reply, approved) = decide(&mut state.grants, |c| c == chat, "v-std", true, 10).unwrap();
+    assert_eq!(reply, "Granted. Unlocking Standard vault tier...");
+    assert_eq!(
+        approved,
+        Approved::VaultUnlock {
+            chat: chat.clone(),
+            secret: Some("github-token".into()),
+        }
+    );
+
+    let (reply, approved) = decide(&mut state.grants, |c| c == chat, "v-grd", true, 11).unwrap();
+    assert_eq!(
+        reply,
+        "Guarded approval acknowledged for one-shot brokered action; hardware Touch ID is still required at execution time."
+    );
+    assert_eq!(approved, Approved::None);
+
+    // Asking the same unlock again after approval still stages a new request (never covered_by).
+    assert_eq!(
+        ask(
+            &mut state,
+            &chat,
+            Access::VaultUnlock {
+                tier: VaultTier::Standard,
+                secret: Some("github-token".into()),
+                reason: "Open second PR".into(),
+            },
+            "v-std-2",
+        ),
+        Asked::Requested(RequestId("v-std-2".into()))
+    );
+}

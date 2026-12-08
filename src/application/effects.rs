@@ -15,6 +15,7 @@ pub(crate) struct Effects {
     wake: bool,
     spools: Vec<String>,
     deployments: Vec<(String, crate::inference::DeploySpec)>,
+    vault_unlocks: Vec<(String, Option<String>)>,
 }
 
 /// Released effects, for the driver to perform.
@@ -26,6 +27,8 @@ pub(crate) struct Released {
     pub(crate) spools: Vec<String>,
     /// Operator-approved local model deployments to start once durable.
     pub(crate) deployments: Vec<(String, crate::inference::DeploySpec)>,
+    /// Operator-approved Standard vault unlocks to trigger off-lock once durable.
+    pub(crate) vault_unlocks: Vec<(String, Option<String>)>,
 }
 
 impl From<Queued> for Effects {
@@ -45,6 +48,7 @@ impl Effects {
             wake: true,
             spools: Vec::new(),
             deployments: Vec::new(),
+            vault_unlocks: Vec::new(),
         }
     }
     /// The spool files of `watches`, whose records the save deletes: they
@@ -54,6 +58,7 @@ impl Effects {
             wake: false,
             spools: watches,
             deployments: Vec::new(),
+            vault_unlocks: Vec::new(),
         }
     }
     /// Starts an operator-approved local model deployment once the grant is durable.
@@ -62,6 +67,16 @@ impl Effects {
             wake: false,
             spools: Vec::new(),
             deployments: vec![(chat, spec)],
+            vault_unlocks: Vec::new(),
+        }
+    }
+    /// Triggers an operator-approved Standard vault unlock off the state lock once durable.
+    pub(crate) fn unlock_vault(chat: String, secret: Option<String>) -> Self {
+        Self {
+            wake: false,
+            spools: Vec::new(),
+            deployments: Vec::new(),
+            vault_unlocks: vec![(chat, secret)],
         }
     }
     /// Both sets, for an operation that queued several things.
@@ -71,6 +86,7 @@ impl Effects {
             wake: self.wake || other.wake,
             spools: self.spools.into_iter().chain(other.spools).collect(),
             deployments: self.deployments.into_iter().chain(other.deployments).collect(),
+            vault_unlocks: self.vault_unlocks.into_iter().chain(other.vault_unlocks).collect(),
         }
     }
     /// The effects, now that the save holding them is durable.
@@ -79,6 +95,7 @@ impl Effects {
             wake: self.wake,
             spools: self.spools,
             deployments: self.deployments,
+            vault_unlocks: self.vault_unlocks,
         }
     }
     /// For a legacy caller that saves while still holding the state lock:
@@ -90,6 +107,7 @@ impl Effects {
             wake: self.wake && held,
             spools: if held { self.spools } else { Vec::new() },
             deployments: if held { self.deployments } else { Vec::new() },
+            vault_unlocks: if held { self.vault_unlocks } else { Vec::new() },
         }
     }
     /// Never released: the change was undone, or is not durable yet and

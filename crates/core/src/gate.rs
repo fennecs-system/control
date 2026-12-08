@@ -115,12 +115,31 @@ impl fmt::Display for GateKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum GateResource {
-    Port { host: String, port: u16 },
-    Folder { canonical_path: String },
-    Bot { role: String },
-    KnowledgeProposal { folder: String },
-    Grant { capability: String, target: String },
-    DesignQuestion { topic: String },
+    Port {
+        host: String,
+        port: u16,
+    },
+    Folder {
+        canonical_path: String,
+    },
+    Bot {
+        role: String,
+    },
+    KnowledgeProposal {
+        folder: String,
+    },
+    Grant {
+        capability: String,
+        target: String,
+    },
+    /// Operator-only vault unlock request; never auto-approvable by any policy rule.
+    VaultUnlock {
+        tier: String,
+        secret: Option<String>,
+    },
+    DesignQuestion {
+        topic: String,
+    },
 }
 
 impl GateResource {
@@ -132,9 +151,16 @@ impl GateResource {
             Self::Folder { .. } => GateKind::Folder,
             Self::Bot { .. } => GateKind::Bot,
             Self::KnowledgeProposal { .. } => GateKind::KnowledgeProposal,
-            Self::Grant { .. } => GateKind::Grant,
+            Self::Grant { .. } | Self::VaultUnlock { .. } => GateKind::Grant,
             Self::DesignQuestion { .. } => GateKind::DesignQuestion,
         }
+    }
+
+    /// Whether any declarative auto-approval rule may ever match this resource.
+    /// Vault unlock prompts always require explicit human operator action.
+    #[inline]
+    pub const fn allows_auto_approval(&self) -> bool {
+        !matches!(self, Self::VaultUnlock { .. })
     }
 }
 
@@ -476,7 +502,11 @@ impl AutoApprovalRule {
 
     /// Returns `true` iff this rule deterministically matches `gate`.
     pub fn matches(&self, gate: &Gate) -> bool {
-        if self.rule_id.trim().is_empty() || self.kind != gate.kind || gate.kind != gate.resource.kind() {
+        if !gate.resource.allows_auto_approval()
+            || self.rule_id.trim().is_empty()
+            || self.kind != gate.kind
+            || gate.kind != gate.resource.kind()
+        {
             return false;
         }
         if gate.kind.is_privileged_access() && (!self.allow_privileged || self.resource_matchers.is_empty()) {

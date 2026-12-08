@@ -602,10 +602,12 @@ pub const TOOLS: [Tool; 39] = [
         title: "Google Docs",
         description: "Docs · Sheets · per-chat grants",
         href: Some("/google"),
-        aliases: "google docs sheets spreadsheet document",
+        aliases: "google docs sheets spreadsheet document vault secrets unlock",
         mcp_names: &[
             op("control.google"),
             op("control.secrets"),
+            op("control.vault.request_unlock"),
+            w("control_vault_request_unlock", "request vault unlock").core(WORKERS),
             // Loaded at start while Google is connected, so they are ordinary
             // tools; never in the deferred index, which is built from state.
             w("control_google_doc", "read/edit a Doc").core(WORKERS),
@@ -848,30 +850,37 @@ pub const TOOLS: [Tool; 39] = [
         available: true,
     },
 ];
-/// An outside service a worker tool needs. Such a tool is listed only while
-/// the service is connected on the node, so no prompt carries a dead tool.
+/// An outside service or host capability a worker tool needs. Such a tool is
+/// listed only while available on the node, so no prompt carries a dead tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Integration {
     Google,
+    Vault,
 }
 /// What is connected on the node, as a turn's tool listing sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Connected {
     pub google: bool,
+    pub vault: bool,
 }
 impl Connected {
     /// Every integration: for checks that must know every possible name.
-    pub const ALL: Self = Self { google: true };
+    pub const ALL: Self = Self {
+        google: true,
+        vault: true,
+    };
     pub fn has(self, integration: Integration) -> bool {
         match integration {
             Integration::Google => self.google,
+            Integration::Vault => self.vault,
         }
     }
 }
 /// The worker tools that need an integration.
-const NEEDS: [(&str, Integration); 2] = [
+const NEEDS: [(&str, Integration); 3] = [
     ("control_google_doc", Integration::Google),
     ("control_google_sheet", Integration::Google),
+    ("control_vault_request_unlock", Integration::Vault),
 ];
 /// Whether worker tool `name` is listed given what is connected: the one
 /// check every listing (schemas, the deferred index, provider allow lists)

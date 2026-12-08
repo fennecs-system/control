@@ -19,6 +19,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({"name":"control.github.workflow_dispatch", "description":"Dispatch a GitHub Actions workflow on an authorized GitHub repository using its vault-backed token (POST /actions/workflows/{workflow}/dispatches, expecting HTTP 204). Requires allow_dispatch enabled at /github or via control github configure/add-repo.",
             "inputSchema":{"type":"object","properties":{"workflow":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._-]+$"},"ref":{"type":"string","minLength":1,"maxLength":256},"repository":{"type":"string","maxLength":201},"inputs":{"type":"object","maxProperties":10,"additionalProperties":{"type":"string","maxLength":1024}}},"required":["workflow"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
+        crate::vault_gate::operator_definition(),
     ];
     definitions.extend(crate::google_tools::definitions().into_iter().map(|mut tool| {
         tool["inputSchema"]["properties"]["chat_id"] = json!({"type":"string","description":"Existing Control chat whose document grants apply. Missing access requests operator approval."});
@@ -33,6 +34,7 @@ pub(crate) fn known(name: &str) -> bool {
         name,
         "control.google"
             | "control.secrets"
+            | "control.vault.request_unlock"
             | "control.github.merge_pr"
             | "control.github.workflow_dispatch"
             | "control_google_doc"
@@ -126,6 +128,7 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
                 })?;
             crate::github::operations::operator_dispatch_workflow(secrets, input)
         }
+        "control.vault.request_unlock" => crate::vault_gate::request_operator(shared, arguments),
         "control_google_doc" | "control_google_sheet" => document(shared, name, arguments),
         _ => Err(io::Error::other("Unknown integration tool.")),
     }

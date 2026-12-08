@@ -553,6 +553,7 @@ pub(crate) fn decide_grant_in_chat(
     session.revision = session.revision.saturating_add(1);
     let effects = match approved {
         crate::grants::Approved::LocalModel { chat, spec } => Effects::deploy_local_model(chat, spec),
+        crate::grants::Approved::VaultUnlock { chat, secret } => Effects::unlock_vault(chat, secret),
         crate::grants::Approved::None => Effects::none(),
     };
     Ok((reply, effects))
