@@ -123,7 +123,10 @@ fn dead_bots_are_listed_newest_first_with_why_they_stopped() {
     assert!(rows[1].contains(&format!(
         "class='grave-revive' href='/dm/{cancelled}' title='Open its DM. Typing there revives it"
     )));
-    assert!(html.contains("href='/bots/history'>Full history"));
+    assert!(
+        !html.contains("Full history") && !html.contains("href='/bots/history'"),
+        "Bots page already has the History tab; graveyard must not duplicate a Full history link"
+    );
     assert!(html.contains("5 dead bots · newest first"));
     // Stopping a live bot moves it to the graveyard at once.
     crate::bots::stop_all(&mut state, std::slice::from_ref(&live));

@@ -160,7 +160,7 @@ impl Yard {
             format!("<ol class='graveyard-grid'>{}</ol>", self.stones.render())
         };
         format!(
-            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Graveyard</h2><span>{found}. <span title='{REVIVE}'>Typing in a dead bot's DM revives it.</span></span><a href='/bots/history'>Full history ↗</a></div>{list}</section>"
+            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Graveyard</h2><span>{found}. <span title='{REVIVE}'>Typing in a dead bot's DM revives it.</span></span></div>{list}</section>"
         )
     }
 }

@@ -635,3 +635,94 @@ fn sidebar_dms_excludes_unauthorized_actors_and_cross_actor_pending_requests() {
         "Grandchild sits at depth 1 under the promoted root: {promoted}"
     );
 }
+
+#[test]
+fn sidebar_items_share_unified_alignment_and_compact_sizing() {
+    let css = include_str!("../../assets/navigation.css");
+    let rule = |selector: &str| {
+        let prefix = format!("{selector}{{");
+        css.lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing rule for {selector}"))
+    };
+    let brand = rule(".sidebar>.brand");
+    assert!(brand.contains("padding-inline:10px"), "{brand}");
+
+    let new_dm = rule(".sidebar-new-dm");
+    let nav_link = rule(".workspace-navigation a");
+    for shared in [
+        "min-height:30px",
+        "padding:5px 10px",
+        "gap:10px",
+        "border-radius:4px",
+        "font-size:12.5px",
+        "line-height:1.4",
+    ] {
+        assert!(new_dm.contains(shared), ".sidebar-new-dm missing {shared}: {new_dm}");
+        assert!(
+            nav_link.contains(shared),
+            ".workspace-navigation a missing {shared}: {nav_link}"
+        );
+    }
+
+    let new_dm_icon = rule(".sidebar-new-dm svg");
+    let nav_icon = rule(".workspace-navigation a>span:first-child");
+    assert!(
+        new_dm_icon.contains("width:16px") && new_dm_icon.contains("height:16px"),
+        "{new_dm_icon}"
+    );
+    assert!(
+        nav_icon.contains("width:16px")
+            && nav_icon.contains("height:16px")
+            && nav_icon.contains("display:inline-flex")
+            && nav_icon.contains("align-items:center")
+            && nav_icon.contains("justify-content:center"),
+        "{nav_icon}"
+    );
+
+    let dm_link = rule(".sidebar-dm-link");
+    assert!(
+        dm_link.contains("min-height:28px")
+            && dm_link.contains("padding:4px 10px")
+            && dm_link.contains("font-size:12.5px")
+            && dm_link.contains("line-height:1.4")
+            && dm_link.contains("border-radius:4px"),
+        "{dm_link}"
+    );
+
+    let branch_summary = rule(".sidebar-dm-branch>summary");
+    assert!(
+        branch_summary.contains("min-height:28px")
+            && branch_summary.contains("padding-left:10px")
+            && branch_summary.contains("border-radius:4px"),
+        "{branch_summary}"
+    );
+
+    let view_all = rule(".sidebar-dms-all");
+    assert!(
+        view_all.contains("justify-content:flex-start")
+            && !view_all.contains("justify-content:center")
+            && view_all.contains("min-height:30px")
+            && view_all.contains("padding:5px 10px")
+            && view_all.contains("font-size:12.5px")
+            && view_all.contains("line-height:1.4"),
+        "{view_all}"
+    );
+
+    let mobile_tap = css
+        .lines()
+        .find(|line| line.contains(".workspace-menu .sidebar-new-dm") && line.contains("min-height:44px"))
+        .expect("mobile 44px tap targets rule");
+    for selector in [
+        ".workspace-navigation a",
+        ".workspace-menu .sidebar-new-dm",
+        ".workspace-menu .sidebar-dm-link",
+        ".workspace-menu .sidebar-dm-branch>summary",
+        ".workspace-menu .sidebar-dms-all",
+    ] {
+        assert!(
+            mobile_tap.contains(selector),
+            "mobile 44px tap target missing {selector}: {mobile_tap}"
+        );
+    }
+}
