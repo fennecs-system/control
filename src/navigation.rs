@@ -83,7 +83,7 @@ impl SidebarDms {
                 own_running[index] = true;
             }
         }
-        for (chat_id, request_actor) in crate::chat::pending_request_chats(state) {
+        for (chat_id, request_actor) in crate::chat::pending_decision_chats(state) {
             if let Some(&index) = chat_to_candidate.get(chat_id)
                 && request_actor.is_none_or(|actor| actor == &valid[index].1.actor)
             {

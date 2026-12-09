@@ -373,10 +373,19 @@ pub(super) fn handle_with(
                     "That chat's bot is stopping; wait for it to finish stopping before requesting a new one",
                 ));
             }
+            let timers = offered_for(state, &chat_id, TIMER_TOOL) || crate::personas::observes_node(state, &chat_id);
             if !advisor && !(room && linked) && every_minutes.is_none() && watch_sources(state, &chat_id).is_empty() {
-                return Err(io::Error::other(
-                    "The chat has no room or watch to wake it; give every_minutes or start a watch",
-                ));
+                let message = match (linked, timers) {
+                    (true, true) => "No wake source selected; pass room=true, give every_minutes or start a watch",
+                    (true, false) => {
+                        "No wake source selected; pass room=true or start a watch (timers are not enabled for this team)"
+                    }
+                    (false, true) => "The chat has no room or watch to wake it; give every_minutes or start a watch",
+                    (false, false) => {
+                        "The chat has no room or watch to wake it; link a room or start a watch (timers are not enabled for this team)"
+                    }
+                };
+                return Err(io::Error::other(message));
             }
             if !state
                 .runtime

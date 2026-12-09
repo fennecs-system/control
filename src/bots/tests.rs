@@ -3096,3 +3096,54 @@ fn different_requester_is_not_told_to_wait_on_another_chats_pending_bot_request(
         .collect();
     assert_eq!(resumed, vec![parent.as_str()]);
 }
+
+#[test]
+fn bot_request_missing_wake_source_message_never_suggests_disabled_timers() {
+    let (mut state, _parent, child) = requester();
+    let run = state.runtime.runs[0].id().as_str().to_owned();
+    let generation = state.runtime.runs[0]
+        .attempts
+        .last()
+        .and_then(|a| a.workspace_id.clone())
+        .unwrap();
+    let req = |state: &mut State, nonce: &str| {
+        handle(
+            state,
+            &AttemptRef {
+                run: &run,
+                generation: &generation,
+                nonce,
+            },
+            BotCall::Request {
+                chat_id: child.clone(),
+                every_minutes: None,
+                room: false,
+            },
+            |_| panic!("missing wake source must not save"),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+
+    // Without timers gene and with a linked room, tell the agent to pass room=true (not every_minutes).
+    state.chats[0].lenses = Some(vec!["swarm".into()]);
+    state.chats.iter_mut().find(|c| c.id == child).unwrap().room = Some(format!("general/{}", state.chats[0].id));
+    let linked_no_timers = req(&mut state, "linked-no-timers");
+    assert!(
+        linked_no_timers.contains("room=true") && !linked_no_timers.contains("every_minutes"),
+        "{linked_no_timers}"
+    );
+
+    // Without timers gene and without a linked room, tell the agent to link a room or start a watch (not every_minutes).
+    state.chats.iter_mut().find(|c| c.id == child).unwrap().room = None;
+    let unlinked_no_timers = req(&mut state, "unlinked-no-timers");
+    assert!(
+        unlinked_no_timers.contains("link a room or start a watch") && !unlinked_no_timers.contains("every_minutes"),
+        "{unlinked_no_timers}"
+    );
+
+    // With timers gene enabled, mentioning every_minutes is valid.
+    state.chats[0].lenses = Some(vec!["timers".into()]);
+    let unlinked_timers = req(&mut state, "unlinked-timers");
+    assert!(unlinked_timers.contains("every_minutes"), "{unlinked_timers}");
+}
