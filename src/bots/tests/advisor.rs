@@ -284,6 +284,7 @@ fn notes_and_lead_turns_woken_only_by_notes_do_not_re_trigger_the_advisor() {
         urgent: false,
         digest: false,
         at_ms: 0,
+        recipient_waiting_on: None,
     });
     // ...that wakes the approved lead once, as a `Note` reason.
     reconcile_at(&mut state, 40_000, ok).unwrap();

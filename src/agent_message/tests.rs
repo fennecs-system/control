@@ -469,6 +469,7 @@ fn receipts_of_running_attempts_are_never_evicted() {
         urgent: false,
         digest: false,
         at_ms: 0,
+        recipient_waiting_on: None,
     }));
     assert!(
         send(&mut state, "n1", &child).is_err(),

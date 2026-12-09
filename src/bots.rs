@@ -505,14 +505,8 @@ impl Bots {
                     .collect(),
             );
         }
-        let working = session.continuity.as_ref()?.working.as_ref()?;
-        if self.continuations.get(chat) == Some(&working.revision) {
-            return None;
-        }
-        let completed = runs
-            .get(&working.run)
-            .is_some_and(|run| run.status == RunStatus::Completed && run.chat_id.as_deref() == Some(chat));
-        if !completed {
+        let (working, resume) = reconciler::pending_publication(self, runs, session)?;
+        if !resume {
             return None;
         }
         match &working.disposition {

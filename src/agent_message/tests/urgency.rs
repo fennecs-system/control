@@ -613,3 +613,183 @@ fn peer_urgent_dm_wakes_waiting_bot_while_respecting_pause_conversation_wait_and
         "conversation wait wakes on non-urgent DM"
     );
 }
+
+#[test]
+fn idempotent_retry_preserves_original_wait_feedback_after_recipient_wakes_or_changes_wait() {
+    let (mut state, alice_run, cass) = bot_peer();
+    let lead = state.chats[0].id.clone();
+    let (claimed, _) = crate::rooms::claims::call(
+        &mut state,
+        &lead,
+        "general",
+        &json!({"key": "castle-gateway", "action": "acquire"}),
+    )
+    .unwrap();
+    let rev = claimed["claim"]["revision"].as_u64().unwrap();
+    let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
+    assert_eq!(claim_topic, format!("claim:general/castle-gateway#{rev}"));
+
+    park_waiting_on(&mut state, &cass, vec![claim_topic.clone()]);
+    let t0 = now();
+    crate::bots::reconcile_at_ms(&mut state, t0).unwrap();
+
+    let first = send(
+        &mut state,
+        &alice_run,
+        "peer-attempt",
+        "stable-1",
+        &cass,
+        "Gateway update",
+        false,
+    );
+    assert_eq!(first["recipient_waiting_on"], json!([claim_topic]));
+    assert!(first["hint"].as_str().is_some_and(|h| h.contains("urgent: true")));
+
+    let retry = |state: &mut State| {
+        handle(
+            state,
+            &AttemptRef {
+                run: &alice_run,
+                generation: "peer-attempt",
+                nonce: "stable-1",
+            },
+            MessageCall {
+                chat_id: cass.clone(),
+                text: "Gateway update".into(),
+                services: vec![],
+                urgent: false,
+            },
+            |_| panic!("idempotent retry must not save"),
+        )
+        .unwrap()
+    };
+
+    // Wake the recipient: retrying the original request still returns the exact original feedback.
+    send(&mut state, &alice_run, "peer-attempt", "wake", &cass, "Wake now", true);
+    crate::bots::reconcile_at_ms(&mut state, t0 + 1_000).unwrap();
+    assert_eq!(wakes(&state, &cass).len(), 1);
+    assert_eq!(retry(&mut state), first, "retry after wake keeps original feedback");
+
+    // Change the recipient's Wait topics to an open wait, then pause it, then survive serialization.
+    let woken_id = wakes(&state, &cass)[0].id().as_str().to_owned();
+    state.runtime.runs.get_mut(&woken_id).unwrap().status = RunStatus::Completed;
+    park_waiting_on(&mut state, &cass, vec![]);
+    crate::bots::reconcile_at_ms(&mut state, t0 + 40_000).unwrap();
+    assert_eq!(
+        retry(&mut state),
+        first,
+        "retry after Wait topics change keeps original feedback"
+    );
+
+    crate::bots::command(&mut state, &cass, "pause").unwrap();
+    assert_eq!(retry(&mut state), first, "retry after pause keeps original feedback");
+
+    let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(
+        retry(&mut restored),
+        first,
+        "retry after checkpoint restore keeps original feedback"
+    );
+
+    // Legacy Sent receipts without `recipient_waiting_on` deserialize cleanly.
+    let legacy: Sent = serde_json::from_value(json!({
+        "key": "r/g/n",
+        "origin": "r",
+        "chat": cass,
+        "run": "r2",
+        "peer_cursor": 1
+    }))
+    .unwrap();
+    assert_eq!(legacy.recipient_waiting_on, None);
+    let legacy_result = MessageResult::from(&legacy);
+    assert_eq!((legacy_result.recipient_waiting_on, legacy_result.hint), (None, None));
+}
+
+#[test]
+fn unreconciled_wait_ignored_by_reconciler_reports_no_waiting_feedback() {
+    // Case A: checkpoint does not match the chat's workspace head.
+    let (mut state, alice_run, cass) = bot_peer();
+    let lead = state.chats[0].id.clone();
+    let (claimed, _) = crate::rooms::claims::call(
+        &mut state,
+        &lead,
+        "general",
+        &json!({"key": "castle-gateway", "action": "acquire"}),
+    )
+    .unwrap();
+    let rev = claimed["claim"]["revision"].as_u64().unwrap();
+    let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
+    assert_eq!(claim_topic, format!("claim:general/castle-gateway#{rev}"));
+
+    park_waiting_on(&mut state, &cass, vec![claim_topic.clone()]);
+    state
+        .chats
+        .iter_mut()
+        .find(|session| session.id == cass)
+        .unwrap()
+        .workspace = Some("newer-head".into());
+    let stale_checkpoint = send(
+        &mut state,
+        &alice_run,
+        "peer-attempt",
+        "stale-head",
+        &cass,
+        STATUS,
+        false,
+    );
+    assert_eq!(
+        (
+            stale_checkpoint.get("recipient_waiting_on"),
+            stale_checkpoint.get("hint")
+        ),
+        (None, None),
+        "mismatched checkpoint head is ignored by reconciler and must not report Wait"
+    );
+    crate::bots::reconcile_at_ms(&mut state, now()).unwrap();
+    assert_eq!(
+        state
+            .bots
+            .supervisor()
+            .waiting_topics(&control_bot::BotId(cass.clone())),
+        None,
+        "reconciler indeed ignored the mismatched checkpoint handoff"
+    );
+
+    // Case B: a later unprocessed instruction run supersedes the unreconciled Wait disposition.
+    let (mut state, alice_run, cass) = bot_peer();
+    let lead = state.chats[0].id.clone();
+    crate::rooms::claims::call(
+        &mut state,
+        &lead,
+        "general",
+        &json!({"key": "castle-gateway", "action": "acquire"}),
+    )
+    .unwrap();
+    let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
+
+    park_waiting_on(&mut state, &cass, vec![claim_topic]);
+    // Operator sends a newer instruction turn that completes without being in `working.processed`.
+    crate::chat::send(&mut state, &cass, "New operator instruction", "test").unwrap();
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+
+    let superseded = send(
+        &mut state,
+        &alice_run,
+        "peer-attempt",
+        "superseded",
+        &cass,
+        STATUS,
+        false,
+    );
+    assert_eq!(
+        (superseded.get("recipient_waiting_on"), superseded.get("hint")),
+        (None, None),
+        "superseded Wait handoff is ignored by reconciler and must not report Wait"
+    );
+    crate::bots::reconcile_at_ms(&mut state, now()).unwrap();
+    assert_eq!(
+        state.bots.supervisor().waiting_topics(&control_bot::BotId(cass)),
+        None,
+        "reconciler indeed ignored the superseded Wait disposition"
+    );
+}

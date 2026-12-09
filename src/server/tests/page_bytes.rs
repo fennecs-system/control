@@ -559,6 +559,7 @@ pub(crate) fn bots_fixture() -> State {
         urgent: false,
         digest: false,
         at_ms: 0,
+        recipient_waiting_on: None,
     });
     state.collective.posts.push(
         crate::rooms::Post {
