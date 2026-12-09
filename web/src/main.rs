@@ -10,6 +10,7 @@ mod desktop_setup;
 mod drawer;
 mod previews;
 mod provider_sign_in;
+mod queue;
 mod status_poll;
 use control_context::commands::{self, DEFINITIONS as COMMANDS};
 
@@ -422,7 +423,7 @@ fn keyed_nodes(body: &web_sys::HtmlElement) -> Vec<(String, web_sys::Node)> {
         })
         .collect()
 }
-fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Result<(), JsValue> {
+fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Result<bool, JsValue> {
     let old = keyed_nodes(body);
     let wanted = keyed_nodes(new_body);
     let keys: std::collections::HashSet<_> = wanted.iter().map(|(key, _)| key.as_str()).collect();
@@ -433,6 +434,7 @@ fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Re
     }
     let old: std::collections::HashMap<_, _> = old.into_iter().collect();
     let mut cursor = body.first_child();
+    let mut all_applied = true;
     for (key, incoming) in wanted {
         let node = if let Some(existing) = old.get(&key) {
             // An older poll must not reset an in-flight decision or resurrect
@@ -440,11 +442,19 @@ fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Re
             // leaves the next snapshot, the normal removal above still applies.
             let local_decision = existing.node_type() == web_sys::Node::ELEMENT_NODE && {
                 let element = existing.unchecked_ref::<web_sys::Element>();
-                element.matches(".port-request")?
+                (element.matches(".port-request")?
                     && (element.has_attribute("data-port-decided")
-                        || element.query_selector("form[data-submitting]")?.is_some())
+                        || element.query_selector("form[data-submitting]")?.is_some()))
+                    || (element.matches(".dm-queue")?
+                        && queue::is_local_queue_update(
+                            element.has_attribute("data-queue-dragging"),
+                            element.has_attribute("data-queue-saving"),
+                        ))
             };
-            if local_decision || existing.is_equal_node(Some(&incoming)) {
+            if local_decision {
+                all_applied = false;
+                existing.clone()
+            } else if existing.is_equal_node(Some(&incoming)) {
                 existing.clone()
             } else {
                 body.replace_child(&incoming, existing)?;
@@ -462,7 +472,7 @@ fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Re
             body.insert_before(&node, cursor.as_ref())?;
         }
     }
-    Ok(())
+    Ok(all_applied)
 }
 
 // The parent owns updates: browser-managed iframe refreshes can stall in Chromium
@@ -730,6 +740,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
         loaded_following.set(transcript);
         if transcript {
             let _ = follow_transcript(&loaded_frame, loaded_following.clone());
+            let _ = queue::attach(&loaded_frame);
         }
         let _ = attach_port_approvals(&loaded_frame);
         if let Some(body) = loaded_frame.content_document().and_then(|d| d.body()) {
@@ -740,6 +751,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
     loaded.forget();
     if transcript {
         follow_transcript(&frame, following.clone())?;
+        queue::attach(&frame)?;
     }
     attach_port_approvals(&frame)?;
     if let Some(body) = frame.content_document().and_then(|d| d.body()) {
@@ -848,8 +860,17 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
                     }
                 }
             }
-            if reconcile(&body, &new_body).is_err() {
+            let queue_focus = body
+                .query_selector(".dm-queue")
+                .ok()
+                .flatten()
+                .and_then(|section| section.get_attribute("data-queue-focus"));
+            let Ok(all_applied) = reconcile(&body, &new_body) else {
                 return;
+            };
+            if all_applied {
+                queue::restore_focus(&body, queue_focus.as_deref());
+                *previous.borrow_mut() = text;
             }
             scroller.set_scroll_top(if at_end { scroller.scroll_height() } else { top });
             // Layout can settle after reconciliation (fonts, details and frame
@@ -863,7 +884,6 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
                 .unwrap()
                 .request_animation_frame(callback.as_ref().unchecked_ref());
             callback.forget();
-            *previous.borrow_mut() = text;
         });
         request.set_onloadend(Some(finished.as_ref().unchecked_ref()));
         if request.send().is_err() {

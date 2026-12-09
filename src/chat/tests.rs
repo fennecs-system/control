@@ -1592,3 +1592,193 @@ fn dm_page_auto_opens_requests_sidebar_when_pending_requests_exist() {
         "Requests tab must be pre-checked server-side before the Requests iframe loads"
     );
 }
+
+#[test]
+fn reorder_queue_permutes_queued_messages_and_queue_orders_for_dispatch_and_prompts() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "/queue on", "test").unwrap();
+    send(&mut state, &chat, "Active turn", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+
+    // Another chat queues a run in between; reordering `chat` must preserve its
+    // own queue_order multiset so cross-chat fairness never shifts.
+    let other_chat = create(&mut state);
+    send(&mut state, &chat, "First queued", "test").unwrap();
+    send(&mut state, &other_chat, "Other chat turn", "test").unwrap();
+    send(&mut state, &chat, "Second queued", "test").unwrap();
+    send(&mut state, &chat, "Third queued", "test").unwrap();
+
+    let r_first = state.runtime.runs[1].id().as_str().to_owned();
+    let other_order = state.runtime.runs[2].queue_order;
+    let r_second = state.runtime.runs[3].id().as_str().to_owned();
+    let r_third = state.runtime.runs[4].id().as_str().to_owned();
+    let original_orders = [
+        state.runtime.runs[1].queue_order,
+        state.runtime.runs[3].queue_order,
+        state.runtime.runs[4].queue_order,
+    ];
+    let revision_before = state.chats[0].revision;
+
+    // Drag third before first: [third, first, second].
+    let reordered = reorder_queue(
+        &mut state,
+        &chat,
+        &QueueReorder::Order(vec![r_third.clone(), r_first.clone(), r_second.clone()]),
+    )
+    .unwrap();
+    assert_eq!(reordered, vec![r_third.clone(), r_first.clone(), r_second.clone()]);
+    assert!(state.chats[0].revision > revision_before);
+    assert_eq!(state.runtime.runs[2].queue_order, other_order);
+    assert_eq!(
+        [
+            state.runtime.runs.get(&r_third).unwrap().queue_order,
+            state.runtime.runs.get(&r_first).unwrap().queue_order,
+            state.runtime.runs.get(&r_second).unwrap().queue_order,
+        ],
+        original_orders,
+        "reordering must preserve the chat's exact queue_order multiset"
+    );
+
+    // Non-queued messages stay fixed; queued messages moved in place.
+    let texts: Vec<&str> = state.chats[0].messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "/queue on",
+            "Active turn",
+            "Third queued",
+            "First queued",
+            "Second queued"
+        ]
+    );
+
+    // Transcript renders the draggable queue in the new execution order.
+    let html = transcript(&state, &chat).unwrap().render();
+    assert!(
+        html.contains(&format!("data-queue-reorder='/dm/{chat}/queue'")),
+        "{html}"
+    );
+    let pos_third = html.find(&format!("data-queue-run='{r_third}'")).unwrap();
+    let pos_first = html.find(&format!("data-queue-run='{r_first}'")).unwrap();
+    let pos_second = html.find(&format!("data-queue-run='{r_second}'")).unwrap();
+    assert!(pos_third < pos_first && pos_first < pos_second, "{html}");
+
+    // Scheduler dispatches third first, then first (which sees third's reply), then second.
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[0].result = "Active finished".into();
+    state.runtime.runs[2].status = RunStatus::Completed; // clear other chat from next()
+    let next_index = crate::scheduler::next(&state.runtime).unwrap();
+    assert_eq!(state.runtime.runs[next_index].id().as_str(), r_third);
+    let third_prompt = prompt(&state, &r_third).unwrap();
+    assert!(third_prompt.contains("Active finished"));
+    assert!(!third_prompt.contains("First queued"));
+
+    state.runtime.runs[next_index].status = RunStatus::Completed;
+    state.runtime.runs[next_index].result = "Third finished".into();
+    let next_index = crate::scheduler::next(&state.runtime).unwrap();
+    assert_eq!(state.runtime.runs[next_index].id().as_str(), r_first);
+    let first_prompt = prompt(&state, &r_first).unwrap();
+    assert!(first_prompt.contains("Third finished"));
+    assert!(!first_prompt.contains("Second queued"));
+}
+
+#[test]
+fn reorder_queue_handles_step_races_and_rejects_foreign_or_duplicate_ids() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    let foreign = create(&mut state);
+    send(&mut state, &chat, "/queue on", "test").unwrap();
+    send(&mut state, &chat, "Active", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    send(&mut state, &chat, "One", "test").unwrap();
+    send(&mut state, &chat, "Two", "test").unwrap();
+    send(&mut state, &chat, "Three", "test").unwrap();
+    send(&mut state, &foreign, "Foreign", "test").unwrap();
+
+    let r1 = state.runtime.runs[1].id().as_str().to_owned();
+    let r2 = state.runtime.runs[2].id().as_str().to_owned();
+    let r3 = state.runtime.runs[3].id().as_str().to_owned();
+    let r_foreign = state.runtime.runs[4].id().as_str().to_owned();
+
+    // Reject foreign, unknown, duplicate, or empty IDs.
+    assert!(reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![])).is_err());
+    assert!(reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![r_foreign.clone()])).is_err());
+    assert!(reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![r1.clone(), r1.clone()])).is_err());
+    assert!(
+        reorder_queue(
+            &mut state,
+            &chat,
+            &QueueReorder::Step {
+                run_id: r_foreign,
+                direction: QueueStep::Up,
+            }
+        )
+        .is_err()
+    );
+
+    // Step Up moves r2 before r1; stepping r2 Up again at index 0 is a clean no-op.
+    let stepped = reorder_queue(
+        &mut state,
+        &chat,
+        &QueueReorder::Step {
+            run_id: r2.clone(),
+            direction: QueueStep::Up,
+        },
+    )
+    .unwrap();
+    assert_eq!(stepped, vec![r2.clone(), r1.clone(), r3.clone()]);
+    let at_top = reorder_queue(
+        &mut state,
+        &chat,
+        &QueueReorder::Step {
+            run_id: r2.clone(),
+            direction: QueueStep::Up,
+        },
+    )
+    .unwrap();
+    assert_eq!(at_top, vec![r2.clone(), r1.clone(), r3.clone()]);
+
+    // Race safety: r2 starts running and r4 is concurrently queued while a stale
+    // drag payload [r3, r2, r1] arrives -> orders still-queued [r3, r1] and keeps r4 at the tail.
+    state.runtime.runs.get_mut(&r2).unwrap().status = RunStatus::Running;
+    send(&mut state, &chat, "Four", "test").unwrap();
+    let r4 = state.runtime.runs.last().unwrap().id().as_str().to_owned();
+    let raced = reorder_queue(
+        &mut state,
+        &chat,
+        &QueueReorder::Order(vec![r3.clone(), r2, r1.clone()]),
+    )
+    .unwrap();
+    assert_eq!(raced, vec![r3, r1, r4]);
+}
+
+#[test]
+fn reorder_queue_refuses_to_shift_slots_with_memory_tree_edits() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "/queue on", "test").unwrap();
+    send(&mut state, &chat, "Active", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    send(&mut state, &chat, "Queued A", "test").unwrap();
+    send(&mut state, &chat, "Queued B", "test").unwrap();
+    let ra = state.runtime.runs[1].id().as_str().to_owned();
+    let rb = state.runtime.runs[2].id().as_str().to_owned();
+
+    // Dropping slot 2 (Queued A) via Memory Tree blocks swapping slot 2 with slot 3,
+    // so Queued B can never silently inherit Queued A's redaction.
+    let edits: crate::compaction::Edits = serde_json::from_value(serde_json::json!({
+        "drops": [{"id": 1, "start": 2, "end": 3, "created_unix": 1}]
+    }))
+    .unwrap();
+    state.chats[0].memory = Some(Box::new(edits));
+    let refused = reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![rb.clone(), ra.clone()]));
+    assert!(refused.is_err());
+    assert_eq!(state.chats[0].messages[2].text, "Queued A");
+    assert_eq!(state.chats[0].messages[3].text, "Queued B");
+
+    // Restoring that drop allows reordering again cleanly.
+    state.chats[0].memory.as_deref_mut().unwrap().drops[0].restored_unix = Some(2);
+    let ok = reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![rb.clone(), ra.clone()])).unwrap();
+    assert_eq!(ok, vec![rb, ra]);
+}

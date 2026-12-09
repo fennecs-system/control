@@ -341,6 +341,94 @@ fn web_folder_picker_is_opt_in_and_bare_open_only_navigates() {
     assert!(transcript.contains("Trust folder and open"));
     assert!(state.chats[0].project.as_ref().unwrap().grant.is_none());
 }
+#[test]
+fn post_dm_queue_reorders_and_rolls_back_both_messages_and_queue_order_on_save_failure() {
+    let mut state = State::default();
+    let id = chat::create(&mut state);
+    chat::send(&mut state, &id, "/queue on", "test").unwrap();
+    chat::send(&mut state, &id, "Active turn", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    chat::send(&mut state, &id, "Alpha", "test").unwrap();
+    chat::send(&mut state, &id, "Beta", "test").unwrap();
+    let r1 = state.runtime.runs[1].id().as_str().to_owned();
+    let r2 = state.runtime.runs[2].id().as_str().to_owned();
+    let before_messages: Vec<(String, Option<String>)> = state.chats[0]
+        .messages
+        .iter()
+        .map(|m| (m.text.clone(), m.run_id.clone()))
+        .collect();
+    let before_orders = (state.runtime.runs[1].queue_order, state.runtime.runs[2].queue_order);
+
+    // A refused save rolls back BOTH session.messages and run.queue_order atomically.
+    let failed = handle_with(
+        &mut state,
+        |_: &mut State| Err(std::io::Error::other("disk full")),
+        "POST",
+        &format!("/dm/{id}/queue"),
+        "none",
+        "Accept: application/json\r\n",
+        format!("order={r2},{r1}").as_bytes(),
+    )
+    .unwrap()
+    .into_bytes();
+    let failed = String::from_utf8(failed).unwrap();
+    assert!(failed.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{failed}");
+    let after_failed: Vec<(String, Option<String>)> = state.chats[0]
+        .messages
+        .iter()
+        .map(|m| (m.text.clone(), m.run_id.clone()))
+        .collect();
+    assert_eq!(after_failed, before_messages);
+    assert_eq!(
+        (state.runtime.runs[1].queue_order, state.runtime.runs[2].queue_order),
+        before_orders
+    );
+
+    // Succeeding save persists the new order and returns JSON ok + order.
+    let ok = handle_with(
+        &mut state,
+        |_: &mut State| Ok(()),
+        "POST",
+        &format!("/dm/{id}/queue"),
+        "none",
+        "Accept: application/json\r\n",
+        format!("order={r2},{r1}").as_bytes(),
+    )
+    .unwrap()
+    .into_bytes();
+    let ok = String::from_utf8(ok).unwrap();
+    assert!(ok.starts_with("HTTP/1.1 200 OK\r\n"), "{ok}");
+    assert!(ok.contains(&format!("\"{r2}\",\"{r1}\"")), "{ok}");
+    assert_eq!(state.chats[0].messages[2].text, "Beta");
+    assert_eq!(state.chats[0].messages[3].text, "Alpha");
+    assert!(state.runtime.runs[2].queue_order < state.runtime.runs[1].queue_order);
+
+    // Native form fallback (move_id + direction) redirects back to the transcript.
+    let moved = handle_with(
+        &mut state,
+        |_: &mut State| Ok(()),
+        "POST",
+        &format!("/dm/{id}/queue"),
+        "none",
+        "",
+        format!("move_id={r1}&direction=up").as_bytes(),
+    )
+    .unwrap()
+    .into_bytes();
+    let moved = String::from_utf8(moved).unwrap();
+    assert!(moved.starts_with("HTTP/1.1 303 See Other\r\n"), "{moved}");
+    assert!(
+        moved
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .any(|(name, value)| {
+                name.eq_ignore_ascii_case("location") && value.trim() == format!("/dm/{id}/transcript#latest")
+            }),
+        "{moved}"
+    );
+    assert_eq!(state.chats[0].messages[2].text, "Alpha");
+    assert_eq!(state.chats[0].messages[3].text, "Beta");
+}
 use super::*;
 use reqwest::blocking::Client;
 use std::time::{Duration, Instant};

@@ -134,7 +134,13 @@ fn status_checkpoints_follow_persona_parents_from_active_runs() {
     runtime.runs[3].persona = Some(persona(&ids[4]));
     runtime.runs[4].persona = Some(persona(&ids[3]));
     runtime.runs[5].persona = Some(persona("no-such-run"));
-    let kept = |checkpoint: RunStatusCheckpoint| checkpoint.runs.into_iter().map(|(id, ..)| id).collect::<Vec<_>>();
+    let kept = |checkpoint: RunStatusCheckpoint| {
+        checkpoint
+            .runs
+            .into_iter()
+            .map(|snapshot| snapshot.id)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         kept(RunStatusCheckpoint::capture(&runtime, |run| run.id() == ids[0])),
         [ids[2].clone()]

@@ -333,6 +333,149 @@ fn parse_queue_mode(value: Option<&Value>, current: bool) -> Result<bool, &'stat
         _ => Err("Unknown queue mode."),
     }
 }
+
+/// How the operator asked to reorder a chat's pending queued turns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QueueReorder {
+    /// Explicit sequence of run IDs (from drag-and-drop).
+    Order(Vec<String>),
+    /// Move one queued turn one slot earlier or later (keyboard / no-WASM fallback).
+    Step { run_id: String, direction: QueueStep },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueueStep {
+    Up,
+    Down,
+}
+
+/// Pure planner for a chat's queued turn order.
+///
+/// `current` lists the chat's currently-queued run IDs in execution order
+/// (`queue_order` ascending). Any run that already left `Queued` before this
+/// request arrived is ignored; any concurrently newly-queued run is preserved
+/// after the explicitly ordered entries.
+fn plan_queue_order(current: &[String], request: &QueueReorder) -> Vec<String> {
+    match request {
+        QueueReorder::Order(requested) => {
+            let live: std::collections::HashSet<&str> = current.iter().map(String::as_str).collect();
+            let mut planned = Vec::with_capacity(current.len());
+            let mut placed = std::collections::HashSet::with_capacity(current.len());
+            for id in requested {
+                if live.contains(id.as_str()) && placed.insert(id.as_str()) {
+                    planned.push(id.clone());
+                }
+            }
+            for id in current {
+                if placed.insert(id.as_str()) {
+                    planned.push(id.clone());
+                }
+            }
+            planned
+        }
+        QueueReorder::Step { run_id, direction } => {
+            let mut planned = current.to_vec();
+            if let Some(pos) = planned.iter().position(|id| id == run_id) {
+                match direction {
+                    QueueStep::Up if pos > 0 => planned.swap(pos - 1, pos),
+                    QueueStep::Down if pos + 1 < planned.len() => planned.swap(pos, pos + 1),
+                    _ => {}
+                }
+            }
+            planned
+        }
+    }
+}
+
+/// Reorders the currently-`Queued` turns of chat `id`, permuting only their
+/// own message slots and `queue_order` multiset so non-queued message indices
+/// and cross-chat scheduling fairness stay intact.
+pub(crate) fn reorder_queue(state: &mut State, id: &str, request: &QueueReorder) -> Result<Vec<String>, &'static str> {
+    let session = viewable(&state.chats, id)?;
+    identity::authorize(&session.actor, Action::Task)?;
+    let index = state.chats.iter().position(|s| s.id == id).ok_or("Chat not found.")?;
+    let chat_runs: std::collections::HashSet<&str> = state.chats[index]
+        .messages
+        .iter()
+        .filter_map(|m| m.run_id.as_deref())
+        .collect();
+    match request {
+        QueueReorder::Order(ids) => {
+            if ids.is_empty() {
+                return Err("Provide the queued turn order.");
+            }
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            for run_id in ids {
+                if !seen.insert(run_id.as_str()) || !chat_runs.contains(run_id.as_str()) {
+                    return Err("Unknown queued turn.");
+                }
+            }
+        }
+        QueueReorder::Step { run_id, .. } => {
+            if run_id.is_empty() || !chat_runs.contains(run_id.as_str()) {
+                return Err("Unknown queued turn.");
+            }
+        }
+    }
+    let mut seen_queued = std::collections::HashSet::new();
+    let mut entries: Vec<(usize, String, u64)> = state.chats[index]
+        .messages
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, message)| {
+            let run_id = message.run_id.as_deref()?;
+            let run = state.runtime.runs.get(run_id)?;
+            (run.chat_id.as_deref() == Some(id) && run.status == RunStatus::Queued && seen_queued.insert(run_id))
+                .then(|| (pos, run_id.to_owned(), run.queue_order))
+        })
+        .collect();
+    let slots: Vec<usize> = entries.iter().map(|(pos, _, _)| *pos).collect();
+    let mut orders: Vec<u64> = entries.iter().map(|(_, _, order)| *order).collect();
+    orders.sort_unstable();
+    entries.sort_by_key(|(pos, _, order)| (*order, *pos));
+    let current: Vec<String> = entries.iter().map(|(_, run_id, _)| run_id.clone()).collect();
+    let planned = plan_queue_order(&current, request);
+    let already_aligned = planned == current && entries.iter().zip(&slots).all(|((pos, _, _), slot)| pos == slot);
+    if already_aligned {
+        return Ok(planned);
+    }
+    if let Some(edits) = state.chats[index].memory.as_deref() {
+        let moved_slots: Vec<usize> = entries
+            .iter()
+            .zip(&slots)
+            .zip(&planned)
+            .filter_map(|(((pos, current_id, _), slot), planned_id)| {
+                (pos != slot || current_id != planned_id).then_some(*slot)
+            })
+            .collect();
+        let touches_memory_edit = moved_slots.iter().any(|&slot| {
+            let at = slot as u64;
+            edits.pinned(at)
+                || edits.dropped(at)
+                || edits
+                    .revisions
+                    .iter()
+                    .any(|rev| rev.start <= at && at < rev.start.saturating_add(1u64 << rev.level))
+        });
+        if touches_memory_edit {
+            return Err("Clear Memory Tree edits on queued turns before reordering them.");
+        }
+    }
+    let mut messages_by_run: std::collections::HashMap<String, Message> = entries
+        .into_iter()
+        .map(|(pos, run_id, _)| (run_id, state.chats[index].messages[pos].clone()))
+        .collect();
+    for (slot_index, run_id) in planned.iter().enumerate() {
+        if let Some(message) = messages_by_run.remove(run_id) {
+            state.chats[index].messages[slots[slot_index]] = message;
+        }
+        if let Some(run) = state.runtime.runs.get_mut(run_id) {
+            run.queue_order = orders[slot_index];
+        }
+    }
+    state.chats[index].revision = state.chats[index].revision.saturating_add(1);
+    Ok(planned)
+}
 fn has_active_turn(state: &State, id: &str) -> bool {
     state.runtime.runs.iter().any(|run| {
         run.chat_id.as_deref() == Some(id)
