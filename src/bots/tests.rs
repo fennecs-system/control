@@ -1376,9 +1376,11 @@ fn watching(state: &mut State, chat: &str, id: &str) {
         permanent: true,
         command: "node bot.js".into(),
         stopped: false,
+        wake_mode: Default::default(),
         wake_policy: Default::default(),
         notification_channel: false,
         notifications: None,
+        suppressed_notifications: 0,
         salience: None,
         created_by: None,
         seen: 0,
@@ -2712,4 +2714,87 @@ fn control_bot_request_upgrades_ephemeral_wake_once_bot_and_preserves_watches() 
         2,
         "upgraded bot keeps waking on later watch events"
     );
+}
+
+#[test]
+fn watch_wake_mode_prevents_daemon_and_progress_wake_floods_end_to_end() {
+    use crate::watch_frame::{Event as WatchEvent, Frame};
+    use crate::watches::{WakeMode, WakePolicy};
+
+    // 1. Persistent infrastructure daemon with wake_mode=exit_only: stdout + notifications
+    //    produce zero bot wakes, while process crash wakes once.
+    let (mut state, chat) = fixture();
+    state.chats[0].room = None;
+    watching(&mut state, &chat, "w-gateway");
+    state.watches[0].wake_mode = WakeMode::ExitOnly;
+    state.watches[0].wake_policy = WakePolicy::AnyLine {};
+    command_at(&mut state, &chat, "on", Now(0)).unwrap();
+    for seq in 1..=25 {
+        state.watches[0].observe(&Frame {
+            seq,
+            event: WatchEvent::Line(format!("gateway connection {seq} ok").into_bytes()),
+        });
+        reconcile_at(&mut state, seq, |_| Ok(())).unwrap();
+    }
+    state.watches[0].observe(&Frame {
+        seq: 26,
+        event: WatchEvent::Notification(br#"{"status":"completed","urgent":true}"#.to_vec()),
+    });
+    reconcile_at(&mut state, 26, |_| Ok(())).unwrap();
+    assert!(
+        bot_runs(&state).is_empty(),
+        "exit_only daemon must never wake on stdout or notifications"
+    );
+    state.watches[0].observe_for_test(27, Some(137));
+    reconcile_at(&mut state, 27, |_| Ok(())).unwrap();
+    assert_eq!(bot_runs(&state).len(), 1, "exit_only daemon wakes on crash");
+    assert!(bot_runs(&state)[0].objective.contains("exited with code 137"));
+
+    // 2. Default terminal routine: intermediate progress heartbeats never wake mid-routine;
+    //    urgent escalation and terminal exit each wake cleanly.
+    let (mut state, chat) = fixture();
+    state.chats[0].room = None;
+    watching(&mut state, &chat, "w-routine");
+    state.watches[0].permanent = false;
+    state.watches[0].notification_channel = true;
+    state.watches[0].wake_mode = WakeMode::Terminal;
+    state.watches[0].wake_policy = WakePolicy::ExitOnly {};
+    command_at(&mut state, &chat, "on", Now(0)).unwrap();
+    for seq in 1..=10 {
+        state.watches[0].observe(&Frame {
+            seq,
+            event: WatchEvent::Notification(format!(r#"{{"status":"running","progress":{}}}"#, seq * 10).into_bytes()),
+        });
+        reconcile_at(&mut state, seq, |_| Ok(())).unwrap();
+    }
+    assert!(
+        bot_runs(&state).is_empty(),
+        "intermediate progress heartbeats must not wake workers mid-routine"
+    );
+    assert_eq!(state.watches[0].suppressed_notifications, 10);
+    state.watches[0].observe(&Frame {
+        seq: 11,
+        event: WatchEvent::Notification(br#"{"event":"progress","urgent":true,"msg":"needs input"}"#.to_vec()),
+    });
+    reconcile_at(&mut state, 11, |_| Ok(())).unwrap();
+    assert_eq!(bot_runs(&state).len(), 1, "urgent escalation wakes mid-routine");
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+    state.watches[0].observe_for_test(12, Some(0));
+    reconcile_at(&mut state, 11 + COOLDOWN_MS + 1, |_| Ok(())).unwrap();
+    assert_eq!(bot_runs(&state).len(), 2, "terminal exit wakes worker");
+
+    // 3. Explicit all opt-in preserves legacy wake-on-every-notification behavior.
+    let (mut state, chat) = fixture();
+    state.chats[0].room = None;
+    watching(&mut state, &chat, "w-verbose");
+    state.watches[0].notification_channel = true;
+    state.watches[0].wake_mode = WakeMode::All;
+    state.watches[0].wake_policy = WakePolicy::ExitOnly {};
+    command_at(&mut state, &chat, "on", Now(0)).unwrap();
+    state.watches[0].observe(&Frame {
+        seq: 1,
+        event: WatchEvent::Notification(br#"{"status":"running","progress":10}"#.to_vec()),
+    });
+    reconcile_at(&mut state, 1, |_| Ok(())).unwrap();
+    assert_eq!(bot_runs(&state).len(), 1, "wake=all opts into progress wakes");
 }

@@ -1,6 +1,6 @@
 //! Watch operations for a calling attempt: authority, ownership, the runner's
 //! `watch-put`/`watch-rm`, and reads from the local spool.
-use super::{MAX_WATCHES, Watch, WatchCall};
+use super::{MAX_WATCHES, WakeMode, Watch, WatchCall};
 use crate::application::effects::Effects;
 use crate::runtime::RunStatus;
 use crate::store::{Save, Store};
@@ -65,14 +65,22 @@ fn runner(service: &crate::services::Service, arguments: &[&str], input: &str) -
     }
 }
 
-fn wakes(armed: bool, bot: bool) -> &'static str {
-    match (armed, bot) {
-        (true, _) => {
-            "The next policy-selected line, exit or source gap wakes this chat once, after the current turn. Keep working while useful independent actions remain; yield when genuinely waiting rather than busy-polling."
+fn wakes(armed: bool, bot: bool, wake_mode: WakeMode) -> &'static str {
+    match (armed, bot, wake_mode) {
+        (true, _, WakeMode::ExitOnly) => {
+            "Only process exits or source gaps wake this chat once, after the current turn; stdout/stderr and notifications stay logged without waking."
         }
-        (false, true) => "Policy-selected lines, exits and source gaps already wake this chat.",
-        (false, false) => {
-            "This chat is not a bot, so this routine will not wake it: for ongoing work request persistence with control_bot_request {} so every event wakes you; otherwise pass wake=true or call control_watch_wake to be woken once, or read events with control_watch_events."
+        (false, true, WakeMode::ExitOnly) => {
+            "Only process exits and source gaps wake this chat; stdout/stderr and notifications stay logged without waking."
+        }
+        (true, _, _) => {
+            "The next salient notification, policy-selected line, exit or source gap wakes this chat once, after the current turn. Keep working while useful independent actions remain; yield when genuinely waiting rather than busy-polling."
+        }
+        (false, true, _) => {
+            "Salient notifications, policy-selected lines, exits and source gaps already wake this chat."
+        }
+        (false, false, _) => {
+            "This chat is not a bot, so this routine will not wake it: for ongoing work request persistence with control_bot_request {} so every event wakes you; otherwise pass wake=\"terminal\" or call control_watch_wake to be woken once, or read events with control_watch_events."
         }
     }
 }
@@ -171,6 +179,7 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
             command,
             permanent,
             wake,
+            wake_mode,
             wake_policy,
             notifications,
             salience,
@@ -252,9 +261,11 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                 permanent,
                 command: command.chars().take(200).collect(),
                 stopped: false,
+                wake_mode,
                 wake_policy,
                 notification_channel: notifications,
                 notifications: None,
+                suppressed_notifications: 0,
                 salience: salience.map(|filter| Box::new(super::Salience::new(filter))),
                 created_by: Some(super::Creator {
                     run: attempt.run.into(),
@@ -309,13 +320,13 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                 }
             };
             let mut value = summary;
-            value["wakes"] = json!(wakes(armed, bot));
+            value["wakes"] = json!(wakes(armed, bot, wake_mode));
             Ok(value)
         }
         WatchCall::Wake => shared
             .staged(|state, stage| {
                 let armed = arm_saved(state, &chat, |state| stage.save(state))?;
-                Ok(json!({"armed":armed,"wakes":wakes(armed, true)}))
+                Ok(json!({"armed":armed,"wakes":wakes(armed, true, WakeMode::Terminal)}))
             })?
             .wait()?,
         WatchCall::Status { watch_id } => shared.read(|state| {
