@@ -488,18 +488,7 @@ impl Panel {
                     crate::escape(&project.name), import.entries, if import.entries == 1 {"entry"} else {"entries"}, import.elapsed.as_secs()));
             } else if project.deferred {
                 if !project.list.is_empty() {
-                    let rows = project
-                        .list
-                        .iter()
-                        .map(|(name, path)| {
-                            format!(
-                                "<li><code>{}</code> → <code>/workspace/{}</code></li>",
-                                crate::escape(path),
-                                crate::escape(name)
-                            )
-                        })
-                        .collect::<String>();
-                    html.push_str(&format!("<ul class='project-folders'>{rows}</ul>"));
+                    html.push_str(&render_folder_list(&project.list));
                 }
                 let detail = if project.list.is_empty() {
                     format!(
@@ -562,18 +551,8 @@ impl Panel {
                 html.push_str(&format!("<p>Open as <code>/workspace/{name}</code></p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{request}'><p>{description}</p><button class='primary' name='approve' value='yes'>{label}</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><form method='post' action='/dm/{id}/project' target='_top'>{field}<label>Workspace name<input name='name' value='{name}' required></label><button>{change}</button></form>"));
             } else {
                 // A list from one `/open`: one decision for all; changing it is a new /open.
-                let rows = project
-                    .list
-                    .iter()
-                    .map(|(name, path)| {
-                        format!(
-                            "<li><code>{}</code> → <code>/workspace/{}</code></li>",
-                            crate::escape(path),
-                            crate::escape(name)
-                        )
-                    })
-                    .collect::<String>();
-                html.push_str(&format!("<ul class='project-folders'>{rows}</ul><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust these {} folders’ code for this chat and allow local previews? Control will copy their files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folders stay unchanged.</p><button class='primary' name='approve' value='yes'>Trust folders and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><p class='muted'>To change the list, dismiss it and use /open again.</p>",crate::escape(&project.request),project.list.len()));
+                let list = render_folder_list(&project.list);
+                html.push_str(&format!("{list}<form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust these {} folders’ code for this chat and allow local previews? Control will copy their files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folders stay unchanged.</p><button class='primary' name='approve' value='yes'>Trust folders and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><p class='muted'>To change the list, dismiss it and use /open again.</p>",crate::escape(&project.request),project.list.len()));
             }
         } else {
             html.push_str(&format!("<form method='post' action='/dm/{id}/project' target='_top'><label>Local folder or repository<input name='path' aria-describedby='project-source-help' required></label><p id='project-source-help' class='muted'>Use an absolute path, a GitHub URL, github:OWNER/REPO, or new:NAME.</p><button>Continue</button></form>"));
@@ -581,6 +560,19 @@ impl Panel {
         html.push_str("</details>");
         html
     }
+}
+fn render_folder_list(list: &[(String, String)]) -> String {
+    let rows = list
+        .iter()
+        .map(|(name, path)| {
+            format!(
+                "<li><code>{}</code> → <code>/workspace/{}</code></li>",
+                crate::escape(path),
+                crate::escape(name)
+            )
+        })
+        .collect::<String>();
+    format!("<ul class='project-folders'>{rows}</ul>")
 }
 /// The reply an `/open` command shows once its request is dismissed.
 pub(crate) const DISMISSED: &str = "Folder request dismissed.";
