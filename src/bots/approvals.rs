@@ -334,12 +334,19 @@ pub(super) fn handle_with(
                 .iter()
                 .find(|a| a.chat == chat_id && a.decision == Decision::Pending)
             {
-                let mut value = pending.summary();
-                value["status"] = json!("already_pending");
-                value["note"] = json!(
-                    "A bot request for this chat is already pending operator approval; do not retry control_bot_request or duplicate it with control_design_ask. Yield if approval blocks further work, or check state with control_bot_status."
-                );
-                return Ok(value);
+                if pending.requester == requester {
+                    let mut value = pending.summary();
+                    value["status"] = json!("already_pending");
+                    value["note"] = json!(
+                        "A bot request for this chat is already pending operator approval; do not retry control_bot_request or duplicate it with control_design_ask. Yield if approval blocks further work, or check state with control_bot_status."
+                    );
+                    return Ok(value);
+                }
+                let owner = crate::callsigns::name_or_id(&state.chats, &pending.requester);
+                return Err(io::Error::other(format!(
+                    "A bot request ({}) for this chat is already pending from {owner} ({}); only that requester is resumed when the operator decides, so do not yield waiting for it or duplicate it with control_design_ask. Continue your work or check state with control_bot_status.",
+                    pending.id, pending.requester
+                )));
             }
             if state.bots.persists(&chat_id) {
                 let existing_request_id = state
