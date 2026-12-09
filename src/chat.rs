@@ -439,6 +439,28 @@ pub(crate) fn reorder_queue(state: &mut State, id: &str, request: &QueueReorder)
     if already_aligned {
         return Ok(planned);
     }
+    if let Some(edits) = state.chats[index].memory.as_deref() {
+        let moved_slots: Vec<usize> = entries
+            .iter()
+            .zip(&slots)
+            .zip(&planned)
+            .filter_map(|(((pos, current_id, _), slot), planned_id)| {
+                (pos != slot || current_id != planned_id).then_some(*slot)
+            })
+            .collect();
+        let touches_memory_edit = moved_slots.iter().any(|&slot| {
+            let at = slot as u64;
+            edits.pinned(at)
+                || edits.dropped(at)
+                || edits
+                    .revisions
+                    .iter()
+                    .any(|rev| rev.start <= at && at < rev.start.saturating_add(1u64 << rev.level))
+        });
+        if touches_memory_edit {
+            return Err("Clear Memory Tree edits on queued turns before reordering them.");
+        }
+    }
     let mut messages_by_run: std::collections::HashMap<String, Message> = entries
         .into_iter()
         .map(|(pos, run_id, _)| (run_id, state.chats[index].messages[pos].clone()))

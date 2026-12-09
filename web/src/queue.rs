@@ -136,11 +136,25 @@ fn clear_error(section: &web_sys::Element) {
     }
 }
 
-fn post_reorder(section: &web_sys::Element, action: &str, payload: &str) {
+fn post_reorder(
+    section: &web_sys::Element,
+    list: Option<&web_sys::Element>,
+    fallback_order: Option<&[String]>,
+    action: &str,
+    payload: &str,
+) {
     if section.has_attribute("data-queue-saving") {
         return;
     }
+    let restore = |list: &Option<web_sys::Element>, fallback: &Option<Vec<String>>| {
+        if let (Some(list), Some(order)) = (list.as_ref(), fallback.as_ref()) {
+            restore_order(list, order);
+        }
+    };
+    let list_owned = list.cloned();
+    let fallback_owned = fallback_order.map(|order| order.to_vec());
     let Ok(request) = web_sys::XmlHttpRequest::new() else {
+        restore(&list_owned, &fallback_owned);
         refresh_transcript();
         return;
     };
@@ -150,6 +164,7 @@ fn post_reorder(section: &web_sys::Element, action: &str, payload: &str) {
             .is_err()
         || request.set_request_header("Accept", "application/json").is_err()
     {
+        restore(&list_owned, &fallback_owned);
         refresh_transcript();
         return;
     }
@@ -159,6 +174,8 @@ fn post_reorder(section: &web_sys::Element, action: &str, payload: &str) {
     clear_error(section);
     let response = request.clone();
     let done_section = section.clone();
+    let done_list = list_owned.clone();
+    let done_fallback = fallback_owned.clone();
     let finished = Closure::<dyn FnMut(web_sys::Event)>::once(move |_| {
         let _ = done_section.remove_attribute("data-queue-saving");
         let _ = done_section.remove_attribute("aria-busy");
@@ -168,6 +185,8 @@ fn post_reorder(section: &web_sys::Element, action: &str, payload: &str) {
             .flatten()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
         if response.status().ok() != Some(200) || value.as_ref().is_none_or(|v| v["ok"] != true) {
+            restore(&done_list, &done_fallback);
+            let _ = done_section.remove_attribute("data-queue-focus");
             let message = value
                 .as_ref()
                 .and_then(|v| v["error"].as_str())
@@ -180,10 +199,42 @@ fn post_reorder(section: &web_sys::Element, action: &str, payload: &str) {
     if request.send_with_opt_str(Some(payload)).is_err() {
         let _ = section.remove_attribute("data-queue-saving");
         let _ = section.remove_attribute("aria-busy");
+        let _ = section.remove_attribute("data-queue-focus");
+        restore(&list_owned, &fallback_owned);
         show_error(section, "Could not save queue order. Check the queue before retrying.");
         refresh_transcript();
     }
     finished.forget();
+}
+
+/// Restores focus to a moved row's step button after reconciliation replaces
+/// `.dm-queue` (for keyboard ↑ / ↓ reordering). Falls back to the opposite
+/// direction button if the row reached the top or bottom boundary.
+pub fn restore_focus(body: &web_sys::HtmlElement, target: Option<&str>) {
+    let Some((run_id, direction)) = target.and_then(|value| value.split_once(':')) else {
+        return;
+    };
+    let Ok(Some(section)) = body.query_selector(".dm-queue") else {
+        return;
+    };
+    let Ok(Some(list)) = section.query_selector(".dm-queue-list") else {
+        return;
+    };
+    let Some(item) = queue_items(&list)
+        .into_iter()
+        .find(|item| item.get_attribute("data-queue-run").as_deref() == Some(run_id))
+    else {
+        return;
+    };
+    let fallback = if direction == "up" { "down" } else { "up" };
+    for value in [direction, fallback] {
+        if let Ok(Some(button)) = item.query_selector(&format!("button[value='{value}']"))
+            && !button.has_attribute("disabled")
+        {
+            let _ = button.unchecked_into::<web_sys::HtmlElement>().focus();
+            return;
+        }
+    }
 }
 
 fn build_order_payload(order: &[String]) -> Option<String> {
@@ -209,6 +260,11 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
 
     let down_state = drag.clone();
     let pointerdown = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
+        // Ignore additional pointers while a drag is already tracked so a second
+        // touch or click can never overwrite and strand `data-queue-dragging`.
+        if down_state.borrow().is_some() {
+            return;
+        }
         if event.pointer_type() == "mouse" && event.button() != 0 {
             return;
         }
@@ -336,7 +392,13 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
             state.section.get_attribute("data-queue-reorder"),
             build_order_payload(&current_order),
         ) {
-            post_reorder(&state.section, &action, &payload);
+            post_reorder(
+                &state.section,
+                Some(&state.list),
+                Some(&state.initial_order),
+                &action,
+                &payload,
+            );
         }
     };
 
@@ -391,8 +453,15 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
         let Ok(payload) = prepare() else {
             return;
         };
+        if let (Ok(Some(input)), Some(direction)) = (
+            form.query_selector("input[name='move_id']"),
+            event.submitter().and_then(|button| button.get_attribute("value")),
+        ) && let Some(run_id) = input.get_attribute("value")
+        {
+            let _ = section.set_attribute("data-queue-focus", &format!("{run_id}:{direction}"));
+        }
         event.prevent_default();
-        post_reorder(&section, &action, &payload);
+        post_reorder(&section, None, None, &action, &payload);
     });
     document.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
     submit.forget();

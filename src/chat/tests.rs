@@ -1752,3 +1752,33 @@ fn reorder_queue_handles_step_races_and_rejects_foreign_or_duplicate_ids() {
     .unwrap();
     assert_eq!(raced, vec![r3, r1, r4]);
 }
+
+#[test]
+fn reorder_queue_refuses_to_shift_slots_with_memory_tree_edits() {
+    let mut state = State::default();
+    let chat = create(&mut state);
+    send(&mut state, &chat, "/queue on", "test").unwrap();
+    send(&mut state, &chat, "Active", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    send(&mut state, &chat, "Queued A", "test").unwrap();
+    send(&mut state, &chat, "Queued B", "test").unwrap();
+    let ra = state.runtime.runs[1].id().as_str().to_owned();
+    let rb = state.runtime.runs[2].id().as_str().to_owned();
+
+    // Dropping slot 2 (Queued A) via Memory Tree blocks swapping slot 2 with slot 3,
+    // so Queued B can never silently inherit Queued A's redaction.
+    let edits: crate::compaction::Edits = serde_json::from_value(serde_json::json!({
+        "drops": [{"id": 1, "start": 2, "end": 3, "created_unix": 1}]
+    }))
+    .unwrap();
+    state.chats[0].memory = Some(Box::new(edits));
+    let refused = reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![rb.clone(), ra.clone()]));
+    assert!(refused.is_err());
+    assert_eq!(state.chats[0].messages[2].text, "Queued A");
+    assert_eq!(state.chats[0].messages[3].text, "Queued B");
+
+    // Restoring that drop allows reordering again cleanly.
+    state.chats[0].memory.as_deref_mut().unwrap().drops[0].restored_unix = Some(2);
+    let ok = reorder_queue(&mut state, &chat, &QueueReorder::Order(vec![rb.clone(), ra.clone()])).unwrap();
+    assert_eq!(ok, vec![rb, ra]);
+}
