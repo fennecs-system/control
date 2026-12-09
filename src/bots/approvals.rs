@@ -763,6 +763,7 @@ pub(crate) struct PendingGate {
     pub(crate) id: String,
     pub(crate) chat_id: String,
     pub(crate) requester: String,
+    pub(crate) actor: identity::Actor,
     pub(crate) name: String,
     pub(crate) room: bool,
     pub(crate) judge: bool,
@@ -783,13 +784,16 @@ fn describe_sources(room: bool, judge: bool, every_minutes: Option<u64>) -> Stri
     sources.join(" and ")
 }
 /// Every pending bot approval once across the node, as typed gate metadata.
+/// Approvals whose requesting chat is missing fail closed and are omitted,
+/// matching `decide`.
 pub(crate) fn pending_all(state: &State) -> Vec<PendingGate> {
     state
         .bots
         .approvals
         .iter()
         .filter(|a| a.decision == Decision::Pending)
-        .map(|a| {
+        .filter_map(|a| {
+            let actor = state.chats.iter().find(|c| c.id == a.requester)?.actor.clone();
             let judge = judge_chat(state, &a.chat);
             let sources = describe_sources(a.room, judge, a.every_minutes);
             let detail = if sources.is_empty() {
@@ -797,16 +801,17 @@ pub(crate) fn pending_all(state: &State) -> Vec<PendingGate> {
             } else {
                 format!("{sources} · up to {TURNS_PER_WINDOW} turns/hour")
             };
-            PendingGate {
+            Some(PendingGate {
                 id: a.id.clone(),
                 chat_id: a.chat.clone(),
                 requester: a.requester.clone(),
+                actor,
                 name: crate::callsigns::name_or_id(&state.chats, &a.chat).into_owned(),
                 room: a.room,
                 judge,
                 every_minutes: a.every_minutes,
                 detail,
-            }
+            })
         })
         .collect()
 }

@@ -822,3 +822,41 @@ fn gates_list_returns_typed_ids_and_metadata_for_port_and_bot_gates() {
         })
         .unwrap();
 }
+
+#[test]
+fn gates_list_fails_closed_for_bot_requests_with_missing_or_unauthorized_requester() {
+    fn list_gates(state: &State) -> Value {
+        crate::inference::Gates::of(state, crate::design::UnixSeconds::now()).authorized()
+    }
+
+    let mut state = State::default();
+    let unauth_req = crate::chat::create(&mut state);
+    let target_a = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|c| c.id == unauth_req).unwrap().actor = crate::identity::Actor::Unknown;
+    state.chats.iter_mut().find(|c| c.id == target_a).unwrap().room = Some(format!("general/{unauth_req}"));
+    crate::bots::persona_request(
+        &mut state,
+        &unauth_req,
+        "origin-unauth",
+        &target_a,
+        &[control_context::persona::Behaviour::Room],
+    )
+    .expect("unauthorized requester bot request filed");
+
+    let target_b = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|c| c.id == target_b).unwrap().room = Some(format!("general/{target_b}"));
+    crate::bots::persona_request(
+        &mut state,
+        "c-deleted-requester",
+        "origin-missing",
+        &target_b,
+        &[control_context::persona::Behaviour::Room],
+    )
+    .expect("orphaned requester bot request filed");
+
+    let listed = list_gates(&state);
+    assert_eq!(
+        listed["count"], 0,
+        "must fail closed for missing/unauthorized requester: {listed}"
+    );
+}

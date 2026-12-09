@@ -527,14 +527,8 @@ impl Gates {
             ));
         }
         for bot in crate::bots::pending_all(state) {
-            let actor = actors
-                .get(bot.requester.as_str())
-                .or_else(|| actors.get(bot.chat_id.as_str()))
-                .copied()
-                .cloned()
-                .unwrap_or(crate::identity::Actor::LocalOperator);
             items.push(crate::identity::Unchecked::new(
-                actor,
+                bot.actor,
                 json!({
                     "kind": "bot",
                     "id": bot.id,
