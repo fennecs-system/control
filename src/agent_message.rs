@@ -240,6 +240,7 @@ fn prepare(state: &State, attempt: &AttemptRef<'_>, call: MessageCall, id: Strin
             sent: &state.agent_messages,
             bots: &state.bots,
             observations: &state.observations,
+            claims: &state.collective.claims,
         },
         attempt,
         call,

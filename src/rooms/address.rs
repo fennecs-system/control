@@ -92,7 +92,7 @@ pub(crate) fn team_room(state: &State, chat: &str) -> Option<String> {
 /// The room an omitted worker `room` names: the team room, else the task's own
 /// `#general` thread when no chat up to the root (within one actor) is linked,
 /// so read, claim, plan and post agree before anyone attaches.
-pub(super) fn default_room(chats: &[Part<Session>], chat: &str) -> Option<String> {
+pub(crate) fn default_room(chats: &[Part<Session>], chat: &str) -> Option<String> {
     match team(chats, chat) {
         Ok(room) => Some(room),
         Err(root) => root.map(|root| format!("general/{root}")),

@@ -979,10 +979,13 @@ fn an_agent_requests_bots_for_its_children_and_resumes_with_the_operators_decisi
         first["request_id"],
         "retries are idempotent"
     );
-    assert!(
-        ask(&mut state, "n2", &child, None).is_err(),
-        "one pending request per chat"
+    let dup = ask(&mut state, "n2", &child, None).unwrap();
+    assert_eq!(dup["status"], "already_pending");
+    assert_eq!(
+        dup["request_id"], first["request_id"],
+        "one pending request per chat; duplicate returns existing pending request"
     );
+    assert_eq!(pending_count(&state, &parent), 1);
     let second = ask(&mut state, "n3", &other, Some(10)).unwrap()["request_id"]
         .as_str()
         .unwrap()
@@ -2694,7 +2697,7 @@ fn control_bot_request_upgrades_ephemeral_wake_once_bot_and_preserves_watches() 
     let request_id = requested["request_id"].as_str().unwrap().to_owned();
     assert_eq!(requested["decision"], "pending");
 
-    // (b1) A second request while the first is pending is still rejected.
+    // (b1) A second request while the first is pending returns already_pending cleanly without creating a duplicate.
     let dup = handle(
         &mut state,
         &AttemptRef {
@@ -2707,10 +2710,13 @@ fn control_bot_request_upgrades_ephemeral_wake_once_bot_and_preserves_watches() 
             every_minutes: None,
             room: true,
         },
-        |_| Ok(()),
+        |_| panic!("already_pending must not save"),
     )
-    .unwrap_err();
-    assert!(dup.to_string().contains("already runs a bot or has a pending request"));
+    .unwrap();
+    assert_eq!(dup["status"], "already_pending");
+    assert_eq!(dup["request_id"], request_id);
+    assert_eq!(dup["decision"], "pending");
+    assert_eq!(pending_count(&state, &chat), 1);
 
     // Operator approves the upgrade: ephemeral bot becomes persistent without losing its watch.
     decide(&mut state, &request_id, true, Some(&chat), Now(10)).unwrap();
@@ -2727,7 +2733,7 @@ fn control_bot_request_upgrades_ephemeral_wake_once_bot_and_preserves_watches() 
         "room source is attached on upgrade"
     );
 
-    // (b2) Once upgraded to a persistent bot, another control_bot_request is rejected.
+    // (b2) Once upgraded to a persistent bot, another control_bot_request returns already_running cleanly.
     let again = handle(
         &mut state,
         &AttemptRef {
@@ -2740,14 +2746,12 @@ fn control_bot_request_upgrades_ephemeral_wake_once_bot_and_preserves_watches() 
             every_minutes: None,
             room: true,
         },
-        |_| Ok(()),
+        |_| panic!("already_running must not save"),
     )
-    .unwrap_err();
-    assert!(
-        again
-            .to_string()
-            .contains("already runs a bot or has a pending request")
-    );
+    .unwrap();
+    assert_eq!(again["status"], "already_running");
+    assert_eq!(again["bot_id"], chat);
+    assert_eq!(again["request_id"], request_id);
 
     // Finish the requesting turn, then verify the upgraded bot does NOT replay the ancient room post,
     // and DOES wake repeatedly on new watch lines (proving it is truly persistent, not one-shot).
@@ -2856,4 +2860,239 @@ fn watch_wake_mode_prevents_daemon_and_progress_wake_floods_end_to_end() {
     });
     reconcile_at(&mut state, 1, |_| Ok(())).unwrap();
     assert_eq!(bot_runs(&state).len(), 1, "wake=all opts into progress wakes");
+}
+
+#[test]
+fn control_bot_request_is_idempotent_for_pending_and_running_bots_while_preserving_distinct_requests() {
+    let (mut state, parent, child) = requester();
+    let sibling = spawned(&mut state, &parent, "Builder B");
+    let child_run_idx = state
+        .runtime
+        .runs
+        .iter()
+        .rposition(|run| run.chat_id.as_deref() == Some(child.as_str()))
+        .unwrap();
+    state.runtime.runs[child_run_idx].status = RunStatus::Running;
+    state.runtime.runs[child_run_idx].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("child-attempt".into()),
+        ..Default::default()
+    });
+    let child_run = state.runtime.runs[child_run_idx].id().as_str().to_owned();
+
+    // 1. Lead files a pending bot request for child.
+    let first = ask(&mut state, "req-1", &child, Some(5)).unwrap();
+    let request_id = first["request_id"].as_str().unwrap().to_owned();
+    assert_eq!(first["decision"], "pending");
+    assert_eq!(state.bots.approvals.len(), 1);
+
+    // 2a. Same requester retries with a different nonce (even omitting every_minutes):
+    //     returns already_pending cleanly without mutating state or calling save.
+    let parent_run = state.runtime.runs[0].id().as_str().to_owned();
+    let pending_dup = handle(
+        &mut state,
+        &AttemptRef {
+            run: &parent_run,
+            generation: "attempt-a",
+            nonce: "req-1-retry-different-nonce",
+        },
+        BotCall::Request {
+            chat_id: child.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| panic!("already_pending must not save"),
+    )
+    .unwrap();
+    assert_eq!(pending_dup["status"], "already_pending");
+    assert_eq!(pending_dup["request_id"], request_id);
+    assert_eq!(pending_dup["decision"], "pending");
+    assert!(
+        pending_dup["note"].as_str().unwrap().contains("control_design_ask"),
+        "note warns against duplicating via control_design_ask: {pending_dup}"
+    );
+    assert_eq!(state.bots.approvals.len(), 1);
+
+    // 2b. A different requester (child itself) calling control_bot_request while lead's
+    //     request is pending is refused instead of told to yield/wait, because advance()
+    //     only wakes pending.requester on approval/denial.
+    let other_requester_err = handle(
+        &mut state,
+        &AttemptRef {
+            run: &child_run,
+            generation: "child-attempt",
+            nonce: "child-self-req",
+        },
+        BotCall::Request {
+            chat_id: child.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| panic!("different-requester conflict must not save"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        other_requester_err.contains(&request_id)
+            && other_requester_err.contains(&parent)
+            && other_requester_err.contains("do not yield waiting")
+            && other_requester_err.contains("control_design_ask"),
+        "different requester gets clear non-waiting refusal naming existing request and requester: {other_requester_err}"
+    );
+    assert_eq!(state.bots.approvals.len(), 1);
+
+    // 3. A genuinely distinct target chat (sibling) still files a new pending request normally.
+    let second = ask(&mut state, "req-2", &sibling, None).unwrap();
+    assert!(second.get("status").is_none(), "fresh request has no already_* status");
+    assert_eq!(second["decision"], "pending");
+    assert_ne!(second["request_id"], first["request_id"]);
+    assert_eq!(state.bots.approvals.len(), 2);
+
+    // 4. Approve child's request -> child now runs as a persistent bot.
+    decide(&mut state, &request_id, true, Some(&parent), Now(10)).unwrap();
+    assert!(state.bots.persists(&child));
+
+    let running_dup = handle(
+        &mut state,
+        &AttemptRef {
+            run: &child_run,
+            generation: "child-attempt",
+            nonce: "child-self-req-2",
+        },
+        BotCall::Request {
+            chat_id: child.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| panic!("already_running must not save"),
+    )
+    .unwrap();
+    assert_eq!(running_dup["status"], "already_running");
+    assert_eq!(running_dup["bot_id"], child);
+    assert_eq!(running_dup["request_id"], request_id);
+    assert!(running_dup["bot"].as_str().unwrap().starts_with("Bot ·"));
+    assert!(
+        running_dup["note"].as_str().unwrap().contains("control_design_ask"),
+        "note warns against duplicating via control_design_ask: {running_dup}"
+    );
+
+    // 5. Unrelated conversation is STILL refused (never leaks already_pending / already_running).
+    let other_root = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().room = Some("general".into());
+    crate::chat::send(&mut state, &other_root, "Other team", "test").unwrap();
+    let other_run_idx = state.runtime.runs.len() - 1;
+    state.runtime.runs[other_run_idx].status = RunStatus::Running;
+    state.runtime.runs[other_run_idx].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("other-attempt".into()),
+        ..Default::default()
+    });
+    let other_run = state.runtime.runs[other_run_idx].id().as_str().to_owned();
+    let cross_tree = handle(
+        &mut state,
+        &AttemptRef {
+            run: &other_run,
+            generation: "other-attempt",
+            nonce: "probe-running",
+        },
+        BotCall::Request {
+            chat_id: child.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| panic!("cross-tree probe must not save"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        cross_tree.contains("only for chats in this conversation"),
+        "{cross_tree}"
+    );
+
+    // 6. Persona-filed pending request also returns already_pending cleanly.
+    let persona_worker = spawned(&mut state, &parent, "Persona worker");
+    let parent_run = state.runtime.runs[0].id().as_str().to_owned();
+    let persona_req_id = persona_request(
+        &mut state,
+        &parent,
+        &parent_run,
+        &persona_worker,
+        &[control_context::persona::Behaviour::Room],
+    )
+    .unwrap();
+    let persona_dup = ask(&mut state, "req-persona-dup", &persona_worker, None).unwrap();
+    assert_eq!(persona_dup["status"], "already_pending");
+    assert_eq!(persona_dup["request_id"], persona_req_id);
+
+    // 7. Denied request on sibling allows filing a fresh pending request cleanly.
+    let second_id = second["request_id"].as_str().unwrap().to_owned();
+    decide(&mut state, &second_id, false, Some(&parent), Now(20)).unwrap();
+    let retried = ask(&mut state, "req-3", &sibling, None).unwrap();
+    assert!(retried.get("status").is_none());
+    assert_eq!(retried["decision"], "pending");
+    assert_ne!(retried["request_id"], second["request_id"]);
+
+    // 8. A stopping bot (Status::Stopping while a turn is active) is NOT already_running.
+    state.runtime.runs[child_run_idx].status = RunStatus::Completed;
+    peer_message_at(&mut state, &child, 1, Now(25));
+    reconcile_at(&mut state, 26, |_| Ok(())).unwrap();
+    assert_eq!(state.bots.supervisor.status(&bot(&child)), Some(Status::WaitingTurn));
+    command_at(&mut state, &child, "off", Now(30)).unwrap();
+    assert_eq!(state.bots.supervisor.status(&bot(&child)), Some(Status::Stopping));
+    let stopping = ask(&mut state, "req-stopping", &child, None).unwrap_err().to_string();
+    assert!(stopping.contains("stopping"), "{stopping}");
+}
+
+#[test]
+fn different_requester_is_not_told_to_wait_on_another_chats_pending_bot_request() {
+    let (mut state, parent, child) = requester();
+    let child_run_idx = state
+        .runtime
+        .runs
+        .iter()
+        .rposition(|run| run.chat_id.as_deref() == Some(child.as_str()))
+        .unwrap();
+    state.runtime.runs[child_run_idx].status = RunStatus::Running;
+    state.runtime.runs[child_run_idx].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("child-attempt".into()),
+        ..Default::default()
+    });
+    let child_run = state.runtime.runs[child_run_idx].id().as_str().to_owned();
+
+    let first = ask(&mut state, "lead-req", &child, None).unwrap();
+    let request_id = first["request_id"].as_str().unwrap().to_owned();
+
+    // Child asks for the same target chat while parent's request is pending: refused cleanly.
+    let err = handle(
+        &mut state,
+        &AttemptRef {
+            run: &child_run,
+            generation: "child-attempt",
+            nonce: "child-req",
+        },
+        BotCall::Request {
+            chat_id: child.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| panic!("different-requester conflict must not save"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(&request_id) && err.contains(&parent) && err.contains("only that requester is resumed"),
+        "{err}"
+    );
+
+    // Operator denies parent's request: advance resumes ONLY parent, not child.
+    finish_requesting_turn(&mut state);
+    state.runtime.runs[child_run_idx].status = RunStatus::Completed;
+    decide(&mut state, &request_id, false, Some(&parent), Now(10)).unwrap();
+    reconcile_at(&mut state, 20, |_| Ok(())).unwrap();
+    let resumed: Vec<&str> = state
+        .runtime
+        .runs
+        .iter()
+        .filter(|run| run.kind == RunKind::BotDecision)
+        .filter_map(|run| run.chat_id.as_deref())
+        .collect();
+    assert_eq!(resumed, vec![parent.as_str()]);
 }

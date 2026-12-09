@@ -17,7 +17,7 @@ pub(crate) mod claims;
 #[path = "../tools/mailbox-limits.rs"]
 mod mailbox_limits;
 pub(crate) mod plan;
-pub(crate) use address::{for_task, names, team_room};
+pub(crate) use address::{default_room, for_task, names, team_room};
 mod notifications;
 pub use notifications::{Watch, reconcile};
 pub(crate) use notifications::{

@@ -328,6 +328,51 @@ pub(super) fn handle_with(
                     "A team observer wakes on its team's questions, facts or completion; omit every_minutes",
                 ));
             }
+            if let Some(pending) = state
+                .bots
+                .approvals
+                .iter()
+                .find(|a| a.chat == chat_id && a.decision == Decision::Pending)
+            {
+                if pending.requester == requester {
+                    let mut value = pending.summary();
+                    value["status"] = json!("already_pending");
+                    value["note"] = json!(
+                        "A bot request for this chat is already pending operator approval; do not retry control_bot_request or duplicate it with control_design_ask. Yield if approval blocks further work, or check state with control_bot_status."
+                    );
+                    return Ok(value);
+                }
+                let owner = crate::callsigns::name_or_id(&state.chats, &pending.requester);
+                return Err(io::Error::other(format!(
+                    "A bot request ({}) for this chat is already pending from {owner} ({}); only that requester is resumed when the operator decides, so do not yield waiting for it or duplicate it with control_design_ask. Continue your work or check state with control_bot_status.",
+                    pending.id, pending.requester
+                )));
+            }
+            if state.bots.persists(&chat_id) {
+                let existing_request_id = state
+                    .bots
+                    .approvals
+                    .iter()
+                    .rev()
+                    .find(|a| a.chat == chat_id && a.decision == Decision::Approved)
+                    .map(|a| a.id.clone());
+                let mut value = json!({
+                    "status": "already_running",
+                    "bot_id": chat_id,
+                    "chat_id": chat_id,
+                    "bot": status(state, &chat_id),
+                    "note": "This chat already runs as a persistent bot; no new request is needed and do not file a control_design_ask. Continue your task or check state with control_bot_status."
+                });
+                if let Some(request_id) = existing_request_id {
+                    value["request_id"] = json!(request_id);
+                }
+                return Ok(value);
+            }
+            if defined(state, &chat_id) && !state.bots.temporary(&chat_id) {
+                return Err(io::Error::other(
+                    "That chat's bot is stopping; wait for it to finish stopping before requesting a new one",
+                ));
+            }
             if !advisor && !(room && linked) && every_minutes.is_none() && watch_sources(state, &chat_id).is_empty() {
                 return Err(io::Error::other(
                     "The chat has no room or watch to wake it; give every_minutes or start a watch",
@@ -346,17 +391,6 @@ pub(super) fn handle_with(
             if crate::rooms::listening(state, &chat_id) {
                 return Err(io::Error::other(
                     "That chat listens to its room; it must turn off /listen first",
-                ));
-            }
-            if (defined(state, &chat_id) && !state.bots.temporary(&chat_id))
-                || state
-                    .bots
-                    .approvals
-                    .iter()
-                    .any(|a| a.chat == chat_id && a.decision == Decision::Pending)
-            {
-                return Err(io::Error::other(
-                    "That chat already runs a bot or has a pending request",
                 ));
             }
             if state
