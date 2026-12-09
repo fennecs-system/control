@@ -183,6 +183,11 @@ pub(crate) fn of_service(ports: &[Port], service: &ResourceId) -> Vec<Value> {
     }).collect()
 }
 impl Port {
+    fn loopback_required(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|target| target.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+    }
     fn summary(&self) -> Value {
         let mut value = json!({"port_id":self.id,"service_id":self.service,"name":self.name,"direction":self.direction,"service_port":self.service_port,"target":self.target,"peer_port_id":self.peer,"status":self.status,"ready":self.ready,"local_address":self.approval.as_ref().filter(|_|self.direction==Direction::Ingress).filter(|a|a.host_port!=0).map(|a|format!("127.0.0.1:{}",a.host_port)),"pinned_target":self.approval.as_ref().and_then(|a|a.pinned),"expires_unix":self.approval.as_ref().map(|a|a.expires).filter(|expires|*expires!=u64::MAX),"until_stopped":self.approval.as_ref().is_some_and(|a|a.expires==u64::MAX),"diagnostic":self.diagnostic,"approval_url":"/tools/ports"});
         // `ready` is live relay state, never persisted: false until the relay
@@ -1119,12 +1124,54 @@ pub(crate) fn pending_chats(ports: &[Port]) -> impl Iterator<Item = (&str, &crat
         .filter(|port| port.status == Status::Pending)
         .map(|port| (port.chat.as_str(), &port.actor))
 }
-/// Every pending port request once across the node, as `(chat_id, summary)`.
-pub(crate) fn pending_all(ports: &[Port]) -> Vec<(String, Value)> {
+/// Typed summary of a pending port request for operator gate listings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingGate {
+    pub(crate) id: String,
+    pub(crate) chat_id: String,
+    pub(crate) actor: Actor,
+    pub(crate) name: String,
+    pub(crate) direction: Direction,
+    pub(crate) service_id: String,
+    pub(crate) service_port: u16,
+    pub(crate) target: Option<String>,
+    pub(crate) peer_port_id: Option<String>,
+    pub(crate) loopback_required: bool,
+    pub(crate) subject: String,
+    pub(crate) detail: String,
+}
+/// Every pending port request once across the node, as typed gate metadata.
+pub(crate) fn pending_all(ports: &[Port]) -> Vec<PendingGate> {
     ports
         .iter()
         .filter(|port| port.status == Status::Pending)
-        .map(|port| (port.chat.clone(), port.summary()))
+        .map(|port| {
+            let route = Route::of(ports, port);
+            let target = port.target.as_ref().map(|t| format!("{}:{}", t.host, t.port));
+            let peer_port_id = port.peer.as_ref().map(|p| p.as_str().to_owned());
+            let subject = target
+                .clone()
+                .or_else(|| peer_port_id.clone())
+                .unwrap_or_else(|| format!("127.0.0.1:{}", port.service_port));
+            let direction = match port.direction {
+                Direction::Ingress => "ingress",
+                Direction::Egress => "egress",
+            };
+            PendingGate {
+                id: port.id.as_str().to_owned(),
+                chat_id: port.chat.clone(),
+                actor: port.actor.clone(),
+                name: port.name.0.clone(),
+                direction: port.direction,
+                service_id: port.service.as_str().to_owned(),
+                service_port: port.service_port.get(),
+                target,
+                peer_port_id,
+                loopback_required: port.loopback_required(),
+                subject,
+                detail: format!("{} ({direction}) · {}", port.name.0, route.plain()),
+            }
+        })
         .collect()
 }
 pub(crate) fn pending_json(state: &State, id: &str) -> Vec<Value> {
@@ -1132,11 +1179,7 @@ pub(crate) fn pending_json(state: &State, id: &str) -> Vec<Value> {
         .into_iter()
         .map(|port| {
             let mut value = port.summary();
-            value["loopback_required"] = json!(
-                port.target
-                    .as_ref()
-                    .is_some_and(|target| target.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
-            );
+            value["loopback_required"] = json!(port.loopback_required());
             value
         })
         .collect()
@@ -1189,19 +1232,20 @@ impl Route {
             (None, None) => Self::Loopback { service },
         }
     }
-    fn render(&self) -> String {
+    fn plain(&self) -> String {
         match self {
-            Self::Target { service, host, port } => {
-                format!("Service :{service} → {}:{port}", crate::escape(host))
-            }
+            Self::Target { service, host, port } => format!("Service :{service} → {host}:{port}"),
             Self::Peer { service, peer, ingress } => format!(
                 "Service :{service} → peer ingress {} (service {} :{})",
-                crate::escape(ingress.as_ref().map_or(peer.as_str(), |ingress| ingress.name.as_str())),
-                crate::escape(ingress.as_ref().map_or("unknown", |ingress| ingress.service.as_str())),
+                ingress.as_ref().map_or(peer.as_str(), |ingress| ingress.name.as_str()),
+                ingress.as_ref().map_or("unknown", |ingress| ingress.service.as_str()),
                 ingress.as_ref().map_or(0, |ingress| ingress.port),
             ),
             Self::Loopback { service } => format!("Host loopback → service :{service}"),
         }
+    }
+    fn render(&self) -> String {
+        crate::escape(&self.plain())
     }
 }
 /// A pending port request as the chat's requests panel shows it.
@@ -1218,10 +1262,7 @@ pub(crate) fn pending(state: &State, id: &str) -> Vec<Pending> {
             id: port.id.as_str().to_owned(),
             name: port.name.0.clone(),
             route: Route::of(&state.ports, port),
-            loopback: port
-                .target
-                .as_ref()
-                .is_some_and(|target| target.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())),
+            loopback: port.loopback_required(),
         })
         .collect()
 }

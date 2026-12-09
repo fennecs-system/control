@@ -505,27 +505,49 @@ impl Gates {
                 ));
             }
         }
-        for (chat_id, port) in crate::ports::pending_all(&state.ports) {
+        for port in crate::ports::pending_all(&state.ports) {
             items.push(crate::identity::Unchecked::new(
-                actor_for(Some(chat_id.as_str())),
+                port.actor,
                 json!({
                     "kind": "port",
-                    "id": port["id"],
-                    "chat_id": chat_id,
-                    "subject": port["target"],
-                    "detail": port["purpose"],
+                    "id": port.id,
+                    "request": port.id,
+                    "chat_id": port.chat_id,
+                    "chat": port.chat_id,
+                    "name": port.name,
+                    "direction": port.direction,
+                    "service_id": port.service_id,
+                    "service_port": port.service_port,
+                    "target": port.target,
+                    "peer_port_id": port.peer_port_id,
+                    "loopback_required": port.loopback_required,
+                    "subject": port.subject,
+                    "detail": port.detail,
                 }),
             ));
         }
-        for (chat_id, bot) in crate::bots::pending_all(state) {
+        for bot in crate::bots::pending_all(state) {
+            let actor = actors
+                .get(bot.requester.as_str())
+                .or_else(|| actors.get(bot.chat_id.as_str()))
+                .copied()
+                .cloned()
+                .unwrap_or(crate::identity::Actor::LocalOperator);
             items.push(crate::identity::Unchecked::new(
-                actor_for(Some(chat_id.as_str())),
+                actor,
                 json!({
                     "kind": "bot",
-                    "id": bot["id"],
-                    "chat_id": chat_id,
-                    "subject": bot["summary"],
-                    "detail": bot["budget"],
+                    "id": bot.id,
+                    "request": bot.id,
+                    "chat_id": bot.chat_id,
+                    "chat": bot.chat_id,
+                    "requester": bot.requester,
+                    "name": bot.name,
+                    "room": bot.room,
+                    "judge": bot.judge,
+                    "every_minutes": bot.every_minutes,
+                    "subject": bot.name,
+                    "detail": bot.detail,
                 }),
             ));
         }
