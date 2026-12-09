@@ -43,13 +43,18 @@ pub(crate) fn digest(state: &State, chat: &str, after: u64, keep: impl Fn(&Sent)
                 .find(|message| message.run_id.as_deref() == Some(sent.run.as_str()))
                 .map_or("", |message| message.text.as_str());
             let (heading, body) = text.split_once('\n').unwrap_or(("", text));
-            let sender = heading.rsplit_once(" from ").map_or("an agent", |(_, sender)| sender);
-            let sender = crate::callsigns::name_or_id(&state.chats, sender);
+            let raw_sender = heading.rsplit_once(" from ").map_or("an agent", |(_, sender)| sender);
+            let (sender_id, lead_tag) = match raw_sender.split_once(" (") {
+                Some((id, rest)) if rest.starts_with("your lead") => (id, " [lead — do not DM back]"),
+                Some((id, _)) => (id, ""),
+                None => (raw_sender, ""),
+            };
+            let sender = crate::callsigns::name_or_id(&state.chats, sender_id);
             let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
             let quoted = body.chars().take(QUOTE).collect::<String>();
             let more = if quoted.len() < body.len() { "…" } else { "" };
             format!(
-                "- {sender}{}: {quoted}{more}",
+                "- {sender}{lead_tag}{}: {quoted}{more}",
                 if sent.urgent { " (urgent)" } else { "" }
             )
         })

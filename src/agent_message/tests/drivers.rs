@@ -243,6 +243,7 @@ fn planning_is_read_only_and_deterministic_with_explicit_ids_and_rejects_stale_a
                 sent: &state.agent_messages,
                 bots: &state.bots,
                 observations: &state.observations,
+                claims: &state.collective.claims,
             },
             &attempt,
             call(&target),

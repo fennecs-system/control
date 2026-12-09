@@ -815,3 +815,322 @@ fn a_staged_message_wakes_the_dispatcher_only_once_durable() {
     assert!(kept.is_err(), "the caller hears it is not saved yet");
     assert_eq!(runs(&store), before + 2, "others may have seen it, so it stays queued");
 }
+
+#[test]
+fn lead_messages_tag_sender_as_lead_while_peer_and_non_root_parent_messages_stay_peer_framed() {
+    let (mut state, lead, child, grandchild) = family();
+    let sibling = spawned(&mut state, &lead);
+    let lead_run = state.runtime.runs[0].id().as_str().to_owned();
+    let lead_callsign = crate::callsigns::name(&state.chats, &lead).unwrap().into_owned();
+
+    // Non-urgent lead DM to child: retained message + digest tagging.
+    handle(
+        &mut state,
+        &AttemptRef {
+            run: &lead_run,
+            generation: "attempt-a",
+            nonce: "lead-dm",
+        },
+        MessageCall {
+            chat_id: child.clone(),
+            text: "Coordinate gateway handoff with sibling".into(),
+            services: vec![],
+            urgent: false,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let lead_run_record = state.runtime.runs.last().unwrap();
+    assert!(
+        lead_run_record
+            .objective
+            .starts_with(&format!("Direction from your lead {lead}")),
+        "lead objective tags sender as lead: {}",
+        lead_run_record.objective
+    );
+    assert!(
+        lead_run_record.objective.contains("Do not DM the lead back"),
+        "{}",
+        lead_run_record.objective
+    );
+    let child_msg = &state
+        .chats
+        .iter()
+        .find(|c| c.id == child)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .text;
+    assert!(
+        child_msg.starts_with(&format!("Message from {lead} (your lead — do not DM back")),
+        "lead conversation message tags sender as lead: {child_msg}"
+    );
+    let (count, digest) = digest::digest(&state, &child, 0, |_| true).unwrap();
+    assert_eq!(count, 1);
+    assert!(
+        digest.contains(&format!(
+            "- {lead_callsign} [lead — do not DM back]: Coordinate gateway handoff"
+        )),
+        "digest resolves lead callsign and keeps no-DM tag: {digest}"
+    );
+
+    // Peer-to-peer message stays framed as ordinary peer coordination.
+    let child_run = activate(&mut state, &child);
+    handle(
+        &mut state,
+        &AttemptRef {
+            run: &child_run,
+            generation: "peer-attempt",
+            nonce: "peer-dm",
+        },
+        MessageCall {
+            chat_id: sibling.clone(),
+            text: "Gateway ready on east side".into(),
+            services: vec![],
+            urgent: true,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let peer_run_record = state.runtime.runs.last().unwrap();
+    assert!(
+        peer_run_record
+            .objective
+            .starts_with(&format!("Coordination from agent {child}")),
+        "{}",
+        peer_run_record.objective
+    );
+    let sibling_msg = &state
+        .chats
+        .iter()
+        .find(|c| c.id == sibling)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .text;
+    assert_eq!(
+        sibling_msg,
+        &format!("Message from {child}\nGateway ready on east side")
+    );
+
+    // Non-root parent messaging its own child (grandchild) is NOT tagged as root lead,
+    // because grandchildren are allowed to DM their non-root parent back.
+    handle(
+        &mut state,
+        &AttemptRef {
+            run: &child_run,
+            generation: "peer-attempt",
+            nonce: "sub-parent-dm",
+        },
+        MessageCall {
+            chat_id: grandchild.clone(),
+            text: "Check east wall".into(),
+            services: vec![],
+            urgent: true,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let grandchild_msg = &state
+        .chats
+        .iter()
+        .find(|c| c.id == grandchild)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .text;
+    assert_eq!(grandchild_msg, &format!("Message from {child}\nCheck east wall"));
+}
+
+#[test]
+fn lead_refusal_lists_contactable_peers_and_excludes_unreachable_chats() {
+    let (mut state, lead, alice, _) = family();
+    let cass = spawned(&mut state, &lead);
+    state.chats.iter_mut().find(|c| c.id == cass).unwrap().title = "Build minecart rail".into();
+    let cass_name = crate::callsigns::name(&state.chats, &cass).unwrap().into_owned();
+
+    // Unreachable peers: cancelled sibling, foreign task worker, other actor, non-advisor judge.
+    let stopped = spawned(&mut state, &lead);
+    let stopped_idx = crate::chat::latest_task(&state, &stopped, &state.chats[0].actor).unwrap();
+    state.runtime.runs[stopped_idx].status = RunStatus::Cancelled;
+
+    let other_root = crate::chat::create(&mut state);
+    let outsider = spawned(&mut state, &other_root);
+
+    let other_actor = spawned(&mut state, &lead);
+    state.chats.iter_mut().find(|c| c.id == other_actor).unwrap().actor =
+        crate::chat::discord_actor("d-123-456").unwrap();
+
+    let plain_judge = spawned(&mut state, &lead);
+    let judge_idx = crate::chat::latest_task(&state, &plain_judge, &state.chats[0].actor).unwrap();
+    let mut judge_persona = crate::delegation::lineage(&state.runtime.runs[judge_idx]);
+    judge_persona.role = crate::delegation::Role::Judge;
+    state.runtime.runs[judge_idx].persona = Some(judge_persona);
+
+    // Approved team advisor IS contactable by members and should be listed with ", advisor".
+    state.chats[0].lenses = Some(vec!["advisor".into()]);
+    let advisor = spawned(&mut state, &lead);
+    let advisor_idx = crate::chat::latest_task(&state, &advisor, &state.chats[0].actor).unwrap();
+    let mut advisor_persona = crate::delegation::lineage(&state.runtime.runs[advisor_idx]);
+    advisor_persona.role = crate::delegation::Role::Judge;
+    state.runtime.runs[advisor_idx].persona = Some(advisor_persona);
+    crate::bots::command(&mut state, &advisor, "on").unwrap();
+    let advisor_name = crate::callsigns::name(&state.chats, &advisor).unwrap().into_owned();
+
+    let alice_run = activate(&mut state, &alice);
+    let refused = handle(
+        &mut state,
+        &AttemptRef {
+            run: &alice_run,
+            generation: "peer-attempt",
+            nonce: "ping-lead",
+        },
+        MessageCall {
+            chat_id: lead.clone(),
+            text: "Can you coordinate?".into(),
+            services: vec![],
+            urgent: true,
+        },
+        |_| panic!("refused lead DM must not save"),
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(refused.contains("Your lead is not a relay"), "{refused}");
+    assert!(
+        refused.contains(&format!("{cass} ({cass_name} — Build minecart rail)")),
+        "contactable peer ID, callsign, and title should be listed: {refused}"
+    );
+    assert!(
+        refused.contains(&format!("{advisor} ({advisor_name}, advisor)")),
+        "approved team advisor should be listed: {refused}"
+    );
+    for excluded in [&alice, &stopped, &outsider, &other_actor, &plain_judge] {
+        assert!(
+            !refused.contains(excluded.as_str()),
+            "unreachable chat {excluded} must not be listed: {refused}"
+        );
+    }
+    assert!(
+        crate::worker_tools::fixes::names_fix(&refused),
+        "lead refusal carries concrete callable fixes so generic design_ask hint is not appended: {refused}"
+    );
+    assert_eq!(
+        crate::worker_tools::fixes::actionable("control_agent_message", &refused),
+        refused
+    );
+}
+
+#[test]
+fn lead_refusal_highlights_lead_owned_open_and_blocking_room_claims() {
+    let (mut state, lead, alice, _) = family();
+    let cass = spawned(&mut state, &lead);
+    let room = format!("general/{lead}");
+    for chat in state.chats.iter_mut() {
+        chat.room = Some(room.clone());
+    }
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: room.clone(),
+            key: "castle-gateway".into(),
+            owner: lead.clone(),
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: "Lead owns gateway".into(),
+            revision: 1,
+            incarnation: 1,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 0,
+        }
+        .into(),
+    );
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: room.clone(),
+            key: "tower-bridge".into(),
+            owner: alice.clone(),
+            status: crate::rooms::claims::Status::Blocked,
+            blocked_on: Some("castle-gateway".into()),
+            note: "Waiting on gateway".into(),
+            revision: 2,
+            incarnation: 2,
+            abandoned: false,
+            blocked_at: 2,
+            advanced_at: 0,
+        }
+        .into(),
+    );
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: room.clone(),
+            key: "finished-wall".into(),
+            owner: lead.clone(),
+            status: crate::rooms::claims::Status::Done,
+            blocked_on: None,
+            note: "Already complete".into(),
+            revision: 3,
+            incarnation: 3,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 3,
+        }
+        .into(),
+    );
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room,
+            key: "quarry".into(),
+            owner: cass,
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: "Peer claim".into(),
+            revision: 4,
+            incarnation: 4,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 0,
+        }
+        .into(),
+    );
+
+    let lead_messages = state.chats[0].messages.len();
+    let alice_run = activate(&mut state, &alice);
+    let refused = handle(
+        &mut state,
+        &AttemptRef {
+            run: &alice_run,
+            generation: "peer-attempt",
+            nonce: "ping-lead-claim",
+        },
+        MessageCall {
+            chat_id: lead,
+            text: "Is castle-gateway ready?".into(),
+            services: vec![],
+            urgent: true,
+        },
+        |_| panic!("refused lead DM must not save"),
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert_eq!(
+        state.chats[0].messages.len(),
+        lead_messages,
+        "anti-relay invariant preserved: lead receives no DM"
+    );
+    assert!(refused.contains("Your lead is not a relay"), "{refused}");
+    assert!(
+        refused.contains("castle-gateway (blocking)"),
+        "lead-owned blocking claim is called out: {refused}"
+    );
+    assert!(
+        refused.contains("\"blocked_on\":\"castle-gateway\""),
+        "refusal shows concrete blocked_on claim call: {refused}"
+    );
+    assert!(!refused.contains("finished-wall"), "done claims omitted: {refused}");
+    assert!(!refused.contains("quarry"), "peer-owned claims omitted: {refused}");
+}

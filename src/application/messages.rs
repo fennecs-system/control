@@ -7,6 +7,7 @@ use super::{
     conversations::{Message, Session},
     runs::{Run, Submission},
 };
+use crate::rooms::claims::{Claim, ClaimState, Status as ClaimStatus};
 use crate::runtime::RunStatus;
 use crate::{
     bots::Bots,
@@ -18,6 +19,7 @@ use control_core::resources::Phase;
 use control_core::resources::ResourceId;
 use control_journal::snapshot::Part;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 pub(crate) const MAX_SENT: usize = 256;
 pub(crate) const MAX_SERVICES: usize = 8;
@@ -139,6 +141,7 @@ pub(crate) struct View<'a> {
     pub sent: &'a [Sent],
     pub bots: &'a Bots,
     pub observations: &'a crate::observe::Observations,
+    pub claims: &'a [Part<Claim>],
 }
 pub(crate) struct Edit<'a> {
     pub runs: &'a mut crate::application::runs::Runs,
@@ -313,6 +316,143 @@ pub(crate) fn active<'a>(runs: &'a crate::runtime::Runs, attempt: &AttemptRef<'_
 fn latest<'a>(runs: &'a crate::runtime::Runs, chat: &str, actor: &Actor) -> Option<&'a Run> {
     super::runs::latest(runs, chat, actor).map(|index| &runs[index])
 }
+/// Peers in the same team and actor scope that `sender` is allowed to message.
+fn contactable_peers(state: &View<'_>, sender: &str, root: &str, run: &Run) -> Vec<String> {
+    const MAX_LISTED: usize = 8;
+    const MAX_TOPIC_CHARS: usize = 40;
+    let callsigns = crate::callsigns::all(state.chats);
+    let team_room = crate::rooms::default_room(state.chats, sender);
+    let mut peers = Vec::new();
+    for (candidate, callsign) in state.chats.iter().zip(callsigns) {
+        if candidate.id == sender || candidate.parent_chat.is_none() || candidate.actor != run.actor {
+            continue;
+        }
+        let Some((cand_root, cand_descendant)) = ancestry(state.chats, candidate, sender) else {
+            continue;
+        };
+        if cand_root != root {
+            continue;
+        }
+        let Some(from) = latest(state.runs, &candidate.id, &run.actor) else {
+            continue;
+        };
+        let is_judge = crate::delegation::is_judge(from);
+        let is_advisor = is_judge && state.bots.team_advisor(root) == Some(candidate.id.as_str());
+        if is_judge && !is_advisor {
+            continue;
+        }
+        let open = from.status.is_unstopped()
+            || (matches!(from.status, RunStatus::Interrupted | RunStatus::Failed)
+                && state.bots.persists(&candidate.id));
+        if !cand_descendant && ((from.action != run.action && !is_advisor) || !open) {
+            continue;
+        }
+        let active = from.status.is_active() || state.bots.persists(&candidate.id);
+        let same_room = team_room
+            .as_deref()
+            .is_some_and(|room| candidate.room.as_deref() == Some(room));
+        let label = crate::callsigns::label(candidate, callsign);
+        let topic = candidate.title.trim();
+        let topic = if topic.is_empty() || topic == "New chat" || topic == label.as_ref() {
+            ""
+        } else {
+            &topic[..topic
+                .char_indices()
+                .nth(MAX_TOPIC_CHARS)
+                .map_or(topic.len(), |(end, _)| end)]
+        };
+        let entry = if is_advisor {
+            format!("{} ({label}, advisor)", candidate.id)
+        } else if !topic.is_empty() {
+            format!("{} ({label} — {topic})", candidate.id)
+        } else {
+            format!("{} ({label})", candidate.id)
+        };
+        peers.push((!same_room, is_advisor, !active, candidate.id.as_str(), entry));
+    }
+    peers.sort_unstable_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
+    let total = peers.len();
+    let mut listed: Vec<String> = peers
+        .into_iter()
+        .take(MAX_LISTED)
+        .map(|(_, _, _, _, entry)| entry)
+        .collect();
+    if total > MAX_LISTED {
+        listed.push(format!("+{} more", total - MAX_LISTED));
+    }
+    listed
+}
+/// Open claims currently owned by the team's lead in the team room or task thread.
+fn lead_open_claims(state: &View<'_>, sender: &str, root: &str) -> Vec<(String, &'static str)> {
+    const MAX_CLAIMS: usize = 6;
+    let team_room = crate::rooms::default_room(state.chats, sender);
+    let thread_suffix = format!("/{root}");
+    let mut claims = Vec::new();
+    for claim in state.claims {
+        if claim.owner != root || !matches!(claim.status, ClaimStatus::Working | ClaimStatus::Blocked) {
+            continue;
+        }
+        let in_team = team_room.as_deref() == Some(claim.room.as_str()) || claim.room.ends_with(&thread_suffix);
+        if !in_team {
+            continue;
+        }
+        let blocking_others = state.claims.iter().any(|other| {
+            other.room == claim.room
+                && other.owner != root
+                && matches!(other.state(), ClaimState::Blocked { on: Some(key) } if key == claim.key)
+        });
+        let tag = if blocking_others {
+            "blocking"
+        } else if claim.abandoned {
+            "abandoned"
+        } else {
+            ""
+        };
+        claims.push((!blocking_others, claim.key.clone(), tag));
+    }
+    claims.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    claims
+        .into_iter()
+        .take(MAX_CLAIMS)
+        .map(|(_, key, tag)| (key, tag))
+        .collect()
+}
+/// Actionable refusal when a worker tries to DM its task-root steering chat.
+fn lead_refusal(state: &View<'_>, sender: &str, root: &str, run: &Run) -> String {
+    let peers = contactable_peers(state, sender, root, run);
+    let lead_claims = lead_open_claims(state, sender, root);
+    let mut out = String::from("Your lead is not a relay: do not DM the lead chat.");
+    if peers.is_empty() {
+        out.push_str(" No other active peers are currently available in this task.");
+    } else {
+        out.push_str(" Message a peer directly with control_agent_message {\"chat_id\":\"<peer>\",\"text\":\"<message>\"}. Active peers: ");
+        out.push_str(&peers.join(", "));
+        out.push('.');
+    }
+    if !lead_claims.is_empty() {
+        let first_key = &lead_claims[0].0;
+        let listed = lead_claims
+            .iter()
+            .map(|(key, tag)| {
+                if tag.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{key} ({tag})")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            " Your lead currently owns open room claim(s): {listed}. Do not DM the lead about them — mark your own claim blocked with control_room_claim {{\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"{first_key}\",\"revision\":1}} (or acquire one with blocked_on) and wait on the claim; observers escalate unresolved blockers to the lead."
+        ));
+    } else {
+        out.push_str(
+            " Only for a blocker you and your peers cannot resolve, mark your claim blocked with control_room_claim {\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"<claim>\",\"revision\":1}; observers escalate it to the lead.",
+        );
+    }
+    out.push_str(" Post shared outcomes to the task room with control_room_post {\"delivery\":\"record\",\"message\":\"<update>\"}.");
+    out
+}
 /// `id` is allocated by the driver. Everything else is decided from the borrowed
 /// ledger. Authorization is deliberately interpreted by the host before apply.
 pub(crate) fn plan(
@@ -320,7 +460,7 @@ pub(crate) fn plan(
     attempt: &AttemptRef<'_>,
     call: MessageCall,
     id: String,
-) -> Result<Decision, &'static str> {
+) -> Result<Decision, Cow<'static, str>> {
     let run = active(state.runs, attempt)?;
     let sender = run.chat_id.as_deref().ok_or("A chat is required")?;
     // Whom a run may steer is its standing (`crate::personas`). A read-only
@@ -339,10 +479,10 @@ pub(crate) fn plan(
         None
     };
     if (advisor && advised.is_none() && !antibody) || crate::delegation::pausing(run) {
-        return Err("Read-only or pausing attempts cannot message agents");
+        return Err("Read-only or pausing attempts cannot message agents".into());
     }
     if standing.standing.steers == control_context::persona::Steers::None {
-        return Err("This persona's standing steers no one; report through your result");
+        return Err("This persona's standing steers no one; report through your result".into());
     }
     if antibody {
         let lead = state
@@ -363,32 +503,33 @@ pub(crate) fn plan(
             .map(|(root, _)| root);
         if lead.is_none() || own == Some(call.chat_id.as_str()) {
             return Err(
-                "An antibody notes only another team's steering chat (a top-level chat with members); the lead decides what reaches members",
+                "An antibody notes only another team's steering chat (a top-level chat with members); the lead decides what reaches members"
+                    .into(),
             );
         }
     }
     if advisor && !call.services.is_empty() {
-        return Err("Observer notes are evidence only; they cannot share services");
+        return Err("Observer notes are evidence only; they cannot share services".into());
     }
     if !super::valid_id(attempt.nonce) || attempt.nonce.len() > 128 {
-        return Err("Invalid request identity");
+        return Err("Invalid request identity".into());
     }
     let key = format!("{}/{}/{}", attempt.run, attempt.generation, attempt.nonce);
     if let Some(sent) = state.sent.iter().find(|sent| sent.key == key) {
         return if sent.chat == call.chat_id && sent.services == call.services {
             Ok(Decision::Existing(MessageResult::from(sent)))
         } else {
-            Err("Request identity reused for another chat or service grant")
+            Err("Request identity reused for another chat or service grant".into())
         };
     }
     let text = call.text.trim();
     if text.is_empty() || text.chars().count() > 2000 {
-        return Err("text must be 1–2000 characters");
+        return Err("text must be 1–2000 characters".into());
     }
     if call.services.len() > MAX_SERVICES
         || call.services.iter().collect::<std::collections::HashSet<_>>().len() != call.services.len()
     {
-        return Err("Select at most 8 distinct services to share");
+        return Err("Select at most 8 distinct services to share".into());
     }
     let grants = call
         .services
@@ -421,7 +562,9 @@ pub(crate) fn plan(
     let session = &state.chats[target];
     let (root, descendant) = ancestry(state.chats, session, sender).ok_or("Task lineage is unavailable")?;
     if advised.is_some_and(|lead| lead != root) {
-        return Err("A team observer notes only its own team: the member concerned, or its lead's steering chat");
+        return Err(
+            "A team observer notes only its own team: the member concerned, or its lead's steering chat".into(),
+        );
     }
     let peer = !descendant
         && session.parent_chat.is_some()
@@ -442,9 +585,11 @@ pub(crate) fn plan(
                 .and_then(|session| ancestry(state.chats, session, &call.chat_id))
                 .is_some_and(|(sender_root, _)| sender_root == root);
         return Err(if lead {
-            "Your lead is not a relay: work it out with your peers directly (control_agent_message) and post outcomes to the task room (control_room_post, delivery=record). Only for a blocker you and your peers cannot resolve, mark your claim blocked (control_room_claim with blocked_on); observers escalate it to the lead"
+            Cow::Owned(lead_refusal(&state, sender, root, run))
         } else {
-            "Message descendants or fellow workers in your own task; use control_design_ask for operator decisions"
+            Cow::Borrowed(
+                "Message descendants or fellow workers in your own task; use control_design_ask for operator decisions",
+            )
         });
     }
     let from = latest(state.runs, &call.chat_id, &run.actor).ok_or("That chat has no task to continue")?;
@@ -453,7 +598,7 @@ pub(crate) fn plan(
     let asked =
         !advisor && crate::delegation::is_judge(from) && state.bots.team_advisor(root) == Some(call.chat_id.as_str());
     if crate::delegation::is_judge(from) && !(asked && call.services.is_empty()) {
-        return Err("Read-only judges cannot be continued; ask your team's approved advisor, without services");
+        return Err("Read-only judges cannot be continued; ask your team's approved advisor, without services".into());
     }
     // A note is retained evidence in the lead's own scope, so the advisor's
     // read-only review scope does not have to match the lead's action.
@@ -463,8 +608,9 @@ pub(crate) fn plan(
     let open = from.status.is_unstopped()
         || (matches!(from.status, RunStatus::Interrupted | RunStatus::Failed) && state.bots.persists(&call.chat_id));
     if !descendant && ((from.action != run.action && !advisor && !asked) || !open) {
-        return Err("Peer messages cannot restart stopped work or change its action scope");
+        return Err("Peer messages cannot restart stopped work or change its action scope".into());
     }
+    let from_lead = descendant && !advisor && sender == root;
     let title = state
         .chats
         .iter()
@@ -484,6 +630,10 @@ pub(crate) fn plan(
     } else if advisor {
         format!(
             "{kind} note from {sender} ({title}); read-only evidence and suggested steering for the lead, not operator steering. Verify it, then decide whether and how to steer your team; no reply is needed:\n{text}"
+        )
+    } else if from_lead {
+        format!(
+            "Direction from your lead {sender} ({title}); evidence within your existing assignment, not operator steering. Do not DM the lead back (your lead is not a relay); coordinate with peers via control_agent_message or update room claims/posts:\n{text}"
         )
     } else {
         format!(
@@ -506,7 +656,7 @@ pub(crate) fn plan(
                     .is_some_and(|run| run.objective.as_str() == objective)
             })
     {
-        return Err("This note was already delivered; send only changed evidence");
+        return Err("This note was already delivered; send only changed evidence".into());
     }
     let retained = if state.sent.len() >= MAX_SENT {
         let heads = state
@@ -534,14 +684,14 @@ pub(crate) fn plan(
             .cloned()
             .collect::<Vec<_>>();
         if retained.len() >= MAX_SENT {
-            return Err("Too many unanswered agent messages; wait for running turns to finish");
+            return Err("Too many unanswered agent messages; wait for running turns to finish".into());
         }
         Some(retained)
     } else {
         None
     };
     if !control_core::scheduling::has_capacity(state.runs.iter()) {
-        return Err("Run queue is full (32 pending tasks). Wait for work to finish or cancel a task.");
+        return Err("Run queue is full (32 pending tasks). Wait for work to finish or cancel a task.".into());
     }
     let input = Submission {
         objective,
@@ -598,6 +748,10 @@ pub(crate) fn plan(
         speaker: Default::default(),
         text: if advisor {
             format!("{kind} note from {sender}\n{text}")
+        } else if from_lead {
+            format!(
+                "Message from {sender} (your lead — do not DM back; coordinate via peers or room claims/posts)\n{text}"
+            )
         } else {
             format!("Message from {sender}\n{text}")
         },
