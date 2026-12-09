@@ -1015,6 +1015,14 @@ fn lead_refusal_lists_contactable_peers_and_excludes_unreachable_chats() {
         );
     }
     assert!(
+        refused.contains("\"revision\":<current-revision>") && refused.contains("control_room_read"),
+        "refusal instructs callers to use their current revision instead of hard-coding 1: {refused}"
+    );
+    assert!(
+        !refused.contains("\"revision\":1"),
+        "refusal must not hard-code a stale revision=1: {refused}"
+    );
+    assert!(
         crate::worker_tools::fixes::names_fix(&refused),
         "lead refusal carries concrete callable fixes so generic design_ask hint is not appended: {refused}"
     );
@@ -1028,13 +1036,15 @@ fn lead_refusal_lists_contactable_peers_and_excludes_unreachable_chats() {
 fn lead_refusal_highlights_lead_owned_open_and_blocking_room_claims() {
     let (mut state, lead, alice, _) = family();
     let cass = spawned(&mut state, &lead);
-    let room = format!("general/{lead}");
+    let default_room = format!("general/{lead}");
+    let eng_room = format!("engineering/{lead}");
     for chat in state.chats.iter_mut() {
-        chat.room = Some(room.clone());
+        chat.room = Some(default_room.clone());
     }
+    // Lead owns a blocking claim in another channel (`engineering/{lead}`) plus a working claim in `general/{lead}`.
     state.collective.claims.push(
         crate::rooms::claims::Claim {
-            room: room.clone(),
+            room: eng_room.clone(),
             key: "castle-gateway".into(),
             owner: lead.clone(),
             status: crate::rooms::claims::Status::Working,
@@ -1050,7 +1060,7 @@ fn lead_refusal_highlights_lead_owned_open_and_blocking_room_claims() {
     );
     state.collective.claims.push(
         crate::rooms::claims::Claim {
-            room: room.clone(),
+            room: eng_room.clone(),
             key: "tower-bridge".into(),
             owner: alice.clone(),
             status: crate::rooms::claims::Status::Blocked,
@@ -1066,30 +1076,46 @@ fn lead_refusal_highlights_lead_owned_open_and_blocking_room_claims() {
     );
     state.collective.claims.push(
         crate::rooms::claims::Claim {
-            room: room.clone(),
-            key: "finished-wall".into(),
+            room: default_room.clone(),
+            key: "outer-moat".into(),
             owner: lead.clone(),
-            status: crate::rooms::claims::Status::Done,
+            status: crate::rooms::claims::Status::Working,
             blocked_on: None,
-            note: "Already complete".into(),
+            note: "Secondary lead claim in default room".into(),
             revision: 3,
             incarnation: 3,
             abandoned: false,
             blocked_at: 0,
-            advanced_at: 3,
+            advanced_at: 0,
         }
         .into(),
     );
     state.collective.claims.push(
         crate::rooms::claims::Claim {
-            room,
+            room: default_room.clone(),
+            key: "finished-wall".into(),
+            owner: lead.clone(),
+            status: crate::rooms::claims::Status::Done,
+            blocked_on: None,
+            note: "Already complete".into(),
+            revision: 4,
+            incarnation: 4,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 4,
+        }
+        .into(),
+    );
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: default_room.clone(),
             key: "quarry".into(),
             owner: cass,
             status: crate::rooms::claims::Status::Working,
             blocked_on: None,
             note: "Peer claim".into(),
-            revision: 4,
-            incarnation: 4,
+            revision: 5,
+            incarnation: 5,
             abandoned: false,
             blocked_at: 0,
             advanced_at: 0,
@@ -1124,12 +1150,27 @@ fn lead_refusal_highlights_lead_owned_open_and_blocking_room_claims() {
     );
     assert!(refused.contains("Your lead is not a relay"), "{refused}");
     assert!(
-        refused.contains("castle-gateway (blocking)"),
-        "lead-owned blocking claim is called out: {refused}"
+        refused.contains(&format!("castle-gateway in {eng_room} (blocking)")),
+        "lead-owned blocking claim preserves its channel room: {refused}"
     );
     assert!(
-        refused.contains("\"blocked_on\":\"castle-gateway\""),
-        "refusal shows concrete blocked_on claim call: {refused}"
+        refused.contains(&format!("outer-moat in {default_room}")),
+        "second channel's lead claim also preserves its room: {refused}"
+    );
+    assert!(
+        refused.contains(&format!(
+            "\"room\":\"{eng_room}\",\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"castle-gateway\",\"revision\":<current-revision>"
+        )),
+        "suggested control_room_claim preserves room and uses <current-revision>: {refused}"
+    );
+    assert!(
+        !refused.contains("\"revision\":1"),
+        "refusal must not hard-code a stale revision=1: {refused}"
+    );
+    assert!(refused.contains("control_room_read"), "{refused}");
+    assert!(
+        crate::worker_tools::fixes::names_fix(&refused),
+        "lead-claim refusal carries concrete callable fixes: {refused}"
     );
     assert!(!refused.contains("finished-wall"), "done claims omitted: {refused}");
     assert!(!refused.contains("quarry"), "peer-owned claims omitted: {refused}");

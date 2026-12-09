@@ -316,38 +316,114 @@ pub(crate) fn active<'a>(runs: &'a crate::runtime::Runs, attempt: &AttemptRef<'_
 fn latest<'a>(runs: &'a crate::runtime::Runs, chat: &str, actor: &Actor) -> Option<&'a Run> {
     super::runs::latest(runs, chat, actor).map(|index| &runs[index])
 }
+struct SenderContext<'a> {
+    sender: &'a str,
+    run: &'a Run,
+    advisor: bool,
+    antibody: bool,
+    advised: Option<&'a str>,
+}
+struct AuthorizedTarget<'a> {
+    root: &'a str,
+    descendant: bool,
+    from: &'a Run,
+    asked: bool,
+}
+enum TargetRefusal<'a> {
+    Lineage,
+    AdvisedOtherTeam,
+    Lead(&'a str),
+    OutOfScope,
+    NoTask,
+    Judge,
+    StoppedOrScope,
+}
+/// Pure recipient-authorization check shared by `plan` and `contactable_peers`
+/// so peer discovery can never drift from message authorization rules.
+fn authorize_target<'a>(
+    state: &'a View<'a>,
+    ctx: &SenderContext<'_>,
+    session: &'a Session,
+    has_services: bool,
+) -> Result<AuthorizedTarget<'a>, TargetRefusal<'a>> {
+    let (root, descendant) = ancestry(state.chats, session, ctx.sender).ok_or(TargetRefusal::Lineage)?;
+    if ctx.advised.is_some_and(|lead| lead != root) {
+        return Err(TargetRefusal::AdvisedOtherTeam);
+    }
+    let peer = !descendant
+        && session.parent_chat.is_some()
+        && state
+            .chats
+            .iter()
+            .find(|chat| chat.id == ctx.sender)
+            .filter(|chat| chat.parent_chat.is_some())
+            .and_then(|chat| ancestry(state.chats, chat, ctx.sender))
+            .is_some_and(|(sender_root, _)| sender_root == root);
+    if session.id == ctx.sender
+        || (session.actor != ctx.run.actor && !ctx.antibody)
+        || !(descendant || peer || ctx.advisor)
+    {
+        let lead = session.parent_chat.is_none()
+            && state
+                .chats
+                .iter()
+                .find(|chat| chat.id == ctx.sender)
+                .and_then(|chat| ancestry(state.chats, chat, &session.id))
+                .is_some_and(|(sender_root, _)| sender_root == root);
+        return Err(if lead {
+            TargetRefusal::Lead(root)
+        } else {
+            TargetRefusal::OutOfScope
+        });
+    }
+    let from = latest(state.runs, &session.id, &ctx.run.actor).ok_or(TargetRefusal::NoTask)?;
+    // A team's approved advisor takes questions from its own team: members
+    // ask it instead of spawning a reviewer, and it answers with a note.
+    let asked =
+        !ctx.advisor && crate::delegation::is_judge(from) && state.bots.team_advisor(root) == Some(session.id.as_str());
+    if crate::delegation::is_judge(from) && !(asked && !has_services) {
+        return Err(TargetRefusal::Judge);
+    }
+    // A note is retained evidence in the lead's own scope, so the advisor's
+    // read-only review scope does not have to match the lead's action.
+    // A live persistent bot's failed or interrupted turn (e.g. a provider
+    // error) is not stopped work: the message is retained for the wake its
+    // supervisor already owns and never starts a run itself.
+    let open = from.status.is_unstopped()
+        || (matches!(from.status, RunStatus::Interrupted | RunStatus::Failed) && state.bots.persists(&session.id));
+    if !descendant && ((from.action != ctx.run.action && !ctx.advisor && !asked) || !open) {
+        return Err(TargetRefusal::StoppedOrScope);
+    }
+    Ok(AuthorizedTarget {
+        root,
+        descendant,
+        from,
+        asked,
+    })
+}
 /// Peers in the same team and actor scope that `sender` is allowed to message.
 fn contactable_peers(state: &View<'_>, sender: &str, root: &str, run: &Run) -> Vec<String> {
     const MAX_LISTED: usize = 8;
     const MAX_TOPIC_CHARS: usize = 40;
     let callsigns = crate::callsigns::all(state.chats);
     let team_room = crate::rooms::default_room(state.chats, sender);
+    let peer_ctx = SenderContext {
+        sender,
+        run,
+        advisor: false,
+        antibody: false,
+        advised: None,
+    };
     let mut peers = Vec::new();
     for (candidate, callsign) in state.chats.iter().zip(callsigns) {
-        if candidate.id == sender || candidate.parent_chat.is_none() || candidate.actor != run.actor {
-            continue;
-        }
-        let Some((cand_root, cand_descendant)) = ancestry(state.chats, candidate, sender) else {
+        let Ok(authorized) = authorize_target(state, &peer_ctx, candidate, false) else {
             continue;
         };
-        if cand_root != root {
+        if authorized.root != root {
             continue;
         }
-        let Some(from) = latest(state.runs, &candidate.id, &run.actor) else {
-            continue;
-        };
-        let is_judge = crate::delegation::is_judge(from);
-        let is_advisor = is_judge && state.bots.team_advisor(root) == Some(candidate.id.as_str());
-        if is_judge && !is_advisor {
-            continue;
-        }
-        let open = from.status.is_unstopped()
-            || (matches!(from.status, RunStatus::Interrupted | RunStatus::Failed)
-                && state.bots.persists(&candidate.id));
-        if !cand_descendant && ((from.action != run.action && !is_advisor) || !open) {
-            continue;
-        }
-        let active = from.status.is_active() || state.bots.persists(&candidate.id);
+        let is_advisor = authorized.asked;
+        let active = authorized.from.status.is_active() || state.bots.persists(&candidate.id);
         let same_room = team_room
             .as_deref()
             .is_some_and(|room| candidate.room.as_deref() == Some(room));
@@ -382,8 +458,13 @@ fn contactable_peers(state: &View<'_>, sender: &str, root: &str, run: &Run) -> V
     }
     listed
 }
+struct LeadClaim {
+    room: String,
+    key: String,
+    tag: &'static str,
+}
 /// Open claims currently owned by the team's lead in the team room or task thread.
-fn lead_open_claims(state: &View<'_>, sender: &str, root: &str) -> Vec<(String, &'static str)> {
+fn lead_open_claims(state: &View<'_>, sender: &str, root: &str) -> Vec<LeadClaim> {
     const MAX_CLAIMS: usize = 6;
     let team_room = crate::rooms::default_room(state.chats, sender);
     let thread_suffix = format!("/{root}");
@@ -392,8 +473,8 @@ fn lead_open_claims(state: &View<'_>, sender: &str, root: &str) -> Vec<(String, 
         if claim.owner != root || !matches!(claim.status, ClaimStatus::Working | ClaimStatus::Blocked) {
             continue;
         }
-        let in_team = team_room.as_deref() == Some(claim.room.as_str()) || claim.room.ends_with(&thread_suffix);
-        if !in_team {
+        let in_default = team_room.as_deref() == Some(claim.room.as_str());
+        if !in_default && !claim.room.ends_with(&thread_suffix) {
             continue;
         }
         let blocking_others = state.claims.iter().any(|other| {
@@ -408,13 +489,19 @@ fn lead_open_claims(state: &View<'_>, sender: &str, root: &str) -> Vec<(String, 
         } else {
             ""
         };
-        claims.push((!blocking_others, claim.key.clone(), tag));
+        claims.push((
+            !blocking_others,
+            !in_default,
+            claim.room.clone(),
+            claim.key.clone(),
+            tag,
+        ));
     }
-    claims.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    claims.sort_unstable_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
     claims
         .into_iter()
         .take(MAX_CLAIMS)
-        .map(|(_, key, tag)| (key, tag))
+        .map(|(_, _, room, key, tag)| LeadClaim { room, key, tag })
         .collect()
 }
 /// Actionable refusal when a worker tries to DM its task-root steering chat.
@@ -429,25 +516,25 @@ fn lead_refusal(state: &View<'_>, sender: &str, root: &str, run: &Run) -> String
         out.push_str(&peers.join(", "));
         out.push('.');
     }
-    if !lead_claims.is_empty() {
-        let first_key = &lead_claims[0].0;
+    if let Some(first) = lead_claims.first() {
         let listed = lead_claims
             .iter()
-            .map(|(key, tag)| {
-                if tag.is_empty() {
-                    key.clone()
+            .map(|claim| {
+                if claim.tag.is_empty() {
+                    format!("{} in {}", claim.key, claim.room)
                 } else {
-                    format!("{key} ({tag})")
+                    format!("{} in {} ({})", claim.key, claim.room, claim.tag)
                 }
             })
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!(
-            " Your lead currently owns open room claim(s): {listed}. Do not DM the lead about them — mark your own claim blocked with control_room_claim {{\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"{first_key}\",\"revision\":1}} (or acquire one with blocked_on) and wait on the claim; observers escalate unresolved blockers to the lead."
+            " Your lead currently owns open room claim(s): {listed}. Do not DM the lead about them — mark your own claim blocked in that room with control_room_claim {{\"room\":\"{}\",\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"{}\",\"revision\":<current-revision>}} (using your claim's current revision from control_room_read, or action=acquire without revision) and wait on the claim; observers escalate unresolved blockers to the lead.",
+            first.room, first.key
         ));
     } else {
         out.push_str(
-            " Only for a blocker you and your peers cannot resolve, mark your claim blocked with control_room_claim {\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"<claim>\",\"revision\":1}; observers escalate it to the lead.",
+            " Only for a blocker you and your peers cannot resolve, mark your claim blocked with control_room_claim {\"key\":\"<your-key>\",\"action\":\"update\",\"status\":\"blocked\",\"blocked_on\":\"<claim>\",\"revision\":<current-revision>} (using your claim's current revision from control_room_read, or action=acquire without revision); observers escalate it to the lead.",
         );
     }
     out.push_str(" Post shared outcomes to the task room with control_room_post {\"delivery\":\"record\",\"message\":\"<update>\"}.");
@@ -560,56 +647,43 @@ pub(crate) fn plan(
         .position(|session| session.id == call.chat_id)
         .ok_or("Chat not found")?;
     let session = &state.chats[target];
-    let (root, descendant) = ancestry(state.chats, session, sender).ok_or("Task lineage is unavailable")?;
-    if advised.is_some_and(|lead| lead != root) {
-        return Err(
-            "A team observer notes only its own team: the member concerned, or its lead's steering chat".into(),
-        );
-    }
-    let peer = !descendant
-        && session.parent_chat.is_some()
-        && state
-            .chats
-            .iter()
-            .find(|session| session.id == sender)
-            .filter(|session| session.parent_chat.is_some())
-            .and_then(|session| ancestry(state.chats, session, sender))
-            .is_some_and(|(sender_root, _)| sender_root == root);
-    if call.chat_id == sender || (session.actor != run.actor && !antibody) || !(descendant || peer || advisor) {
-        // The lead reads the task room; say so instead of a bare refusal.
-        let lead = session.parent_chat.is_none()
-            && state
-                .chats
-                .iter()
-                .find(|session| session.id == sender)
-                .and_then(|session| ancestry(state.chats, session, &call.chat_id))
-                .is_some_and(|(sender_root, _)| sender_root == root);
-        return Err(if lead {
-            Cow::Owned(lead_refusal(&state, sender, root, run))
-        } else {
-            Cow::Borrowed(
-                "Message descendants or fellow workers in your own task; use control_design_ask for operator decisions",
-            )
-        });
-    }
-    let from = latest(state.runs, &call.chat_id, &run.actor).ok_or("That chat has no task to continue")?;
-    // A team's approved advisor takes questions from its own team: members
-    // ask it instead of spawning a reviewer, and it answers with a note.
-    let asked =
-        !advisor && crate::delegation::is_judge(from) && state.bots.team_advisor(root) == Some(call.chat_id.as_str());
-    if crate::delegation::is_judge(from) && !(asked && call.services.is_empty()) {
-        return Err("Read-only judges cannot be continued; ask your team's approved advisor, without services".into());
-    }
-    // A note is retained evidence in the lead's own scope, so the advisor's
-    // read-only review scope does not have to match the lead's action.
-    // A live persistent bot's failed or interrupted turn (e.g. a provider
-    // error) is not stopped work: the message is retained for the wake its
-    // supervisor already owns and never starts a run itself.
-    let open = from.status.is_unstopped()
-        || (matches!(from.status, RunStatus::Interrupted | RunStatus::Failed) && state.bots.persists(&call.chat_id));
-    if !descendant && ((from.action != run.action && !advisor && !asked) || !open) {
-        return Err("Peer messages cannot restart stopped work or change its action scope".into());
-    }
+    let sender_ctx = SenderContext {
+        sender,
+        run,
+        advisor,
+        antibody,
+        advised,
+    };
+    let AuthorizedTarget {
+        root,
+        descendant,
+        from,
+        asked,
+    } = match authorize_target(&state, &sender_ctx, session, !call.services.is_empty()) {
+        Ok(authorized) => authorized,
+        Err(TargetRefusal::Lineage) => return Err("Task lineage is unavailable".into()),
+        Err(TargetRefusal::AdvisedOtherTeam) => {
+            return Err(
+                "A team observer notes only its own team: the member concerned, or its lead's steering chat".into(),
+            );
+        }
+        Err(TargetRefusal::Lead(root)) => return Err(Cow::Owned(lead_refusal(&state, sender, root, run))),
+        Err(TargetRefusal::OutOfScope) => {
+            return Err(
+                "Message descendants or fellow workers in your own task; use control_design_ask for operator decisions"
+                    .into(),
+            );
+        }
+        Err(TargetRefusal::NoTask) => return Err("That chat has no task to continue".into()),
+        Err(TargetRefusal::Judge) => {
+            return Err(
+                "Read-only judges cannot be continued; ask your team's approved advisor, without services".into(),
+            );
+        }
+        Err(TargetRefusal::StoppedOrScope) => {
+            return Err("Peer messages cannot restart stopped work or change its action scope".into());
+        }
+    };
     let from_lead = descendant && !advisor && sender == root;
     let title = state
         .chats
