@@ -257,6 +257,16 @@ fn watch_descriptions_present_routines_and_keep_their_limits() {
             .map(Vec::len),
         Some(8)
     );
+    let wake_schema = &definitions[0]["inputSchema"]["properties"]["wake"];
+    assert_eq!(
+        wake_schema["oneOf"],
+        json!([
+            {"type": "string", "enum": ["terminal", "exit_only", "all"]},
+            {"type": "boolean"}
+        ]),
+        "wake schema advertises both typed string modes and legacy boolean compatibility"
+    );
+    assert_eq!(wake_schema["default"], json!("terminal"));
     let events = description("control_watch_events");
     assert!(events.starts_with("Read events from your routines:"));
     assert!(

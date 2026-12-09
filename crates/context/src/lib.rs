@@ -154,8 +154,8 @@ pub const TOOLS: [Tool; 39] = [
             w("control_watch_start", "start a routine or output watch")
                 .core(WORKERS)
                 .brief(concat!(
-                    "Start a supervised routine in a service instead of repeated exec checks, then end your turn. ",
-                    "Pass wake=exit_only for daemons/servers; default wake=terminal wakes on exit or urgent FD 3 notifications."
+                    "Run a supervised routine in a service instead of exec loops, then yield. ",
+                    "wake=exit_only for daemons/servers; default wake=terminal wakes on exit or urgent FD 3 events."
                 )),
             w("control_watch_events", "read routine notifications and exits")
                 .core(WORKERS)

@@ -54,6 +54,7 @@ fn terminal_classifier_suppresses_intermediate_progress_and_wakes_on_terminal_an
         r#"{"step":2,"total":5}"#,
         r#"{"status":"running","error":null,"urgent":false}"#,
         r#"{"status":"running","error":""}"#,
+        r#"{"progress":40,"total":100,"task_id":"build-54","msg":"compiling"}"#,
         "progress: 40%",
         "PROGRESS 3/10",
         "[progress] compiling crate",
@@ -63,6 +64,7 @@ fn terminal_classifier_suppresses_intermediate_progress_and_wakes_on_terminal_an
         "status: unchanged",
         "tick 42",
         "status=running step=2",
+        "status=running error=none exit_code=null",
         "   ",
     ] {
         assert_eq!(
@@ -98,12 +100,20 @@ fn terminal_classifier_suppresses_intermediate_progress_and_wakes_on_terminal_an
         r#"{"event":"escalation","reason":"needs lead decision"}"#,
         r#"{"status":"blocked","blocker":"missing grant"}"#,
         r#"{"outcome":"exhausted"}"#,
+        r#"{"event":"job_result","result":{"status":"completed"},"step":3}"#,
+        r#"{"event":"progress","data":{"urgent":true}}"#,
+        r#"{"type":"heartbeat","detail":{"error":"disk full"}}"#,
+        r#"{"status":"running","meta":{"exit_code":137}}"#,
         "URGENT: gateway unreachable",
         "[urgent] auth expired",
         "escalation: needs decision",
         "status: completed",
         "status: failed",
         "progress: 50% urgent=true",
+        "progress: 50% error=disk_full",
+        "progress: 50% err=oom",
+        "heartbeat exit_code=137",
+        "progress: 100% exit=0",
         "heartbeat status=failed",
     ] {
         assert_eq!(
@@ -129,6 +139,9 @@ fn terminal_classifier_suppresses_intermediate_progress_and_wakes_on_terminal_an
     for payload in [
         r#"{"record":"a"}"#,
         r#"{"task_id":"build-54","artifact":"/workspace/out.bin"}"#,
+        r#"{"event":"job_result","result":{"value":42},"step":3}"#,
+        r#"{"task_id":"build-54","artifact":"/workspace/out.bin","step":3}"#,
+        r#"{"symbol":"A","price":105.0,"tick":42}"#,
         "task complete",
         "task result",
         "late",

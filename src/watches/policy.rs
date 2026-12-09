@@ -88,33 +88,17 @@ fn trim_ascii(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
+const MAX_JSON_DEPTH: usize = 4;
+
 fn classify_json(map: &serde_json::Map<String, Value>) -> NotificationClass {
-    // 1. Urgent / escalation / terminal markers always take precedence.
-    for (key, value) in map {
-        if is_urgent_flag_key(key) && value == &Value::Bool(true) {
-            return NotificationClass::Salient;
-        }
-        if is_error_key(key) && is_present_error(value) {
-            return NotificationClass::Salient;
-        }
-        if is_exit_key(key) && !value.is_null() {
-            return NotificationClass::Salient;
-        }
-        if is_severity_key(key)
-            && let Some(text) = value.as_str()
-            && is_salient_severity(text)
-        {
-            return NotificationClass::Salient;
-        }
-        if is_state_key(key)
-            && let Some(text) = value.as_str()
-            && is_salient_state(text)
-        {
-            return NotificationClass::Salient;
-        }
+    // 1. Urgent / escalation / error / terminal markers anywhere within bounded
+    //    depth always take precedence over progress fields.
+    if has_salient_json(map, MAX_JSON_DEPTH) {
+        return NotificationClass::Salient;
     }
 
-    // 2. Intermediate progress / heartbeat / routine status telemetry.
+    // 2. Explicit progress / heartbeat / routine status state at top level.
+    let mut has_progress_field = false;
     for (key, value) in map {
         if (is_state_key(key) || is_severity_key(key))
             && let Some(text) = value.as_str()
@@ -123,11 +107,58 @@ fn classify_json(map: &serde_json::Map<String, Value>) -> NotificationClass {
             return NotificationClass::Progress;
         }
         if is_progress_field_key(key) && !value.is_null() {
-            return NotificationClass::Progress;
+            has_progress_field = true;
         }
     }
 
+    // 3. Pure progress telemetry (e.g. `{"progress":75}` or `{"step":2,"total":5}`)
+    //    is suppressed only when every other key is harmless telemetry/envelope
+    //    metadata — never when custom domain/result keys are present.
+    if has_progress_field
+        && map
+            .keys()
+            .all(|key| is_progress_field_key(key) || is_progress_envelope_key(key))
+    {
+        return NotificationClass::Progress;
+    }
+
     NotificationClass::Unclassified
+}
+
+fn has_salient_json(map: &serde_json::Map<String, Value>, depth: usize) -> bool {
+    for (key, value) in map {
+        if is_urgent_flag_key(key) && value == &Value::Bool(true) {
+            return true;
+        }
+        if is_error_key(key) && is_present_error(value) {
+            return true;
+        }
+        if is_exit_key(key) && !value.is_null() {
+            return true;
+        }
+        if is_severity_key(key)
+            && let Some(text) = value.as_str()
+            && is_salient_severity(text)
+        {
+            return true;
+        }
+        if is_state_key(key)
+            && let Some(text) = value.as_str()
+            && is_salient_state(text)
+        {
+            return true;
+        }
+    }
+    if depth > 0 {
+        for value in map.values() {
+            if let Value::Object(nested) = value
+                && has_salient_json(nested, depth - 1)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn classify_text(bytes: &[u8]) -> NotificationClass {
@@ -137,14 +168,20 @@ fn classify_text(bytes: &[u8]) -> NotificationClass {
         return NotificationClass::Progress;
     }
 
-    // Check explicit key=value tokens first so e.g. `status=failed` or `urgent=true`
-    // always wins over a leading `progress` tag.
+    // Check explicit key=value tokens first so e.g. `status=failed`, `urgent=true`,
+    // `error=disk_full`, or `exit_code=137` always wins over a leading `progress` tag.
     let mut saw_progress_kv = false;
     for token in trimmed.split_whitespace() {
         if let Some((raw_key, raw_val)) = token.split_once('=') {
             let key = raw_key.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
             let val = raw_val.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
             if is_urgent_flag_key(key) && val.eq_ignore_ascii_case("true") {
+                return NotificationClass::Salient;
+            }
+            if is_error_key(key) && is_present_error_text(val) {
+                return NotificationClass::Salient;
+            }
+            if is_exit_key(key) && is_present_exit_text(val) {
                 return NotificationClass::Salient;
             }
             if is_severity_key(key) && is_salient_severity(val) {
@@ -230,7 +267,7 @@ fn is_urgent_flag_key(key: &str) -> bool {
 }
 
 fn is_error_key(key: &str) -> bool {
-    eq_any_ci(key, &["error", "exception", "panic", "crash"])
+    eq_any_ci(key, &["error", "err", "exception", "panic", "crash"])
 }
 
 fn is_present_error(value: &Value) -> bool {
@@ -244,8 +281,16 @@ fn is_present_error(value: &Value) -> bool {
     }
 }
 
+fn is_present_error_text(value: &str) -> bool {
+    !value.is_empty() && !eq_any_ci(value, &["null", "none", "false", "0", "ok"])
+}
+
 fn is_exit_key(key: &str) -> bool {
-    eq_any_ci(key, &["exit_code", "returncode", "signal"])
+    eq_any_ci(key, &["exit_code", "exit", "returncode", "signal"])
+}
+
+fn is_present_exit_text(value: &str) -> bool {
+    !value.is_empty() && !eq_any_ci(value, &["null", "none"])
 }
 
 fn is_severity_key(key: &str) -> bool {
@@ -275,6 +320,51 @@ fn is_progress_field_key(key: &str) -> bool {
             "eta_seconds",
             "elapsed_seconds",
             "elapsed_ms",
+        ],
+    )
+}
+
+fn is_progress_envelope_key(key: &str) -> bool {
+    eq_any_ci(
+        key,
+        &[
+            "total",
+            "max",
+            "of",
+            "count",
+            "current",
+            "done_count",
+            "completed_count",
+            "remaining",
+            "message",
+            "msg",
+            "note",
+            "detail",
+            "ts",
+            "timestamp",
+            "time",
+            "at",
+            "uptime",
+            "uptime_s",
+            "uptime_ms",
+            "pid",
+            "id",
+            "task",
+            "task_id",
+            "job",
+            "job_id",
+            "name",
+            "watch",
+            "worker",
+            "unit",
+            "rate",
+            "bytes",
+            "total_bytes",
+            "error",
+            "err",
+            "urgent",
+            "escalate",
+            "escalation",
         ],
     )
 }

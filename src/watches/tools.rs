@@ -82,8 +82,10 @@ impl AttemptTools for Tools {
                         "command": {"type": "string", "minLength": 1, "maxLength": 16000},
                         "restart": {"type": "string", "enum": ["permanent", "transient"], "default": "permanent"},
                         "wake": {
-                            "type": "string",
-                            "enum": ["terminal", "exit_only", "all"],
+                            "oneOf": [
+                                {"type": "string", "enum": ["terminal", "exit_only", "all"]},
+                                {"type": "boolean"}
+                            ],
                             "default": "terminal",
                             "description": concat!(
                                 "Wake salience: \"terminal\" (default) wakes on process exit, source gaps, terminal ",
