@@ -1403,3 +1403,51 @@ fn daily_at_serde_roundtrip_preserves_legacy_timer_and_topic_compatibility() {
         serde_json::from_value(serde_json::json!({"Topic": {"kind": "room", "name": "general"}})).unwrap();
     assert_eq!(legacy_topic, Source::Topic(Topic::new("room", "general")));
 }
+
+#[test]
+fn waiting_topics_reports_active_wait_selection_until_released() {
+    let mut s = S::default();
+    define(
+        &mut s,
+        "agent",
+        vec![room("general"), room("dependency")],
+        budget(0, 60_000, 10),
+        0,
+    );
+    assert_eq!(s.waiting_topics(&bot("agent")), None);
+    let active = turns(&s.step(message(None, 1), Now(1)))[0].1;
+    let dep = topic("room", "dependency");
+    s.step(
+        Event::Wait {
+            bot: bot("agent"),
+            topics: vec![dep.clone()],
+            until: None,
+        },
+        Now(2),
+    );
+    s.step(done("agent", active), Now(3));
+    assert_eq!(s.waiting_topics(&bot("agent")), Some(std::slice::from_ref(&dep)));
+
+    let woken = s.step(
+        Event::Info {
+            topic: dep,
+            cursor: 1,
+            from: None,
+            info: Msg::Post,
+        },
+        Now(4),
+    );
+    let active = turns(&woken)[0].1;
+    assert_eq!(s.waiting_topics(&bot("agent")), None);
+
+    s.step(
+        Event::Wait {
+            bot: bot("agent"),
+            topics: vec![],
+            until: None,
+        },
+        Now(5),
+    );
+    s.step(done("agent", active), Now(6));
+    assert_eq!(s.waiting_topics(&bot("agent")), Some(&[][..]));
+}

@@ -2230,7 +2230,7 @@ fn claim_waits_ignore_progress_and_chatter_and_wake_on_resolution() {
     );
 
     post(&mut state, Some(&peer), "Still chopping");
-    peer_message_at(&mut state, &chat, 1, Now(2_000));
+    offer_at(&mut state, &chat, 1, Now(2_000), Message::Retained);
     let revision = claim_wood(
         &mut state,
         &peer,
@@ -2258,6 +2258,36 @@ fn claim_waits_ignore_progress_and_chatter_and_wake_on_resolution() {
         }
     )));
     assert!(turn.reasons.len() >= 2, "retained chatter arrives with the release");
+}
+#[test]
+fn urgent_peer_message_releases_a_claim_wait() {
+    let (mut state, chat) = fixture();
+    let peer = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &peer, "Gather wood", "test").unwrap();
+    command_at(&mut state, &chat, "on", Now(0)).unwrap();
+    let revision = claim_wood(&mut state, &peer, json!({"key":"wood","action":"acquire"}));
+    let topic = crate::rooms::claims::wait_topic(&state, &chat, "general/wood").unwrap();
+    assert_eq!(topic, format!("claim:general/wood#{revision}"));
+    waiting_on(&mut state, vec![topic]);
+    reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
+
+    // Non-urgent chatter stays retained.
+    offer_at(&mut state, &chat, 1, Now(2_000), Message::Retained);
+    reconcile_at(&mut state, 3_000, |_| Ok(())).unwrap();
+    assert!(bot_runs(&state).is_empty(), "non-urgent message stays retained");
+
+    // Urgent peer coordination breaks through the claim wait cleanly.
+    peer_message_at(&mut state, &chat, 2, Now(4_000));
+    reconcile_at(&mut state, 5_000, |_| Ok(())).unwrap();
+    assert_eq!(bot_runs(&state).len(), 1, "urgent peer message releases claim wait");
+    let turn = bot_runs(&state)[0].bot_turn.as_ref().unwrap();
+    assert!(turn.reasons.iter().any(|reason| matches!(
+        reason,
+        Reason::Info {
+            info: Message::Peer,
+            ..
+        }
+    )));
 }
 #[test]
 fn a_resolution_before_the_wait_is_admitted_still_wakes() {

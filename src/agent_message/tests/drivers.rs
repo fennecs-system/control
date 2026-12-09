@@ -242,6 +242,7 @@ fn planning_is_read_only_and_deterministic_with_explicit_ids_and_rejects_stale_a
                 services: &state.services,
                 sent: &state.agent_messages,
                 bots: &state.bots,
+                observations: &state.observations,
             },
             &attempt,
             call(&target),
@@ -286,6 +287,8 @@ fn transport_encodes_the_typed_result_and_can_use_a_host_without_global_state() 
                 services: call.services,
                 retained: Some(true),
                 urgent: None,
+                recipient_waiting_on: None,
+                hint: None,
             })
         }
     }

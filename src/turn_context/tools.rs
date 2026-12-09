@@ -85,8 +85,9 @@ fn disposition_schema() -> Value {
                             "wake. A key nobody has claimed cannot be awaited. port:<port_id> waits for a pending ",
                             "port request: the operator's decision starts the next turn. An explicit wait suspends ",
                             "periodic check-ins. Empty topics wake on urgent failures or direct messages; selected ",
-                            "topics wake only on those topics and urgent failures, retaining other messages for the ",
-                            "next turn, so include this chat's conversation topic to be woken by direct messages. ",
+                            "topics wake on those topics, urgent failures, and urgent direct messages, retaining ",
+                            "non-urgent messages for the next turn (include this chat's conversation topic to wake on ",
+                            "non-urgent direct messages too). ",
                             "Omit topics to keep every current subscription. Bare names (a room or watch id) are ",
                             "matched to wake_topics; names that match no subscription are dropped and reported. Omit ",
                             "recheck_seconds to sleep until then."

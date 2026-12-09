@@ -166,6 +166,93 @@ pub(crate) fn reconcile_staged(state: &mut State, stage: &mut crate::store::Stag
     reconcile_with_wake_at(state, now_ms(), save, hold)
 }
 
+/// An unreconciled published working handoff for `chat` if its checkpoint is
+/// still the chat's workspace head, together with `resume`: whether no later
+/// unprocessed instruction run supersedes its disposition. Shared between
+/// reconciliation and `Bots::waiting_topics` so both agree on admission.
+pub(super) fn pending_publication<'a>(
+    bots: &Bots,
+    runs: &crate::runtime::Runs,
+    chat: &'a crate::chat::Session,
+) -> Option<(&'a control_context::turn_mailbox::WorkingState, bool)> {
+    if !bots.defined(&chat.id) {
+        return None;
+    }
+    let working = chat.continuity.as_ref()?.working.as_ref()?;
+    if bots.continuations.get(&chat.id) == Some(&working.revision) {
+        return None;
+    }
+    let run = runs.position(&working.run).filter(|&index| {
+        runs[index].status == RunStatus::Completed && runs[index].chat_id.as_deref() == Some(&chat.id)
+    })?;
+    let run_record = &runs[run];
+    let project = run_record
+        .attempts
+        .last()
+        .and_then(|attempt| attempt.project.as_deref());
+    let head = workspace_head(chat, run_record.action, project);
+    if head != Some(working.checkpoint.as_str()) {
+        return None;
+    }
+    let processed = working
+        .processed
+        .iter()
+        .filter_map(|range| match range {
+            control_context::turn_mailbox::Range::Conversation { chat: id, through, .. } if id == &chat.id => {
+                Some(*through as usize)
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let later_input = runs.iter().skip(run + 1).any(|r| {
+        r.chat_id.as_deref() == Some(&chat.id)
+            && r.kind.prompt_role() == control_context::agent_policy::PromptRole::Instruction
+            && (r.status != RunStatus::Completed
+                || chat
+                    .messages
+                    .iter()
+                    .position(|m| m.run_id.as_deref() == Some(r.id().as_str()))
+                    .is_none_or(|position| position >= processed))
+    });
+    Some((working, !later_input))
+}
+
+/// Result of bending a handoff's disposition through an active goal's `Steer`,
+/// shared by reconciliation and `Bots::waiting_topics` so a goal forcing
+/// `Steer::Continue` never reports an unreconciled `Wait` as active.
+pub(super) enum EffectiveDisposition<'a> {
+    Continue,
+    Wait {
+        topics: &'a [String],
+        recheck_seconds: Option<u32>,
+    },
+    Done,
+}
+pub(super) fn effective_disposition<'a>(
+    disposition: &'a control_context::turn_mailbox::Disposition,
+    steer: crate::goal::Steer,
+) -> EffectiveDisposition<'a> {
+    use crate::goal::Steer;
+    use control_context::turn_mailbox::Disposition;
+    match (disposition, steer) {
+        (_, Steer::Continue) | (Disposition::Continue, Steer::Keep) => EffectiveDisposition::Continue,
+        (
+            Disposition::Wait {
+                topics,
+                recheck_seconds,
+            },
+            Steer::Keep | Steer::Park,
+        ) => EffectiveDisposition::Wait {
+            topics: topics.as_slice(),
+            recheck_seconds: *recheck_seconds,
+        },
+        (Disposition::Done, Steer::Keep | Steer::Park) | (Disposition::Continue, Steer::Park) => {
+            EffectiveDisposition::Done
+        }
+    }
+}
+
 pub(super) fn workspace_head<'a>(
     chat: &'a crate::chat::Session,
     action: identity::Action,
@@ -418,44 +505,8 @@ pub(super) fn reconcile_with_wake_at(
         .chats
         .iter()
         .filter_map(|chat| {
-            if !defined(state, &chat.id) {
-                return None;
-            }
-            let working = chat.continuity.as_ref()?.working.as_ref()?;
-            if state.bots.continuations.get(&chat.id) == Some(&working.revision) {
-                return None;
-            }
-            let run = state.runtime.runs.position(&working.run).filter(|&index| {
-                state.runtime.runs[index].status == RunStatus::Completed
-                    && state.runtime.runs[index].chat_id.as_deref() == Some(&chat.id)
-            })?;
-            let run_record = &state.runtime.runs[run];
-            let project = run_record
-                .attempts
-                .last()
-                .and_then(|attempt| attempt.project.as_deref());
-            let head = workspace_head(chat, run_record.action, project);
-            let processed = working
-                .processed
-                .iter()
-                .filter_map(|range| match range {
-                    control_context::turn_mailbox::Range::Conversation { chat: id, through, .. } if id == &chat.id => {
-                        Some(*through as usize)
-                    }
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(0);
-            let conversation = crate::conversation::Conversation::of(state, chat);
-            let later_input = state.runtime.runs.iter().skip(run + 1).any(|r| {
-                r.chat_id.as_deref() == Some(&chat.id)
-                    && r.kind.prompt_role() == control_context::agent_policy::PromptRole::Instruction
-                    && (r.status != RunStatus::Completed
-                        || conversation
-                            .position(r.id())
-                            .is_none_or(|position| position >= processed))
-            });
-            (head == Some(working.checkpoint.as_str())).then(|| (chat.id.clone(), working.clone(), !later_input))
+            let (working, resume) = pending_publication(&state.bots, &state.runtime.runs, chat)?;
+            Some((chat.id.clone(), working.clone(), resume))
         })
         .collect::<Vec<_>>();
     let resumable = state
@@ -591,22 +642,17 @@ pub(super) fn reconcile_with_wake_at(
             }
         }
         if *resume {
-            use crate::goal::Steer;
-            use control_context::turn_mailbox::Disposition;
             // A goal bends the handoff's disposition through the same
             // continuation, so a turn end issues at most one.
-            match (&working.disposition, crate::goal::turn_ended(state, chat, &working.run)) {
-                (_, Steer::Continue) | (Disposition::Continue, Steer::Keep) => {
+            match effective_disposition(&working.disposition, crate::goal::turn_ended(state, chat, &working.run)) {
+                EffectiveDisposition::Continue => {
                     select_wait(state, chat, &[], Now(now), &mut effects);
                     effects.extend(state.bots.supervisor.step(Event::Continue(bot(chat)), Now(now)));
                 }
-                (
-                    Disposition::Wait {
-                        topics,
-                        recheck_seconds,
-                    },
-                    Steer::Keep | Steer::Park,
-                ) => {
+                EffectiveDisposition::Wait {
+                    topics,
+                    recheck_seconds,
+                } => {
                     let topics = select_wait(state, chat, topics, Now(now), &mut effects);
                     // A recheck is a fallback: each consecutive turn it alone
                     // woke doubles it (up to eight times) until an event arrives.
@@ -631,7 +677,7 @@ pub(super) fn reconcile_with_wake_at(
                         Now(now),
                     ));
                 }
-                (Disposition::Done, Steer::Keep | Steer::Park) | (Disposition::Continue, Steer::Park) => {
+                EffectiveDisposition::Done => {
                     select_wait(state, chat, &[], Now(now), &mut effects);
                 }
             }

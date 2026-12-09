@@ -70,8 +70,9 @@ const POSTS_PER_PASS: usize = 256;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     Post,
-    /// Targeted peer evidence. It releases an open wait; a wait that selected
-    /// topics retains it unless it selected this conversation.
+    /// Urgent targeted coordination (`urgent=true`). Releases any wait
+    /// (including selective waits on specific topics) and wakes the bot under
+    /// its budget and pause/stop intent.
     Peer,
     /// Retained for earlier persisted reasons; claims now wake only on resolution.
     Claim,
@@ -97,8 +98,9 @@ pub enum Message {
     /// Pathological host facts about teams on the node, by root chat, for
     /// antibodies only.
     Node(std::collections::BTreeMap<String, Facts>),
-    /// An advisor's evidence note. Direct like `Peer`; a turn woken only by
-    /// notes is not team activity, so it cannot re-trigger lifecycle facts.
+    /// An advisor's evidence note. Releases waits like `Peer`; a turn woken
+    /// only by notes is not team activity, so it cannot re-trigger lifecycle
+    /// facts.
     Note,
     /// Non-urgent peer messages. They wake nobody: the next wake carries them
     /// as an unread digest, or they start one after the node's digest bound.
@@ -106,7 +108,7 @@ pub enum Message {
 }
 impl control_bot::Info for Message {
     fn urgent(&self) -> bool {
-        matches!(self, Self::Exit { .. } | Self::Gap { .. })
+        matches!(self, Self::Exit { .. } | Self::Gap { .. } | Self::Peer | Self::Note)
     }
     fn direct(&self) -> bool {
         matches!(self, Self::Peer | Self::Note)
@@ -476,6 +478,51 @@ impl Bots {
                 .definitions()
                 .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Permanent)
     }
+    /// Whether `chat` has permanent bot continuation enabled.
+    pub(crate) fn continuation_enabled(&self, chat: &str) -> bool {
+        self.supervisor
+            .definitions()
+            .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Permanent)
+    }
+    /// Whether `chat`'s bot is paused by the operator.
+    pub(crate) fn paused(&self, chat: &str) -> bool {
+        self.supervisor.paused(&bot(chat))
+    }
+    /// Topics `chat`'s persistent bot is currently sleeping on in `Wait`,
+    /// formatted as `"kind:name"` (`None` when not waiting, paused, or stopped;
+    /// `Some(vec![])` for an open wait). Checks the supervisor's active wait
+    /// first, falling back to an unreconciled published `Disposition::Wait`
+    /// handoff that reconciliation will admit (including active-goal override
+    /// checks) so messages sent before the next reconcile pass see the same
+    /// wait state.
+    pub(crate) fn waiting_topics(
+        &self,
+        session: &crate::application::conversations::Session,
+        runs: &crate::runtime::Runs,
+        observations: &crate::observe::Observations,
+    ) -> Option<Vec<String>> {
+        let chat = session.id.as_str();
+        if !self.persists(chat) || self.paused(chat) {
+            return None;
+        }
+        if let Some(topics) = self.supervisor.waiting_topics(&bot(chat)) {
+            return Some(
+                topics
+                    .iter()
+                    .map(|topic| format!("{}:{}", topic.kind, topic.name))
+                    .collect(),
+            );
+        }
+        let (working, resume) = reconciler::pending_publication(self, runs, session)?;
+        if !resume {
+            return None;
+        }
+        let steer = crate::goal::peek_steer(self, runs, observations, session, &working.run);
+        match reconciler::effective_disposition(&working.disposition, steer) {
+            reconciler::EffectiveDisposition::Wait { topics, .. } => Some(topics.to_vec()),
+            reconciler::EffectiveDisposition::Continue | reconciler::EffectiveDisposition::Done => None,
+        }
+    }
 }
 /// The latest pending peer message and observer note per chat, in cursor order,
 /// so a turn woken by both is never mistaken for an advisor echo.
@@ -585,11 +632,7 @@ pub(crate) fn may_start(state: &State, run: &crate::runtime::Run) -> bool {
     })
 }
 pub(crate) fn continuation_enabled(state: &State, chat: &str) -> bool {
-    state
-        .bots
-        .supervisor
-        .definitions()
-        .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Permanent)
+    state.bots.continuation_enabled(chat)
 }
 /// Host-owned subscriptions a handoff may narrow while idle. Working notes
 /// cannot create subscriptions, resource access or a new timer authority.

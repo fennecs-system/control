@@ -40,6 +40,10 @@ pub struct MessageResult {
     pub retained: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub urgent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_waiting_on: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 /// Existing persisted receipt format is unchanged.
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,13 +70,29 @@ pub struct Sent {
     /// When it was sent (Unix ms), for the digest bound.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) at_ms: u64,
+    /// Wait topics that held this non-urgent message from waking an idle
+    /// recipient at delivery time, persisted so idempotent retries return the
+    /// exact same feedback even if the recipient later wakes or changes waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recipient_waiting_on: Option<Vec<String>>,
 }
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
+fn waiting_hint(topics: &[String]) -> String {
+    if topics.is_empty() {
+        "Recipient is sleeping in an open wait and will NOT wake immediately for this non-urgent message; resend with urgent: true to wake it now.".to_owned()
+    } else {
+        format!(
+            "Recipient is waiting on [{}] and will NOT wake for this non-urgent message until those topics resolve or you resend with urgent: true.",
+            topics.join(", ")
+        )
+    }
+}
 impl From<&Sent> for MessageResult {
     fn from(sent: &Sent) -> Self {
         let peer = sent.peer_cursor.is_some();
+        let hint = sent.recipient_waiting_on.as_deref().map(waiting_hint);
         Self {
             chat_id: sent.chat.clone(),
             run_id: sent.run.clone(),
@@ -80,8 +100,36 @@ impl From<&Sent> for MessageResult {
             services: sent.services.clone(),
             retained: peer.then_some(true),
             urgent: sent.urgent.then_some(true),
+            recipient_waiting_on: sent.recipient_waiting_on.clone(),
+            hint,
         }
     }
+}
+/// Wait topics that prevent a retained non-urgent message from waking an idle
+/// recipient currently asleep in `Wait { topics }`.
+fn recipient_waiting_on(
+    state: &View<'_>,
+    session: &Session,
+    retained_only: bool,
+    urgent: bool,
+    note: bool,
+) -> Option<Vec<String>> {
+    if !retained_only || urgent || note {
+        return None;
+    }
+    let active = state
+        .runs
+        .iter()
+        .any(|run| run.chat_id.as_deref() == Some(session.id.as_str()) && run.status.is_active());
+    if active {
+        return None;
+    }
+    let topics = state.bots.waiting_topics(session, state.runs, state.observations)?;
+    let conversation = format!("conversation:{}", session.id);
+    if topics.iter().any(|topic| topic == &conversation) {
+        return None;
+    }
+    Some(topics)
 }
 
 pub(crate) struct View<'a> {
@@ -90,6 +138,7 @@ pub(crate) struct View<'a> {
     pub services: &'a [Service],
     pub sent: &'a [Sent],
     pub bots: &'a Bots,
+    pub observations: &'a crate::observe::Observations,
 }
 pub(crate) struct Edit<'a> {
     pub runs: &'a mut crate::application::runs::Runs,
@@ -555,6 +604,8 @@ pub(crate) fn plan(
         run_id: Some(id.clone()),
         reply: String::new(),
     };
+    let urgent = call.urgent || asked;
+    let recipient_waiting_on = recipient_waiting_on(&state, session, retained_only, urgent, advisor);
     let receipt = Sent {
         key,
         origin: attempt.run.into(),
@@ -564,11 +615,12 @@ pub(crate) fn plan(
         peer_cursor: retained_only.then_some((session.messages.len() + 1) as u64),
         note: advisor,
         // A question to the team's advisor is its only wake, so it wakes it.
-        urgent: call.urgent || asked,
+        urgent,
         // An observer's note reports back to an idle lead that is not a bot as
         // a turn of its own, like a background agent's completion.
         digest: ((descendant && !call.urgent) || advisor) && !bot,
         at_ms: 0,
+        recipient_waiting_on,
     };
     let result = MessageResult::from(&receipt);
     Ok(Decision::Deliver(Box::new(Delivery {
