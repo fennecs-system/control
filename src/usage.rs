@@ -96,6 +96,10 @@ pub struct Attempt {
     pub project_parent: Option<String>,
     pub project_base: Option<String>,
     pub project_checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_read_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_read_only_mounts: Vec<String>,
     pub backend: crate::backend::Backend,
     /// The account its run captured at admission, kept with its usage so it
     /// can be accounted per account. Absent: the implicit `default` account.
@@ -142,6 +146,21 @@ pub struct Attempt {
     pub cause: Option<control_agent::Cause>,
 }
 impl Attempt {
+    /// The workspace checkpoint identifier representing this attempt's published
+    /// state for handoff, continuity, and pause/resume matching. A zero-edit or
+    /// read-only turn on an initial project seed creates no checkpoint directory
+    /// and remains anchored at its grant ID.
+    pub(crate) fn checkpoint_ref(&self) -> Option<&str> {
+        self.project_checkpoint
+            .as_deref()
+            .or(self.artifact.as_deref())
+            .or_else(|| {
+                self.project_parent
+                    .is_none()
+                    .then_some(self.project.as_deref())
+                    .flatten()
+            })
+    }
     /// Records what the provider reported, whatever the attempt's outcome.
     pub fn record_usage(&mut self, usage: control_ai::Usage) {
         self.accounting = usage.accounting();

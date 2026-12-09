@@ -463,9 +463,8 @@ fn advance(state: &mut State, index: usize, tx: Tx) -> Result<Effects, &'static 
         })
         .ok_or("Paused delegation attempt is unavailable.")?;
     let checkpoint = attempt
-        .project_checkpoint
-        .clone()
-        .or(attempt.artifact.clone())
+        .checkpoint_ref()
+        .map(str::to_owned)
         .ok_or("Delegation has no verified checkpoint.")?;
     let baseline = parent
         .continuation
@@ -568,7 +567,9 @@ fn advance(state: &mut State, index: usize, tx: Tx) -> Result<Effects, &'static 
         child_chat.room = room;
         child_chat.title = d.input.objective.chars().take(60).collect();
         child_chat.project = chat.project.as_ref().and_then(|p| p.approved());
-        if let Some(project) = &mut child_chat.project {
+        if let Some(project) = &mut child_chat.project
+            && project.grant.as_deref() != Some(checkpoint.as_str())
+        {
             project.head = Some(checkpoint.clone());
         }
         let action = if d.input.role == Role::Judge {

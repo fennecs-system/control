@@ -2563,6 +2563,35 @@ fn an_unmet_goal_continues_from_a_project_checkpoint_without_a_preview() {
     assert!(runs[0].objective.contains("Goal not met: stone_placed >= 300"));
 }
 #[test]
+fn an_unmet_goal_continues_after_a_zero_edit_project_turn_on_seed() {
+    let (mut state, chat) = goal_turn_end(control_context::turn_mailbox::Disposition::Done, 2);
+    state.chats[0].workspace = None;
+    state.chats[0].project = Some(crate::projects::Project {
+        grant: Some("grant-seed".into()),
+        head: None,
+        ..Default::default()
+    });
+    state.chats[0]
+        .continuity
+        .as_mut()
+        .unwrap()
+        .working
+        .as_mut()
+        .unwrap()
+        .checkpoint = "grant-seed".into();
+    let attempt = &mut state.runtime.runs[0].attempts[0];
+    attempt.project = Some("grant-seed".into());
+    attempt.project_parent = None;
+    attempt.project_checkpoint = None;
+    assert!(attempt.artifact.is_none());
+    assert_eq!(attempt.checkpoint_ref(), Some("grant-seed"));
+    reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
+    let runs = bot_runs(&state);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].chat_id.as_deref(), Some(chat.as_str()));
+    assert!(runs[0].objective.contains("Goal not met: stone_placed >= 300"));
+}
+#[test]
 fn a_parked_goal_holds_a_bot_whose_handoff_asked_to_continue() {
     use control_context::turn_mailbox::Disposition;
     let (mut state, chat) = goal_turn_end(Disposition::Continue, 0);

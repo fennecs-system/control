@@ -480,6 +480,64 @@ fn a_project_preview_failure_is_visible_in_chat_and_keeps_the_checkpoint() {
     assert!(!reply.contains(&finished.root.display().to_string()));
 }
 
+#[test]
+fn a_zero_edit_project_turn_skips_checkpoint_and_preview_without_reply_noise() {
+    let recorded = include_str!("../../../crates/ai/tests/fixtures/codex-handoff-completed.jsonl");
+    let (before, after) = recorded.split_at(recorded.match_indices('\n').nth(2).unwrap().0 + 1);
+    let after = after.replace("Handed off; waiting for the build watch.", REPLY);
+    credential(Backend::Codex);
+    let engine = Scripted::new(|call: &Call| match call {
+        Call::Spawn(spec) if spec.name.ends_with("-probe") => Answer::Run(probe(spec)),
+        Call::Spawn(spec) => Answer::Run(cli(spec, before, &after, &[])),
+        _ => Answer::Model,
+    })
+    .image(IMAGE, &[]);
+    let finished = attempt_in_chat(
+        &engine,
+        IMAGE,
+        Backend::Codex,
+        "default",
+        crate::accounts::AccountKind::Subscription,
+        |state, _| {
+            let grant = crate::test_support::unique("project-noop-bundle");
+            let bundle = crate::config::state("projects")
+                .unwrap()
+                .join("grants")
+                .join(&grant)
+                .join("seed/mc-testbed/bundle");
+            fs::create_dir_all(&bundle).unwrap();
+            fs::File::create(bundle.join("client-node_modules.tgz"))
+                .unwrap()
+                .set_len(3 * 1024 * 1024)
+                .unwrap();
+            state.chats[0].project = Some(crate::projects::Project {
+                grant: Some(grant),
+                ..Default::default()
+            });
+        },
+    );
+    let chat = &finished.state.chats[0];
+    assert_eq!(finished.state.runtime.runs[0].status, RunStatus::Completed);
+    assert!(chat.project.as_ref().unwrap().head.is_none());
+    assert!(finished.attempt.project_checkpoint.is_none());
+    assert!(finished.attempt.artifact.is_none());
+    assert!(
+        !crate::config::state("projects")
+            .unwrap()
+            .join("checkpoints")
+            .join(&finished.generation)
+            .exists(),
+        "zero-edit turn must not create a checkpoint directory"
+    );
+    assert!(
+        !finished.attempt.activity.iter().any(|a| a.id == "project-checkpoint"),
+        "zero-edit turn must not emit a Saving checkpoint activity"
+    );
+    let detail = crate::chat::detail(&finished.state, &chat.id).unwrap();
+    let reply = detail["messages"][0]["reply"].as_str().unwrap();
+    assert_eq!(reply, REPLY);
+}
+
 /// A plain chat turn that writes a web page lists it in the DM's artifact
 /// pane: the committed workspace is what the pane shows, no extra publish.
 /// The transcript names that output so an open DM notices it (counts its

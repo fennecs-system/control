@@ -691,6 +691,7 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         workspace: absolute,
         prompt,
         review_only,
+        read_only_mounts,
         started_unix,
         tools,
         connected,
@@ -724,7 +725,7 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
             return failed("Could not prepare judge scratch.").into();
         }
     }
-    let spec = match turn_container(
+    let mut spec = match turn_container(
         image,
         &container,
         absolute,
@@ -738,6 +739,17 @@ fn execute(turn: Turn<'_>, host: &mut dyn Host) -> Outcome {
         Ok(spec) => spec,
         Err(message) => return blocked(message).into(),
     };
+    if !review_only {
+        for mount in read_only_mounts {
+            let valid = !mount.is_empty()
+                && !mount.starts_with('.')
+                && mount.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c));
+            let source = absolute.join(mount);
+            if valid && fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_dir()) && mount_path(&source).is_ok() {
+                spec = spec.bind(source, &format!("/workspace/{mount}"), Access::ReadOnly);
+            }
+        }
+    }
     if host.cancelled() {
         return Failure::Cancelled(Cancelled::BeforeLaunch(None)).into();
     }

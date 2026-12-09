@@ -331,12 +331,14 @@ fn design_ask(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Sav
 struct Project<'a> {
     path: &'a str,
     name: Option<&'a str>,
+    read_only: bool,
 }
 impl<'a> Project<'a> {
     fn parse(call: &Call<'a>) -> Self {
         Self {
             path: call.arguments["path"].as_str().unwrap_or(""),
             name: call.arguments["name"].as_str(),
+            read_only: call.arguments["read_only"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -348,7 +350,7 @@ fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save
     };
     let previous = state.chats[index].clone();
     let requester = crate::projects::Requester::Agent { run: Some(caller.id()) };
-    match crate::projects::request_named(state, &chat, project.path, project.name, requester) {
+    match crate::projects::request_with_access(state, &chat, project.path, project.name, project.read_only, requester) {
         Ok(value) if save.save(state).is_ok() => as_text(&value),
         Ok(_) => {
             state.chats[index] = previous;
@@ -543,7 +545,8 @@ struct WorkspaceCommand {
     node: String,
     workspace: std::path::PathBuf,
     container: String,
-    review_only: bool,
+    read_only: bool,
+    read_only_mounts: Vec<String>,
     command: String,
     nonce: String,
 }
@@ -590,7 +593,8 @@ static WORKSPACE_RUN: External<WorkspaceCommand> = External {
                 "control-{}-tool",
                 attempt.workspace_id.as_deref().unwrap_or(caller.id())
             ),
-            review_only: attempt.review_only,
+            read_only: attempt.review_only || attempt.project_read_only,
+            read_only_mounts: attempt.project_read_only_mounts.clone(),
             command: input.command,
             nonce: nonce.to_owned(),
         })
@@ -629,7 +633,7 @@ fn workspace_run(command: WorkspaceCommand, shared: &Shared, call: &Call<'_>) ->
         Ok(Some(refusal)) => return refusal,
         Ok(None) => {}
     }
-    let result = crate::host_shell::shell_scoped(
+    let result = crate::host_shell::shell_scoped_with_mounts(
         call.spawner,
         crate::engine::isolation(),
         &command.image,
@@ -637,9 +641,10 @@ fn workspace_run(command: WorkspaceCommand, shared: &Shared, call: &Call<'_>) ->
         &command.node,
         &command.workspace,
         &command.command,
-        command.review_only,
+        command.read_only,
+        &command.read_only_mounts,
     );
-    if !command.review_only {
+    if !command.read_only {
         crate::worker::observe_workspace_diff(
             shared,
             &command.run,

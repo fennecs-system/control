@@ -220,6 +220,8 @@ pub struct Turn<'a> {
     pub prompt: String,
     /// A judge's turn: its source is read-only.
     pub review_only: bool,
+    /// Named subdirectories under `/workspace` that must be mounted read-only.
+    pub read_only_mounts: &'a [String],
     /// When the attempt was admitted, in Unix seconds.
     pub started_unix: u64,
     /// Control's tools are served to this turn (a live node).

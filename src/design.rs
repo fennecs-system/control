@@ -818,10 +818,8 @@ pub(crate) fn answer_queued(
         })
         .ok_or("Paused attempt is unavailable.")?;
     let checkpoint = attempt
-        .project_checkpoint
-        .as_ref()
-        .or(attempt.artifact.as_ref())
-        .cloned()
+        .checkpoint_ref()
+        .map(str::to_owned)
         .ok_or("The paused workspace has no verified checkpoint.")?;
     if attempt.project.is_some()
         && state.chats[session_index]

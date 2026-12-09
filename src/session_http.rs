@@ -470,11 +470,17 @@ fn tool_change(
     tx: Tx,
 ) -> Result<(Value, Effects), std::borrow::Cow<'static, str>> {
     if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Project) {
-        crate::projects::request_named(
+        let read_only = match arguments.get("read_only") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err("read_only must be a boolean".into()),
+        };
+        crate::projects::request_with_access(
             state,
             arguments["id"].as_str().unwrap_or(""),
             arguments["path"].as_str().unwrap_or(""),
             arguments["name"].as_str(),
+            read_only,
             crate::projects::Requester::Agent { run: None },
         )
         .map(|value| (value, Effects::none()))
