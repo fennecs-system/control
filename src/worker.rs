@@ -654,9 +654,7 @@ fn commit(
         && mailbox.accepted().is_some()
     {
         let candidate = attempt
-            .project_checkpoint
-            .as_deref()
-            .or(attempt.artifact.as_deref())
+            .checkpoint_ref()
             .zip(attempt.workspace_id.as_deref())
             .ok_or("Handoff requires a published workspace")
             .and_then(|(checkpoint, generation)| {
@@ -773,10 +771,13 @@ fn commit(
             && status != RunStatus::Interrupted
             && (published_project.is_some()
                 || published.is_some()
+                || (status == RunStatus::Completed && attempt.project.is_some())
                 || attempt.review_only
                 || attempt.recovery.as_ref().is_some_and(|r| r.captured)
                 || (status == RunStatus::Waiting
-                    && (attempt.project_checkpoint.is_some() || attempt.artifact.is_some()))),
+                    && (attempt.project_checkpoint.is_some()
+                        || attempt.artifact.is_some()
+                        || attempt.project.is_some()))),
         superseded_checkpoint: !stopping && published_project.is_some(),
     };
     let previous_status = std::mem::replace(&mut r.status, status.clone());
@@ -1030,7 +1031,9 @@ fn checkpoint_prepared(
     let project_parent = if let Some(previous) = state.runtime.runs[index].attempts.last() {
         previous.project_parent.clone()
     } else if let Some(continuation) = &*state.runtime.runs[index].continuation {
-        project.as_ref().map(|_| continuation.checkpoint.clone())
+        project.as_ref().and_then(|p| {
+            (p.grant.as_deref() != Some(continuation.checkpoint.as_str())).then(|| continuation.checkpoint.clone())
+        })
     } else {
         project.as_ref().and_then(|p| p.head.clone())
     };
@@ -1133,6 +1136,11 @@ fn checkpoint_prepared(
     attempt.project = project.as_ref().and_then(|p| p.grant.clone());
     attempt.project_parent = project_parent;
     attempt.project_base = project_base;
+    attempt.project_read_only = project.as_ref().is_some_and(crate::projects::Project::is_read_only);
+    attempt.project_read_only_mounts = project
+        .as_ref()
+        .map(crate::projects::Project::read_only_mounts)
+        .unwrap_or_default();
     attempt.backend = run.target.backend;
     attempt.account = run.target.account.clone();
     attempt.provider = run.target.backend.label().into();
@@ -1550,9 +1558,16 @@ fn publish_workspace(
     bridge: Option<(&Store, &str)>,
 ) -> std::io::Result<Option<String>> {
     let result = if attempt.project.is_some() {
-        project_operation(bridge, id, "project-checkpoint", "Saving checkpoint", || {
-            crate::projects::publish(attempt, workspace, id)
-        })
+        match crate::projects::inspect_publish(attempt, workspace) {
+            Ok(crate::projects::PublishPlan::Skip) => {
+                crate::projects::skip_publish(attempt);
+                Ok(None)
+            }
+            Ok(plan) => project_operation(bridge, id, "project-checkpoint", "Saving checkpoint", || {
+                crate::projects::apply_publish(attempt, workspace, id, plan)
+            }),
+            Err(error) => Err(error),
+        }
     } else {
         crate::projects::publish(attempt, workspace, id)
     };

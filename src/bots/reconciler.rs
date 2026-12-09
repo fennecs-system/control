@@ -259,11 +259,11 @@ pub(super) fn workspace_head<'a>(
     project: Option<&str>,
 ) -> Option<&'a str> {
     if let Some(grant) = project {
-        chat.project
+        let project = chat
+            .project
             .as_ref()
-            .filter(|project| project.grant.as_deref() == Some(grant))?
-            .head
-            .as_deref()
+            .filter(|project| project.grant.as_deref() == Some(grant))?;
+        project.head.as_deref().or(project.grant.as_deref())
     } else if action == identity::Action::Improve {
         chat.improve_workspace.as_deref()
     } else {
@@ -290,7 +290,7 @@ pub(super) fn needs_recovery(state: &State, index: usize) -> bool {
         return false;
     };
     let head = workspace_head(chat, run.action, attempt.project.as_deref());
-    let checkpoint = attempt.project_checkpoint.as_deref().or(attempt.artifact.as_deref());
+    let checkpoint = attempt.checkpoint_ref();
     // A turn stopped at its time limit was cut off mid-work, not waiting; it
     // published nothing, so its workspace head is the previous one.
     let stopped = cut_off(run);

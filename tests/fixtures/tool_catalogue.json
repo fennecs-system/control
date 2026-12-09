@@ -1815,7 +1815,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names.",
+      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names. Set read_only=true for reference or bundle folders that skip per-turn checkpointing and preview publication.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1829,6 +1829,9 @@
           "path": {
             "maxLength": 4096,
             "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -4848,7 +4851,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names.",
+      "description": "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to resolve duplicate workspace names. Set read_only=true for reference or bundle folders that skip per-turn checkpointing and preview publication.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4862,6 +4865,9 @@
           "path": {
             "maxLength": 4096,
             "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
           }
         },
         "required": [

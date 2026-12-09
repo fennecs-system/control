@@ -331,12 +331,14 @@ fn design_ask(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Sav
 struct Project<'a> {
     path: &'a str,
     name: Option<&'a str>,
+    read_only: bool,
 }
 impl<'a> Project<'a> {
     fn parse(call: &Call<'a>) -> Self {
         Self {
             path: call.arguments["path"].as_str().unwrap_or(""),
             name: call.arguments["name"].as_str(),
+            read_only: call.arguments["read_only"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -348,7 +350,7 @@ fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save
     };
     let previous = state.chats[index].clone();
     let requester = crate::projects::Requester::Agent { run: Some(caller.id()) };
-    match crate::projects::request_named(state, &chat, project.path, project.name, requester) {
+    match crate::projects::request_with_access(state, &chat, project.path, project.name, project.read_only, requester) {
         Ok(value) if save.save(state).is_ok() => as_text(&value),
         Ok(_) => {
             state.chats[index] = previous;

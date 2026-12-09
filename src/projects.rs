@@ -1,8 +1,10 @@
 //! Operator-approved project resources. Models can request access, never grant it.
 //! Host Git only touches the initial operator-approved source and fresh metadata;
 //! subsequent agent-written repositories are copied without executing host Git.
+mod publish;
 mod repositories;
 
+pub(crate) use publish::{PublishPlan, skip_publish};
 pub(crate) use repositories::configure_github_checkout;
 
 use crate::application::effects::Effects;
@@ -28,6 +30,8 @@ pub struct Mount {
     pub name: String,
     pub path: String,
     pub message_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -47,6 +51,10 @@ pub struct Project {
     pub mounts: Vec<Mount>,
     #[serde(default)]
     pub named: bool,
+    /// When true on a pending request, the requested folder opens read-only
+    /// (skipping per-turn checkpointing and preview publication).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// A pending request's predecessor: the chat's project before it was made,
     /// restored when the operator dismisses it. `None` when there was none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,6 +75,25 @@ impl Project {
     pub(crate) fn needs_approval(&self) -> bool {
         self.pending || self.grant.is_none()
     }
+    /// True when every approved mount is read-only.
+    pub(crate) fn is_read_only(&self) -> bool {
+        if self.mounts.is_empty() {
+            self.read_only
+        } else {
+            self.mounts.iter().all(|m| m.read_only)
+        }
+    }
+    /// Approved named mount folders marked read-only (for mixed-mount chats).
+    pub(crate) fn read_only_mounts(&self) -> Vec<String> {
+        if !self.named {
+            return Vec::new();
+        }
+        self.mounts
+            .iter()
+            .filter(|m| m.read_only)
+            .map(|m| m.name.clone())
+            .collect()
+    }
     /// Every folder this request opens, as (name, path): its own, then `also`.
     fn folders(&self) -> impl Iterator<Item = (&str, &str)> {
         std::iter::once((self.name.as_str(), self.path.as_str()))
@@ -85,6 +112,7 @@ impl Project {
         if let Some(mount) = inherited.mounts.last() {
             inherited.path = mount.path.clone();
             inherited.name = mount.name.clone();
+            inherited.read_only = mount.read_only;
         }
         for mount in &mut inherited.mounts {
             mount.message_index = None;
@@ -137,6 +165,17 @@ pub fn request_named(
     name: Option<&str>,
     requester: Requester<'_>,
 ) -> Result<Value, &'static str> {
+    request_with_access(state, id, path, name, false, requester)
+}
+
+pub fn request_with_access(
+    state: &mut State,
+    id: &str,
+    path: &str,
+    name: Option<&str>,
+    read_only: bool,
+    requester: Requester<'_>,
+) -> Result<Value, &'static str> {
     let path = path.trim();
     let repository = repositories::Repository::parse(path)?;
     if repository.is_none() && !absolute_folder(path) {
@@ -144,7 +183,7 @@ pub fn request_named(
     }
     let chat = state.chats.iter().find(|c| c.id == id).ok_or("Chat not found.")?;
     crate::identity::authorize(&chat.actor, Action::Task)?;
-    let folder = if let Some(repository) = repository {
+    let mut folder = if let Some(repository) = repository {
         let name = name.filter(|s| !s.is_empty()).unwrap_or_else(|| repository.name());
         if !valid_name(name) {
             return Err("Choose a simple workspace name with /open --as NAME SOURCE.");
@@ -153,10 +192,12 @@ pub fn request_named(
             name: name.into(),
             path: path.into(),
             message_index: None,
+            read_only,
         }
     } else {
         folder(path, name, requester)?
     };
+    folder.read_only = read_only;
     file(state, id, vec![folder], requester)
 }
 /// One folder of a request, checked alone: an absolute path (probed only for
@@ -188,6 +229,7 @@ fn folder(path: &str, name: Option<&str>, requester: Requester<'_>) -> Result<Mo
         name: name.into(),
         path: path.into(),
         message_index: None,
+        read_only: false,
     })
 }
 /// The operator's `/open` with several folders: each path is checked alone and
@@ -261,6 +303,7 @@ fn file(state: &mut State, id: &str, folders: Vec<Mount>, requester: Requester<'
             name: name.into(),
             path: previous.path.clone(),
             message_index: previous.message_index,
+            read_only: previous.read_only,
         });
     }
     if mounts.len() + also.len() >= 16 {
@@ -285,6 +328,7 @@ fn file(state: &mut State, id: &str, folders: Vec<Mount>, requester: Requester<'
         head: chat.project.as_ref().and_then(|p| p.head.clone()),
         mounts,
         named: chat.project.as_ref().is_some_and(|p| p.named),
+        read_only: first.read_only,
         // A replaced request restores what preceded it, not itself.
         previous: chat.project.as_ref().and_then(|p| {
             if p.needs_approval() {
@@ -300,7 +344,10 @@ fn file(state: &mut State, id: &str, folders: Vec<Mount>, requester: Requester<'
         also,
         ..Project::default()
     };
-    let result = json!({"approval_required":true,"request":project.request,"path":project.path,"mount":format!("/workspace/{}",project.name),"url":format!("/dm/{id}/project")});
+    let mut result = json!({"approval_required":true,"request":project.request,"path":project.path,"mount":format!("/workspace/{}",project.name),"url":format!("/dm/{id}/project")});
+    if project.read_only {
+        result["read_only"] = json!(true);
+    }
     let chat = state.chats.iter_mut().find(|c| c.id == id).unwrap();
     if chat.messages.is_empty() {
         chat.title = title;
@@ -362,7 +409,8 @@ pub fn definition(worker: bool) -> Value {
             "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, ",
             "https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, ",
             "or new:NAME to initialize a local Git repository. The operator confirms in Control. Supply name to ",
-            "resolve duplicate workspace names."
+            "resolve duplicate workspace names. Set read_only=true for reference or bundle folders that skip ",
+            "per-turn checkpointing and preview publication."
         ),
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         "inputSchema": {
@@ -370,7 +418,8 @@ pub fn definition(worker: bool) -> Value {
             "properties": {
                 "id": {"type": "string"},
                 "path": {"type": "string", "maxLength": 4096},
-                "name": {"type": "string", "maxLength": 128}
+                "name": {"type": "string", "maxLength": 128},
+                "read_only": {"type": "boolean"}
             },
             "required": if worker {json!(["path"])}else{json!(["id","path"])},
             "additionalProperties": false
@@ -396,6 +445,7 @@ struct Folder {
     error: Option<String>,
     approved: bool,
     deferred: bool,
+    read_only: bool,
     /// Every folder a pending `/open` list opens, as (name, path), when it
     /// names more than one.
     list: Vec<(String, String)>,
@@ -418,6 +468,11 @@ impl Panel {
                 error: project.error.clone(),
                 approved: !project.needs_approval(),
                 deferred: project.needs_approval() && project.approved_pending_turn,
+                read_only: if project.needs_approval() {
+                    project.read_only
+                } else {
+                    project.is_read_only()
+                },
                 list: if project.also.is_empty() {
                     Vec::new()
                 } else {
@@ -507,7 +562,9 @@ impl Panel {
             }
             if running.is_some() || project.deferred {
             } else if project.approved {
-                html.push_str(if repository.is_some() {
+                html.push_str(if project.read_only {
+                    "<p class='muted'>Read-only mount: per-turn checkpointing and preview publication are skipped.</p>"
+                } else if repository.is_some() {
                     "<p class='muted'>Changes stay in this chat’s worktree.</p>"
                 } else {
                     "<p class='muted'>Changes stay in this chat’s worktree. The original folder is unchanged.</p>"
@@ -548,7 +605,8 @@ impl Panel {
                         "Change folder",
                     )
                 };
-                html.push_str(&format!("<p>Open as <code>/workspace/{name}</code></p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{request}'><p>{description}</p><button class='primary' name='approve' value='yes'>{label}</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><form method='post' action='/dm/{id}/project' target='_top'>{field}<label>Workspace name<input name='name' value='{name}' required></label><button>{change}</button></form>"));
+                let read_only = if project.read_only { " (read-only)" } else { "" };
+                html.push_str(&format!("<p>Open as <code>/workspace/{name}</code>{read_only}</p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{request}'><p>{description}</p><button class='primary' name='approve' value='yes'>{label}</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><form method='post' action='/dm/{id}/project' target='_top'>{field}<label>Workspace name<input name='name' value='{name}' required></label><button>{change}</button></form>"));
             } else {
                 // A list from one `/open`: one decision for all; changing it is a new /open.
                 let list = render_folder_list(&project.list);
@@ -617,8 +675,12 @@ pub fn dismiss(state: &mut State, id: &str, request: &str) -> Result<Option<crat
                 ..pending.clone()
             };
             if let Some(mount) = kept.mounts.last() {
-                (kept.path, kept.name, kept.message_index) =
-                    (mount.path.clone(), mount.name.clone(), mount.message_index);
+                (kept.path, kept.name, kept.message_index, kept.read_only) = (
+                    mount.path.clone(),
+                    mount.name.clone(),
+                    mount.message_index,
+                    mount.read_only,
+                );
             }
             kept
         }),
@@ -1191,8 +1253,28 @@ fn compose(root: &Path, project: &Project, directory: &Path) -> io::Result<()> {
     fs::File::open(directory)?.sync_all()?;
     Ok(())
 }
+/// Inspect `workspace` against the attempt's immutable baseline and decide
+/// whether post-turn checkpointing and preview publication should run.
+pub(crate) fn inspect_publish(attempt: &crate::usage::Attempt, workspace: &Path) -> io::Result<PublishPlan> {
+    publish::inspect_in(&root()?, attempt, workspace)
+}
+
+/// Apply a planned project publication, persisting a new checkpoint and
+/// publishing `/workspace/outputs` when present.
+pub(crate) fn apply_publish(
+    attempt: &mut crate::usage::Attempt,
+    workspace: &Path,
+    id: &str,
+    plan: PublishPlan,
+) -> io::Result<Option<String>> {
+    publish::apply_in(&root()?, attempt, workspace, id, plan, |checkpoint, selected| {
+        crate::artifacts::publish_preview(checkpoint, selected, id).map(|m| m.id)
+    })
+}
+
 /// Publish the workspace, returning an advisory if a project's preview fails
-/// after its authoritative checkpoint has been saved.
+/// after its authoritative checkpoint has been saved. Skips no-op turns and
+/// read-only mounts cleanly.
 pub fn publish(attempt: &mut crate::usage::Attempt, workspace: &Path, id: &str) -> io::Result<Option<String>> {
     if attempt.project.is_none() {
         attempt.artifact = Some(crate::artifacts::publish(workspace, id)?.id);
@@ -1209,53 +1291,8 @@ fn publish_with(
     id: &str,
     preview: impl FnOnce(&Path, &Path) -> io::Result<String>,
 ) -> io::Result<Option<String>> {
-    if !crate::chat::valid_id(id) {
-        return Err(io::Error::other("Invalid project checkpoint ID"));
-    }
-    let directory = root.join("checkpoints");
-    fs::create_dir_all(&directory)?;
-    let staging = directory.join(format!(".pending-{id}"));
-    let checkpoint = directory.join(id);
-    if checkpoint.exists() {
-        return Err(io::Error::other("Project checkpoint already exists"));
-    }
-    copy_tree(workspace, &staging, true)?;
-    fs::rename(staging, &checkpoint)?;
-    fs::File::open(&directory)?.sync_all()?;
-    attempt.project_checkpoint = Some(id.into());
-    let selected = checkpoint.join("outputs");
-    let publication = match fs::symlink_metadata(&selected) {
-        Ok(meta) if meta.is_dir() => preview(&checkpoint, &selected),
-        Ok(_) => Err(io::Error::other("/workspace/outputs must be a directory")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // The copier excludes symlinks. Don't treat an unsafe selection
-            // as permission to preview the whole project.
-            match fs::symlink_metadata(workspace.join("outputs")) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => preview(&checkpoint, &checkpoint),
-                Err(error) => Err(error),
-                Ok(_) => Err(io::Error::other("/workspace/outputs was not captured as a directory")),
-            }
-        }
-        Err(error) => Err(error),
-    };
-    match publication {
-        Ok(artifact) => {
-            attempt.artifact = Some(artifact);
-            Ok(None)
-        }
-        Err(error) => {
-            attempt.artifact = None;
-            let reason = error
-                .to_string()
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(200)
-                .collect::<String>();
-            Ok(Some(format!(
-                "Project checkpoint saved. Preview publication failed. {reason}. Put only the files to share in /workspace/outputs, then send a follow-up to publish them."
-            )))
-        }
-    }
+    let plan = publish::inspect_in(root, attempt, workspace)?;
+    publish::apply_in(root, attempt, workspace, id, plan, preview)
 }
 
 /// Stages the checkpoint of an approval outcome under the lock, waited for
@@ -1664,6 +1701,7 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
                     name: approved.name.clone(),
                     path: approved.path.clone(),
                     message_index: approved.message_index,
+                    read_only: approved.read_only,
                 });
                 let also = std::mem::take(&mut approved.also);
                 approved.mounts.extend(also);

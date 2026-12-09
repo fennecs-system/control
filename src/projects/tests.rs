@@ -317,32 +317,43 @@ fn checkpoints_keep_large_files_and_git_separate_from_bounded_previews() {
         ..Default::default()
     };
     let artifact_root = fixture.0.join("artifacts");
+    // Without /workspace/outputs, an oversized file in the project root must
+    // checkpoint cleanly without tripping preview publication.
+    let advisory = publish_with(&root, &mut attempt, &fixture.0.join("seed"), "generation-1", |_, _| {
+        panic!("preview must not scan the whole project when /workspace/outputs is absent")
+    })
+    .unwrap();
+    assert!(advisory.is_none());
+    assert_eq!(attempt.project_checkpoint.as_deref(), Some("generation-1"));
+    assert!(attempt.artifact.is_none());
+    attempt.project_parent = attempt.project_checkpoint.clone();
+    let restored = fixture.0.join("restored");
+    prepare_in(&root, &attempt, &restored).unwrap();
+    assert_eq!(fs::metadata(restored.join("large.bin")).unwrap().len(), 3 * 1024 * 1024);
+    assert!(restored.join(".git/HEAD").is_file());
+    // Writing an oversized file into /workspace/outputs still keeps the
+    // authoritative checkpoint and returns a bounded preview failure advisory.
+    fs::create_dir(restored.join("outputs")).unwrap();
+    fs::write(restored.join("outputs/too-big.bin"), vec![42; 3 * 1024 * 1024]).unwrap();
     let advisory = publish_with(
         &root,
         &mut attempt,
-        &fixture.0.join("seed"),
-        "generation-1",
+        &restored,
+        "generation-2",
         |checkpoint, selected| {
-            assert_eq!(checkpoint, selected);
-            crate::artifacts::publish_from(&artifact_root, checkpoint, selected, "generation-1")
+            assert_eq!(selected, checkpoint.join("outputs"));
+            crate::artifacts::publish_from(&artifact_root, checkpoint, selected, "generation-2")
                 .map(|manifest| manifest.id)
         },
     )
     .unwrap()
     .unwrap();
-    assert!(advisory.contains("large.bin: Larger than the 2 MiB file limit"));
+    assert!(advisory.contains("outputs/too-big.bin: Larger than the 2 MiB file limit"));
     assert!(advisory.contains("/workspace/outputs"));
-    assert_eq!(attempt.project_checkpoint.as_deref(), Some("generation-1"));
+    assert_eq!(attempt.project_checkpoint.as_deref(), Some("generation-2"));
     assert!(attempt.artifact.is_none());
-    attempt.project_parent = attempt.project_checkpoint.clone();
-    prepare_in(&root, &attempt, &fixture.0.join("restored")).unwrap();
-    assert_eq!(
-        fs::metadata(fixture.0.join("restored/large.bin")).unwrap().len(),
-        3 * 1024 * 1024
-    );
-    assert!(fixture.0.join("restored/.git/HEAD").is_file());
     assert!(
-        publish_with(&root, &mut attempt, &fixture.0.join("seed"), "generation-1", |_, _| Ok(
+        publish_with(&root, &mut attempt, &restored, "generation-2", |_, _| Ok(
             "unused".into()
         ))
         .is_err()
@@ -1252,6 +1263,7 @@ fn approved(path: &str) -> Project {
             name: name.into(),
             path: path.into(),
             message_index: Some(0),
+            read_only: false,
         }],
         ..Project::default()
     }
