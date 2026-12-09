@@ -152,6 +152,8 @@ struct Turn {
     input: (MessageSpeaker, String),
     status: &'static str,
     state: TurnState,
+    /// Execution order when queued; drives `.dm-queue` display order.
+    queue_order: Option<u64>,
     /// Why a queued turn waits: dispatch is paused, or its account is held.
     hold: Option<String>,
     /// Live tool/command checklist for the latest attempt of an active turn.
@@ -332,6 +334,7 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
                 input: (message.speaker(run), message.text.clone()),
                 status,
                 state: state_kind,
+                queue_order: run.filter(|r| r.status == RunStatus::Queued).map(|r| r.queue_order),
                 hold,
                 live_steps,
                 body,
@@ -408,6 +411,25 @@ impl Transcript {
         if let Some(bot) = &self.bot {
             html.push_str(&format!("<p class='message-status'>{}</p>", escape(bot)));
         }
+        let is_queue_card = |turn: &Turn| {
+            turn.state == TurnState::Queued
+                && turn.run.is_some()
+                && turn.attempts.is_empty()
+                && turn.commands.is_empty()
+        };
+        let mut queued: Vec<&Turn> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Turn(turn) if is_queue_card(turn) => Some(turn.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let grouped_queue = queued.len() >= 2;
+        if grouped_queue {
+            queued.sort_by_key(|turn| (turn.queue_order.unwrap_or(u64::MAX), turn.position));
+        }
+        let mut deferred_project: Option<&ProjectPart> = None;
         for entry in &self.entries {
             match entry {
                 Entry::Note { label, note } => html.push_str(&format!("<article class='advisor-note' aria-label='Observer note'><p class='advisor-note-label'>{} · read-only evidence</p><p class='preserve'>{}</p></article>", escape(label), escape(note))),
@@ -415,8 +437,16 @@ impl Transcript {
                     "<p class='message-status preserve' aria-label='Control notice'>{}</p>",
                     escape(line)
                 )),
+                Entry::Turn(turn) if grouped_queue && is_queue_card(turn) => {
+                    if let Some(project) = &turn.project {
+                        deferred_project = Some(&project.part);
+                    }
+                }
                 Entry::Turn(turn) => turn.render(id, &self.events, &mut html),
             }
+        }
+        if let Some(part) = deferred_project {
+            render_project_part(part, &mut html);
         }
         if !self.subagents.is_empty() {
             let any_active = self.subagents.iter().any(|subagent| subagent.state.is_active());
@@ -456,9 +486,55 @@ impl Transcript {
         if let Some(panel) = &self.project {
             html.push_str(panel);
         }
+        if grouped_queue {
+            render_queue_section(id, &queued, &mut html);
+        }
         html.push_str("<div id='latest'></div></body></html>");
         html
     }
+}
+
+fn render_project_part(part: &ProjectPart, html: &mut String) {
+    match part {
+        ProjectPart::Importing => {
+            html.push_str("<p class='message-status' role='status'>Importing folder… · see Requests</p>");
+        }
+        ProjectPart::Requested => {
+            html.push_str("<p class='message-status'>Folder request · see Requests</p>");
+        }
+        ProjectPart::Panel(panel) => html.push_str(panel),
+    }
+}
+
+fn render_queue_section(id: &str, queued: &[&Turn], html: &mut String) {
+    html.push_str(&format!(
+        "<section class='dm-queue' aria-label='Queued turns' data-transcript-key='dm-queue' data-queue-reorder='/dm/{id}/queue'><div class='dm-queue-head'><span class='message-status turn-status turn-queued' role='status'>Queued · {}</span><span class='dm-queue-hint muted'>Drag to reorder</span></div><p class='dm-queue-error' role='alert' hidden></p><ol class='dm-queue-list'>",
+        queued.len()
+    ));
+    let total = queued.len();
+    for (index, turn) in queued.iter().enumerate() {
+        let run_id = escape(turn.run.as_deref().unwrap_or(""));
+        let (text_attrs, text) = match &turn.input {
+            (MessageSpeaker::User, text) => ("class='preserve'", command_text(text)),
+            (MessageSpeaker::Control, text) => ("class='preserve muted' aria-label='Control update'", escape(text)),
+        };
+        let status_note = if !turn.status.is_empty() && turn.status != "Queued" {
+            format!("<p class='message-status'>{}</p>", turn.status)
+        } else {
+            String::new()
+        };
+        let hold = turn
+            .hold
+            .as_deref()
+            .map(|reason| format!("<p class='message-status'>{}</p>", escape(reason)))
+            .unwrap_or_default();
+        let up_disabled = if index == 0 { " disabled" } else { "" };
+        let down_disabled = if index + 1 == total { " disabled" } else { "" };
+        html.push_str(&format!(
+            "<li class='queued-turn' data-queue-run='{run_id}' data-transcript-key='queued-{run_id}'><span class='queue-grip' aria-hidden='true' title='Drag to reorder'>⋮⋮</span><span class='queue-pos' aria-hidden='true'></span><div class='queued-turn-body'><p {text_attrs}>{text}</p>{status_note}{hold}</div><form class='queue-move-form' method='post' action='/dm/{id}/queue'><input type='hidden' name='move_id' value='{run_id}'><button type='submit' name='direction' value='up' class='queue-move-btn' aria-label='Move up' title='Move up'{up_disabled}>↑</button><button type='submit' name='direction' value='down' class='queue-move-btn' aria-label='Move down' title='Move down'{down_disabled}>↓</button></form></li>"
+        ));
+    }
+    html.push_str("</ol></section>");
 }
 
 impl Turn {
@@ -487,17 +563,11 @@ impl Turn {
             Body::Reply(reply) => format!("<p class='preserve'>{}</p>", escape(reply)),
         };
         let body = match &self.project {
-            Some(project) => format!(
-                "{}{}",
-                if project.replaces_body { String::new() } else { body },
-                match &project.part {
-                    ProjectPart::Importing => {
-                        "<p class='message-status' role='status'>Importing folder… · see Requests</p>".to_owned()
-                    }
-                    ProjectPart::Requested => "<p class='message-status'>Folder request · see Requests</p>".to_owned(),
-                    ProjectPart::Panel(panel) => panel.clone(),
-                }
-            ),
+            Some(project) => {
+                let mut combined = if project.replaces_body { String::new() } else { body };
+                render_project_part(&project.part, &mut combined);
+                combined
+            }
             None => body,
         };
         let input = match &self.input {

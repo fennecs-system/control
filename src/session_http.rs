@@ -379,6 +379,54 @@ fn change_lenses(
         &mut save,
     )
 }
+fn parse_queue_reorder(fields: &std::collections::HashMap<String, String>) -> Result<chat::QueueReorder, &'static str> {
+    if let Some(order) = fields.get("order") {
+        let ids: Vec<String> = order
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if ids.is_empty() {
+            return Err("Provide the queued turn order.");
+        }
+        return Ok(chat::QueueReorder::Order(ids));
+    }
+    if let Some(run_id) = fields.get("move_id").map(|id| id.trim()).filter(|id| !id.is_empty()) {
+        let direction = match fields.get("direction").map(String::as_str) {
+            Some("up") => chat::QueueStep::Up,
+            Some("down") => chat::QueueStep::Down,
+            _ => return Err("Use direction up or down."),
+        };
+        return Ok(chat::QueueReorder::Step {
+            run_id: run_id.to_owned(),
+            direction,
+        });
+    }
+    Err("Provide the queued turn order.")
+}
+/// `POST /dm/{id}/queue`: reorder pending queued turns for chat `id`, saved
+/// atomically behind its checkpoint.
+fn reorder_queue(
+    state: &mut State,
+    id: &str,
+    fields: &std::collections::HashMap<String, String>,
+    mut save: impl crate::store::Save,
+) -> Result<Vec<String>, std::borrow::Cow<'static, str>> {
+    let request = parse_queue_reorder(fields)?;
+    let arguments = json!({"id": id});
+    saved_under_lock(
+        state,
+        "control.chat.queue",
+        &arguments,
+        |state| {
+            chat::reorder_queue(state, id, &request)
+                .map(|order| (order, Effects::none()))
+                .map_err(Into::into)
+        },
+        &mut save,
+    )
+}
 /// `control.chat.send` as the operator endpoint runs it (saved under the
 /// lock), answering the chat's tail (`chat::Tail`) instead of its detail.
 pub(crate) fn send_with_tail(
@@ -1062,6 +1110,39 @@ pub(crate) fn handle_with(
     } else if method == "POST" && operation == "messages" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
         send_message(state, id, lens, header, &fields, save)
+    } else if method == "POST" && operation == "queue" {
+        let fields = crate::fields(&String::from_utf8_lossy(body));
+        let wants_json = accepts_json(header) || fields.get("response").is_some_and(|v| v == "json");
+        match reorder_queue(state, id, &fields, |state: &mut State| save.save(state)) {
+            Ok(order) if wants_json => Response::built(
+                "200 OK",
+                "application/json",
+                json!({"ok": true, "order": order}).to_string().as_bytes(),
+                "",
+                control_http::Policy::Embedded,
+            ),
+            Ok(_) => Response::built(
+                "303 See Other",
+                "text/plain",
+                b"",
+                &format!("Location: /dm/{id}/transcript#latest\r\n"),
+                control_http::Policy::Embedded,
+            ),
+            Err(message) if wants_json => Response::built(
+                "400 Bad Request",
+                "application/json",
+                json!({"error": message}).to_string().as_bytes(),
+                "",
+                control_http::Policy::Embedded,
+            ),
+            Err(message) => Response::built(
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                message.as_bytes(),
+                "",
+                control_http::Policy::Embedded,
+            ),
+        }
     } else {
         Response::built(
             "405 Method Not Allowed",

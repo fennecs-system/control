@@ -10,6 +10,7 @@ mod desktop_setup;
 mod drawer;
 mod previews;
 mod provider_sign_in;
+mod queue;
 mod status_poll;
 use control_context::commands::{self, DEFINITIONS as COMMANDS};
 
@@ -440,9 +441,14 @@ fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Re
             // leaves the next snapshot, the normal removal above still applies.
             let local_decision = existing.node_type() == web_sys::Node::ELEMENT_NODE && {
                 let element = existing.unchecked_ref::<web_sys::Element>();
-                element.matches(".port-request")?
+                (element.matches(".port-request")?
                     && (element.has_attribute("data-port-decided")
-                        || element.query_selector("form[data-submitting]")?.is_some())
+                        || element.query_selector("form[data-submitting]")?.is_some()))
+                    || (element.matches(".dm-queue")?
+                        && queue::is_local_queue_update(
+                            element.has_attribute("data-queue-dragging"),
+                            element.has_attribute("data-queue-saving"),
+                        ))
             };
             if local_decision || existing.is_equal_node(Some(&incoming)) {
                 existing.clone()
@@ -730,6 +736,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
         loaded_following.set(transcript);
         if transcript {
             let _ = follow_transcript(&loaded_frame, loaded_following.clone());
+            let _ = queue::attach(&loaded_frame);
         }
         let _ = attach_port_approvals(&loaded_frame);
         if let Some(body) = loaded_frame.content_document().and_then(|d| d.body()) {
@@ -740,6 +747,7 @@ fn attach_chat_frame(document: &web_sys::Document, frame: web_sys::HtmlIFrameEle
     loaded.forget();
     if transcript {
         follow_transcript(&frame, following.clone())?;
+        queue::attach(&frame)?;
     }
     attach_port_approvals(&frame)?;
     if let Some(body) = frame.content_document().and_then(|d| d.body()) {

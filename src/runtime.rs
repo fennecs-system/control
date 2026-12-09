@@ -54,10 +54,18 @@ pub(crate) use crate::application::runs::Runs;
 use crate::application::runs::{self, Admission, Refusal, Submission, Tx, admit};
 pub use crate::application::runs::{Run, RunStatus};
 
-// Pending transitions change status/result and possibly a design answer. Keep
-// rollback bounded, without cloning attempts or completed conversation history.
+struct RunSnapshot {
+    id: String,
+    status: RunStatus,
+    queue_order: u64,
+    result: String,
+    question: Option<Box<crate::design::Question>>,
+}
+
+// Pending transitions change status/order/result and possibly a design answer.
+// Keep rollback bounded, without cloning attempts or completed conversation history.
 pub(crate) struct RunStatusCheckpoint {
-    runs: Vec<(String, RunStatus, String, Option<Box<crate::design::Question>>)>,
+    runs: Vec<RunSnapshot>,
     notice: String,
 }
 impl RunStatusCheckpoint {
@@ -83,24 +91,24 @@ impl RunStatusCheckpoint {
                 .runs
                 .iter()
                 .filter(|run| run.status.is_active() && selected(run))
-                .map(|run| {
-                    (
-                        run.id().as_str().to_owned(),
-                        run.status.clone(),
-                        run.result.to_string(),
-                        run.question.clone(),
-                    )
+                .map(|run| RunSnapshot {
+                    id: run.id().as_str().to_owned(),
+                    status: run.status.clone(),
+                    queue_order: run.queue_order,
+                    result: run.result.to_string(),
+                    question: run.question.clone(),
                 })
                 .collect(),
             notice: runtime.notice.clone(),
         }
     }
     pub(crate) fn restore(self, runtime: &mut Runtime) {
-        for (id, status, result, question) in self.runs {
-            if let Some(run) = runtime.runs.get_mut(&id) {
-                run.status = status;
-                *run.result = result;
-                run.question = question;
+        for snapshot in self.runs {
+            if let Some(run) = runtime.runs.get_mut(&snapshot.id) {
+                run.status = snapshot.status;
+                run.queue_order = snapshot.queue_order;
+                *run.result = snapshot.result;
+                run.question = snapshot.question;
             }
         }
         runtime.notice = self.notice;
