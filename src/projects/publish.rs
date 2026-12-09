@@ -9,15 +9,14 @@ use std::{
     io::{self, Read},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
-    time::{Duration, SystemTime},
 };
 
 /// Maximum size of a Git index file read into memory for stat-cache comparison.
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
-/// Files above this size whose mtime matches the immutable baseline and is at
-/// least `LARGE_MTIME_GRACE` old skip full-byte reads on zero-edit turns.
-const LARGE_FILE_STAT_THRESHOLD: u64 = 256 * 1024;
-const LARGE_MTIME_GRACE: Duration = Duration::from_secs(2);
+/// Pure cache/acceleration Git index extensions that carry zero semantic index
+/// state. Any other extension (such as `link` split-index or `REUC`) triggers
+/// a conservative fallback to raw byte comparison.
+const CACHE_EXTENSIONS: &[[u8; 4]] = &[*b"TREE", *b"UNTR", *b"FSMN", *b"IEOT", *b"EOIE"];
 
 /// Classification of `/workspace/outputs` observed before publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +136,27 @@ pub(crate) fn apply_in(
     if checkpoint.exists() {
         return Err(io::Error::other("Project checkpoint already exists"));
     }
-    super::copy_tree(workspace, &staging, true)?;
+    if attempt.project_read_only_mounts.is_empty() {
+        super::copy_tree(workspace, &staging, true)?;
+    } else {
+        super::copy_tree_excluding(workspace, &staging, true, &attempt.project_read_only_mounts)?;
+        let baseline = super::source_dir_in(root, attempt)?;
+        for mount in &attempt.project_read_only_mounts {
+            if !super::valid_name(mount) {
+                return Err(io::Error::other("Invalid read-only mount name"));
+            }
+            let base_mount = baseline.join(mount);
+            match fs::symlink_metadata(&base_mount) {
+                Ok(meta) if meta.is_dir() => {
+                    super::copy_tree(&base_mount, &staging.join(mount), true)?;
+                }
+                Ok(_) => return Err(io::Error::other("Read-only baseline mount must be a directory")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        fs::File::open(&staging)?.sync_all()?;
+    }
     fs::rename(staging, &checkpoint)?;
     fs::File::open(&directory)?.sync_all()?;
     attempt.project_checkpoint = Some(id.into());
@@ -333,16 +352,6 @@ fn trees_differ(
     Ok(false)
 }
 
-fn same_old_mtime(bm: &fs::Metadata, wm: &fs::Metadata) -> bool {
-    let (Ok(bt), Ok(wt)) = (bm.modified(), wm.modified()) else {
-        return false;
-    };
-    bt == wt
-        && SystemTime::now()
-            .duration_since(wt)
-            .is_ok_and(|age| age >= LARGE_MTIME_GRACE)
-}
-
 fn files_differ(
     mut bf: fs::File,
     bm: &fs::Metadata,
@@ -373,9 +382,6 @@ fn files_differ(
         return Ok(true);
     }
     if bm.len() == 0 {
-        return Ok(false);
-    }
-    if bm.len() > LARGE_FILE_STAT_THRESHOLD && same_old_mtime(bm, wm) {
         return Ok(false);
     }
     stream_differs(&mut bf, &mut wf)
@@ -478,11 +484,13 @@ fn parse_git_index(bytes: &[u8]) -> Option<Vec<IndexEntry<'_>>> {
             path,
         });
     }
-    // Validate optional extension blocks so SHA-256 or corrupt indexes never
-    // accidentally parse as valid SHA-1 indexes.
+    // Whitelist ONLY pure cache/acceleration extension blocks; semantic
+    // extensions (`link`, `REUC`, etc.) and SHA-256/corrupt indexes return
+    // `None` so callers conservatively fall back to exact byte comparison.
     while pos < body_end {
         let header = bytes.get(pos..pos.checked_add(8)?)?;
-        if !header[..4].iter().all(u8::is_ascii_alphabetic) {
+        let signature: [u8; 4] = header[..4].try_into().ok()?;
+        if !CACHE_EXTENSIONS.contains(&signature) {
             return None;
         }
         let ext_len = u32::from_be_bytes(header[4..8].try_into().ok()?) as usize;

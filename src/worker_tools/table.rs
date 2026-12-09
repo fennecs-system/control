@@ -545,7 +545,8 @@ struct WorkspaceCommand {
     node: String,
     workspace: std::path::PathBuf,
     container: String,
-    review_only: bool,
+    read_only: bool,
+    read_only_mounts: Vec<String>,
     command: String,
     nonce: String,
 }
@@ -592,7 +593,8 @@ static WORKSPACE_RUN: External<WorkspaceCommand> = External {
                 "control-{}-tool",
                 attempt.workspace_id.as_deref().unwrap_or(caller.id())
             ),
-            review_only: attempt.review_only,
+            read_only: attempt.review_only || attempt.project_read_only,
+            read_only_mounts: attempt.project_read_only_mounts.clone(),
             command: input.command,
             nonce: nonce.to_owned(),
         })
@@ -631,7 +633,7 @@ fn workspace_run(command: WorkspaceCommand, shared: &Shared, call: &Call<'_>) ->
         Ok(Some(refusal)) => return refusal,
         Ok(None) => {}
     }
-    let result = crate::host_shell::shell_scoped(
+    let result = crate::host_shell::shell_scoped_with_mounts(
         call.spawner,
         crate::engine::isolation(),
         &command.image,
@@ -639,9 +641,10 @@ fn workspace_run(command: WorkspaceCommand, shared: &Shared, call: &Call<'_>) ->
         &command.node,
         &command.workspace,
         &command.command,
-        command.review_only,
+        command.read_only,
+        &command.read_only_mounts,
     );
-    if !command.review_only {
+    if !command.read_only {
         crate::worker::observe_workspace_diff(
             shared,
             &command.run,

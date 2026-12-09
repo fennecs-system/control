@@ -448,3 +448,242 @@ fn read_only_mount_skips_checkpoint_and_preview_and_deserializes_legacy_state() 
     assert!(attempt_json.get("project_read_only").is_none());
     assert!(attempt_json.get("project_read_only_mounts").is_none());
 }
+
+#[test]
+fn large_file_edit_with_preserved_size_and_old_mtime_is_detected() {
+    use std::time::{Duration, SystemTime};
+    let fixture = Fixture::new();
+    let root = fixture.dir("projects");
+    let source = fixture.dir("src-large");
+    let payload = vec![b'A'; 300 * 1024];
+    fs::write(source.join("blob.bin"), &payload).unwrap();
+
+    let seed_dir = root.join("grants/grant-mtime/seed/app");
+    fs::create_dir_all(seed_dir.parent().unwrap()).unwrap();
+    seed(&source, &seed_dir).unwrap();
+
+    // Backdate baseline file mtime well past any grace window.
+    let old_mtime = SystemTime::now() - Duration::from_secs(600);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(seed_dir.join("blob.bin"))
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    let attempt = crate::usage::Attempt {
+        project: Some("grant-mtime".into()),
+        ..Default::default()
+    };
+    let ws = fixture.0.join("runs/mtime-1/workspace");
+    prepare_in(&root, &attempt, &ws).unwrap();
+
+    // Mutate one byte while preserving exact length AND exact old mtime.
+    let mut mutated = payload;
+    mutated[200 * 1024] = b'Z';
+    let target = ws.join("app/blob.bin");
+    fs::write(&target, &mutated).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    assert_eq!(
+        inspect_in(&root, &attempt, &ws).unwrap(),
+        PublishPlan::Checkpoint {
+            preview: PreviewPlan::Skip,
+        }
+    );
+}
+
+fn synthetic_v2_index(extension: Option<(&[u8; 4], &[u8])>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DIRC");
+    out.extend_from_slice(&2u32.to_be_bytes());
+    out.extend_from_slice(&1u32.to_be_bytes());
+    // One entry: 62 fixed bytes + "a\0" = 64 bytes (already 8-byte aligned).
+    let mut entry = [0u8; 64];
+    entry[24..28].copy_from_slice(&0o100644u32.to_be_bytes());
+    entry[40..60].copy_from_slice(&[0x11u8; 20]);
+    entry[60..62].copy_from_slice(&1u16.to_be_bytes());
+    entry[62] = b'a';
+    entry[63] = 0;
+    out.extend_from_slice(&entry);
+    if let Some((sig, body)) = extension {
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(body);
+    }
+    // 20-byte trailing checksum placeholder.
+    out.extend_from_slice(&[0x22u8; 20]);
+    out
+}
+
+#[test]
+fn git_index_split_index_and_non_cache_extensions_fall_back_conservatively() {
+    let plain = synthetic_v2_index(None);
+    let with_tree = synthetic_v2_index(Some((b"TREE", b"cached-tree-bytes")));
+    let with_link = synthetic_v2_index(Some((b"link", &[0u8; 24])));
+    let with_reuc = synthetic_v2_index(Some((b"REUC", b"resolve-undo")));
+
+    assert_eq!(git_index_semantically_equal(&plain, &with_tree), Some(true));
+    assert_eq!(git_index_semantically_equal(&plain, &with_link), None);
+    assert_eq!(git_index_semantically_equal(&with_link, &with_link), None);
+    assert_eq!(git_index_semantically_equal(&plain, &with_reuc), None);
+
+    // End-to-end split-index staged deletion test with real git.
+    let fixture = Fixture::new();
+    let root = fixture.dir("projects");
+    let source = fixture.dir("split-repo");
+    git_in(&source, &["init"]);
+    fs::write(source.join("a.txt"), "alpha\n").unwrap();
+    fs::write(source.join("b.txt"), "beta\n").unwrap();
+    git_in(&source, &["add", "--all"]);
+    git_in(
+        &source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    );
+    git_in(&source, &["update-index", "--split-index"]);
+
+    let seed_dir = root.join("grants/grant-split/seed/repo");
+    fs::create_dir_all(seed_dir.parent().unwrap()).unwrap();
+    seed(&source, &seed_dir).unwrap();
+
+    let attempt = crate::usage::Attempt {
+        project: Some("grant-split".into()),
+        ..Default::default()
+    };
+    let ws = fixture.0.join("runs/split-1/workspace");
+    prepare_in(&root, &attempt, &ws).unwrap();
+    git_in(&ws.join("repo"), &["update-index", "--split-index"]);
+    git_in(&ws.join("repo"), &["rm", "--cached", "b.txt"]);
+
+    assert_eq!(
+        inspect_in(&root, &attempt, &ws).unwrap(),
+        PublishPlan::Checkpoint {
+            preview: PreviewPlan::Skip,
+        }
+    );
+}
+
+#[test]
+fn mixed_mount_checkpoint_discards_read_only_mount_edits_and_preserves_writable_edits() {
+    let fixture = Fixture::new();
+    let root = fixture.dir("projects");
+    let ro_source = fixture.dir("src-ro");
+    fs::create_dir_all(ro_source.join("bundle")).unwrap();
+    fs::write(ro_source.join("bundle/original.txt"), "pristine").unwrap();
+
+    let rw_source = fixture.dir("src-rw");
+    fs::write(rw_source.join("main.rs"), "fn main() { /* v1 */ }\n").unwrap();
+
+    let seed_root = root.join("grants/grant-mixed/seed");
+    fs::create_dir_all(&seed_root).unwrap();
+    seed(&ro_source, &seed_root.join("mc-testbed")).unwrap();
+    seed(&rw_source, &seed_root.join("app")).unwrap();
+
+    let mut attempt = crate::usage::Attempt {
+        project: Some("grant-mixed".into()),
+        project_read_only: false,
+        project_read_only_mounts: vec!["mc-testbed".into()],
+        ..Default::default()
+    };
+    let ws = fixture.0.join("runs/mixed-cp/workspace");
+    prepare_in(&root, &attempt, &ws).unwrap();
+
+    // Mutate BOTH the read-only mount and the writable mount.
+    fs::write(ws.join("mc-testbed/bundle/original.txt"), "poisoned").unwrap();
+    fs::write(ws.join("mc-testbed/injected.txt"), "should not persist").unwrap();
+    fs::write(ws.join("app/main.rs"), "fn main() { /* v2 */ }\n").unwrap();
+
+    let advisory = publish_with(&root, &mut attempt, &ws, "mixed-cp", |_, _| {
+        panic!("preview must not run without /workspace/outputs")
+    })
+    .unwrap();
+    assert!(advisory.is_none());
+    assert_eq!(attempt.project_checkpoint.as_deref(), Some("mixed-cp"));
+
+    // Restoring the checkpoint preserves writable edits and discards all edits inside mc-testbed.
+    let next_attempt = crate::usage::Attempt {
+        project: Some("grant-mixed".into()),
+        project_parent: attempt.project_checkpoint.clone(),
+        ..Default::default()
+    };
+    let restored = fixture.0.join("runs/mixed-restored/workspace");
+    prepare_in(&root, &next_attempt, &restored).unwrap();
+    assert_eq!(
+        fs::read_to_string(restored.join("app/main.rs")).unwrap(),
+        "fn main() { /* v2 */ }\n"
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join("mc-testbed/bundle/original.txt")).unwrap(),
+        "pristine"
+    );
+    assert!(!restored.join("mc-testbed/injected.txt").exists());
+}
+
+#[test]
+fn read_only_mounts_bind_readonly_in_shell_container() {
+    use control_isolation::{Access, User};
+    let fixture = Fixture::new();
+    let ws = fixture.dir("workspace");
+    fs::create_dir_all(ws.join("mc-testbed")).unwrap();
+    fs::create_dir_all(ws.join("app")).unwrap();
+    let owner = User { uid: 501, gid: 20 };
+
+    // Full read-only project mounts /workspace itself read-only.
+    let full_ro = crate::host_shell::shell_container_with_mounts(
+        "img",
+        "control-ro",
+        "node",
+        &ws,
+        "ls",
+        true,
+        &["mc-testbed".into()],
+        true,
+        owner,
+    )
+    .unwrap();
+    assert!(
+        full_ro
+            .mounts
+            .iter()
+            .any(|m| m.target == "/workspace" && m.access == Access::ReadOnly)
+    );
+
+    // Mixed mount binds /workspace writable and overlays /workspace/mc-testbed read-only.
+    let mixed = crate::host_shell::shell_container_with_mounts(
+        "img",
+        "control-mixed",
+        "node",
+        &ws,
+        "ls",
+        false,
+        &["mc-testbed".into()],
+        true,
+        owner,
+    )
+    .unwrap();
+    assert!(
+        mixed
+            .mounts
+            .iter()
+            .any(|m| m.target == "/workspace" && m.access == Access::ReadWrite)
+    );
+    assert!(
+        mixed
+            .mounts
+            .iter()
+            .any(|m| m.target == "/workspace/mc-testbed" && m.access == Access::ReadOnly)
+    );
+}

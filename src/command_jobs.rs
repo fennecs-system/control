@@ -63,6 +63,8 @@ pub struct Job {
     pub node: String,
     pub command: String,
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_mounts: Vec<String>,
     pub build_environment: bool,
     pub review_source: bool,
     #[serde(default, skip_serializing_if = "crate::worker_profile::Profile::is_lite")]
@@ -83,6 +85,7 @@ impl Job {
             node: self.node.clone(),
             command: String::new(),
             read_only: self.read_only,
+            read_only_mounts: self.read_only_mounts.clone(),
             build_environment: self.build_environment,
             review_source: self.review_source,
             profile: self.profile,
@@ -333,7 +336,8 @@ fn start_with(
                     .clone()
                     .ok_or_else(|| fail("Missing captured node identity"))?,
                 command: input.command,
-                read_only: attempt.review_only,
+                read_only: attempt.review_only || attempt.project_read_only,
+                read_only_mounts: attempt.project_read_only_mounts.clone(),
                 build_environment: input.environment == "build",
                 review_source: attempt.review_only && attempt.backend.agent().review_mount(),
                 profile,
@@ -493,8 +497,20 @@ fn container(job: &Job, path: &str, owner: User, scratch: Option<&str>) -> RunSp
             "CONTROL_WORKSPACE_WRITABLE"
         },
         if job.read_only { "/build-target" } else { "1" },
-    )
-    .bind(path, "/workspace", access);
+    );
+    let mut spec = spec.bind(path, "/workspace", access);
+    if !job.read_only {
+        for mount in &job.read_only_mounts {
+            let source = std::path::Path::new(path).join(mount);
+            if !mount.is_empty()
+                && !mount.starts_with('.')
+                && mount.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                && fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_dir())
+            {
+                spec = spec.bind(source, &format!("/workspace/{mount}"), Access::ReadOnly);
+            }
+        }
+    }
     match scratch {
         Some(scratch) => spec.bind(scratch, "/build-target", Access::ReadWrite),
         None => spec,

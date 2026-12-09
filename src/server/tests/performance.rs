@@ -182,6 +182,7 @@ fn ownership_snapshots() {
             node: "synthetic-node".into(),
             command: "command ".repeat(500),
             read_only: false,
+            read_only_mounts: Vec::new(),
             build_environment: true,
             review_source: false,
             profile: crate::worker_profile::Profile::Lite,

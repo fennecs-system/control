@@ -1710,6 +1710,7 @@ fn execute(
         &attempt.account,
     )));
     let model = attempt.model.clone();
+    let read_only_mounts = attempt.project_read_only_mounts.clone();
     let (steps, resumed) = crate::agent_host::continuity(bridge);
     let (endpoint, compactor, budget) = match local {
         Some(local) => (Some(local.endpoint), Some(local.compactor), Some(local.budget)),
@@ -1729,6 +1730,7 @@ fn execute(
         // observation, after the cache-stable prefix and outside its steps.
         prompt,
         review_only: attempt.review_only,
+        read_only_mounts: &read_only_mounts,
         started_unix: attempt.started_unix,
         tools: bridge.is_some(),
         connected,

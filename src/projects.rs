@@ -847,11 +847,21 @@ fn skip(name: &str, metadata: bool) -> bool {
 }
 /// Imports and published checkpoints must be durable before being referenced.
 pub(crate) fn copy_tree(source: &Path, destination: &Path, metadata: bool) -> io::Result<()> {
-    copy_tree_with(source, destination, metadata, Durability::Checkpoint)
+    copy_tree_with(source, destination, metadata, Durability::Checkpoint, &[])
+}
+/// Checkpoint copy excluding top-level read-only mount directories (restored
+/// from the immutable baseline instead of the agent workspace).
+pub(crate) fn copy_tree_excluding(
+    source: &Path,
+    destination: &Path,
+    metadata: bool,
+    exclude_top_level: &[String],
+) -> io::Result<()> {
+    copy_tree_with(source, destination, metadata, Durability::Checkpoint, exclude_top_level)
 }
 /// A disposable attempt view of an already durable source; no per-file sync.
 pub(crate) fn copy_working(source: &Path, destination: &Path) -> io::Result<()> {
-    copy_tree_with(source, destination, false, Durability::WorkingCopy)
+    copy_tree_with(source, destination, false, Durability::WorkingCopy, &[])
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Durability {
@@ -860,7 +870,13 @@ enum Durability {
 }
 /// Descriptor-relative no-follow reads prevent a source path from redirecting a
 /// copy into another host directory. Preserve executable bits, never hardlinks.
-fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability: Durability) -> io::Result<()> {
+fn copy_tree_with(
+    source: &Path,
+    destination: &Path,
+    metadata: bool,
+    durability: Durability,
+    exclude_top_level: &[String],
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     fn walk(
         source: &fs::File,
@@ -869,6 +885,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
         depth: usize,
         git_metadata: bool,
         durability: Durability,
+        exclude_top_level: &[String],
     ) -> io::Result<()> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         if depth > 64 {
@@ -891,6 +908,9 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                 .to_str()
                 .ok_or_else(|| io::Error::other("Project filenames must be UTF-8"))?;
             if !git_metadata && skip(label, metadata) {
+                continue;
+            }
+            if depth == 0 && exclude_top_level.iter().any(|ignored| ignored == label) {
                 continue;
             }
             copied_entry()?;
@@ -998,6 +1018,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
                 depth + 1,
                 child_git,
                 durability,
+                &[],
             )?;
             drop(input);
         }
@@ -1010,7 +1031,7 @@ fn copy_tree_with(source: &Path, destination: &Path, metadata: bool, durability:
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
         .open(source)?;
-    walk(&source, destination, metadata, 0, false, durability)?;
+    walk(&source, destination, metadata, 0, false, durability, exclude_top_level)?;
     // Every entry was fsynced on the way; one full flush of the drive's cache
     // makes them all durable (`sync_all` is F_FULLFSYNC on Apple).
     match durability {
@@ -1173,7 +1194,7 @@ fn prepare_in(root: &Path, attempt: &crate::usage::Attempt, workspace: &Path) ->
             return Ok(());
         }
     }
-    copy_tree_with(&source, workspace, true, Durability::WorkingCopy)
+    copy_tree_with(&source, workspace, true, Durability::WorkingCopy, &[])
 }
 /// Removes an unreferenced project checkpoint directory after callers verify no
 /// live chat head, active/queued run, or recovery candidate still points to it.

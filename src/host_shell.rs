@@ -29,6 +29,7 @@ fn shell(image: &str, name: &str, node: &str, workspace: &Path, command: &str) -
 }
 /// A credential-free shell is the only workspace execution capability Claude receives.
 /// The caller supplies persisted attempt inputs, never Docker options from the model.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn shell_scoped(
     spawner: &control_effect::spawn::Spawner,
@@ -40,7 +41,21 @@ pub fn shell_scoped(
     command: &str,
     readonly: bool,
 ) -> io::Result<Value> {
-    shell_bounded(
+    shell_scoped_with_mounts(spawner, isolation, image, name, node, workspace, command, readonly, &[])
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shell_scoped_with_mounts(
+    spawner: &control_effect::spawn::Spawner,
+    isolation: &dyn Isolation,
+    image: &str,
+    name: &str,
+    node: &str,
+    workspace: &Path,
+    command: &str,
+    readonly: bool,
+    read_only_mounts: &[String],
+) -> io::Result<Value> {
+    shell_bounded_with_mounts(
         spawner,
         isolation,
         image,
@@ -49,6 +64,7 @@ pub fn shell_scoped(
         workspace,
         command,
         readonly,
+        read_only_mounts,
         Duration::from_secs(25),
     )
 }
@@ -65,6 +81,32 @@ pub(crate) fn shell_bounded(
     readonly: bool,
     deadline: Duration,
 ) -> io::Result<Value> {
+    shell_bounded_with_mounts(
+        spawner,
+        isolation,
+        image,
+        name,
+        node,
+        workspace,
+        command,
+        readonly,
+        &[],
+        deadline,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn shell_bounded_with_mounts(
+    spawner: &control_effect::spawn::Spawner,
+    isolation: &dyn Isolation,
+    image: &str,
+    name: &str,
+    node: &str,
+    workspace: &Path,
+    command: &str,
+    readonly: bool,
+    read_only_mounts: &[String],
+    deadline: Duration,
+) -> io::Result<Value> {
     if crate::shutdown::requested() {
         return Err(fail("Control is stopping; workspace command was not started."));
     }
@@ -76,13 +118,14 @@ pub(crate) fn shell_bounded(
         return Err(fail("Workspace is not a directory"));
     }
     let readonly_root = crate::worker_profile::Profile::inspect(isolation, image)?.readonly_root();
-    let spec = shell_container(
+    let spec = shell_container_with_mounts(
         image,
         name,
         node,
         workspace,
         command,
         readonly,
+        read_only_mounts,
         readonly_root,
         User {
             uid: meta.uid(),
@@ -123,6 +166,7 @@ pub(crate) fn shell_bounded(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shell_container(
     image: &str,
@@ -134,6 +178,31 @@ pub(crate) fn shell_container(
     readonly_root: bool,
     owner: User,
 ) -> io::Result<RunSpec> {
+    shell_container_with_mounts(
+        image,
+        name,
+        node,
+        workspace,
+        command,
+        readonly,
+        &[],
+        readonly_root,
+        owner,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shell_container_with_mounts(
+    image: &str,
+    name: &str,
+    node: &str,
+    workspace: &Path,
+    command: &str,
+    readonly: bool,
+    read_only_mounts: &[String],
+    readonly_root: bool,
+    owner: User,
+) -> io::Result<RunSpec> {
     // Explicitly override base's immutable-root default only for this
     // credential-free command. No login/model container uses this override.
     let root = if readonly_root {
@@ -142,14 +211,26 @@ pub(crate) fn shell_container(
         Access::ReadWrite
     };
     let access = if readonly { Access::ReadOnly } else { Access::ReadWrite };
-    Ok(RunSpec {
+    let mut spec = RunSpec {
         image: image.into(),
         root,
         network: Network::None,
         ..base(name, node, owner)
     }
-    .bind(checked(workspace)?, "/workspace", access)
-    .args(["bash", "-c", command]))
+    .bind(checked(workspace)?, "/workspace", access);
+    if !readonly {
+        for mount in read_only_mounts {
+            let source = workspace.join(mount);
+            if !mount.is_empty()
+                && !mount.starts_with('.')
+                && mount.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                && fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_dir())
+            {
+                spec = spec.bind(checked(&source)?, &format!("/workspace/{mount}"), Access::ReadOnly);
+            }
+        }
+    }
+    Ok(spec.args(["bash", "-c", command]))
 }
 
 pub fn definition() -> Value {
