@@ -729,3 +729,134 @@ fn gate_decide_grant_supports_standing_and_timed_leases_and_wakes_chat() {
         })
         .unwrap();
 }
+
+#[test]
+fn gates_list_returns_typed_ids_and_metadata_for_port_and_bot_gates() {
+    fn list_gates(state: &State) -> Value {
+        crate::inference::Gates::of(state, crate::design::UnixSeconds::now()).authorized()
+    }
+
+    let (mut state, run_id, chat) = crate::ports::tests::pending_fixture();
+    let child = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().parent_chat = Some(chat.clone());
+    state.chats.last_mut().unwrap().room = Some(format!("general/{chat}"));
+    crate::chat::send(&mut state, &child, "Watch the room", "test").unwrap();
+    let bot_request_id = crate::bots::persona_request(
+        &mut state,
+        &chat,
+        &run_id,
+        &child,
+        &[control_context::persona::Behaviour::Room],
+    )
+    .expect("pending bot request created");
+
+    let listed = list_gates(&state);
+    assert_eq!(listed["count"], 2, "{listed}");
+    let gates = listed["gates"].as_array().unwrap();
+
+    let port = gates.iter().find(|g| g["kind"] == "port").expect("port gate");
+    let port_id = port["id"].as_str().expect("port id string");
+    assert!(!port_id.is_empty());
+    assert_eq!(port["request"], port_id);
+    assert_eq!(port["chat_id"], chat);
+    assert_eq!(port["chat"], chat);
+    assert_eq!(port["name"], "echo");
+    assert_eq!(port["direction"], "egress");
+    assert_eq!(port["service_id"], "svc-a");
+    assert!(port["service_port"].as_u64().is_some());
+    assert!(port["subject"].as_str().is_some_and(|s| s.starts_with("127.0.0.1:")));
+    assert!(port["detail"].as_str().is_some_and(|s| s.contains("echo")));
+    assert_eq!(port["loopback_required"], true);
+
+    let bot = gates.iter().find(|g| g["kind"] == "bot").expect("bot gate");
+    assert_eq!(bot["id"], bot_request_id);
+    assert_eq!(bot["request"], bot_request_id);
+    assert_eq!(bot["chat_id"], child);
+    assert_eq!(bot["chat"], child);
+    assert_eq!(bot["requester"], chat);
+    assert_eq!(bot["room"], true);
+    assert_eq!(bot["judge"], false);
+    assert!(bot["subject"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(bot["detail"].as_str().is_some_and(|s| s.contains("room messages")));
+
+    // Round-trip: decide both gates using the exact IDs surfaced by `control.gates.list`.
+    let store = Store::new(state);
+    let spawner = crate::test_support::threads();
+    let mut effects = Vec::new();
+    let port_decided = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({
+            "kind": "port",
+            "chat": port["chat_id"],
+            "request": port["id"],
+            "decision": "deny",
+        }),
+        &mut effects,
+        crate::store::scripted::durable,
+    )
+    .expect("port gate decide succeeds with listed id");
+    assert_eq!(port_decided["ok"], true);
+    assert_eq!(port_decided["request"], port_id);
+
+    let bot_decided = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({
+            "kind": "bot",
+            "chat": bot["chat_id"],
+            "request": bot["id"],
+            "decision": "allow",
+        }),
+        &mut effects,
+        crate::store::scripted::durable,
+    )
+    .expect("bot gate decide succeeds with listed id");
+    assert_eq!(bot_decided["ok"], true);
+    assert_eq!(bot_decided["request"], bot_request_id);
+
+    store
+        .read(|state| {
+            let after = list_gates(state);
+            assert_eq!(after["count"], 0, "{after}");
+        })
+        .unwrap();
+}
+
+#[test]
+fn gates_list_fails_closed_for_bot_requests_with_missing_or_unauthorized_requester() {
+    fn list_gates(state: &State) -> Value {
+        crate::inference::Gates::of(state, crate::design::UnixSeconds::now()).authorized()
+    }
+
+    let mut state = State::default();
+    let unauth_req = crate::chat::create(&mut state);
+    let target_a = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|c| c.id == unauth_req).unwrap().actor = crate::identity::Actor::Unknown;
+    state.chats.iter_mut().find(|c| c.id == target_a).unwrap().room = Some(format!("general/{unauth_req}"));
+    crate::bots::persona_request(
+        &mut state,
+        &unauth_req,
+        "origin-unauth",
+        &target_a,
+        &[control_context::persona::Behaviour::Room],
+    )
+    .expect("unauthorized requester bot request filed");
+
+    let target_b = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|c| c.id == target_b).unwrap().room = Some(format!("general/{target_b}"));
+    crate::bots::persona_request(
+        &mut state,
+        "c-deleted-requester",
+        "origin-missing",
+        &target_b,
+        &[control_context::persona::Behaviour::Room],
+    )
+    .expect("orphaned requester bot request filed");
+
+    let listed = list_gates(&state);
+    assert_eq!(
+        listed["count"], 0,
+        "must fail closed for missing/unauthorized requester: {listed}"
+    );
+}

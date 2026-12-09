@@ -757,17 +757,61 @@ pub(crate) fn pending_chats(state: &State) -> impl Iterator<Item = &str> {
         .filter(|a| a.decision == Decision::Pending)
         .map(|a| a.requester.as_str())
 }
-/// Every pending bot approval once across the node, as `(chat_id, summary)`.
-pub(crate) fn pending_all(state: &State) -> Vec<(String, Value)> {
+/// Typed summary of a pending bot approval for operator gate listings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingGate {
+    pub(crate) id: String,
+    pub(crate) chat_id: String,
+    pub(crate) requester: String,
+    pub(crate) actor: identity::Actor,
+    pub(crate) name: String,
+    pub(crate) room: bool,
+    pub(crate) judge: bool,
+    pub(crate) every_minutes: Option<u64>,
+    pub(crate) detail: String,
+}
+fn describe_sources(room: bool, judge: bool, every_minutes: Option<u64>) -> String {
+    let mut sources = Vec::new();
+    if room {
+        sources.push("room messages".to_owned());
+    }
+    if judge {
+        sources.push("its team (read-only observer)".to_owned());
+    }
+    if let Some(minutes) = every_minutes {
+        sources.push(format!("every {minutes} min"));
+    }
+    sources.join(" and ")
+}
+/// Every pending bot approval once across the node, as typed gate metadata.
+/// Approvals whose requesting chat is missing fail closed and are omitted,
+/// matching `decide`.
+pub(crate) fn pending_all(state: &State) -> Vec<PendingGate> {
     state
         .bots
         .approvals
         .iter()
         .filter(|a| a.decision == Decision::Pending)
-        .map(|a| {
-            let mut summary = a.summary();
-            summary["name"] = json!(crate::callsigns::name_or_id(&state.chats, &a.chat));
-            (a.chat.clone(), summary)
+        .filter_map(|a| {
+            let actor = state.chats.iter().find(|c| c.id == a.requester)?.actor.clone();
+            let judge = judge_chat(state, &a.chat);
+            let sources = describe_sources(a.room, judge, a.every_minutes);
+            let detail = if sources.is_empty() {
+                format!("up to {TURNS_PER_WINDOW} turns/hour")
+            } else {
+                format!("{sources} · up to {TURNS_PER_WINDOW} turns/hour")
+            };
+            Some(PendingGate {
+                id: a.id.clone(),
+                chat_id: a.chat.clone(),
+                requester: a.requester.clone(),
+                actor,
+                name: crate::callsigns::name_or_id(&state.chats, &a.chat).into_owned(),
+                room: a.room,
+                judge,
+                every_minutes: a.every_minutes,
+                detail,
+            })
         })
         .collect()
 }
@@ -802,12 +846,9 @@ pub(crate) fn pending(state: &State, chat: &str) -> Vec<Pending> {
 }
 pub(crate) fn pending_panel(pending: &[Pending], chat: &str) -> String {
     pending.iter().map(|a| {
-        let mut sources = Vec::new();
-        if a.room { sources.push("room messages".to_owned()); }
-        if a.judge { sources.push("its team (read-only observer)".to_owned()); }
-        if let Some(minutes) = a.every_minutes { sources.push(format!("every {minutes} min")); }
+        let sources = describe_sources(a.room, a.judge, a.every_minutes);
         format!("<article class='assistant-message port-request' data-transcript-key='bot-{}'><h3>Bot request · {}</h3><p>{} · up to {TURNS_PER_WINDOW} turns/hour</p><form class='decision-form' method='post' action='/tools/bots' target='_top'><input type='hidden' name='id' value='{}'><input type='hidden' name='return_chat' value='{}'><button class='primary' name='allow' value='yes'>Allow bot</button><button name='deny' value='yes' formnovalidate>Deny</button><p role='alert' hidden></p></form></article>",
-            crate::escape(&a.id), crate::escape(&a.title), crate::escape(&sources.join(" and ")), crate::escape(&a.id), crate::escape(chat))
+            crate::escape(&a.id), crate::escape(&a.title), crate::escape(&sources), crate::escape(&a.id), crate::escape(chat))
     }).collect()
 }
 pub(crate) fn pending_json(state: &State, chat: &str) -> Value {
