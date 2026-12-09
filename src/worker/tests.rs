@@ -525,7 +525,7 @@ fn consumed_steering_does_not_drop_requested_continuation() {
         .unwrap()
         .persist()
         .unwrap();
-    checkpoint_prepared(&mut state, Some(trace), None, |_| Ok(())).unwrap();
+    checkpoint_prepared(&mut state, Some(trace), None, None, |_| Ok(())).unwrap();
     crate::chat::send(&mut state, &chat, "/steer Keep the public API stable", "test").unwrap();
     let mailbox = state.runtime.runs[0].attempts[0].turn_mailbox.as_mut().unwrap();
     mailbox
@@ -629,7 +629,7 @@ fn bot_activation_keeps_the_live_protocol_and_captures_only_the_next_admission()
     let plan = crate::turn_context::PlannedContext::prepare(&state, queued).unwrap();
     let trace = plan.persist().unwrap();
     assert_eq!(
-        checkpoint_prepared(&mut state, Some(trace), None, |_| Ok(())),
+        checkpoint_prepared(&mut state, Some(trace), None, None, |_| Ok(())),
         Some(queued)
     );
     let attempt = state.runtime.runs[queued].attempts.last().unwrap();
@@ -2421,8 +2421,9 @@ fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
     let mut state = State::default();
     state.runtime.enqueue("Never starts".into(), RunKind::Task, "test");
     let store = Store::new(state);
-    let admit =
-        |s: &mut State, stage: &mut crate::store::Stage<'_>| checkpoint_prepared(s, None, None, |s| stage.save(s));
+    let admit = |s: &mut State, stage: &mut crate::store::Stage<'_>| {
+        checkpoint_prepared(s, None, None, None, |s| stage.save(s))
+    };
     let status = |store: &Store| {
         store
             .read(|s| (s.runtime.runs[0].status.clone(), s.runtime.runs[0].attempts.len()))

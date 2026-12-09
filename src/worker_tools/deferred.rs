@@ -19,8 +19,12 @@ const RESULT_BYTES: usize = 32 * 1024;
 
 /// Which core-tool profile a session lists upfront in `tools/list`.
 /// Kept to two stable shapes so provider prompt caches stay warm across turns.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Profile {
+/// Frozen on each `Attempt` at dispatch so mid-attempt chat edits (linking a
+/// room, selecting a lens, enabling a bot) never desynchronize `tools/list`,
+/// `control_tool_search`, and the prompt's deferred index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
     /// Full role core set: room-linked chats, bots, spawned members, advisors,
     /// improve-mode chats, and chats with selected lenses/genes.
     #[default]
@@ -30,6 +34,30 @@ pub(crate) enum Profile {
     /// schemas behind `control_tool_search` and `control_call` while keeping
     /// every tool callable on demand.
     Standalone,
+}
+impl Profile {
+    /// Resolves the profile for a new attempt from current chat and run state.
+    pub(crate) fn resolve(state: &crate::State, run: &crate::runtime::Run) -> Self {
+        let standing = crate::personas::of(&state.bots, run);
+        let judge = standing.read_only();
+        let role = crate::lens_library::audience(run);
+        let improve = run.action == crate::identity::Action::Improve;
+        let chat = state.chats.iter().find(|c| Some(&c.id) == run.chat_id.as_ref());
+        if role == Audience::Lead
+            && !improve
+            && !judge
+            && chat.is_some_and(|c| {
+                c.parent_chat.is_none()
+                    && c.room.as_deref().is_none_or(|r| !crate::rooms::valid(r))
+                    && crate::chat::selected_lenses(c).is_empty()
+                    && !state.bots.persists(&c.id)
+            })
+        {
+            Self::Standalone
+        } else {
+            Self::Full
+        }
+    }
 }
 
 /// Host facts that decide what a run's session may see.
@@ -61,19 +89,11 @@ impl Facts {
         let role = crate::lens_library::audience(run);
         let improve = run.action == crate::identity::Action::Improve;
         let chat = state.chats.iter().find(|c| Some(&c.id) == run.chat_id.as_ref());
-        let profile = if role == Audience::Lead
-            && !improve
-            && !judge
-            && chat.is_some_and(|c| {
-                c.parent_chat.is_none()
-                    && c.room.as_deref().is_none_or(|r| !crate::rooms::valid(r))
-                    && crate::chat::selected_lenses(c).is_empty()
-                    && !state.bots.persists(&c.id)
-            }) {
-            Profile::Standalone
-        } else {
-            Profile::Full
-        };
+        let profile = run
+            .attempts
+            .last()
+            .and_then(|attempt| attempt.tool_profile)
+            .unwrap_or_else(|| Profile::resolve(state, run));
         Self {
             role,
             profile,

@@ -386,6 +386,17 @@ pub(crate) fn prompt_index(state: &State, run: &crate::runtime::Run) -> String {
         crate::turn_context::managed(state, run),
     ))
 }
+/// Same as [`prompt_index`], pinned to an explicit profile resolved for a new
+/// attempt before that attempt is pushed onto `run.attempts`.
+pub(crate) fn prompt_index_with_profile(
+    state: &State,
+    run: &crate::runtime::Run,
+    profile: deferred::Profile,
+) -> String {
+    let mut facts = deferred::Facts::of(state, run, crate::turn_context::managed(state, run));
+    facts.profile = profile;
+    deferred::index(&facts)
+}
 /// The in-process equivalent of one mailbox request, for Control's own tool
 /// loop: identical fencing, policy, nudges and idempotency nonces. The caller
 /// starts the returned work once it has the reply.
