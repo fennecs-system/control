@@ -286,6 +286,8 @@ fn transport_encodes_the_typed_result_and_can_use_a_host_without_global_state() 
                 services: call.services,
                 retained: Some(true),
                 urgent: None,
+                recipient_waiting_on: None,
+                hint: None,
             })
         }
     }

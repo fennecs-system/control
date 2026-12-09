@@ -583,6 +583,14 @@ impl<I: Info> Supervisor<I> {
     pub fn timer_deadline(&self, bot: &BotId) -> Option<u64> {
         self.bots.get(bot).and_then(|bot| bot.timer_due)
     }
+    /// Topics this bot's active wait is narrowed to (`None` when not waiting;
+    /// `Some(&[])` for an open wait).
+    pub fn waiting_topics(&self, bot: &BotId) -> Option<&[Topic]> {
+        self.bots
+            .get(bot)
+            .and_then(|bot| bot.wait.as_ref())
+            .map(|wait| wait.topics.as_slice())
+    }
     /// Whether a planned or recovered turn may still be queued: it must be the
     /// bot's outstanding turn and the bot must not be stopping.
     pub fn eligible(&self, bot: &BotId, turn: &TurnId) -> bool {

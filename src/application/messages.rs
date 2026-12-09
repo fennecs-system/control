@@ -40,6 +40,10 @@ pub struct MessageResult {
     pub retained: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub urgent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_waiting_on: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 /// Existing persisted receipt format is unchanged.
 #[derive(Clone, Serialize, Deserialize)]
@@ -80,8 +84,49 @@ impl From<&Sent> for MessageResult {
             services: sent.services.clone(),
             retained: peer.then_some(true),
             urgent: sent.urgent.then_some(true),
+            recipient_waiting_on: None,
+            hint: None,
         }
     }
+}
+impl MessageResult {
+    fn for_delivery(state: &View<'_>, session: &Session, sent: &Sent) -> Self {
+        let mut result = Self::from(sent);
+        let (recipient_waiting_on, hint) = waiting_feedback(state, session, sent);
+        result.recipient_waiting_on = recipient_waiting_on;
+        result.hint = hint;
+        result
+    }
+}
+/// Structured feedback when a non-urgent message is retained without waking an
+/// idle recipient currently asleep in `Wait { topics }`.
+fn waiting_feedback(state: &View<'_>, session: &Session, receipt: &Sent) -> (Option<Vec<String>>, Option<String>) {
+    if receipt.peer_cursor.is_none() || receipt.urgent || receipt.note {
+        return (None, None);
+    }
+    let active = state
+        .runs
+        .iter()
+        .any(|run| run.chat_id.as_deref() == Some(session.id.as_str()) && run.status.is_active());
+    if active {
+        return (None, None);
+    }
+    let Some(topics) = state.bots.waiting_topics(session, state.runs) else {
+        return (None, None);
+    };
+    let conversation = format!("conversation:{}", session.id);
+    if topics.iter().any(|topic| topic == &conversation) {
+        return (None, None);
+    }
+    let hint = if topics.is_empty() {
+        "Recipient is sleeping in an open wait and will NOT wake immediately for this non-urgent message; resend with urgent: true to wake it now.".to_owned()
+    } else {
+        format!(
+            "Recipient is waiting on [{}] and will NOT wake for this non-urgent message until those topics resolve or you resend with urgent: true.",
+            topics.join(", ")
+        )
+    };
+    (Some(topics), Some(hint))
 }
 
 pub(crate) struct View<'a> {
@@ -327,7 +372,11 @@ pub(crate) fn plan(
     let key = format!("{}/{}/{}", attempt.run, attempt.generation, attempt.nonce);
     if let Some(sent) = state.sent.iter().find(|sent| sent.key == key) {
         return if sent.chat == call.chat_id && sent.services == call.services {
-            Ok(Decision::Existing(MessageResult::from(sent)))
+            let result = state.chats.iter().find(|session| session.id == sent.chat).map_or_else(
+                || MessageResult::from(sent),
+                |session| MessageResult::for_delivery(&state, session, sent),
+            );
+            Ok(Decision::Existing(result))
         } else {
             Err("Request identity reused for another chat or service grant")
         };
@@ -570,7 +619,7 @@ pub(crate) fn plan(
         digest: ((descendant && !call.urgent) || advisor) && !bot,
         at_ms: 0,
     };
-    let result = MessageResult::from(&receipt);
+    let result = MessageResult::for_delivery(&state, session, &receipt);
     Ok(Decision::Deliver(Box::new(Delivery {
         run: queued,
         result,
