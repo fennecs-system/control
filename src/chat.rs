@@ -1793,7 +1793,7 @@ fn pending_folders(state: &State, root: &str, actor: &Actor) -> Vec<Value> {
         .filter_map(|s| {
             s.project
                 .as_ref()
-                .filter(|p| p.pending)
+                .filter(|p| p.pending && !p.approved_pending_turn)
                 .map(|p| json!({"chat_id":s.id,"request":p.request,"path":p.path,"name":p.name}))
         })
         .collect()
@@ -1822,7 +1822,11 @@ pub(crate) fn pending_request_chats(state: &State) -> impl Iterator<Item = (&str
     let folders = state
         .chats
         .iter()
-        .filter(|s| s.project.as_ref().is_some_and(|p| p.pending))
+        .filter(|s| {
+            s.project
+                .as_ref()
+                .is_some_and(|p| p.pending && !p.approved_pending_turn)
+        })
         .map(|s| (s.id.as_str(), Some(&s.actor)));
     waiting
         .chain(crate::bots::pending_chats(state).map(|id| (id, None)))

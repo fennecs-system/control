@@ -473,7 +473,11 @@ impl Gates {
             }
         }
         for chat in &state.chats {
-            if let Some(project) = chat.project.as_ref().filter(|p| p.needs_approval()) {
+            if let Some(project) = chat
+                .project
+                .as_ref()
+                .filter(|p| p.needs_approval() && !p.approved_pending_turn)
+            {
                 let mount = if project.name.is_empty() {
                     "/workspace".to_owned()
                 } else {

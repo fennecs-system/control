@@ -58,6 +58,10 @@ pub struct Project {
     /// opened beside it by the same approval.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Mount>,
+    /// Operator approved this pending request while a turn was active; the
+    /// import starts automatically once the chat's active turn finishes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved_pending_turn: bool,
 }
 impl Project {
     pub(crate) fn needs_approval(&self) -> bool {
@@ -72,6 +76,7 @@ impl Project {
         self.grant.as_ref()?;
         let mut inherited = self.clone();
         inherited.pending = false;
+        inherited.approved_pending_turn = false;
         inherited.error = None;
         inherited.message_index = None;
         inherited.previous = None;
@@ -390,6 +395,7 @@ struct Folder {
     name: String,
     error: Option<String>,
     approved: bool,
+    deferred: bool,
     /// Every folder a pending `/open` list opens, as (name, path), when it
     /// names more than one.
     list: Vec<(String, String)>,
@@ -411,6 +417,7 @@ impl Panel {
                 name: project.name.clone(),
                 error: project.error.clone(),
                 approved: !project.needs_approval(),
+                deferred: project.needs_approval() && project.approved_pending_turn,
                 list: if project.also.is_empty() {
                     Vec::new()
                 } else {
@@ -431,6 +438,7 @@ impl Panel {
     pub(crate) fn render(&self) -> String {
         let id = &self.chat;
         let approved = self.folder.as_ref().is_some_and(|p| p.approved);
+        let deferred = self.folder.as_ref().is_some_and(|p| p.deferred);
         let running = self.running.as_ref();
         let repository = self
             .folder
@@ -443,6 +451,8 @@ impl Panel {
                 "approved"
             } else if running.is_some() {
                 "importing"
+            } else if deferred {
+                "deferred"
             } else {
                 "pending"
             },
@@ -451,13 +461,15 @@ impl Panel {
             } else {
                 ""
             },
-            match (repository.is_some(), approved, running.is_some()) {
-                (true, true, _) => "Repository opened",
-                (true, false, true) => "Preparing repository…",
-                (true, false, false) => "Open repository",
-                (false, true, _) => "Folder opened",
-                (false, false, true) => "Importing folder…",
-                (false, false, false) => "Open folder",
+            match (repository.is_some(), approved, running.is_some(), deferred) {
+                (true, true, _, _) => "Repository opened",
+                (true, false, true, _) => "Preparing repository…",
+                (true, false, false, true) => "Repository approved",
+                (true, false, false, false) => "Open repository",
+                (false, true, _, _) => "Folder opened",
+                (false, false, true, _) => "Importing folder…",
+                (false, false, false, true) => "Folder approved",
+                (false, false, false, false) => "Open folder",
             }
         );
         if let Some(project) = &self.folder {
@@ -474,10 +486,26 @@ impl Panel {
                 // An earlier attempt's error gives way to this attempt's outcome.
                 html.push_str(&format!("<p role='status'>Approved · copying into <code>/workspace/{}</code> · {} {} copied · {} s</p><p class='muted'>The folder opens in this chat when the copy finishes. You can return to the chat; the import continues.</p>",
                     crate::escape(&project.name), import.entries, if import.entries == 1 {"entry"} else {"entries"}, import.elapsed.as_secs()));
+            } else if project.deferred {
+                if !project.list.is_empty() {
+                    html.push_str(&render_folder_list(&project.list));
+                }
+                let detail = if project.list.is_empty() {
+                    format!(
+                        "Control will copy into <code>/workspace/{}</code> when the active turn finishes.",
+                        crate::escape(&project.name)
+                    )
+                } else {
+                    "Control will copy these folders into the worktree when the active turn finishes.".to_owned()
+                };
+                html.push_str(&format!(
+                    "<p role='status'>Approved · mounting after current turn</p><p class='muted'>{detail}</p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form>",
+                    crate::escape(&project.request),
+                ));
             } else if let Some(error) = &project.error {
                 html.push_str(&format!("<p role='alert'>{}</p>", crate::escape(error)));
             }
-            if running.is_some() {
+            if running.is_some() || project.deferred {
             } else if project.approved {
                 html.push_str(if repository.is_some() {
                     "<p class='muted'>Changes stay in this chat’s worktree.</p>"
@@ -523,18 +551,8 @@ impl Panel {
                 html.push_str(&format!("<p>Open as <code>/workspace/{name}</code></p><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{request}'><p>{description}</p><button class='primary' name='approve' value='yes'>{label}</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><form method='post' action='/dm/{id}/project' target='_top'>{field}<label>Workspace name<input name='name' value='{name}' required></label><button>{change}</button></form>"));
             } else {
                 // A list from one `/open`: one decision for all; changing it is a new /open.
-                let rows = project
-                    .list
-                    .iter()
-                    .map(|(name, path)| {
-                        format!(
-                            "<li><code>{}</code> → <code>/workspace/{}</code></li>",
-                            crate::escape(path),
-                            crate::escape(name)
-                        )
-                    })
-                    .collect::<String>();
-                html.push_str(&format!("<ul class='project-folders'>{rows}</ul><form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust these {} folders’ code for this chat and allow local previews? Control will copy their files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folders stay unchanged.</p><button class='primary' name='approve' value='yes'>Trust folders and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><p class='muted'>To change the list, dismiss it and use /open again.</p>",crate::escape(&project.request),project.list.len()));
+                let list = render_folder_list(&project.list);
+                html.push_str(&format!("{list}<form class='decision-form' method='post' action='/dm/{id}/project' target='_top'><input type='hidden' name='request' value='{}'><p>Trust these {} folders’ code for this chat and allow local previews? Control will copy their files into an isolated worktree. Credentials, generated directories and symlinks are excluded. The original folders stay unchanged.</p><button class='primary' name='approve' value='yes'>Trust folders and open</button><button class='secondary' name='dismiss' value='yes'>Dismiss</button><p role='alert' hidden></p></form><p class='muted'>To change the list, dismiss it and use /open again.</p>",crate::escape(&project.request),project.list.len()));
             }
         } else {
             html.push_str(&format!("<form method='post' action='/dm/{id}/project' target='_top'><label>Local folder or repository<input name='path' aria-describedby='project-source-help' required></label><p id='project-source-help' class='muted'>Use an absolute path, a GitHub URL, github:OWNER/REPO, or new:NAME.</p><button>Continue</button></form>"));
@@ -542,6 +560,19 @@ impl Panel {
         html.push_str("</details>");
         html
     }
+}
+fn render_folder_list(list: &[(String, String)]) -> String {
+    let rows = list
+        .iter()
+        .map(|(name, path)| {
+            format!(
+                "<li><code>{}</code> → <code>/workspace/{}</code></li>",
+                crate::escape(path),
+                crate::escape(name)
+            )
+        })
+        .collect::<String>();
+    format!("<ul class='project-folders'>{rows}</ul>")
 }
 /// The reply an `/open` command shows once its request is dismissed.
 pub(crate) const DISMISSED: &str = "Folder request dismissed.";
@@ -578,6 +609,7 @@ pub fn dismiss(state: &mut State, id: &str, request: &str) -> Result<Option<crat
             let mut kept = Project {
                 request: nonce(),
                 pending: false,
+                approved_pending_turn: false,
                 error: None,
                 previous: None,
                 origin: None,
@@ -1325,7 +1357,84 @@ impl Drop for Registered {
         // An import that ended without a checkpoint, or whose error was saved
         // while it still showed as running, must not leave pages on its progress.
         crate::live_updates::notify();
+        // Wake the dispatcher so any queued turn held for this import starts now.
+        crate::worker::wake();
     }
+}
+
+/// Whether `run` holds or expects the chat's current workspace/project
+/// checkpoint, so mounting a new folder must wait for it to finish.
+/// Fresh `Queued` turns (no prior attempts, no continuation) read `chat.project`
+/// at dispatch time, so they wait for the mount rather than blocking it.
+fn turn_blocks_mount(run: &crate::runtime::Run) -> bool {
+    use crate::runtime::RunStatus;
+    run.status.occupies_slot()
+        || run.status == RunStatus::Waiting
+        || (run.status == RunStatus::Queued && (!run.attempts.is_empty() || run.continuation.is_some()))
+}
+
+fn has_blocking_turn(state: &State, id: &str) -> bool {
+    state
+        .runtime
+        .runs
+        .iter()
+        .any(|r| r.chat_id.as_deref() == Some(id) && turn_blocks_mount(r))
+}
+
+/// True when `run` is a fresh queued turn whose chat is mounting (or queued to
+/// mount) an operator-approved folder. Holding it in the scheduler ensures it
+/// launches with `/workspace/<name>` mounted instead of racing the import.
+pub(crate) fn holds_queued_turn(state: &State, run: &crate::runtime::Run) -> bool {
+    if run.status != crate::runtime::RunStatus::Queued || !run.attempts.is_empty() || run.continuation.is_some() {
+        return false;
+    }
+    let Some(chat_id) = run.chat_id.as_deref() else {
+        return false;
+    };
+    if importing(chat_id).is_some() {
+        return true;
+    }
+    state.chats.iter().any(|c| {
+        c.id == chat_id
+            && c.project
+                .as_ref()
+                .is_some_and(|p| p.needs_approval() && p.approved_pending_turn)
+    })
+}
+
+/// Starts background imports for any chats whose operator-approved folder
+/// request was waiting on an active turn that has now finished.
+pub(crate) fn start_deferred(shared: &Store, save: Submit) -> Vec<Start> {
+    if crate::shutdown::requested() {
+        return Vec::new();
+    }
+    let Ok(ready) = shared.read(|state| {
+        state
+            .chats
+            .iter()
+            .filter_map(|chat| {
+                let project = chat.project.as_ref()?;
+                if project.needs_approval()
+                    && project.approved_pending_turn
+                    && !has_blocking_turn(state, &chat.id)
+                    && importing(&chat.id).is_none()
+                {
+                    Some((chat.id.clone(), project.request.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    }) else {
+        return Vec::new();
+    };
+    let mut effects = Vec::new();
+    for (chat_id, request) in ready {
+        if let Ok(Some(job)) = start(shared, &chat_id, &request, save) {
+            effects.push(job);
+        }
+    }
+    effects
 }
 
 // Retain a candidate on unwind: a checkpoint may already reference its files.
@@ -1347,9 +1456,9 @@ impl Drop for PendingGrant {
 /// already accepted, or the refusal recorded; `Err` only when even the error
 /// could not be saved.
 fn start(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<Option<Start>> {
-    let (project, entries) = match accept(shared, id, request) {
-        Ok(Some(accepted)) => accepted,
-        Ok(None) => return Ok(None),
+    let (project, entries) = match accept(shared, id, request, save) {
+        Ok(Accept::Start(project, entries)) => (*project, entries),
+        Ok(Accept::AlreadyAccepted | Accept::Deferred) => return Ok(None),
         Err(error) => return record(shared, id, request, error, save).map(|()| None),
     };
     let registered = Registered {
@@ -1380,6 +1489,7 @@ fn start(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<Op
             io::Error::other("Could not start the folder import; try again"),
             save,
         );
+        crate::worker::wake();
     })))
 }
 /// Show an import failure beside the request it belongs to. A request that has
@@ -1401,7 +1511,9 @@ fn record(shared: &Store, id: &str, request: &str, error: io::Error, save: Submi
                     return Err(error);
                 }
                 let previous = chat.clone();
-                chat.project.as_mut().unwrap().error = Some(error.to_string());
+                let pending = chat.project.as_mut().unwrap();
+                pending.error = Some(error.to_string());
+                pending.approved_pending_turn = false;
                 chat.revision = chat.revision.saturating_add(1);
                 if stage.save(state).is_err() {
                     *state.chats.iter_mut().find(|c| c.id == id).unwrap() = previous;
@@ -1413,57 +1525,79 @@ fn record(shared: &Store, id: &str, request: &str, error: io::Error, save: Submi
         )?
         .wait()?
 }
-/// Check the displayed request and register its import. `None`: this request
-/// is already importing (a repeated click), so nothing new starts. Approving it
+enum Accept {
+    /// Already importing or already approved and waiting on the active turn.
+    AlreadyAccepted,
+    /// Approved while a turn is active; persisted to mount after the turn finishes.
+    Deferred,
+    /// Ready to import immediately in the background.
+    Start(Box<Project>, Arc<AtomicUsize>),
+}
+/// Check the displayed request and either register its immediate import or
+/// persist a deferred approval when a turn is active on this chat. Approving
 /// again once attached is refused: an approval is never replayed.
-fn accept(shared: &Store, id: &str, request: &str) -> io::Result<Option<(Project, Arc<AtomicUsize>)>> {
+fn accept(shared: &Store, id: &str, request: &str, save: Submit) -> io::Result<Accept> {
     if crate::shutdown::requested() {
         return Err(io::Error::other("Control is stopping; folder access was not granted"));
     }
-    shared.read(|state| {
-        let chat = state
-            .chats
-            .iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| io::Error::other("Chat not found"))?;
-        let mut imports = IMPORTS
-            .lock()
-            .map_err(|_| io::Error::other("Import state unavailable"))?;
-        if let Some(running) = imports.iter().find(|import| import.chat == id) {
-            return if running.request == request {
-                Ok(None)
-            } else {
-                Err(io::Error::other(
-                    "Another folder is still importing into this chat; wait for it to finish",
-                ))
-            };
-        }
-        let project = chat
-            .project
-            .clone()
-            .filter(|p| p.request == request && p.needs_approval())
-            .ok_or_else(|| io::Error::other("Project request changed; review the current request"))?;
-        if state
-            .runtime
-            .runs
-            .iter()
-            .any(|r| r.chat_id.as_deref() == Some(id) && r.status.is_active())
-        {
-            return Err(io::Error::other(
-                "Cancel or finish pending work before granting project access",
-            ));
-        }
-        crate::identity::authorize(&chat.actor, Action::Task).map_err(io::Error::other)?;
-        let entries = Arc::new(AtomicUsize::new(0));
-        imports.push(Import {
-            chat: id.into(),
-            request: request.into(),
-            started: std::time::Instant::now(),
-            entries: entries.clone(),
-        });
-        crate::live_updates::notify();
-        Ok(Some((project, entries)))
-    })?
+    shared
+        .staged_with(
+            |state, stage| {
+                let index = state
+                    .chats
+                    .iter()
+                    .position(|c| c.id == id)
+                    .ok_or_else(|| io::Error::other("Chat not found"))?;
+                let mut imports = IMPORTS
+                    .lock()
+                    .map_err(|_| io::Error::other("Import state unavailable"))?;
+                if let Some(running) = imports.iter().find(|import| import.chat == id) {
+                    return if running.request == request {
+                        Ok(Accept::AlreadyAccepted)
+                    } else {
+                        Err(io::Error::other(
+                            "Another folder is still importing into this chat; wait for it to finish",
+                        ))
+                    };
+                }
+                let project = state.chats[index]
+                    .project
+                    .clone()
+                    .filter(|p| p.request == request && p.needs_approval())
+                    .ok_or_else(|| io::Error::other("Project request changed; review the current request"))?;
+                crate::identity::authorize(&state.chats[index].actor, Action::Task).map_err(io::Error::other)?;
+                if has_blocking_turn(state, id) {
+                    drop(imports);
+                    if project.approved_pending_turn {
+                        return Ok(Accept::AlreadyAccepted);
+                    }
+                    let previous = state.chats[index].clone();
+                    let pending = state.chats[index].project.as_mut().unwrap();
+                    pending.approved_pending_turn = true;
+                    pending.error = None;
+                    state.chats[index].revision = state.chats[index].revision.saturating_add(1);
+                    if stage.save(state).is_err() {
+                        state.chats[index] = previous;
+                        return Err(io::Error::other(
+                            "Could not save folder approval; access was not granted",
+                        ));
+                    }
+                    crate::live_updates::notify();
+                    return Ok(Accept::Deferred);
+                }
+                let entries = Arc::new(AtomicUsize::new(0));
+                imports.push(Import {
+                    chat: id.into(),
+                    request: request.into(),
+                    started: std::time::Instant::now(),
+                    entries: entries.clone(),
+                });
+                crate::live_updates::notify();
+                Ok(Accept::Start(Box::new(project), entries))
+            },
+            save,
+        )?
+        .wait()?
 }
 /// Slow copies/Git run without holding the shared state lock; the approval is
 /// rechecked before its durable attachment to the chat.
@@ -1498,12 +1632,7 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
                         "Control stopped during approval; folder access was not granted",
                     ));
                 }
-                if state
-                    .runtime
-                    .runs
-                    .iter()
-                    .any(|r| r.chat_id.as_deref() == Some(id) && r.status.is_active())
-                {
+                if has_blocking_turn(state, id) {
                     return Err(io::Error::other("Chat changed during approval; request access again"));
                 }
                 let chat = state
@@ -1527,6 +1656,7 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
                 let approved = chat.project.as_mut().unwrap();
                 approved.head = None;
                 approved.pending = false;
+                approved.approved_pending_turn = false;
                 approved.named = true;
                 approved.previous = None;
                 approved.origin = None;
@@ -1614,7 +1744,7 @@ pub(crate) fn dismiss_operator(
 }
 
 enum ApproveOutcome {
-    Accepted { current: String },
+    Accepted { current: String, deferred: bool },
     Rejected { current: String, reason: String },
 }
 
@@ -1633,7 +1763,14 @@ fn approve_staged(
         let current_id = current.map(|p| p.request.clone()).unwrap_or_default();
         let running = importing(id).is_some_and(|import| import.request == request);
         match current.filter(|p| p.request == request) {
-            Some(p) if running || !p.needs_approval() => ApproveOutcome::Accepted { current: current_id },
+            Some(p) if running || !p.needs_approval() => ApproveOutcome::Accepted {
+                current: current_id,
+                deferred: false,
+            },
+            Some(p) if p.approved_pending_turn => ApproveOutcome::Accepted {
+                current: current_id,
+                deferred: true,
+            },
             Some(p) => ApproveOutcome::Rejected {
                 current: current_id,
                 reason: p
@@ -1651,16 +1788,17 @@ fn approve_staged(
 
 /// Typed operator folder approval shared by `POST /dm/{id}/project` and
 /// `control.gate.decide`. Starts the background import (appending its `Start`
-/// effect into `effects`) and confirms the request was accepted.
+/// effect into `effects`), or records a deferred approval while a turn is
+/// active, returning `true` when deferred until the active turn finishes.
 pub(crate) fn approve_operator(
     shared: &Store,
     id: &str,
     request: &str,
     save: Submit,
     effects: &mut Vec<Start>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     match approve_staged(shared, id, request, save, effects)? {
-        ApproveOutcome::Accepted { .. } => Ok(()),
+        ApproveOutcome::Accepted { deferred, .. } => Ok(deferred),
         ApproveOutcome::Rejected { reason, .. } => Err(io::Error::other(reason)),
     }
 }
@@ -1753,14 +1891,19 @@ fn http_in(
                     .iter()
                     .find(|c| c.id == id)
                     .ok_or_else(|| io::Error::other("Chat not found"))?;
-                let running = chat
-                    .project
-                    .as_ref()
-                    .filter(|p| importing(id).is_some_and(|import| import.request == p.request));
-                if let Some(project) = running {
+                let waiting = chat.project.as_ref().filter(|p| {
+                    importing(id).is_some_and(|import| import.request == p.request)
+                        || (p.needs_approval() && p.approved_pending_turn)
+                });
+                if let Some(project) = waiting {
+                    let title = if importing(id).is_some_and(|import| import.request == project.request) {
+                        "Importing folder"
+                    } else {
+                        "Folder approved"
+                    };
                     // Meta refresh needs no script; it returns to the chat once attached.
                     return Ok(Reply::Page(format!(
-                        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><meta http-equiv='refresh' content='1;url=/dm/{id}/project?importing={}'><title>Importing folder</title><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/workspace.css'></head><body><main>{}<a href='/dm/{id}'>Back to DM</a></main></body></html>",
+                        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='color-scheme' content='dark'><meta name='darkreader-lock'><meta http-equiv='refresh' content='1;url=/dm/{id}/project?importing={}'><title>{title}</title><link rel='stylesheet' href='/style.css'><link rel='stylesheet' href='/workspace.css'></head><body><main>{}<a href='/dm/{id}'>Back to DM</a></main></body></html>",
                         crate::escape(&project.request),
                         panel(&state.chats, id)
                     )));
@@ -1798,9 +1941,9 @@ fn http_in(
             return match approve_staged(shared, id, request, save, effects)? {
                 ApproveOutcome::Accepted { .. } if asynchronous => Ok(Reply::Accepted),
                 ApproveOutcome::Rejected { reason, .. } if asynchronous => Err(io::Error::other(reason)),
-                ApproveOutcome::Accepted { current } | ApproveOutcome::Rejected { current, .. } => Ok(Reply::Redirect(
-                    format!("/dm/{id}/project?importing={}", crate::escape(&current)),
-                )),
+                ApproveOutcome::Accepted { current, .. } | ApproveOutcome::Rejected { current, .. } => Ok(
+                    Reply::Redirect(format!("/dm/{id}/project?importing={}", crate::escape(&current))),
+                ),
             };
         } else {
             // The queued run is woken once the request is durable.

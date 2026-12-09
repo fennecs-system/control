@@ -27,6 +27,7 @@ Control is a dense, calm, monospaced operator instrument built with server-rende
 | `--muted` | `#85858f` | Secondary labels, metadata, inactive tabs/links |
 | `--purple` | `#b5a0ff` | Primary CTA fill, active nav/tab highlight, links, unlocked/working state |
 | `--faint-purple` | `#8f81ac` | Subtle secondary accent, inactive markers |
+| `--alert-purple` | `#9f7fd9` | Error / alert ink on `--bg`/`--panel` (boxed with `#7a56b855` border and `#7a56b814` wash) |
 | `--cyan` | `#8cdacb` | Live, connected, healthy, local, everyday status indicator |
 
 Semantic washes:

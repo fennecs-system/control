@@ -221,7 +221,9 @@ pub fn next(runtime: &Runtime) -> Option<usize> {
 pub(crate) fn next_in(state: &crate::State) -> Option<usize> {
     let holds = crate::providers::accounts::Holds::of(&state.runtime);
     next_where(&state.runtime, |run| {
-        crate::bots::may_start(state, run) && holds.hold(run).is_none()
+        crate::bots::may_start(state, run)
+            && holds.hold(run).is_none()
+            && !crate::projects::holds_queued_turn(state, run)
     })
 }
 fn next_where(runtime: &Runtime, permitted: impl Fn(&crate::runtime::Run) -> bool) -> Option<usize> {

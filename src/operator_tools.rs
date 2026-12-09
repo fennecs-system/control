@@ -839,15 +839,20 @@ fn gate_decide_with_save(
             let decision = arguments["decision"].as_str().unwrap_or("");
             match decision {
                 "approve" | "allow" => {
-                    crate::projects::approve_operator(shared, chat, request, save, effects)
+                    let deferred = crate::projects::approve_operator(shared, chat, request, save, effects)
                         .map_err(|e| e.to_string())?;
-                    Ok(json!({
+                    let mut reply = json!({
                         "ok": true,
                         "kind": "folder",
                         "chat": chat,
                         "request": request,
                         "decision": "approve",
-                    }))
+                    });
+                    if deferred {
+                        reply["deferred"] = json!(true);
+                        reply["message"] = json!("Approved · mounting after current turn");
+                    }
+                    Ok(reply)
                 }
                 "dismiss" | "deny" | "reject" => {
                     let message =

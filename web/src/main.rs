@@ -442,7 +442,7 @@ fn reconcile(body: &web_sys::HtmlElement, new_body: &web_sys::HtmlElement) -> Re
             // leaves the next snapshot, the normal removal above still applies.
             let local_decision = existing.node_type() == web_sys::Node::ELEMENT_NODE && {
                 let element = existing.unchecked_ref::<web_sys::Element>();
-                (element.matches(".port-request")?
+                (element.matches(".port-request, .project-picker")?
                     && (element.has_attribute("data-port-decided")
                         || element.query_selector("form[data-submitting]")?.is_some()))
                     || (element.matches(".dm-queue")?
@@ -589,8 +589,9 @@ fn attach_port_approvals(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsVal
             button.set_text_content(Some(match button.get_attribute("name").as_deref() {
                 Some("revoke" | "deny") => "Denying…",
                 Some("dismiss") => "Dismissing…",
-                // Folder approval is accepted at once; the refreshed panel shows the import.
-                Some("approve") => "Importing…",
+                // Folder approval is accepted at once; the refreshed panel shows
+                // either immediate import or mounting after the current turn.
+                Some("approve") => "Approving…",
                 _ => "Allowing…",
             }));
             (button, label)

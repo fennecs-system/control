@@ -512,6 +512,35 @@ fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_appr
     let after_approve = call_tool(&mut state, "control.gates.list", json!({}));
     assert_eq!(after_approve["count"], 0);
     assert_eq!(after_approve["gates"].as_array().unwrap().len(), 0);
+
+    // 5) Approving a folder gate while a turn is Running defers cleanly and clears `control.gates.list`.
+    crate::chat::send(&mut state, &chat, "Working turn", "test").unwrap();
+    state.runtime.runs[0].status = crate::runtime::RunStatus::Running;
+    let requested_live = call_tool(
+        &mut state,
+        "control.project.request",
+        json!({"id": chat, "path": "/tmp/demo-project-3"}),
+    );
+    let req3 = requested_live["request"].as_str().unwrap().to_owned();
+    assert_eq!(call_tool(&mut state, "control.gates.list", json!({}))["count"], 1);
+    let store = Store::new(state);
+    let mut effects = Vec::new();
+    let deferred = gate_decide_with_save(
+        &store,
+        &spawner,
+        &json!({"kind": "folder", "chat": chat, "request": req3, "decision": "approve"}),
+        &mut effects,
+        crate::store::scripted::durable,
+    )
+    .expect("deferred approval succeeds during running turn");
+    assert_eq!(deferred["ok"], true);
+    assert_eq!(deferred["decision"], "approve");
+    assert_eq!(deferred["deferred"], true);
+    assert_eq!(deferred["message"], "Approved · mounting after current turn");
+    assert!(effects.is_empty());
+    let mut state = store.guard().unwrap().clone();
+    assert!(state.chats[0].project.as_ref().unwrap().approved_pending_turn);
+    assert_eq!(call_tool(&mut state, "control.gates.list", json!({}))["count"], 0);
 }
 
 #[test]
