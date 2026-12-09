@@ -299,8 +299,10 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
         if started_on_grip {
             event.prevent_default();
         }
+        let pointer_id = event.pointer_id();
+        let _ = list.set_pointer_capture(pointer_id);
         *down_state.borrow_mut() = Some(DragState {
-            pointer_id: event.pointer_id(),
+            pointer_id,
             start_y: event.client_y() as f64,
             started_on_grip,
             active: false,
@@ -313,8 +315,51 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
     document.add_event_listener_with_callback("pointerdown", pointerdown.as_ref().unchecked_ref())?;
     pointerdown.forget();
 
+    let finish_drag = |drag: &Rc<RefCell<Option<DragState>>>, event: &web_sys::PointerEvent, commit: bool| {
+        let state = {
+            let mut slot = drag.borrow_mut();
+            match slot.as_ref() {
+                Some(active) if active.pointer_id == event.pointer_id() => slot.take(),
+                _ => None,
+            }
+        };
+        let Some(state) = state else {
+            return;
+        };
+        let _ = state.list.release_pointer_capture(state.pointer_id);
+        if !state.active {
+            return;
+        }
+        let _ = state.section.remove_attribute("data-queue-dragging");
+        let _ = state.item.remove_attribute("data-dragging");
+        if !commit {
+            restore_order(&state.list, &state.initial_order);
+            return;
+        }
+        let current_order = queue_order(&state.list);
+        if !order_changed(&state.initial_order, &current_order) {
+            return;
+        }
+        if let (Some(action), Some(payload)) = (
+            state.section.get_attribute("data-queue-reorder"),
+            build_order_payload(&current_order),
+        ) {
+            post_reorder(
+                &state.section,
+                Some(&state.list),
+                Some(&state.initial_order),
+                &action,
+                &payload,
+            );
+        }
+    };
+
     let move_state = drag.clone();
     let pointermove = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
+        if event.pointer_type() == "mouse" && (event.buttons() & 1) == 0 {
+            finish_drag(&move_state, &event, false);
+            return;
+        }
         let mut slot = move_state.borrow_mut();
         let Some(state) = slot.as_mut() else {
             return;
@@ -330,7 +375,6 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
             state.active = true;
             let _ = state.section.set_attribute("data-queue-dragging", "");
             let _ = state.item.set_attribute("data-dragging", "");
-            let _ = state.list.set_pointer_capture(state.pointer_id);
         }
         event.prevent_default();
         let items = queue_items(&state.list);
@@ -363,45 +407,6 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
     document.add_event_listener_with_callback("pointermove", pointermove.as_ref().unchecked_ref())?;
     pointermove.forget();
 
-    let finish_drag = |drag: &Rc<RefCell<Option<DragState>>>, event: &web_sys::PointerEvent, commit: bool| {
-        let state = {
-            let mut slot = drag.borrow_mut();
-            match slot.as_ref() {
-                Some(active) if active.pointer_id == event.pointer_id() => slot.take(),
-                _ => None,
-            }
-        };
-        let Some(state) = state else {
-            return;
-        };
-        if !state.active {
-            return;
-        }
-        let _ = state.list.release_pointer_capture(state.pointer_id);
-        let _ = state.section.remove_attribute("data-queue-dragging");
-        let _ = state.item.remove_attribute("data-dragging");
-        if !commit {
-            restore_order(&state.list, &state.initial_order);
-            return;
-        }
-        let current_order = queue_order(&state.list);
-        if !order_changed(&state.initial_order, &current_order) {
-            return;
-        }
-        if let (Some(action), Some(payload)) = (
-            state.section.get_attribute("data-queue-reorder"),
-            build_order_payload(&current_order),
-        ) {
-            post_reorder(
-                &state.section,
-                Some(&state.list),
-                Some(&state.initial_order),
-                &action,
-                &payload,
-            );
-        }
-    };
-
     let up_state = drag.clone();
     let pointerup = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
         finish_drag(&up_state, &event, true);
@@ -409,12 +414,19 @@ pub fn attach(frame: &web_sys::HtmlIFrameElement) -> Result<(), JsValue> {
     document.add_event_listener_with_callback("pointerup", pointerup.as_ref().unchecked_ref())?;
     pointerup.forget();
 
-    let cancel_state = drag;
+    let cancel_state = drag.clone();
     let pointercancel = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
         finish_drag(&cancel_state, &event, false);
     });
     document.add_event_listener_with_callback("pointercancel", pointercancel.as_ref().unchecked_ref())?;
     pointercancel.forget();
+
+    let lost_state = drag;
+    let lostcapture = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
+        finish_drag(&lost_state, &event, false);
+    });
+    document.add_event_listener_with_callback("lostpointercapture", lostcapture.as_ref().unchecked_ref())?;
+    lostcapture.forget();
 
     // Intercept accessible ↑ / ↓ step buttons so they reorder in place without
     // navigating the transcript iframe; native form submission remains the
