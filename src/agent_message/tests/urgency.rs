@@ -793,3 +793,59 @@ fn unreconciled_wait_ignored_by_reconciler_reports_no_waiting_feedback() {
         "reconciler indeed ignored the superseded Wait disposition"
     );
 }
+
+#[test]
+fn unreconciled_wait_overridden_by_active_goal_reports_no_waiting_feedback() {
+    let (mut state, alice_run, cass) = bot_peer();
+    let lead = state.chats[0].id.clone();
+    crate::rooms::claims::call(
+        &mut state,
+        &lead,
+        "general",
+        &json!({"key": "castle-gateway", "action": "acquire"}),
+    )
+    .unwrap();
+    let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
+
+    // Active unmet goal on Cass whose latest turn made tool-call progress:
+    // reconciliation will override Disposition::Wait with Steer::Continue.
+    crate::observe::seed(&mut state.observations, &cass, Some("{\"stone_placed\":7}"));
+    crate::chat::send(&mut state, &cass, "/goal stone_placed >= 300", "test").unwrap();
+    let cass_index = crate::chat::latest_task(&state, &cass, &state.chats[0].actor).unwrap();
+    state.runtime.runs[cass_index].attempts.push(crate::usage::Attempt {
+        tool_calls: crate::goal::ToolCalls(2),
+        ..Default::default()
+    });
+    park_waiting_on(&mut state, &cass, vec![claim_topic]);
+
+    let quiet = send(
+        &mut state,
+        &alice_run,
+        "peer-attempt",
+        "goal-override",
+        &cass,
+        STATUS,
+        false,
+    );
+    assert_eq!(
+        (quiet.get("recipient_waiting_on"), quiet.get("hint")),
+        (None, None),
+        "active goal overriding Wait with Continue must not emit recipient_waiting_on: {quiet}"
+    );
+    assert_eq!(
+        state.agent_messages.last().unwrap().recipient_waiting_on,
+        None,
+        "persisted receipt must not record stale waiting feedback"
+    );
+
+    // Reconciliation indeed continues Cass under the goal rather than installing Wait.
+    crate::bots::reconcile_at_ms(&mut state, now()).unwrap();
+    assert_eq!(
+        state
+            .bots
+            .supervisor()
+            .waiting_topics(&control_bot::BotId(cass.clone())),
+        None
+    );
+    assert_eq!(wakes(&state, &cass).len(), 1, "active goal continued the bot");
+}

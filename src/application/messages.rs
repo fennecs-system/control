@@ -124,7 +124,7 @@ fn recipient_waiting_on(
     if active {
         return None;
     }
-    let topics = state.bots.waiting_topics(session, state.runs)?;
+    let topics = state.bots.waiting_topics(session, state.runs, state.observations)?;
     let conversation = format!("conversation:{}", session.id);
     if topics.iter().any(|topic| topic == &conversation) {
         return None;
@@ -138,6 +138,7 @@ pub(crate) struct View<'a> {
     pub services: &'a [Service],
     pub sent: &'a [Sent],
     pub bots: &'a Bots,
+    pub observations: &'a crate::observe::Observations,
 }
 pub(crate) struct Edit<'a> {
     pub runs: &'a mut crate::application::runs::Runs,

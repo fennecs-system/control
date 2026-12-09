@@ -218,6 +218,41 @@ pub(super) fn pending_publication<'a>(
     Some((working, !later_input))
 }
 
+/// Result of bending a handoff's disposition through an active goal's `Steer`,
+/// shared by reconciliation and `Bots::waiting_topics` so a goal forcing
+/// `Steer::Continue` never reports an unreconciled `Wait` as active.
+pub(super) enum EffectiveDisposition<'a> {
+    Continue,
+    Wait {
+        topics: &'a [String],
+        recheck_seconds: Option<u32>,
+    },
+    Done,
+}
+pub(super) fn effective_disposition<'a>(
+    disposition: &'a control_context::turn_mailbox::Disposition,
+    steer: crate::goal::Steer,
+) -> EffectiveDisposition<'a> {
+    use crate::goal::Steer;
+    use control_context::turn_mailbox::Disposition;
+    match (disposition, steer) {
+        (_, Steer::Continue) | (Disposition::Continue, Steer::Keep) => EffectiveDisposition::Continue,
+        (
+            Disposition::Wait {
+                topics,
+                recheck_seconds,
+            },
+            Steer::Keep | Steer::Park,
+        ) => EffectiveDisposition::Wait {
+            topics: topics.as_slice(),
+            recheck_seconds: *recheck_seconds,
+        },
+        (Disposition::Done, Steer::Keep | Steer::Park) | (Disposition::Continue, Steer::Park) => {
+            EffectiveDisposition::Done
+        }
+    }
+}
+
 pub(super) fn workspace_head<'a>(
     chat: &'a crate::chat::Session,
     action: identity::Action,
@@ -607,22 +642,17 @@ pub(super) fn reconcile_with_wake_at(
             }
         }
         if *resume {
-            use crate::goal::Steer;
-            use control_context::turn_mailbox::Disposition;
             // A goal bends the handoff's disposition through the same
             // continuation, so a turn end issues at most one.
-            match (&working.disposition, crate::goal::turn_ended(state, chat, &working.run)) {
-                (_, Steer::Continue) | (Disposition::Continue, Steer::Keep) => {
+            match effective_disposition(&working.disposition, crate::goal::turn_ended(state, chat, &working.run)) {
+                EffectiveDisposition::Continue => {
                     select_wait(state, chat, &[], Now(now), &mut effects);
                     effects.extend(state.bots.supervisor.step(Event::Continue(bot(chat)), Now(now)));
                 }
-                (
-                    Disposition::Wait {
-                        topics,
-                        recheck_seconds,
-                    },
-                    Steer::Keep | Steer::Park,
-                ) => {
+                EffectiveDisposition::Wait {
+                    topics,
+                    recheck_seconds,
+                } => {
                     let topics = select_wait(state, chat, topics, Now(now), &mut effects);
                     // A recheck is a fallback: each consecutive turn it alone
                     // woke doubles it (up to eight times) until an event arrives.
@@ -647,7 +677,7 @@ pub(super) fn reconcile_with_wake_at(
                         Now(now),
                     ));
                 }
-                (Disposition::Done, Steer::Keep | Steer::Park) | (Disposition::Continue, Steer::Park) => {
+                EffectiveDisposition::Done => {
                     select_wait(state, chat, &[], Now(now), &mut effects);
                 }
             }

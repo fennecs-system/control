@@ -433,6 +433,46 @@ pub(crate) fn command(state: &mut crate::State, chat: &str, option: &str) -> Res
     Ok(reply)
 }
 
+/// Pure read-only evaluation of a bot's goal on a completed turn `run`, shared
+/// by `turn_ended` and `bots::waiting_topics` so both agree on whether an
+/// active goal overrides a published `Disposition::Wait`.
+fn evaluate(
+    bots: &crate::bots::Bots,
+    runs: &crate::runtime::Runs,
+    observations: &crate::observe::Observations,
+    session: &crate::chat::Session,
+    run: &str,
+) -> Option<(Decision, Turn, Reading)> {
+    let goal = session.goal.as_deref()?;
+    let found = runs.get(run)?;
+    let attempt = found.attempts.last()?;
+    let turn = Turn {
+        tool_calls: attempt.tool_calls,
+    };
+    let persistent = found
+        .chat_id
+        .as_deref()
+        .is_some_and(|chat| bots.continuation_enabled(chat));
+    let budget = Budget {
+        elapsed_seconds: attempt.elapsed_ms / 1000,
+        limit_seconds: crate::attempt_control::limit(attempt, persistent),
+    };
+    let reading = goal.check.read(crate::observe::observed(observations, &session.id));
+    decide(goal, turn, reading, budget).map(|decision| (decision, turn, reading))
+}
+
+/// Pure read-only projection of how `session`'s active goal will steer `run`
+/// when reconciled (`Steer::Keep` when there is no active goal decision).
+pub(crate) fn peek_steer(
+    bots: &crate::bots::Bots,
+    runs: &crate::runtime::Runs,
+    observations: &crate::observe::Observations,
+    session: &crate::chat::Session,
+    run: &str,
+) -> Steer {
+    evaluate(bots, runs, observations, session, run).map_or(Steer::Keep, |(decision, ..)| decision.steer())
+}
+
 /// Decides the goal of bot `chat` whose turn `run` just published, and
 /// performs the decision: a notice when it is met or stops, a notice and a
 /// design question to the operator when it parks. Returns how the decision
@@ -441,20 +481,13 @@ pub(crate) fn turn_ended(state: &mut crate::State, chat: &str, run: &str) -> Ste
     let Some(index) = state.chats.iter().position(|session| session.id == chat) else {
         return Steer::Keep;
     };
-    let decided = state.chats[index].goal.as_deref().and_then(|goal| {
-        let found = state.runtime.runs.get(run)?;
-        let attempt = found.attempts.last()?;
-        let turn = Turn {
-            tool_calls: attempt.tool_calls,
-        };
-        let budget = Budget {
-            elapsed_seconds: attempt.elapsed_ms / 1000,
-            limit_seconds: crate::attempt_control::deadline(state, found, attempt),
-        };
-        let reading = goal.check.read(crate::observe::observed(&state.observations, chat));
-        decide(goal, turn, reading, budget).map(|decision| (decision, turn, reading))
-    });
-    let Some((decision, turn, reading)) = decided else {
+    let Some((decision, turn, reading)) = evaluate(
+        &state.bots,
+        &state.runtime.runs,
+        &state.observations,
+        &state.chats[index],
+        run,
+    ) else {
         return Steer::Keep;
     };
     let session = &mut state.chats[index];

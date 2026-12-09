@@ -478,6 +478,12 @@ impl Bots {
                 .definitions()
                 .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Permanent)
     }
+    /// Whether `chat` has permanent bot continuation enabled.
+    pub(crate) fn continuation_enabled(&self, chat: &str) -> bool {
+        self.supervisor
+            .definitions()
+            .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Permanent)
+    }
     /// Whether `chat`'s bot is paused by the operator.
     pub(crate) fn paused(&self, chat: &str) -> bool {
         self.supervisor.paused(&bot(chat))
@@ -486,12 +492,14 @@ impl Bots {
     /// formatted as `"kind:name"` (`None` when not waiting, paused, or stopped;
     /// `Some(vec![])` for an open wait). Checks the supervisor's active wait
     /// first, falling back to an unreconciled published `Disposition::Wait`
-    /// handoff so messages sent before the next reconcile pass see the same
+    /// handoff that reconciliation will admit (including active-goal override
+    /// checks) so messages sent before the next reconcile pass see the same
     /// wait state.
     pub(crate) fn waiting_topics(
         &self,
         session: &crate::application::conversations::Session,
         runs: &crate::runtime::Runs,
+        observations: &crate::observe::Observations,
     ) -> Option<Vec<String>> {
         let chat = session.id.as_str();
         if !self.persists(chat) || self.paused(chat) {
@@ -509,9 +517,10 @@ impl Bots {
         if !resume {
             return None;
         }
-        match &working.disposition {
-            control_context::turn_mailbox::Disposition::Wait { topics, .. } => Some(topics.clone()),
-            _ => None,
+        let steer = crate::goal::peek_steer(self, runs, observations, session, &working.run);
+        match reconciler::effective_disposition(&working.disposition, steer) {
+            reconciler::EffectiveDisposition::Wait { topics, .. } => Some(topics.to_vec()),
+            reconciler::EffectiveDisposition::Continue | reconciler::EffectiveDisposition::Done => None,
         }
     }
 }
@@ -623,11 +632,7 @@ pub(crate) fn may_start(state: &State, run: &crate::runtime::Run) -> bool {
     })
 }
 pub(crate) fn continuation_enabled(state: &State, chat: &str) -> bool {
-    state
-        .bots
-        .supervisor
-        .definitions()
-        .any(|definition| definition.chat.0 == chat && definition.restart == Restart::Permanent)
+    state.bots.continuation_enabled(chat)
 }
 /// Host-owned subscriptions a handoff may narrow while idle. Working notes
 /// cannot create subscriptions, resource access or a new timer authority.
