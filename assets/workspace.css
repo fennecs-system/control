@@ -53,6 +53,8 @@
 .project-picker summary{cursor:pointer;color:var(--muted)}
 .project-picker summary:hover,.project-picker summary:focus-visible{color:var(--purple)}
 .project-picker p{margin:8px 0;color:var(--muted);max-width:78ch}
+.project-picker [role=alert]:not([hidden]),.requests-panel [role=alert]:not([hidden]){color:var(--alert-purple,#9f7fd9);border:1px solid #7a56b855;border-radius:3px;background:#7a56b814;padding:6px 10px}
+.conversation [role=alert]:not([hidden]),.transcript [role=alert]:not([hidden]){color:var(--alert-purple,#9f7fd9)}
 .project-picker label{margin:10px 0;font:inherit;color:var(--muted)}
 .project-picker input{padding:7px 9px;border-radius:0;font:inherit}
 .project-picker button{appearance:none;background:var(--purple);color:#171121;border:1px solid var(--purple);border-radius:0;padding:6px 10px;font:inherit;line-height:1.4}

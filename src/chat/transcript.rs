@@ -179,6 +179,7 @@ struct Project {
 }
 enum ProjectPart {
     Importing,
+    ApprovedPendingTurn,
     Requested,
     Panel(String),
 }
@@ -287,6 +288,8 @@ pub fn transcript(state: &State, id: &str) -> Result<Transcript, &'static str> {
                 part: if session.project.as_ref().is_some_and(|p| p.pending || p.grant.is_none()) {
                     if crate::projects::importing(id).is_some() {
                         ProjectPart::Importing
+                    } else if session.project.as_ref().is_some_and(|p| p.approved_pending_turn) {
+                        ProjectPart::ApprovedPendingTurn
                     } else {
                         ProjectPart::Requested
                     }
@@ -498,6 +501,9 @@ fn render_project_part(part: &ProjectPart, html: &mut String) {
     match part {
         ProjectPart::Importing => {
             html.push_str("<p class='message-status' role='status'>Importing folder… · see Requests</p>");
+        }
+        ProjectPart::ApprovedPendingTurn => {
+            html.push_str("<p class='message-status' role='status'>Approved · mounting after current turn</p>");
         }
         ProjectPart::Requested => {
             html.push_str("<p class='message-status'>Folder request · see Requests</p>");

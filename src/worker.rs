@@ -167,6 +167,9 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                     for follower in crate::watches::reconcile(&state) {
                         let _ = runs.run(follower);
                     }
+                    for import in crate::projects::start_deferred(&state, crate::storage::submit) {
+                        let _ = runs.run(import);
+                    }
                 }
                 if triggered {
                     crate::providers::accounts::refresh(&state);

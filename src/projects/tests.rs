@@ -1843,3 +1843,272 @@ fn copy_tree_and_working_copy_bound_open_fds_across_300_sibling_subdirs() {
     assert!(!working_dest.join("shards/escape-link").exists());
     assert!(!working_dest.join(".git").exists());
 }
+
+#[test]
+fn approving_folder_while_turn_is_running_defers_persists_and_mounts_after_turn() {
+    let fixture = Fixture::new();
+    let folder = fixture.0.join("bench-repo");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("Cargo.toml"), "[package]\nname = \"bench\"\n").unwrap();
+
+    let mut initial = State::default();
+    let id = crate::chat::create(&mut initial);
+    crate::chat::send(&mut initial, &id, "First turn", "test").unwrap();
+    initial.runtime.runs[0].status = RunStatus::Running;
+    // Queue a fresh follow-up turn behind the running turn (Queue mode).
+    initial.chats[0].queue_mode = true;
+    crate::chat::send(&mut initial, &id, "Second turn using folder", "test").unwrap();
+    assert_eq!(initial.runtime.runs[1].status, RunStatus::Queued);
+    crate::chat::send(&mut initial, &id, &format!("/open {}", folder.display()), "test").unwrap();
+
+    let shared = crate::store::Store::new(initial);
+    let page = format!("/dm/{id}/project");
+    let request = pending_request(&shared);
+
+    // Save failure while deferring rolls back atomically.
+    let unsaved = exchange(
+        &shared,
+        "POST",
+        &page,
+        "",
+        &format!("request={request}&approve=yes&response=json"),
+        refused,
+    );
+    assert!(
+        unsaved.starts_with("HTTP/1.1 400") && unsaved.contains("Could not save"),
+        "{unsaved}"
+    );
+    assert!(
+        !shared.guard().unwrap().chats[0]
+            .project
+            .as_ref()
+            .unwrap()
+            .approved_pending_turn
+    );
+
+    // Approving while a turn is Running succeeds immediately and queues mount after turn.
+    let accepted = exchange(
+        &shared,
+        "POST",
+        &page,
+        "",
+        &format!("request={request}&approve=yes&response=json"),
+        durable,
+    );
+    assert!(
+        accepted.starts_with("HTTP/1.1 200") && accepted.ends_with("{\"ok\":true}"),
+        "must not reject with 'Cancel or finish pending work': {accepted}"
+    );
+    assert!(importing(&id).is_none(), "must not mutate workspace mid-turn");
+
+    // Repeated approval click while still running is an idempotent no-op.
+    let repeated = exchange(
+        &shared,
+        "POST",
+        &page,
+        "",
+        &format!("request={request}&approve=yes&response=json"),
+        durable,
+    );
+    assert!(
+        repeated.starts_with("HTTP/1.1 200") && repeated.ends_with("{\"ok\":true}"),
+        "{repeated}"
+    );
+
+    // Persists across save/load, renders clear UI status, and stops nagging gates/pending_requests.
+    {
+        let state = shared.guard().unwrap();
+        let project = state.chats[0].project.as_ref().unwrap();
+        assert!(project.approved_pending_turn && project.needs_approval() && project.error.is_none());
+
+        let roundtrip: State = serde_json::from_slice(&serde_json::to_vec(&*state).unwrap()).unwrap();
+        assert!(
+            roundtrip.chats[0]
+                .project
+                .as_ref()
+                .is_some_and(|p| p.approved_pending_turn && p.request == request)
+        );
+
+        let requests_html = crate::chat::requests(&state, &id).unwrap();
+        assert!(
+            requests_html.contains(&format!("data-transcript-key='project-{request}-deferred'")),
+            "{requests_html}"
+        );
+        assert!(requests_html.contains("Folder approved"), "{requests_html}");
+        assert!(
+            requests_html.contains("Approved · mounting after current turn"),
+            "{requests_html}"
+        );
+        assert!(!requests_html.contains("Trust folder and open"), "{requests_html}");
+        assert!(requests_html.contains("name='dismiss'"), "{requests_html}");
+
+        let transcript_html = crate::chat::transcript(&state, &id).unwrap().render();
+        assert!(
+            transcript_html.contains("Approved · mounting after current turn"),
+            "{transcript_html}"
+        );
+
+        assert!(
+            crate::chat::pending_requests(&state).as_array().unwrap().is_empty(),
+            "already-approved deferred folder should not keep attention dot / pending_requests open"
+        );
+    }
+
+    // Standalone GET /dm/{id}/project auto-refreshes while waiting on the active turn.
+    let waiting_page = exchange(&shared, "GET", &page, &format!("importing={request}"), "", durable);
+    assert!(
+        waiting_page.starts_with("HTTP/1.1 200")
+            && waiting_page.contains("http-equiv='refresh'")
+            && waiting_page.contains("Approved · mounting after current turn"),
+        "{waiting_page}"
+    );
+
+    // While turn 1 is still Running, start_deferred starts nothing.
+    assert!(start_deferred(&shared, durable).is_empty());
+
+    // Turn 1 finishes: scheduler holds turn 2 until the deferred folder mounts!
+    {
+        let mut state = shared.guard().unwrap();
+        state.runtime.runs[0].status = RunStatus::Completed;
+        assert_eq!(
+            crate::scheduler::next_in(&state),
+            None,
+            "fresh queued turn must wait for approved folder to mount"
+        );
+    }
+
+    // Dispatcher hook starts the deferred import cleanly once the active turn ends.
+    let jobs = start_deferred(&shared, durable);
+    assert_eq!(jobs.len(), 1);
+    let spawner = crate::test_support::threads();
+    for job in jobs {
+        spawner.run(job).unwrap();
+    }
+    wait_for_import(&id);
+
+    // Folder is now mounted and turn 2 is eligible to launch with /workspace/bench-repo.
+    let state = shared.guard().unwrap();
+    let project = state.chats[0].project.as_ref().unwrap();
+    assert!(!project.needs_approval() && !project.approved_pending_turn && project.error.is_none());
+    assert_eq!(project.mounts.len(), 1);
+    assert_eq!(project.mounts[0].name, "bench-repo");
+    let seed = root()
+        .unwrap()
+        .join("grants")
+        .join(project.grant.as_ref().unwrap())
+        .join("seed");
+    assert!(seed.join("bench-repo/Cargo.toml").exists());
+    assert_eq!(
+        crate::scheduler::next_in(&state),
+        Some(1),
+        "queued follow-up turn unlocks immediately after folder mounts"
+    );
+}
+
+#[test]
+fn deferred_folder_approval_can_be_dismissed_and_clears_on_import_failure() {
+    let fixture = Fixture::new();
+    let folder = fixture.source();
+    fs::write(folder.join("code.txt"), "ok").unwrap();
+
+    // 1) Approve via operator/MCP gate path while Running, then dismiss before turn finishes.
+    let mut initial = State::default();
+    let id = crate::chat::create(&mut initial);
+    crate::chat::send(&mut initial, &id, "Active work", "test").unwrap();
+    initial.runtime.runs[0].status = RunStatus::Running;
+    crate::chat::send(&mut initial, &id, &format!("/open {}", folder.display()), "test").unwrap();
+    let shared = crate::store::Store::new(initial);
+    let request_id = pending_request(&shared);
+
+    let mut effects = Vec::new();
+    let deferred = approve_operator(&shared, &id, &request_id, durable, &mut effects).unwrap();
+    assert!(deferred, "approval during Running turn must report deferred");
+    assert!(effects.is_empty(), "no background copy while turn is active");
+    assert!(
+        shared.guard().unwrap().chats[0]
+            .project
+            .as_ref()
+            .unwrap()
+            .approved_pending_turn
+    );
+
+    let dismissed = dismiss_operator(&shared, &id, &request_id, durable).unwrap();
+    assert_eq!(dismissed, DISMISSED);
+    assert!(shared.guard().unwrap().chats[0].project.is_none());
+    shared.guard().unwrap().runtime.runs[0].status = RunStatus::Completed;
+    assert!(start_deferred(&shared, durable).is_empty());
+
+    // 2) Deferred approval of a missing path clears approved_pending_turn on failure so it never loops.
+    let missing = fixture.0.join("missing-later");
+    {
+        let mut state = shared.guard().unwrap();
+        state.runtime.runs[0].status = RunStatus::Running;
+        request(&mut state, &id, missing.to_str().unwrap(), AGENT).unwrap();
+    }
+    let missing_req = pending_request(&shared);
+    let mut effects = Vec::new();
+    assert!(approve_operator(&shared, &id, &missing_req, durable, &mut effects).unwrap());
+    assert!(effects.is_empty());
+
+    shared.guard().unwrap().runtime.runs[0].status = RunStatus::Completed;
+    let jobs = start_deferred(&shared, durable);
+    assert_eq!(jobs.len(), 1);
+    let spawner = crate::test_support::threads();
+    for job in jobs {
+        spawner.run(job).unwrap();
+    }
+    wait_for_import(&id);
+
+    let state = shared.guard().unwrap();
+    let project = state.chats[0].project.as_ref().unwrap();
+    assert!(project.error.is_some(), "missing folder error must be recorded");
+    assert!(
+        !project.approved_pending_turn,
+        "failed deferred import must clear approved_pending_turn to avoid retry loops"
+    );
+    let requests_html = crate::chat::requests(&state, &id).unwrap();
+    assert!(
+        requests_html.contains("role='alert'") && requests_html.contains("Trust folder and open"),
+        "{requests_html}"
+    );
+    drop(state);
+    assert!(
+        start_deferred(&shared, durable).is_empty(),
+        "failed import must not auto-retry without operator action"
+    );
+}
+
+#[test]
+fn folder_and_request_error_alerts_use_darker_purple_palette() {
+    let style = include_str!("../../assets/style.css");
+    let runtime = include_str!("../../assets/runtime.css");
+    let workspace = include_str!("../../assets/workspace.css");
+
+    assert!(
+        style.contains("--alert-purple:#9f7fd9"),
+        "style.css should define darker purple alert token"
+    );
+    assert!(
+        runtime.contains(".save-error{padding:16px;border:1px solid #7a56b855;background:#7a56b814;color:var(--alert-purple,#9f7fd9)}"),
+        "runtime.css .save-error should use darker purple palette"
+    );
+    assert!(
+        !runtime.contains("#e8c0a0"),
+        "runtime.css .save-error must no longer use orange error ink"
+    );
+    assert!(
+        workspace.contains(".project-picker [role=alert]:not([hidden]),.requests-panel [role=alert]:not([hidden]){color:var(--alert-purple,#9f7fd9);border:1px solid #7a56b855;border-radius:3px;background:#7a56b814;padding:6px 10px}"),
+        "workspace.css should style folder/request alerts in darker purple"
+    );
+
+    let mut state = State::default();
+    let id = crate::chat::create(&mut state);
+    request(&mut state, &id, "/nonexistent/folder", AGENT).unwrap();
+    state.chats[0].project.as_mut().unwrap().error = Some("No such file or directory (os error 2)".into());
+    let rendered = crate::chat::requests(&state, &id).unwrap();
+    assert!(
+        rendered.contains("<p role='alert'>No such file or directory (os error 2)</p>"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("style="), "zero inline styles allowed: {rendered}");
+}
