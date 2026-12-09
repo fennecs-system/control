@@ -3142,8 +3142,76 @@ fn bot_request_missing_wake_source_message_never_suggests_disabled_timers() {
         "{unlinked_no_timers}"
     );
 
-    // With timers gene enabled, mentioning every_minutes is valid.
+    // With timers gene enabled and unlinked room, mentioning every_minutes is valid.
     state.chats[0].lenses = Some(vec!["timers".into()]);
     let unlinked_timers = req(&mut state, "unlinked-timers");
     assert!(unlinked_timers.contains("every_minutes"), "{unlinked_timers}");
+
+    // With timers gene enabled and a linked room, suggest room=true, every_minutes, or a watch.
+    state.chats.iter_mut().find(|c| c.id == child).unwrap().room = Some(format!("general/{}", state.chats[0].id));
+    let linked_timers = req(&mut state, "linked-timers");
+    assert!(
+        linked_timers.contains("room=true") && linked_timers.contains("every_minutes"),
+        "{linked_timers}"
+    );
+
+    // Passing room=true on a room-linked chat without timers succeeds cleanly.
+    state.chats[0].lenses = Some(vec!["swarm".into()]);
+    let ok = handle(
+        &mut state,
+        &AttemptRef {
+            run: &run,
+            generation: &generation,
+            nonce: "linked-room-true",
+        },
+        BotCall::Request {
+            chat_id: child.clone(),
+            every_minutes: None,
+            room: true,
+        },
+        |_| Ok(()),
+    )
+    .expect("room=true on room-linked chat succeeds without timers");
+    assert_eq!(ok["decision"], "pending");
+    assert_eq!(ok["room"], true);
+
+    // Antibody observer without timers gene on the root may still bypass the non-advisor wake-source error.
+    let mut ab_state = State::default();
+    let ab_root = crate::chat::create(&mut ab_state);
+    ab_state.chats[0].lenses = Some(vec!["antibody".into()]);
+    crate::chat::send(&mut ab_state, &ab_root, "Patrol", "test").unwrap();
+    let ab_run = ab_state.runtime.runs[0].id().as_str().to_owned();
+    ab_state.runtime.runs[0].status = RunStatus::Running;
+    ab_state.runtime.runs[0].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("ab-attempt".into()),
+        ..Default::default()
+    });
+    let ab_child = crate::chat::create(&mut ab_state);
+    ab_state.chats.last_mut().unwrap().parent_chat = Some(ab_root.clone());
+    crate::chat::send(&mut ab_state, &ab_child, "Observe node", "test").unwrap();
+    let ab_bundle = crate::personas::capture(&ab_state.personas, &ab_state.documents, "antibody").unwrap();
+    ab_state.runtime.runs.last_mut().unwrap().persona = Some(crate::delegation::Persona {
+        role: crate::delegation::Role::Judge,
+        root: ab_root.clone(),
+        depth: 1,
+        parent: Some(ab_root),
+        bundle: Some(Box::new(ab_bundle)),
+    });
+    let ab_ok = handle(
+        &mut ab_state,
+        &AttemptRef {
+            run: &ab_run,
+            generation: "ab-attempt",
+            nonce: "ab-req",
+        },
+        BotCall::Request {
+            chat_id: ab_child,
+            every_minutes: Some(15),
+            room: false,
+        },
+        |_| Ok(()),
+    )
+    .expect("antibody observer allows its patrol interval without root timers gene");
+    assert_eq!(ab_ok["decision"], "pending");
+    assert_eq!(ab_ok["every_minutes"], 15);
 }

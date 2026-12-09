@@ -1834,10 +1834,10 @@ pub fn pending_requests(state: &State) -> Value {
     Waiting::of(state, crate::design::UnixSeconds::now()).authorized()
 }
 /// Every `(chat_id, request_actor)` with an actionable pending operator decision
-/// (waiting question, bot/port approval, knowledge proposal, grant, or folder
-/// `/open`), matching the DM Requests panel (`Requests::of`). Informational
-/// `intel::Notice` entries (such as auto-approval notices) are excluded so the
-/// sidebar does not flash an attention dot when no action is needed.
+/// (waiting question, bot/port approval, knowledge proposal, grant, or
+/// unapproved folder `/open`). Excludes passive `intel::Notice` entries (such
+/// as auto-approval notices) and already-approved deferred folders so the
+/// sidebar attention dot only flashes when operator action is required.
 pub(crate) fn pending_decision_chats(state: &State) -> impl Iterator<Item = (&str, Option<&Actor>)> {
     let waiting = state
         .runtime
