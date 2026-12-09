@@ -151,14 +151,20 @@ fn has_salient_json(map: &serde_json::Map<String, Value>, depth: usize) -> bool 
     }
     if depth > 0 {
         for value in map.values() {
-            if let Value::Object(nested) = value
-                && has_salient_json(nested, depth - 1)
-            {
+            if has_salient_value(value, depth - 1) {
                 return true;
             }
         }
     }
     false
+}
+
+fn has_salient_value(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(nested) => has_salient_json(nested, depth),
+        Value::Array(items) => depth > 0 && items.iter().any(|item| has_salient_value(item, depth - 1)),
+        _ => false,
+    }
 }
 
 fn classify_text(bytes: &[u8]) -> NotificationClass {

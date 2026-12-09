@@ -102,6 +102,8 @@ fn terminal_classifier_suppresses_intermediate_progress_and_wakes_on_terminal_an
         r#"{"outcome":"exhausted"}"#,
         r#"{"event":"job_result","result":{"status":"completed"},"step":3}"#,
         r#"{"event":"progress","data":{"urgent":true}}"#,
+        r#"{"event":"progress","data":[{"urgent":true}]}"#,
+        r#"{"status":"running","results":[{"status":"failed"}]}"#,
         r#"{"type":"heartbeat","detail":{"error":"disk full"}}"#,
         r#"{"status":"running","meta":{"exit_code":137}}"#,
         "URGENT: gateway unreachable",
