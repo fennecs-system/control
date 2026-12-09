@@ -11,7 +11,7 @@ mod tools;
 use crate::store::Store;
 use crate::watch_frame::{Event, Frame};
 use control_effect::spawn::Start;
-pub use policy::WakePolicy;
+pub use policy::{WakeMode, WakePolicy};
 pub use salience::Salience;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -71,6 +71,10 @@ impl Notifications {
     }
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Watch {
     /// Runner ID and bot topic name.
@@ -83,11 +87,17 @@ pub struct Watch {
     pub command: String,
     pub stopped: bool,
     #[serde(default)]
+    pub wake_mode: WakeMode,
+    #[serde(default)]
     pub wake_policy: WakePolicy,
     #[serde(default)]
     pub notification_channel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<Box<Notifications>>,
+    /// Notifications suppressed by `wake_mode` when no custom `salience` filter
+    /// is declared; still spooled and readable via `control_watch_events`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub suppressed_notifications: u64,
     /// Declared notification filter and its bounded state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub salience: Option<Box<Salience>>,
@@ -155,7 +165,7 @@ impl Watch {
         value
     }
     pub(crate) fn summary(&self) -> serde_json::Value {
-        serde_json::json!({"watch_id":self.id,"name":self.name,"service_id":self.service,"service_generation":self.generation,"created_by":self.created_by,"wake_policy":self.wake_policy,"salience":self.salience.as_ref().map(|s| s.summary()),"notification_channel":self.notification_channel.then(|| serde_json::json!({"fd":3,"max_bytes":crate::watch_frame::MAX_LINE})),"restart":if self.permanent {"permanent"} else {"transient"},"active":self.active(),"stopped":self.stopped,"cursor":self.seen,"last_exit":self.last_exit,"pending_source_gap":self.gap})
+        serde_json::json!({"watch_id":self.id,"name":self.name,"service_id":self.service,"service_generation":self.generation,"created_by":self.created_by,"wake_mode":self.wake_mode,"wake_policy":self.wake_policy,"salience":self.salience.as_ref().map(|s| s.summary()),"suppressed_notifications":self.suppressed_notifications,"notification_channel":self.notification_channel.then(|| serde_json::json!({"fd":3,"max_bytes":crate::watch_frame::MAX_LINE})),"restart":if self.permanent {"permanent"} else {"transient"},"active":self.active(),"stopped":self.stopped,"cursor":self.seen,"last_exit":self.last_exit,"pending_source_gap":self.gap})
     }
     #[cfg(test)]
     pub(crate) fn observe_for_test(&mut self, seq: u64, exit: Option<i32>) {
@@ -195,7 +205,10 @@ impl Watch {
         match &frame.event {
             Event::Line(line) => {
                 self.line_seq = frame.seq;
-                if !self.notification_channel && self.wake_policy.admits(line) {
+                if self
+                    .wake_mode
+                    .admits_line(&self.wake_policy, self.notification_channel, line)
+                {
                     self.lines = self.lines.saturating_add(1);
                     self.wake_seq = Some(frame.seq);
                     if self.recent.len() == 5 {
@@ -208,14 +221,19 @@ impl Watch {
             Event::Notification(payload) => {
                 // A hold that fell due before this event wakes first, in order.
                 self.release(now);
-                if self
-                    .salience
-                    .as_deref_mut()
-                    .is_none_or(|salience| salience.admits(frame.seq, payload, now))
-                {
+                let admits = match self.wake_mode {
+                    WakeMode::ExitOnly => false,
+                    WakeMode::Terminal | WakeMode::All => match self.salience.as_deref_mut() {
+                        Some(salience) => salience.admits(frame.seq, payload, now),
+                        None => self.wake_mode.admits_notification(payload),
+                    },
+                };
+                if admits {
                     self.notifications
                         .get_or_insert_with(Default::default)
                         .wake(frame.seq, String::from_utf8_lossy(payload).chars().take(200).collect());
+                } else if self.salience.is_none() {
+                    self.suppressed_notifications = self.suppressed_notifications.saturating_add(1);
                 }
             }
             Event::Exit {

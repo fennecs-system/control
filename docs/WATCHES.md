@@ -20,6 +20,16 @@ list short and the policy in one place. A chat can run up to 8 active watches.
 `restart=transient` runs finite work once. No task deadline applies. Settings are
 captured at creation; start a new watch to change them.
 
+`wake` sets the watch's wake salience policy:
+
+| `wake` | Wakes on |
+| --- | --- |
+| `"terminal"` (default) | Process exits, source gaps, terminal outcomes (`completed`/`failed`/crash) and explicit urgent/escalation notifications. Routine intermediate progress heartbeats stay spooled and readable via `control_watch_events` without waking the model. |
+| `"exit_only"` | Process exits and source gaps only — never stdout/stderr lines or FD 3 notifications. Use for persistent infrastructure daemons, gateways and servers. |
+| `"all"` | Explicit opt-in preserving legacy wake-on-every-notification behavior (and every stdout line when `notifications=false` without `wake_policy`). |
+
+Booleans `true`/`false` remain accepted for one-shot arming of non-bot chats (using `"terminal"` salience).
+
 When one attempt has issued five commands to the same service and no routine runs
 there, the fifth exec result carries a one-line `hint` suggesting one. It appears
 once per attempt and service and changes nothing else

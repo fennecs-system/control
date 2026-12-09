@@ -134,6 +134,99 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
     assert!(invalid.to_string().starts_with("Invalid salience"), "{invalid}");
     let unknown = decode("control_watch_start", &json!({"service_id":"svc","name":"prices","command":"feed","notifications":true,"salience":{"rules":[[{"kind":"summarise"}]]}})).err().unwrap();
     assert!(unknown.to_string().contains("summarise"), "{unknown}");
+
+    // Typed wake salience modes: terminal (default), exit_only, all, plus boolean compatibility.
+    assert!(matches!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"gw","command":"./gw","wake":"exit_only"})
+        )
+        .unwrap(),
+        WatchCall::Start {
+            wake: true,
+            wake_mode: WakeMode::ExitOnly,
+            wake_policy: WakePolicy::ExitOnly {},
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"job","command":"./job","notifications":true})
+        )
+        .unwrap(),
+        WatchCall::Start {
+            wake: true,
+            wake_mode: WakeMode::Terminal,
+            wake_policy: WakePolicy::ExitOnly {},
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"job","command":"./job","notifications":true,"wake":"terminal"})
+        )
+        .unwrap(),
+        WatchCall::Start {
+            wake: true,
+            wake_mode: WakeMode::Terminal,
+            wake_policy: WakePolicy::ExitOnly {},
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"feed","command":"./feed","notifications":true,"wake":"all"})
+        )
+        .unwrap(),
+        WatchCall::Start {
+            wake: true,
+            wake_mode: WakeMode::All,
+            wake_policy: WakePolicy::ExitOnly {},
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"raw","command":"tail -F log","wake":"all"})
+        )
+        .unwrap(),
+        WatchCall::Start {
+            wake: true,
+            wake_mode: WakeMode::All,
+            wake_policy: WakePolicy::AnyLine {},
+            ..
+        }
+    ));
+    // Contradictory combinations and invalid wake values are rejected clearly.
+    assert!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"gw","command":"./gw","wake":"exit_only","wake_policy":{"kind":"any_line"}})
+        )
+        .is_err()
+    );
+    assert!(
+        decode(
+            "control_watch_start",
+            &json!({"service_id":"svc","name":"gw","command":"./gw","notifications":true,"wake":"exit_only","salience":salience})
+        )
+        .is_err()
+    );
+    let bad_wake = decode(
+        "control_watch_start",
+        &json!({"service_id":"svc","name":"gw","command":"./gw","wake":"verbose"}),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        bad_wake.contains("exit_only") && bad_wake.contains("Example: control_watch_start"),
+        "{bad_wake}"
+    );
 }
 
 #[test]

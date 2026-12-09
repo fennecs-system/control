@@ -10,9 +10,11 @@ fn watch() -> Watch {
         permanent: false,
         command: "tail -F log".into(),
         stopped: false,
+        wake_mode: Default::default(),
         wake_policy: Default::default(),
         notification_channel: false,
         notifications: None,
+        suppressed_notifications: 0,
         salience: None,
         created_by: None,
         seen: 0,
@@ -312,6 +314,137 @@ fn start_and_stop_return_a_brief_while_status_keeps_provenance() {
         (brief["watch_id"].as_str(), brief["active"].as_bool()),
         (Some("w-1"), Some(true))
     );
+    assert_eq!(brief["wake_mode"], serde_json::json!("terminal"));
+    assert_eq!(brief["suppressed_notifications"], serde_json::json!(0));
+}
+
+#[test]
+fn watch_serde_backwards_compatibility_defaults_wake_mode_and_suppressed_count() {
+    let mut legacy = serde_json::to_value(watch()).unwrap();
+    for key in ["wake_mode", "suppressed_notifications"] {
+        legacy.as_object_mut().unwrap().remove(key);
+    }
+    let restored: Watch = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.wake_mode, WakeMode::Terminal);
+    assert_eq!(restored.suppressed_notifications, 0);
+}
+
+#[test]
+fn exit_only_suppresses_stdout_and_notifications_while_still_waking_on_crash_and_gap() {
+    let mut daemon = Watch {
+        permanent: true,
+        wake_mode: WakeMode::ExitOnly,
+        wake_policy: WakePolicy::AnyLine {},
+        notification_channel: false,
+        ..watch()
+    };
+    for seq in 1..=10 {
+        assert!(daemon.observe(&Frame {
+            seq,
+            event: Event::Line(format!("gateway request {seq} 200 OK").into_bytes()),
+        }));
+    }
+    assert!(daemon.observe(&Frame {
+        seq: 11,
+        event: Event::Notification(br#"{"status":"completed","urgent":true}"#.to_vec()),
+    }));
+    assert_eq!(daemon.lines, 0, "exit_only suppresses stdout lines");
+    assert_eq!(
+        daemon.pending_notifications(),
+        0,
+        "exit_only suppresses even urgent notifications"
+    );
+    assert_eq!(daemon.suppressed_notifications, 1);
+    assert_eq!(daemon.seen, 11);
+
+    // Source gap still wakes.
+    assert!(daemon.observe(&Frame {
+        seq: 15,
+        event: Event::Line(b"after gap".to_vec()),
+    }));
+    assert_eq!(daemon.gap, Some(Gap { after: 11, through: 14 }));
+    assert_eq!(daemon.lines, 0);
+
+    // Crash / exit still wakes.
+    daemon.observe_for_test(16, Some(137));
+    assert_eq!(daemon.exits.len(), 1);
+    assert_eq!(daemon.exits[0].code, Some(137));
+}
+
+#[test]
+fn terminal_default_suppresses_progress_heartbeats_while_waking_on_terminal_urgent_and_exit() {
+    let mut routine = Watch {
+        notification_channel: true,
+        wake_mode: WakeMode::Terminal,
+        wake_policy: WakePolicy::ExitOnly {},
+        ..watch()
+    };
+    let frames = vec![
+        Frame {
+            seq: 1,
+            event: Event::Notification(br#"{"status":"running","progress":25}"#.to_vec()),
+        },
+        Frame {
+            seq: 2,
+            event: Event::Notification(br#"{"type":"heartbeat","uptime_s":30}"#.to_vec()),
+        },
+        Frame {
+            seq: 3,
+            event: Event::Notification(b"progress: 50%".to_vec()),
+        },
+    ];
+    for frame in &frames {
+        assert!(routine.observe(frame));
+    }
+    assert_eq!(
+        (routine.pending_notifications(), routine.suppressed_notifications),
+        (0, 3),
+        "intermediate progress heartbeats do not wake"
+    );
+    // Retained in spool and readable via select_page / control_watch_events.
+    let spooled = frames.into_iter().map(|f| (f, false)).collect::<Vec<_>>();
+    assert_eq!(select_page(spooled, 0, 3, false, 200).events.len(), 3);
+
+    // Explicit urgent/escalation wakes immediately even on a progress event.
+    assert!(routine.observe(&Frame {
+        seq: 4,
+        event: Event::Notification(br#"{"event":"progress","urgent":true,"msg":"rate limited"}"#.to_vec()),
+    }));
+    assert_eq!(routine.pending_notifications(), 1);
+
+    // Terminal completion wakes.
+    assert!(routine.observe(&Frame {
+        seq: 5,
+        event: Event::Notification(br#"{"status":"completed","progress":100}"#.to_vec()),
+    }));
+    assert_eq!(routine.pending_notifications(), 2);
+
+    // Process exit wakes.
+    routine.observe_for_test(6, Some(0));
+    assert_eq!(routine.exits.len(), 1);
+    assert_eq!(routine.summary()["suppressed_notifications"], serde_json::json!(3));
+}
+
+#[test]
+fn all_mode_opts_into_waking_on_every_notification() {
+    let mut verbose = Watch {
+        notification_channel: true,
+        wake_mode: WakeMode::All,
+        wake_policy: WakePolicy::ExitOnly {},
+        ..watch()
+    };
+    for (seq, payload) in [
+        (1, br#"{"status":"running","progress":10}"#.as_slice()),
+        (2, br#"{"type":"heartbeat"}"#.as_slice()),
+        (3, b"progress: 80%".as_slice()),
+    ] {
+        assert!(verbose.observe(&Frame {
+            seq,
+            event: Event::Notification(payload.to_vec()),
+        }));
+    }
+    assert_eq!(verbose.pending_notifications(), 3);
+    assert_eq!(verbose.suppressed_notifications, 0);
 }
 
 mod profile;
