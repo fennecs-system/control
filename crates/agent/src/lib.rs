@@ -95,7 +95,7 @@ pub trait Agent: Sync {
     }
     /// Difference: its own shorter prompt for `objective` (Claude). Others
     /// get Control's shared framing.
-    fn own_prompt(&self, _objective: &str, _review_only: bool) -> Option<String> {
+    fn own_prompt(&self, _objective: &str, _review_only: bool, _improve: bool) -> Option<String> {
         None
     }
     /// Whether the backend keeps its own session memory or controls between

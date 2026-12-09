@@ -406,10 +406,14 @@ pub(crate) fn capture(state: &State, index: usize) -> io::Result<TraceRef> {
         .filter(|id| crate::chat::valid_id(id))
         .ok_or_else(|| io::Error::other("Missing attempt identity"))?;
     let objective = crate::chat::prompt(state, run.id()).unwrap_or_else(|| run.objective.to_string());
-    let text = match run.target.backend.agent().own_prompt(&objective, attempt.review_only) {
+    let scope = crate::identity::authorize(&run.actor, run.action).map_err(io::Error::other)?;
+    let text = match run.target.backend.agent().own_prompt(
+        &objective,
+        attempt.review_only,
+        scope == crate::identity::Workspace::ControlSource,
+    ) {
         Some(own) => own,
         None => {
-            let scope = crate::identity::authorize(&run.actor, run.action).map_err(io::Error::other)?;
             let room = state
                 .chats
                 .iter()
@@ -513,12 +517,11 @@ fn project_with(
         .position(id)
         .ok_or_else(|| io::Error::other("Run has no conversation entry"))?;
     let scope = crate::identity::authorize(&run.actor, run.action).map_err(io::Error::other)?;
-    let prefix = match run
-        .target
-        .backend
-        .agent()
-        .own_prompt("", crate::delegation::is_judge(run))
-    {
+    let prefix = match run.target.backend.agent().own_prompt(
+        "",
+        crate::delegation::is_judge(run),
+        scope == crate::identity::Workspace::ControlSource,
+    ) {
         Some(own) => own,
         // Every other backend receives the same Control-owned policy text.
         None => crate::worker::render_prompt_mode("", scope, session.room.as_deref(), true, true),

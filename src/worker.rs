@@ -1594,7 +1594,7 @@ fn execute(
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
     let scope = identity::authorize(actor, action).map_err(blocked)?;
     let agent = attempt.backend.agent();
-    let own_prompt = agent.own_prompt(objective, attempt.review_only);
+    let own_prompt = agent.own_prompt(objective, attempt.review_only, scope == Workspace::ControlSource);
     let captured = if own_prompt.is_some() {
         None
     } else {
@@ -1935,9 +1935,13 @@ pub(crate) fn render_prompt_mode(
     } else {
         format!(" Room #{r}: read control_room_notifications, then acknowledge its through cursor with control_room_ack; control_room_watch wake=true requests one follow-up after this human task. Never poll in a shell loop. Posts are public: never copy private history into them.")
     }).unwrap_or_default();
-    let language = control_context::agent_policy::CODE_LANGUAGE_GUIDANCE;
+    let language = if scope == Workspace::ControlSource {
+        format!(" {}", control_context::agent_policy::CODE_LANGUAGE_GUIDANCE)
+    } else {
+        String::new()
+    };
     format!(
-        "{context} Edit files in /workspace; /tmp is scratch; prefer rg and fd. {environment}{tools}{room_context} {language} Never inspect credentials or .env files, change authority policy, deploy or contact Discord. Routine edits, builds and tests need no approval; control_design_ask is only for consequential decisions. Reply directly and briefly; report changes, checks and limits only when relevant. Objective:\n{objective}"
+        "{context} Edit files in /workspace; /tmp is scratch; prefer rg and fd. {environment}{tools}{room_context}{language} Never inspect credentials or .env files, change authority policy, deploy or contact Discord. Routine edits, builds and tests need no approval; control_design_ask is only for consequential decisions. Reply directly and briefly; report changes, checks and limits only when relevant. Objective:\n{objective}"
     )
 }
 

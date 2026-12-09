@@ -272,12 +272,27 @@ fn ordinary_agents_receive_the_shared_continuity_mcp_without_bot_authority() {
             None,
         );
         let tools = listed["result"]["tools"].as_array().unwrap();
-        for name in ["control_turn_context", "control_turn_handoff", "control_room_read"] {
+        for name in ["control_turn_context", "control_turn_handoff", "control_guidance"] {
             assert!(tools.iter().any(|t| t["name"] == name), "{backend:?}: {name}");
         }
         for name in ["control_room_ack", "control_room_notifications"] {
             assert!(!tools.iter().any(|t| t["name"] == name));
         }
+        // Linking a room promotes the session to the Full profile and lists room tools upfront.
+        shared
+            .write(|state| state.chats[0].room = Some(format!("general/{chat}")))
+            .unwrap();
+        let linked = rpc_at(
+            &shared,
+            &id,
+            &json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/list"}}),
+            None,
+        );
+        let linked_tools = linked["result"]["tools"].as_array().unwrap();
+        assert!(
+            linked_tools.iter().any(|t| t["name"] == "control_room_read"),
+            "{backend:?}: room-linked chat should list control_room_read"
+        );
     }
 }
 #[test]

@@ -104,7 +104,7 @@ fn a_known_failure_gets_the_fixed_message_and_an_unknown_one_groks_own_ending() 
 #[test]
 fn the_backend_is_selected_by_its_prefix_and_treated_like_the_shared_default() {
     // Control's shared framing and captured turn context, not its own prompt.
-    assert!(Grok.own_prompt("", false).is_none() && Grok.host_shell() && !Grok.review_mount());
+    assert!(Grok.own_prompt("", false, false).is_none() && Grok.host_shell() && !Grok.review_mount());
     assert_eq!(
         (Grok.mailbox(), Grok.probe_workspace()),
         (Some("grok-mailbox"), "grok-isolation-probe")

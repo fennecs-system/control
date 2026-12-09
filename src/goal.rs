@@ -26,6 +26,13 @@ const NAME_CHARS: usize = 48;
 const TOOL_KINDS: [&str; 3] = ["mcp_tool_call", "command_execution", "file_change"];
 /// Control's turn bookkeeping, which every turn calls; it is not progress.
 const BOOKKEEPING: [&str; 2] = ["control_turn_context", "control_turn_handoff"];
+/// Synthetic empty workspace-diff summary recorded at the end of zero-edit turns.
+fn is_empty_workspace_diff(activity: &Activity) -> bool {
+    activity.id == "workspace-diff"
+        && activity.kind == "file_change"
+        && activity.text.is_empty()
+        && activity.output.is_empty()
+}
 
 /// Tool calls one turn made, other than turn bookkeeping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +42,11 @@ impl ToolCalls {
     pub fn of(activity: &[Activity]) -> Self {
         let calls = activity
             .iter()
-            .filter(|a| TOOL_KINDS.contains(&a.kind.as_str()) && !BOOKKEEPING.contains(&a.text.as_str()))
+            .filter(|a| {
+                TOOL_KINDS.contains(&a.kind.as_str())
+                    && !BOOKKEEPING.contains(&a.text.as_str())
+                    && !is_empty_workspace_diff(a)
+            })
             .map(|a| a.id.as_str())
             .collect::<BTreeSet<_>>();
         Self(u32::try_from(calls.len()).unwrap_or(u32::MAX))
