@@ -66,7 +66,7 @@ fn proposal(p: &Value) -> String {
 
 pub(super) fn list(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let listed = remote.tool(
-        "control.knowledge.list",
+        "control_knowledge_list",
         pass(args, &["type", "folder", "offset", "limit"]),
     )?;
     let entries = listed["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -92,7 +92,7 @@ pub(super) fn list(remote: &mut impl Remote, args: &Value) -> io::Result<String>
 }
 
 pub(super) fn read(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
-    let read = remote.tool("control.knowledge.read", pass(args, &["id", "name", "offset", "limit"]))?;
+    let read = remote.tool("control_knowledge_read", pass(args, &["id", "name", "offset", "limit"]))?;
     let mut out = vec![format!(
         "{} · {}{}",
         text(&read, "id"),
@@ -126,7 +126,7 @@ pub(super) fn read(remote: &mut impl Remote, args: &Value) -> io::Result<String>
 }
 
 pub(super) fn search(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
-    let found = remote.tool("control.knowledge.search", pass(args, &["query", "limit"]))?;
+    let found = remote.tool("control_knowledge_search", pass(args, &["query", "limit"]))?;
     let results = found["results"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if results.is_empty() {
         return Ok("No matches. Every word must appear in a note's title, description or body.".into());
@@ -148,7 +148,7 @@ pub(super) fn search(remote: &mut impl Remote, args: &Value) -> io::Result<Strin
 }
 
 pub(super) fn lookup(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
-    let found = remote.tool("control.knowledge.lookup", json!({"name":string(args, "name")?}))?;
+    let found = remote.tool("control_knowledge_lookup", json!({"name":string(args, "name")?}))?;
     let name = |v: &Value| match v["id"].as_str() {
         Some(id) => format!("{} ({id})", text(v, "name")),
         None => format!("{} (unresolved)", text(v, "name")),
@@ -176,7 +176,7 @@ pub(super) fn lookup(remote: &mut impl Remote, args: &Value) -> io::Result<Strin
 pub(super) fn propose(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let mut arguments = pass(args, &["reason", "base_revision", "chat"]);
     arguments["note"] = pass(args, &["name", "body", "description", "type", "folder"]);
-    let proposed = remote.tool("control.knowledge.propose", arguments)?;
+    let proposed = remote.tool("control_knowledge_propose", arguments)?;
     Ok(format!(
         "Proposed {} [{}] in chat {}. Nothing is written until the operator accepts it in Control (Knowledge → Review, that DM's requests, the TUI or Discord). Follow it with knowledge_proposals.",
         text(&proposed, "id"),
@@ -188,7 +188,7 @@ pub(super) fn propose(remote: &mut impl Remote, args: &Value) -> io::Result<Stri
 pub(super) fn proposals(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     number(args, "limit", 20, 1, 50)?;
     let listed = remote.tool(
-        "control.knowledge.proposals",
+        "control_knowledge_proposals",
         pass(args, &["status", "offset", "limit"]),
     )?;
     let items = listed["proposals"].as_array().map(Vec::as_slice).unwrap_or(&[]);

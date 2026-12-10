@@ -12,7 +12,7 @@ pub use control_protocol::operator::{
 pub fn execute(hive: &mut Hive, chat: &str, command: &Command) -> io::Result<()> {
     match command {
         Command::Send(message) => hive
-            .tool("control.chat.send", json!({"id":chat,"message":message}))
+            .tool("control_chat_send", json!({"id":chat,"message":message}))
             .map(drop),
         Command::Port { id, decision, loopback } => hive.decide_port(chat, id, *decision, *loopback),
         Command::Knowledge { id, accept } => hive.review_knowledge(id, *accept),

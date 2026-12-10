@@ -8,7 +8,7 @@ pub use control_protocol::chats::*;
 /// Checks lenses against the server's library (`control.lenses.list`) and
 /// resolves them, so invalid names change nothing. Returns the library.
 pub fn check_lenses(hive: &mut Hive, lenses: &[impl AsRef<str>]) -> std::io::Result<Value> {
-    let library = hive.tool("control.lenses.list", serde_json::json!({}))?;
+    let library = hive.tool("control_lenses_list", serde_json::json!({}))?;
     let ids = library
         .as_array()
         .ok_or_else(|| std::io::Error::other("Invalid lens library response."))?
@@ -24,7 +24,7 @@ pub fn check_lenses(hive: &mut Hive, lenses: &[impl AsRef<str>]) -> std::io::Res
             missing.join(", ")
         )));
     }
-    hive.tool("control.lenses.resolve", serde_json::json!({"lenses":names}))?;
+    hive.tool("control_lenses_resolve", serde_json::json!({"lenses":names}))?;
     Ok(library)
 }
 
@@ -32,19 +32,19 @@ pub fn check_lenses(hive: &mut Hive, lenses: &[impl AsRef<str>]) -> std::io::Res
 /// then set atomically. Returns the chat view.
 pub fn use_lenses(hive: &mut Hive, chat: &str, lenses: &[String]) -> std::io::Result<Value> {
     check_lenses(hive, lenses)?;
-    hive.tool("control.chat.lenses", serde_json::json!({"id":chat,"lenses":lenses}))
+    hive.tool("control_chat_lenses", serde_json::json!({"id":chat,"lenses":lenses}))
 }
 
 /// Names `chat` as `/rename` does, for every client. Returns the chat view,
 /// whose `title` is the new name.
 pub fn rename(hive: &mut Hive, chat: &str, name: &str) -> std::io::Result<Value> {
-    hive.tool("control.chat.rename", serde_json::json!({"id":chat,"name":name}))
+    hive.tool("control_chat_rename", serde_json::json!({"id":chat,"name":name}))
 }
 
 /// Deletes `chat` (and its spawned team) via `control.chat.delete`.
 pub fn delete(hive: &mut Hive, chat: &str) -> std::io::Result<Value> {
     hive.tool(
-        "control.chat.delete",
+        "control_chat_delete",
         serde_json::json!({"id": chat, "include_children": true}),
     )
 }
@@ -56,5 +56,5 @@ pub fn use_persona(hive: &mut Hive, chat: &str, persona: &str) -> std::io::Resul
     } else {
         Value::String(persona.to_owned())
     };
-    hive.tool("control.chat.persona", serde_json::json!({"id":chat,"persona":persona}))
+    hive.tool("control_chat_persona", serde_json::json!({"id":chat,"persona":persona}))
 }

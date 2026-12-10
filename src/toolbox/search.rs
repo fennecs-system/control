@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const NAME: &str = "control.web.search";
+pub const NAME: &str = "control_web_search";
 
 pub fn definition() -> Value {
     json!({

@@ -45,9 +45,9 @@ pub(crate) fn http(
             integrations,
             spawner,
             if is_rust {
-                "control.rust.run"
+                "control_rust_run"
             } else {
-                "control.web.search"
+                "control_web_search"
             },
             &args,
         ) {

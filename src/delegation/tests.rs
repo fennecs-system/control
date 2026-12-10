@@ -347,7 +347,7 @@ fn child_question_is_answerable_from_parent_but_not_unrelated_chat() {
     assert!(
         crate::session_http::change_with_save(
             &mut state,
-            "control.chat.send",
+            "control_chat_send",
             &serde_json::json!({"id":parent_chat,"message":format!("/answer {question} 2")}),
             |_: &mut crate::State| Err(std::io::Error::other("disk full"))
         )

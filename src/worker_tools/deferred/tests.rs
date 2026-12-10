@@ -310,7 +310,7 @@ fn control_call_unwraps_to_the_direct_request_or_names_a_fix() {
     );
     for (arguments, fix) in [
         (json!({"tool":"control_nope"}), "control_tool_search {\"query\""),
-        (json!({"tool":"control.chat.send"}), "control_tool_search {\"query\""),
+        (json!({"tool":"control_chat_send"}), "control_tool_search {\"query\""),
         (json!({"tool":CALL,"arguments":{}}), "control_call {\"tool\""),
         (
             json!({"tool":"control_room_read","arguments":[1]}),
@@ -465,7 +465,7 @@ fn judges_handoff_fences_and_unknown_tools_apply_to_control_call() {
         false
     );
     // Unknown or operator-only names are refused with a callable next step.
-    for tool in ["control_nope", "control.chat.send"] {
+    for tool in ["control_nope", "control_chat_send"] {
         let refused = through_call(&fresh(&snapshot), &run, tool, json!({}));
         assert!(
             crate::toolbox::failure_text(&refused)

@@ -138,7 +138,7 @@ fn slash_open_and_mcp_repository_sources_use_project_approval() {
     let response = crate::session_http::rpc(
         &mut state,
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-            "name":"control.project.request","arguments":{"id":id,"path":url}
+            "name":"control_project_request","arguments":{"id":id,"path":url}
         }}),
     );
     assert_ne!(response["result"]["isError"], true);

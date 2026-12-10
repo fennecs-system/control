@@ -262,8 +262,8 @@ pub(crate) fn apply_to_root(
 /// and `control.persona.read`.
 pub(crate) fn read(personas: &persona::Library, name: &str, arguments: &Value) -> Result<Value, &'static str> {
     match name {
-        "control.personas.list" => Ok(json!(personas.current())),
-        "control.persona.read" => {
+        "control_personas_list" => Ok(json!(personas.current())),
+        "control_persona_read" => {
             let id = arguments["id"].as_str().ok_or("Missing persona ID.")?;
             let definition = match arguments["revision"].as_u64() {
                 Some(revision) => personas.revision(id, revision),
@@ -280,8 +280,8 @@ pub(crate) fn read(personas: &persona::Library, name: &str, arguments: &Value) -
 /// Operator tools: [`read`]'s and `control.chat.persona`.
 pub(crate) fn tool(state: &mut State, name: &str, arguments: &Value) -> Result<Value, &'static str> {
     match name {
-        "control.personas.list" | "control.persona.read" => read(&state.personas, name, arguments),
-        "control.chat.persona" => {
+        "control_personas_list" | "control_persona_read" => read(&state.personas, name, arguments),
+        "control_chat_persona" => {
             let chat = arguments["id"]
                 .as_str()
                 .filter(|id| crate::chat::valid_id(id))

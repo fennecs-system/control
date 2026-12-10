@@ -152,7 +152,7 @@ fn live_cancel_all_profile() {
         let mut s = state.guard().unwrap();
         crate::session_http::change_with_save(
             &mut s,
-            "control.chat.send",
+            "control_chat_send",
             &serde_json::json!({"id":root,"message":"/cancel all"}),
             storage::save,
         )

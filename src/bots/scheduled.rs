@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-pub(crate) const CREATE: &str = "control.chat.schedule";
-pub(crate) const MANAGE: &str = "control.chat.schedule.manage";
+pub(crate) const CREATE: &str = "control_chat_schedule";
+pub(crate) const MANAGE: &str = "control_chat_schedule_manage";
 pub(super) const SOURCE: &str = "scheduled";
 
 const TEXT_CHARS: usize = 4_000;

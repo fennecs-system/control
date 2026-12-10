@@ -117,18 +117,17 @@ enum Tool {
     Move,
 }
 impl Tool {
-    /// Dotted operator names and worker spellings.
     fn of(name: &str) -> Option<Self> {
         Some(match name {
-            "control.knowledge.search" | "control_knowledge_search" => Self::Search,
-            "control.knowledge.read" | "control_knowledge_read" => Self::Read,
-            "control.knowledge.lookup" | "control_knowledge_lookup" => Self::Lookup,
-            "control.knowledge.list" => Self::List,
-            "control.knowledge.proposals" => Self::Proposals,
-            "control.knowledge.propose" | "control_knowledge_propose" => Self::Propose,
-            "control.knowledge.folders" => Self::Folders,
-            "control.knowledge.folder.create" => Self::CreateFolder,
-            "control.knowledge.move" => Self::Move,
+            "control_knowledge_search" => Self::Search,
+            "control_knowledge_read" => Self::Read,
+            "control_knowledge_lookup" => Self::Lookup,
+            "control_knowledge_list" => Self::List,
+            "control_knowledge_proposals" => Self::Proposals,
+            "control_knowledge_propose" => Self::Propose,
+            "control_knowledge_folders" => Self::Folders,
+            "control_knowledge_folder_create" => Self::CreateFolder,
+            "control_knowledge_move" => Self::Move,
             _ => return None,
         })
     }
@@ -145,7 +144,7 @@ const TYPES: [&str; 4] = ["user", "feedback", "project", "reference"];
 pub fn definitions() -> Vec<Value> {
     vec![
         json!({
-            "name": "control.knowledge.search",
+            "name": "control_knowledge_search",
             "description": concat!(
                 "Search admitted claims and notes, best match first: every word must appear in the title, ",
                 "description or body. Workers see their captured lens documents; ordinary notes are not verified ",
@@ -163,7 +162,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true}
         }),
         json!({
-            "name": "control.knowledge.read",
+            "name": "control_knowledge_read",
             "description": concat!(
                 "Read an admitted claim or note by search result ID, or a note by name. Text is paged in Unicode ",
                 "characters, at most 4000 per call. Notes are not verified facts."
@@ -181,7 +180,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true}
         }),
         json!({
-            "name": "control.knowledge.lookup",
+            "name": "control_knowledge_lookup",
             "description": concat!(
                 "Find a note by exact name (name, name.md, type/name or document:ID) with its [[links]] (unresolved ",
                 "ones marked) and backlinks: the notes that link to it, even before it exists."
@@ -195,7 +194,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true}
         }),
         json!({
-            "name": "control.knowledge.list",
+            "name": "control_knowledge_list",
             "description": "List notes by virtual folder/name (defaulting to type/name), with title, type, description, revision, saved time and link counts. Optional folder includes descendants. Pages hold up to 200 notes, plus pending proposals.",
             "inputSchema": {
                 "type": "object",
@@ -210,7 +209,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true}
         }),
         json!({
-            "name": "control.knowledge.proposals",
+            "name": "control_knowledge_proposals",
             "description": "List the local operator caller's knowledge proposals, newest first, with the operator's decision (pending, accepted or rejected).",
             "inputSchema": {
                 "type": "object",
@@ -224,7 +223,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true}
         }),
         json!({
-            "name": "control.knowledge.propose",
+            "name": "control_knowledge_propose",
             "description": concat!(
                 "Propose knowledge for operator review: either one verified claim (claim, evidence, scope, validity) ",
                 "or a note (nested note or flat name/body, Markdown with [[name]] links, optional description, type and folder; reason; ",
@@ -265,9 +264,9 @@ pub fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false}
         }),
-        json!({"name":"control.knowledge.folders","description":"List virtual note folders, including empty folders and ancestor paths. Does not expose host directories.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
-        json!({"name":"control.knowledge.folder.create","description":"Create a virtual note folder, including missing parent groups. Does not create host directories or grant file access.","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":240}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
-        json!({"name":"control.knowledge.move","description":"Move a saved note to a virtual folder using its exact revision. Its ID, title, body and links stay intact. Empty folder returns to type grouping.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"folder":{"type":"string","maxLength":240}},"required":["id","revision","folder"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
+        json!({"name":"control_knowledge_folders","description":"List virtual note folders, including empty folders and ancestor paths. Does not expose host directories.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"control_knowledge_folder_create","description":"Create a virtual note folder, including missing parent groups. Does not create host directories or grant file access.","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":240}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
+        json!({"name":"control_knowledge_move","description":"Move a saved note to a virtual folder using its exact revision. Its ID, title, body and links stay intact. Empty folder returns to type grouping.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"folder":{"type":"string","maxLength":240}},"required":["id","revision","folder"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
     ]
 }
 /// The definitions a worker is offered.

@@ -510,26 +510,26 @@ fn operator_http_serves_package_calls_and_leaves_other_mcp_requests_alone() {
         String::from_utf8(output).unwrap()
     };
     let other =
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.chats.list","arguments":{}}})
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_chats_list","arguments":{}}})
             .to_string();
     assert!(operator("POST", other.as_bytes()).contains(r#""structuredContent":{"data":[]}"#));
-    assert!(operator("GET", b"control.package.read").starts_with("HTTP/1.1 405"));
+    assert!(operator("GET", b"control_package_read").starts_with("HTTP/1.1 405"));
     let unknown =
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.package.delete","arguments":{}}})
             .to_string();
     assert!(operator("POST", unknown.as_bytes()).contains(r#""isError":true"#));
     let unacknowledged =
-        json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control.packages.search","arguments":{}}})
+        json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control_packages_search","arguments":{}}})
             .to_string();
     assert!(operator("POST", unacknowledged.as_bytes()).ends_with("A request ID is required."));
-    let search = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"control.packages.search","arguments":{}}}).to_string();
+    let search = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"control_packages_search","arguments":{}}}).to_string();
     let output = crate::mcp_http::handle(&shared, &threads(), "POST", "/mcp", "", search.as_bytes()).expect("served");
     let text = String::from_utf8(output).unwrap();
     assert!(text.starts_with("HTTP/1.1 200") && text.contains("\"id\":7") && text.contains("\"isError\":false"));
     // Import and revoke are hidden from the external-harness stdio bridge.
-    assert!(!crate::tool_registry::bridge_forward("control.package.import"));
-    assert!(!crate::tool_registry::bridge_forward("control.package.revoke"));
-    assert!(crate::tool_registry::bridge_read("control.package.read"));
+    assert!(!crate::tool_registry::bridge_forward("control_package_import"));
+    assert!(!crate::tool_registry::bridge_forward("control_package_revoke"));
+    assert!(crate::tool_registry::bridge_read("control_package_read"));
 }
 
 #[test]
@@ -539,7 +539,7 @@ fn cli_requests_map_to_operator_tools() {
         "import mc263-client /tmp/mc --setup npm --setup build --run c-1-121",
     ))
     .unwrap();
-    assert_eq!(tool, "control.package.import");
+    assert_eq!(tool, "control_package_import");
     assert_eq!(
         value,
         json!({"name":"mc263-client","path":"/tmp/mc","setup":["npm","build"],"run":"c-1-121"})
@@ -547,11 +547,11 @@ fn cli_requests_map_to_operator_tools() {
     assert_eq!(
         cli_request(&args("revoke mc263-client v2 --reason stale")).unwrap(),
         (
-            "control.package.revoke",
+            "control_package_revoke",
             json!({"name":"mc263-client","version":2,"reason":"stale"})
         )
     );
-    assert_eq!(cli_request(&args("list")).unwrap().0, "control.packages.search");
+    assert_eq!(cli_request(&args("list")).unwrap().0, "control_packages_search");
     assert_eq!(
         cli_request(&args("show mc263-client 1")).unwrap().1,
         json!({"name":"mc263-client","version":1})

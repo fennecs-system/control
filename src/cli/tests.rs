@@ -7,13 +7,13 @@ fn words(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn tool_discovery_lists_and_selects_schemas() {
-    let result = json!({"tools":[{"name":"control.example","description":"One\n concise description", "inputSchema":{"type":"object"}}]});
+    let result = json!({"tools":[{"name":"control_example","description":"One\n concise description", "inputSchema":{"type":"object"}}]});
     assert_eq!(
         ToolDiscovery::parse(&words(&["--list"]))
             .unwrap()
             .render(&result)
             .unwrap(),
-        "control.example\tOne concise description"
+        "control_example\tOne concise description"
     );
     let output = ToolDiscovery::parse(&words(&["--list", "--json"]))
         .unwrap()
@@ -23,7 +23,7 @@ fn tool_discovery_lists_and_selects_schemas() {
         serde_json::from_str::<serde_json::Value>(&output).unwrap(),
         result["tools"]
     );
-    let output = ToolDiscovery::parse(&words(&["--schema", "control.example"]))
+    let output = ToolDiscovery::parse(&words(&["--schema", "control_example"]))
         .unwrap()
         .render(&result)
         .unwrap();
@@ -68,7 +68,7 @@ fn thin_cli_subcommands_map_to_canonical_mcp_tools() {
         ]))
         .unwrap(),
         (
-            "control.gate.decide",
+            "control_gate_decide",
             json!({"kind":"port","request":"p-1","decision":"allow","chat":"c-1","loopback":true})
         )
     );
@@ -84,7 +84,7 @@ fn thin_cli_subcommands_map_to_canonical_mcp_tools() {
         ]))
         .unwrap(),
         (
-            "control.gate.decide",
+            "control_gate_decide",
             json!({"kind":"grant","request":"g-1","decision":"allow","chat":"c-1","seconds":-1})
         )
     );
@@ -101,30 +101,30 @@ fn thin_cli_subcommands_map_to_canonical_mcp_tools() {
         ]))
         .unwrap(),
         (
-            "control.gate.decide",
+            "control_gate_decide",
             json!({"kind":"grant","request":"g-1","decision":"allow","chat":"c-1","seconds":1800})
         )
     );
     assert_eq!(
         parse_bots_command(&words(&["pause", "c-bot"])).unwrap(),
-        ("control.bot.manage", json!({"id":"c-bot","action":"pause"}))
+        ("control_bot_manage", json!({"id":"c-bot","action":"pause"}))
     );
     assert_eq!(
         parse_rooms_command(&words(&["claims", "engineering"])).unwrap(),
-        ("control.room.claims", json!({"room":"engineering"}))
+        ("control_room_claims", json!({"room":"engineering"}))
     );
     assert_eq!(
         parse_knowledge_command(&words(&["graph"])).unwrap(),
-        ("control.knowledge.graph", json!({}))
+        ("control_knowledge_graph", json!({}))
     );
     assert_eq!(
         parse_runs_command(&words(&["list", "--chat", "c-1", "--limit", "5"])).unwrap(),
-        ("control.runs.list", json!({"chat":"c-1","limit":5}))
+        ("control_runs_list", json!({"chat":"c-1","limit":5}))
     );
     assert_eq!(
         parse_limits_command(&words(&["set", "--max-parallel", "6", "--steps", "48"])).unwrap(),
         (
-            "control.limits.set",
+            "control_limits_set",
             json!({"max_parallel_runs":6,"local_agent_steps":48})
         )
     );
@@ -237,7 +237,7 @@ fn usage_and_knowledge_save_cli_parsers_map_to_canonical_mcp_tools() {
     assert_eq!(
         parse_usage_command(&words(&["--window", "24h", "--provider", "claude", "--chat", "c-1"])).unwrap(),
         (
-            "control.usage.stats",
+            "control_usage_stats",
             json!({"window": "24h", "provider": "claude", "chat": "c-1"})
         )
     );
@@ -258,7 +258,7 @@ fn usage_and_knowledge_save_cli_parsers_map_to_canonical_mcp_tools() {
         "Hello world",
     ]))
     .unwrap();
-    assert_eq!(tool, "control.knowledge.save");
+    assert_eq!(tool, "control_knowledge_save");
     assert_eq!(
         args,
         json!({
@@ -276,13 +276,13 @@ fn usage_and_knowledge_save_cli_parsers_map_to_canonical_mcp_tools() {
 fn github_dispatch_and_models_list_cli_parsers_map_to_canonical_mcp_tools() {
     assert_eq!(
         parse_models_list_command(&words(&[])).unwrap(),
-        ("control.models.list", json!({}))
+        ("control_models_list", json!({}))
     );
     assert!(parse_models_list_command(&words(&["extra"])).is_err());
 
     assert_eq!(
         parse_github_dispatch_command(&words(&["ci.yml"])).unwrap(),
-        ("control.github.workflow_dispatch", json!({"workflow": "ci.yml"}))
+        ("control_github_workflow_dispatch", json!({"workflow": "ci.yml"}))
     );
     assert_eq!(
         parse_github_dispatch_command(&words(&[
@@ -298,7 +298,7 @@ fn github_dispatch_and_models_list_cli_parsers_map_to_canonical_mcp_tools() {
         ]))
         .unwrap(),
         (
-            "control.github.workflow_dispatch",
+            "control_github_workflow_dispatch",
             json!({
                 "workflow": "deploy.yml",
                 "repository": "fennecs-system/infra",
@@ -327,7 +327,7 @@ fn github_open_pr_cli_parser_maps_to_canonical_mcp_tool() {
     assert_eq!(
         parse_github_open_pr_command(&words(&["--head", "feat/demo", "--title", "Add demo"])).unwrap(),
         (
-            "control.github.open_pr",
+            "control_github_create_pr",
             json!({"head": "feat/demo", "title": "Add demo"})
         )
     );
@@ -347,7 +347,7 @@ fn github_open_pr_cli_parser_maps_to_canonical_mcp_tool() {
         ]))
         .unwrap(),
         (
-            "control.github.open_pr",
+            "control_github_create_pr",
             json!({
                 "head": "feat/open-pr",
                 "title": "feat(github): open PR",
@@ -369,7 +369,7 @@ fn github_open_pr_cli_parser_maps_to_canonical_mcp_tool() {
         ]))
         .unwrap(),
         (
-            "control.github.open_pr",
+            "control_github_create_pr",
             json!({
                 "head": "fix/bug",
                 "title": "Fix bug",
@@ -407,13 +407,13 @@ fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
         ]))
         .unwrap(),
         (
-            "control.knowledge.neighbors",
+            "control_knowledge_neighbors",
             json!({"target": "Auth", "depth": 2, "kinds": ["depends_on", "supersedes"]})
         )
     );
     assert_eq!(
         parse_knowledge_command(&words(&["neighbors", "Auth"])).unwrap(),
-        ("control.knowledge.neighbors", json!({"target": "Auth"}))
+        ("control_knowledge_neighbors", json!({"target": "Auth"}))
     );
     assert!(parse_knowledge_command(&words(&["neighbors"])).is_err());
     assert!(parse_knowledge_command(&words(&["neighbors", "Auth", "--depth", "0"])).is_err());
@@ -422,7 +422,7 @@ fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
     assert_eq!(
         parse_knowledge_command(&words(&["subgraph", "Auth", "Audit", "--max-nodes", "15"])).unwrap(),
         (
-            "control.knowledge.subgraph",
+            "control_knowledge_subgraph",
             json!({"seeds": ["Auth", "Audit"], "max_nodes": 15})
         )
     );
@@ -431,7 +431,7 @@ fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
 
     assert_eq!(
         parse_knowledge_command(&words(&["stale"])).unwrap(),
-        ("control.knowledge.stale", json!({}))
+        ("control_knowledge_stale", json!({}))
     );
     assert!(parse_knowledge_command(&words(&["stale", "extra"])).is_err());
 }
@@ -440,11 +440,11 @@ fn knowledge_graph_query_cli_parsers_map_to_canonical_mcp_tools() {
 fn channels_cli_parsers_map_to_canonical_mcp_tools() {
     assert_eq!(
         parse_channels_command(&words(&["bindings"])).unwrap(),
-        ("control.channels.bindings", json!({}))
+        ("control_channels_bindings", json!({}))
     );
     assert_eq!(
         parse_channels_command(&words(&["bindings", "--adapter", "discord"])).unwrap(),
-        ("control.channels.bindings", json!({"adapter": "discord"}))
+        ("control_channels_bindings", json!({"adapter": "discord"}))
     );
     assert_eq!(
         parse_channels_command(&words(&[
@@ -463,7 +463,7 @@ fn channels_cli_parsers_map_to_canonical_mcp_tools() {
         ]))
         .unwrap(),
         (
-            "control.channel.bind",
+            "control_channel_bind",
             json!({
                 "channel_id": "123456789",
                 "mode": "mention_only",
@@ -477,7 +477,7 @@ fn channels_cli_parsers_map_to_canonical_mcp_tools() {
     assert_eq!(
         parse_channels_command(&words(&["unbind", "123456789", "--adapter", "discord"])).unwrap(),
         (
-            "control.channel.unbind",
+            "control_channel_unbind",
             json!({"channel_id": "123456789", "adapter": "discord"})
         )
     );

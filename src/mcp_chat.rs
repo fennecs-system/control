@@ -36,7 +36,7 @@ pub(crate) trait Remote {
     /// Sends `message` to chat `id`: what the sender is told. A server
     /// answers a send with the chat's detail; the tail is read from it.
     fn send(&mut self, id: &str, message: &str) -> io::Result<crate::chat::Tail> {
-        self.tool("control.chat.send", json!({"id":id,"message":message}))
+        self.tool("control_chat_send", json!({"id":id,"message":message}))
             .map(|detail| crate::chat::Tail::of_detail(&detail))
     }
 }
@@ -117,31 +117,31 @@ const TOOLS: &[Tool] = &[
         name: "knowledge_list",
         write: false,
         description: "List Control's knowledge notes as a tree: path (type/name), title, description, revision, last saved and link counts, sorted by path, in pages (offset/limit), plus pending note proposals. type filters to user, feedback, project, reference or none.",
-        schema: || crate::knowledge_tools::schema("control.knowledge.list"),
+        schema: || crate::knowledge_tools::schema("control_knowledge_list"),
     },
     Tool {
         name: "knowledge_folders",
         write: false,
         description: "List virtual note folders, including empty folders and parents.",
-        schema: || crate::knowledge_tools::schema("control.knowledge.folders"),
+        schema: || crate::knowledge_tools::schema("control_knowledge_folders"),
     },
     Tool {
         name: "knowledge_folder_create",
         write: true,
         description: "Create a virtual note folder; slash-separated parents are included. Grants no host file access.",
-        schema: || crate::knowledge_tools::schema("control.knowledge.folder.create"),
+        schema: || crate::knowledge_tools::schema("control_knowledge_folder_create"),
     },
     Tool {
         name: "knowledge_move",
         write: true,
         description: "Move a saved note to a virtual folder using its current id and revision. Preserves its text and links.",
-        schema: || crate::knowledge_tools::schema("control.knowledge.move"),
+        schema: || crate::knowledge_tools::schema("control_knowledge_move"),
     },
     Tool {
         name: "knowledge_read",
         write: false,
         description: "Read one note (by name or by id, as knowledge_list or knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
-        schema: || crate::knowledge_tools::schema("control.knowledge.read"),
+        schema: || crate::knowledge_tools::schema("control_knowledge_read"),
     },
     Tool {
         name: "knowledge_search",
@@ -153,7 +153,7 @@ const TOOLS: &[Tool] = &[
         name: "knowledge_lookup",
         write: false,
         description: "Look a note up by exact name (name, name.md or type/name): its summary, its [[links]] (unresolved ones marked), its backlinks (notes linking to it, even before it exists) and pending proposals for it.",
-        schema: || crate::knowledge_tools::schema("control.knowledge.lookup"),
+        schema: || crate::knowledge_tools::schema("control_knowledge_lookup"),
     },
     Tool {
         name: "knowledge_proposals",
@@ -351,7 +351,7 @@ fn genes(args: &Value) -> io::Result<Option<Vec<String>>> {
 }
 fn rows(remote: &mut impl Remote) -> io::Result<Vec<Value>> {
     Ok(remote
-        .tool("control.chats.list", json!({}))?
+        .tool("control_chats_list", json!({}))?
         .as_array()
         .cloned()
         .unwrap_or_default())
@@ -433,7 +433,7 @@ fn chat_read(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let limit = number(args, "limit", 5, 1, 20)?;
     let activity = number(args, "activity", 5, 0, 40)?;
     let max = number(args, "max_chars", 1500, 200, 8000)?;
-    let detail = remote.tool("control.chat.read", json!({"id":id}))?;
+    let detail = remote.tool("control_chat_read", json!({"id":id}))?;
     let messages = detail["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let before = number(args, "before", messages.len(), 0, usize::MAX)?.min(messages.len());
     let start = before.saturating_sub(limit);
@@ -567,7 +567,7 @@ fn chat_team(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     if out.len() >= TEAM_MAX {
         out.push(format!("… team listing stops at {TEAM_MAX} chats."));
     }
-    let services = remote.tool("control.services.list", json!({"id":id,"team":true}))?;
+    let services = remote.tool("control_services_list", json!({"id":id,"team":true}))?;
     let services = services["services"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     out.push(String::new());
     if services.is_empty() {
@@ -600,7 +600,7 @@ fn chat_requests(remote: &mut impl Remote, args: &Value, approvals: Approvals) -
             None => break,
         }
     }
-    let groups = remote.tool("control.requests.list", json!({}))?;
+    let groups = remote.tool("control_requests_list", json!({}))?;
     let mut out = Vec::new();
     // The same reading of a request group as the TUI and Discord.
     for group in groups
@@ -667,12 +667,12 @@ fn chat_open(remote: &mut impl Remote, args: &Value, approvals: Approvals) -> io
     let mut out = Vec::new();
     for path in paths {
         // The request an agent makes (`control.project.request`); it grants nothing.
-        remote.tool("control.project.request", json!({"id":id,"path":path}))?;
+        remote.tool("control_project_request", json!({"id":id,"path":path}))?;
         if !approvals.folder {
             out.push(format!("Requested {path}. The operator reviews it in Control (pinged on Discord when forwarding is on); chat_requests shows it."));
             break;
         }
-        let detail = remote.tool("control.chat.read", json!({"id":id}))?;
+        let detail = remote.tool("control_chat_read", json!({"id":id}))?;
         let request = detail["project"]["request"]
             .as_str()
             .ok_or_else(|| io::Error::other("Folder request was not recorded."))?
@@ -728,7 +728,7 @@ fn design_ask(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     if !args["id"].is_null() {
         arguments["id"] = json!(chat_id(args)?);
     }
-    let asked = remote.tool("control.chat.ask", arguments)?;
+    let asked = remote.tool("control_chat_ask", arguments)?;
     Ok(format!(
         "Asked question {} in chat {}. The operator answers it in Control (web, TUI) or by Discord reply; asking approves nothing. Its answer is appended to that chat: read it with chat_read.",
         text(&asked, "question_id"),
@@ -749,7 +749,7 @@ fn design_withdraw(remote: &mut impl Remote, args: &Value, approvals: Approvals)
     if approvals.allows("question") {
         arguments["as"] = json!("operator");
     }
-    remote.tool("control.chat.withdraw", arguments)?;
+    remote.tool("control_chat_withdraw", arguments)?;
     Ok(format!(
         "Withdrew question {question}. It no longer waits on the operator and stays in its DM's history (chat_read)."
     ))
@@ -770,7 +770,7 @@ fn chat_create(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     if let Some(genes) = genes(args)? {
         create["lenses"] = json!(genes);
     }
-    let detail = remote.tool("control.chat.create", create)?;
+    let detail = remote.tool("control_chat_create", create)?;
     let id = detail["id"]
         .as_str()
         .ok_or_else(|| io::Error::other("Invalid chat response."))?
@@ -778,8 +778,8 @@ fn chat_create(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     // The chat exists now; report any later step's failure with its ID.
     let mut notes = Vec::new();
     let steps = [
-        title.map(|title| ("Rename", "control.chat.rename", json!({"id":id,"name":title}))),
-        persona.map(|persona| ("Persona", "control.chat.persona", json!({"id":id,"persona":persona}))),
+        title.map(|title| ("Rename", "control_chat_rename", json!({"id":id,"name":title}))),
+        persona.map(|persona| ("Persona", "control_chat_persona", json!({"id":id,"persona":persona}))),
     ];
     for (what, tool, arguments) in steps.into_iter().flatten() {
         if let Err(error) = remote.tool(tool, arguments) {
@@ -817,7 +817,7 @@ fn chat_send(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
         ));
     }
     // Plain text answers a waiting design question; that decision stays with the operator.
-    let groups = remote.tool("control.requests.list", json!({}))?;
+    let groups = remote.tool("control_requests_list", json!({}))?;
     if groups
         .as_array()
         .into_iter()
@@ -862,7 +862,7 @@ fn chat_goal(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
 fn chat_genes(remote: &mut impl Remote, args: &Value) -> io::Result<String> {
     let id = chat_id(args)?;
     let genes = genes(args)?.ok_or_else(|| io::Error::other("Specify genes, or an empty list to clear them."))?;
-    let detail = remote.tool("control.chat.lenses", json!({"id":id,"lenses":genes}))?;
+    let detail = remote.tool("control_chat_lenses", json!({"id":id,"lenses":genes}))?;
     let set = detail["lenses"]
         .as_array()
         .map(|g| g.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
@@ -888,7 +888,7 @@ fn chat_stop_services(remote: &mut impl Remote, args: &Value) -> io::Result<Stri
     if let Some(service) = token(args, "service_id")? {
         arguments["service_id"] = json!(service);
     }
-    let stopped = remote.tool("control.services.stop", arguments)?;
+    let stopped = remote.tool("control_services_stop", arguments)?;
     let stopped = stopped["stopped"]
         .as_array()
         .map(|s| s.iter().filter_map(Value::as_str).collect::<Vec<_>>())
@@ -935,13 +935,13 @@ pub(crate) fn call(remote: &mut impl Remote, name: &str, args: &Value, approvals
         "chat_decide" => chat_decide(remote, args, approvals),
         "knowledge_list" => knowledge::list(remote, args),
         "knowledge_folders" => remote
-            .tool("control.knowledge.folders", args.clone())
+            .tool("control_knowledge_folders", args.clone())
             .map(|value| value.to_string()),
         "knowledge_folder_create" => remote
-            .tool("control.knowledge.folder.create", args.clone())
+            .tool("control_knowledge_folder_create", args.clone())
             .map(|value| value.to_string()),
         "knowledge_move" => remote
-            .tool("control.knowledge.move", args.clone())
+            .tool("control_knowledge_move", args.clone())
             .map(|value| value.to_string()),
         "knowledge_read" => knowledge::read(remote, args),
         "knowledge_search" => knowledge::search(remote, args),

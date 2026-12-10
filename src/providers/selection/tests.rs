@@ -541,14 +541,14 @@ fn slash_model_and_mcp_chat_model_share_reset_semantics_and_roll_back_on_save_fa
     // Both surfaces set the exact same explicit model state.
     crate::session_http::change_with_save(
         &mut state,
-        "control.chat.send",
+        "control_chat_send",
         &json!({"id": slash_chat, "message": "/model claude:reviewer"}),
         |_: &mut crate::State| Ok(()),
     )
     .unwrap();
     crate::session_http::change_with_save(
         &mut state,
-        "control.chat.model",
+        "control_chat_model",
         &json!({"id": mcp_chat, "model": "claude:reviewer"}),
         |_: &mut crate::State| Ok(()),
     )
@@ -564,7 +564,7 @@ fn slash_model_and_mcp_chat_model_share_reset_semantics_and_roll_back_on_save_fa
     assert!(
         crate::session_http::change_with_save(
             &mut state,
-            "control.chat.send",
+            "control_chat_send",
             &json!({"id": slash_chat, "message": "/model default"}),
             |_: &mut crate::State| Err(std::io::Error::other("disk full")),
         )
@@ -574,7 +574,7 @@ fn slash_model_and_mcp_chat_model_share_reset_semantics_and_roll_back_on_save_fa
     assert!(
         crate::session_http::change_with_save(
             &mut state,
-            "control.chat.model",
+            "control_chat_model",
             &json!({"id": mcp_chat, "model": null}),
             |_: &mut crate::State| Err(std::io::Error::other("disk full")),
         )
@@ -585,14 +585,14 @@ fn slash_model_and_mcp_chat_model_share_reset_semantics_and_roll_back_on_save_fa
     // Equivalent resets clear session.model to None on both surfaces.
     crate::session_http::change_with_save(
         &mut state,
-        "control.chat.send",
+        "control_chat_send",
         &json!({"id": slash_chat, "message": "/model default"}),
         |_: &mut crate::State| Ok(()),
     )
     .unwrap();
     crate::session_http::change_with_save(
         &mut state,
-        "control.chat.model",
+        "control_chat_model",
         &json!({"id": mcp_chat, "model": null}),
         |_: &mut crate::State| Ok(()),
     )

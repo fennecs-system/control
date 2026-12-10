@@ -22,7 +22,7 @@ const EPSILON: f64 = 1e-9;
 
 pub fn definition() -> Value {
     json!({
-        "name": "control.search.path",
+        "name": "control_search_path",
         "description": concat!(
             "Shortest path by A* (Dijkstra without a heuristic) over a graph or grid you supply inline. Use it for ",
             "routing, navigation, move or dependency search instead of reasoning paths out in tokens. Graph: nodes ",

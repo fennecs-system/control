@@ -69,7 +69,7 @@ pub fn read(state: &State, room: &str) -> Value {
 }
 /// The operator room tools: [`lookup`]'s and `control.room.post`.
 pub fn tool(state: &mut State, name: &str, args: &Value) -> Result<Value, &'static str> {
-    if name != "control.room.post" {
+    if name != "control_room_post" {
         return lookup(state, name, args);
     }
     let room = room(args)?;
@@ -93,12 +93,12 @@ pub fn tool(state: &mut State, name: &str, args: &Value) -> Result<Value, &'stat
 /// The operator room tools that only read: `control.rooms.list` and
 /// `control.room.read`.
 pub(crate) fn lookup(state: &State, name: &str, args: &Value) -> Result<Value, &'static str> {
-    if name == "control.rooms.list" {
+    if name == "control_rooms_list" {
         return Ok(json!(names(state)));
     }
     let room = room(args)?;
     match name {
-        "control.room.read" => Ok(read(state, room)),
+        "control_room_read" => Ok(read(state, room)),
         _ => Err("Unknown room tool."),
     }
 }

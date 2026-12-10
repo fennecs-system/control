@@ -615,7 +615,7 @@ fn restore_in(root: &Path, id: &str, destinations: &[&Path]) -> io::Result<()> {
     })
 }
 
-pub const TOOLS: &[&str] = &["control.artifacts.list", "control.artifact.read"];
+pub const TOOLS: &[&str] = &["control_artifacts_list", "control_artifact_read"];
 pub fn definitions() -> Vec<serde_json::Value> {
     use serde_json::json;
     vec![

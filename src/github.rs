@@ -522,7 +522,7 @@ pub fn cli(args: &[String]) -> io::Result<()> {
         if let Some(repo) = option("--repo").or_else(|| option("--repository")) {
             payload["repository"] = json!(repo);
         }
-        let result = control_client::Hive::connect_configured()?.tool("control.github.merge_pr", payload)?;
+        let result = control_client::Hive::connect_configured()?.tool("control_github_merge_pr", payload)?;
         println!("{}", serde_json::to_string_pretty(&result).map_err(io::Error::other)?);
         return Ok(());
     }

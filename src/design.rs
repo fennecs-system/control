@@ -520,7 +520,7 @@ pub(crate) fn ask_operator_for(
 /// `control.chat.ask` on the operator endpoint: `control_design_ask` for a caller with no run.
 pub fn tool(state: &mut State, name: &str, arguments: &Value) -> Result<Value, &'static str> {
     match name {
-        "control.chat.ask" => {
+        "control_chat_ask" => {
             let mut fields = arguments.as_object().cloned().ok_or("Arguments must be an object.")?;
             let chat = match fields.remove("id") {
                 None | Some(Value::Null) => None,
@@ -534,7 +534,7 @@ pub fn tool(state: &mut State, name: &str, arguments: &Value) -> Result<Value, &
                 UnixSeconds::now(),
             )
         }
-        "control.chat.withdraw" => {
+        "control_chat_withdraw" => {
             let question = arguments["question_id"]
                 .as_str()
                 .ok_or("Specify the question_id control_design_ask returned.")?;

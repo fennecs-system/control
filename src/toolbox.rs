@@ -17,7 +17,7 @@ pub fn definitions() -> Vec<Value> {
         crate::lambdas::definition(),
         search::definition(),
         json!({
-            "name": "control.rust.run",
+            "name": "control_rust_run",
             "description": concat!(
                 "Compile and run a small standalone Rust 2024 program with the standard library in a fresh offline ",
                 "Nix container. No crates, network, credentials or host files. Compiler deadline 12s, program ",
@@ -44,14 +44,14 @@ pub fn call(
     args: &Value,
 ) -> io::Result<Value> {
     match name {
-        "control.rust.bench" => crate::rust_bench::call(spawner, args),
-        "control.solve" => crate::solver::call(spawner, args),
+        "control_rust_bench" => crate::rust_bench::call(spawner, args),
+        "control_solve" => crate::solver::call(spawner, args),
         // Workers dispatch this themselves to also observe attempt cancellation.
         crate::model_calls::tool::NAME => crate::model_calls::tool::call(spawner, args, &crate::shutdown::requested),
-        "control.search.path" => crate::graph_search::call(args),
+        "control_search_path" => crate::graph_search::call(args),
         crate::lambdas::TOOL_NAME => crate::lambdas::call(spawner, args),
         search::NAME => search::call(integrations.search(), args),
-        "control.rust.run" => {
+        "control_rust_run" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Input {

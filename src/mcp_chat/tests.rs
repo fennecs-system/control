@@ -296,7 +296,7 @@ fn send_refuses_commands_improve_chats_and_bad_input_before_the_server() {
     remote.state.chats.iter_mut().find(|c| c.id == id).unwrap().improve_mode = true;
     let refused = run(&mut remote, "chat_send", &json!({"id":id,"message":"change source"})).unwrap_err();
     assert!(refused.to_string().contains("improve mode"));
-    assert!(remote.calls.iter().all(|(name, _)| name != "control.chat.send"));
+    assert!(remote.calls.iter().all(|(name, _)| name != "control_chat_send"));
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn a_waiting_design_question_stays_with_the_operator() {
     };
     let refused = run(&mut remote, "chat_send", &json!({"id":chat,"message":"Use JSON"})).unwrap_err();
     assert!(refused.to_string().contains("design question"), "{refused}");
-    assert!(remote.calls.iter().all(|(name, _)| name != "control.chat.send"));
+    assert!(remote.calls.iter().all(|(name, _)| name != "control_chat_send"));
     assert!(remote.state.runtime.runs[0].question.as_ref().unwrap().pending());
     let requests = run(&mut remote, "chat_requests", &json!({"id":chat})).unwrap();
     assert!(
@@ -630,7 +630,7 @@ fn design_ask_from_outside_a_run_raises_an_operator_question_on_the_decisions_de
         listed.contains(&format!("question {first} (chat {desk})")) && listed.contains(&format!("question {second}")),
         "{listed}"
     );
-    let groups = remote.tool("control.requests.list", json!({})).unwrap();
+    let groups = remote.tool("control_requests_list", json!({})).unwrap();
     let group = groups
         .as_array()
         .unwrap()
@@ -662,7 +662,7 @@ fn design_ask_from_outside_a_run_raises_an_operator_question_on_the_decisions_de
         panic!("a question reply is a chat command")
     };
     remote
-        .tool("control.chat.send", json!({"id":desk,"message":command}))
+        .tool("control_chat_send", json!({"id":desk,"message":command}))
         .unwrap();
     let read = run(&mut remote, "chat_read", &json!({"id":desk})).unwrap();
     assert!(
@@ -672,7 +672,7 @@ fn design_ask_from_outside_a_run_raises_an_operator_question_on_the_decisions_de
     // Then their own direction for the first, typed in the DM (web or TUI).
     remote
         .tool(
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":desk,"message":format!("/answer {first} Ship it after the benchmarks")}),
         )
         .unwrap();
@@ -754,7 +754,7 @@ fn the_asker_withdraws_its_question_and_history_keeps_it() {
     );
     remote
         .tool(
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":desk,"message":format!("/answer {open} 1")}),
         )
         .unwrap();
@@ -856,7 +856,7 @@ fn design_ask_in_a_named_chat_never_pauses_a_turn() {
     );
     // A cancelled question ends without an answer and is never retried as a turn.
     remote
-        .tool("control.chat.send", json!({"id":idle,"message":"/cancel"}))
+        .tool("control_chat_send", json!({"id":idle,"message":"/cancel"}))
         .unwrap();
     assert!(
         !run(&mut remote, "chat_requests", &json!({"id":idle}))
@@ -1251,7 +1251,7 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
         remote
             .calls
             .iter()
-            .all(|(name, _)| name.starts_with("control.knowledge.") && name != "control.knowledge.review"),
+            .all(|(name, _)| name.starts_with("control_knowledge_") && name != "control_knowledge_review"),
         "{:?}",
         remote.calls
     );
@@ -1267,20 +1267,20 @@ fn no_knowledge_tool_admits_knowledge_without_the_operator() {
     assert_eq!(
         knowledge,
         [
-            "control.knowledge.search",
-            "control.knowledge.read",
-            "control.knowledge.lookup",
-            "control.knowledge.list",
-            "control.knowledge.proposals",
-            "control.knowledge.propose",
-            "control.knowledge.folders",
-            "control.knowledge.folder.create",
-            "control.knowledge.move",
-            "control.knowledge.graph",
-            "control.knowledge.neighbors",
-            "control.knowledge.subgraph",
-            "control.knowledge.stale",
-            "control.knowledge.save",
+            "control_knowledge_search",
+            "control_knowledge_read",
+            "control_knowledge_lookup",
+            "control_knowledge_list",
+            "control_knowledge_proposals",
+            "control_knowledge_propose",
+            "control_knowledge_folders",
+            "control_knowledge_folder_create",
+            "control_knowledge_move",
+            "control_knowledge_graph",
+            "control_knowledge_neighbors",
+            "control_knowledge_subgraph",
+            "control_knowledge_stale",
+            "control_knowledge_save",
         ]
     );
     // With knowledge decisions enabled, chat_decide goes through the operator's review form.

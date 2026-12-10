@@ -14,16 +14,20 @@ fn available_tools_have_unique_discovery_metadata() {
         for entry in tool.mcp_names {
             let name = entry.name;
             assert!(protocol_names.insert(name), "Duplicate MCP name: {name}");
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "MCP name must use lowercase underscore spelling: {name}"
+            );
             assert_eq!(tool_for_mcp(name), Some(&tool));
             // Every worker tool can be found from the deferred index.
-            let worker = name.starts_with("control_");
-            assert_eq!(worker, !entry.phrase.is_empty(), "{name}: index phrase");
+            assert_eq!(entry.worker, !entry.phrase.is_empty(), "{name}: index phrase");
             assert!(
                 entry.phrase.split_whitespace().count() <= 8,
                 "{name}: phrase over eight words"
             );
             assert!(
-                worker || (entry.core == 0 && entry.judge == Judge::Denied && entry.brief.is_empty()),
+                entry.worker || (entry.core == 0 && entry.judge == Judge::Denied && entry.brief.is_empty()),
                 "{name}"
             );
         }
@@ -31,13 +35,11 @@ fn available_tools_have_unique_discovery_metadata() {
     assert!(tool_for_mcp("control_agent_delegate").is_none());
 }
 #[test]
-fn worker_spellings_derive_from_one_family_registration() {
-    assert_eq!(worker_name("control.web.search"), Some("control_web_search"));
-    assert_eq!(dotted_name("control_web_search"), Some("control.web.search"));
-    assert_eq!(dotted_name("control_rust_bench"), Some("control.rust.bench"));
-    assert_eq!(worker_name("control.artifacts.list"), None);
-    assert_eq!(dotted_name("control_watch_stop"), None);
-    assert_eq!(worker_name("control_web_search"), None);
+fn worker_mcp_names_uses_explicit_worker_flag_not_prefix() {
+    assert!(!worker_mcp_names(Connected::ALL).contains(&"control_chat_delete"));
+    assert!(!worker_mcp_names(Connected::ALL).contains(&"control_policy_set"));
+    assert!(worker_mcp_names(Connected::ALL).contains(&"control_lambda_run"));
+    assert!(tool_for_mcp("control.web.search").is_none());
 }
 #[test]
 fn role_core_sets_are_catalog_metadata() {

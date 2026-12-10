@@ -52,38 +52,38 @@ impl ReadTool {
         let chat = || chat::chat_id(arguments).map(str::to_owned);
         let lookup = |family| Some(Self::Lookup(family, name.to_owned(), arguments.clone()));
         Some(match name {
-            "control.chats.list" => Self::Chats(chat::ListOptions::parse(arguments)),
-            "control.chat.read" => Self::Chat(chat()),
-            "control.requests.list" => Self::Requests(crate::design::UnixSeconds::now()),
-            "control.gates.list" => Self::Gates(crate::design::UnixSeconds::now()),
-            "control.models.list" => Self::Models,
-            "control.run.scores" => Self::Scores(chat()),
-            "control.services.list" => Self::Services(chat(), arguments["team"] == true),
-            "control.artifacts.list" | "control.artifact.read" => {
-                Self::Artifacts(crate::artifacts::Call::of(name == "control.artifacts.list", arguments))
+            "control_chats_list" => Self::Chats(chat::ListOptions::parse(arguments)),
+            "control_chat_read" => Self::Chat(chat()),
+            "control_requests_list" => Self::Requests(crate::design::UnixSeconds::now()),
+            "control_gates_list" => Self::Gates(crate::design::UnixSeconds::now()),
+            "control_models_list" => Self::Models,
+            "control_run_scores" => Self::Scores(chat()),
+            "control_services_list" => Self::Services(chat(), arguments["team"] == true),
+            "control_artifacts_list" | "control_artifact_read" => {
+                Self::Artifacts(crate::artifacts::Call::of(name == "control_artifacts_list", arguments))
             }
-            "control.personas.list" | "control.persona.read" => return lookup(Lookup::Personas),
-            "control.lenses.list" | "control.lens.read" | "control.lenses.resolve" => {
+            "control_personas_list" | "control_persona_read" => return lookup(Lookup::Personas),
+            "control_lenses_list" | "control_lens_read" | "control_lenses_resolve" => {
                 return lookup(Lookup::Lenses);
             }
-            "control.rooms.list" | "control.room.read" => return lookup(Lookup::Rooms),
-            "control.history.search" => Self::HistorySearch(arguments.clone()),
-            "control.factory.graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
-            "control.factory.apply" if arguments["dry_run"] == true => Self::FactoryPlan(arguments.clone()),
-            "control.accounts.list" => Self::AccountsList,
-            "control.bots.list" => Self::BotsList,
-            "control.room.claims" => Self::RoomClaims(arguments.clone()),
-            "control.room.plan" => Self::RoomPlan(arguments.clone()),
-            "control.knowledge.graph" => Self::KnowledgeGraph,
-            "control.knowledge.neighbors" => Self::KnowledgeNeighbors(arguments.clone()),
-            "control.knowledge.subgraph" => Self::KnowledgeSubgraph(arguments.clone()),
-            "control.knowledge.stale" => Self::KnowledgeStale,
-            "control.runs.list" => Self::RunsList(arguments.clone()),
-            "control.limits.read" => Self::LimitsRead,
-            "control.usage.stats" => Self::UsageStats(arguments.clone()),
-            "control.channels.bindings" => Self::ChannelsBindings(arguments.clone()),
-            "control.policy.get" => Self::PolicyGet,
-            "control.hooks.list" => Self::HooksList,
+            "control_rooms_list" | "control_room_read" => return lookup(Lookup::Rooms),
+            "control_history_search" => Self::HistorySearch(arguments.clone()),
+            "control_factory_graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
+            "control_factory_apply" if arguments["dry_run"] == true => Self::FactoryPlan(arguments.clone()),
+            "control_accounts_list" => Self::AccountsList,
+            "control_bots_list" => Self::BotsList,
+            "control_room_claims" => Self::RoomClaims(arguments.clone()),
+            "control_room_plan" => Self::RoomPlan(arguments.clone()),
+            "control_knowledge_graph" => Self::KnowledgeGraph,
+            "control_knowledge_neighbors" => Self::KnowledgeNeighbors(arguments.clone()),
+            "control_knowledge_subgraph" => Self::KnowledgeSubgraph(arguments.clone()),
+            "control_knowledge_stale" => Self::KnowledgeStale,
+            "control_runs_list" => Self::RunsList(arguments.clone()),
+            "control_limits_read" => Self::LimitsRead,
+            "control_usage_stats" => Self::UsageStats(arguments.clone()),
+            "control_channels_bindings" => Self::ChannelsBindings(arguments.clone()),
+            "control_policy_get" => Self::PolicyGet,
+            "control_hooks_list" => Self::HooksList,
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })

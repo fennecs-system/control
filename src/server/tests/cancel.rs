@@ -145,7 +145,7 @@ fn web_composer(state: State, chat: &str, scope: &Scope) -> Option<State> {
 fn chat_send(mut state: State, chat: &str, scope: &Scope) -> Option<State> {
     let result = call(
         &mut state,
-        "control.chat.send",
+        "control_chat_send",
         json!({"id":chat,"message":scope.command()}),
     );
     assert_ne!(result["isError"], true, "{result}");
@@ -267,7 +267,7 @@ fn authorization_follows_the_origin() {
         let mut sent = state.clone();
         let result = call(
             &mut sent,
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":chat,"message":scope.command()}),
         );
         assert_eq!(result["isError"], true, "{scope:?}: {result}");
@@ -283,7 +283,7 @@ fn authorization_follows_the_origin() {
         let mut sent = state.clone();
         let result = call(
             &mut sent,
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":chat,"message":scope.command()}),
         );
         assert_ne!(result["isError"], true, "{scope:?}: {result}");

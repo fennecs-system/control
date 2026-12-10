@@ -279,7 +279,7 @@ impl App {
             return false;
         }
         self.lenses = hive
-            .tool("control.lenses.list", json!({}))
+            .tool("control_lenses_list", json!({}))
             .map_or(lens_input::Catalog::Unavailable, |list| {
                 lens_input::Catalog::from_list(&list)
             });
@@ -287,7 +287,7 @@ impl App {
     }
     fn refresh(&mut self, hive: &mut Hive) -> io::Result<()> {
         self.chats = hive
-            .tool("control.chats.list", json!({}))?
+            .tool("control_chats_list", json!({}))?
             .as_array()
             .cloned()
             .unwrap_or_default();
@@ -318,7 +318,7 @@ impl App {
                     .map(|s| &s["bot_revision"])
                     != Some(&self.detail["bot_revision"]))
         {
-            self.set_detail(hive.tool("control.chat.read", json!({"id":self.active}))?);
+            self.set_detail(hive.tool("control_chat_read", json!({"id":self.active}))?);
         }
         Ok(())
     }
@@ -326,7 +326,7 @@ impl App {
         self.history.invalidate();
         self.menu = None;
         self.inspector = None;
-        let value = hive.tool("control.chat.create", json!({}))?;
+        let value = hive.tool("control_chat_create", json!({}))?;
         self.active = value["id"].as_str().unwrap_or("").into();
         self.set_detail(value);
         self.scroll = 0;
@@ -405,7 +405,7 @@ impl App {
                 if self.active.is_empty() {
                     return Err(failure("Open a conversation first"));
                 }
-                self.set_detail(hive.tool("control.chat.read", json!({"id":self.active}))?);
+                self.set_detail(hive.tool("control_chat_read", json!({"id":self.active}))?);
                 let compaction = &self.detail["compaction"];
                 let summary = compaction["summary"].as_str().unwrap_or_default();
                 self.inspector = Some((
@@ -429,17 +429,17 @@ impl App {
                 })
                 .map_err(failure)?;
                 operator::execute(hive, &self.active, &command)?;
-                self.set_detail(hive.tool("control.chat.read", json!({"id":self.active}))?);
+                self.set_detail(hive.tool("control_chat_read", json!({"id":self.active}))?);
                 self.status = "Port decision saved".into();
             }
             _ if text.starts_with("/knowledge ") => {
                 operator::execute(hive, &self.active, &operator::knowledge(&text).map_err(failure)?)?;
-                self.set_detail(hive.tool("control.chat.read", json!({"id":self.active}))?);
+                self.set_detail(hive.tool("control_chat_read", json!({"id":self.active}))?);
                 self.status = "Knowledge review saved".into();
             }
             "/open" => {
                 if !self.active.is_empty() {
-                    self.set_detail(hive.tool("control.chat.read", json!({"id":self.active}))?);
+                    self.set_detail(hive.tool("control_chat_read", json!({"id":self.active}))?);
                 }
                 self.inspector = None;
                 self.follow = true;
@@ -487,7 +487,7 @@ impl App {
                     return Err(failure("Project request changed. Use /open to review it."));
                 }
                 let message = hive.dismiss_project(&self.active, &request)?;
-                self.set_detail(hive.tool("control.chat.read", json!({"id":self.active}))?);
+                self.set_detail(hive.tool("control_chat_read", json!({"id":self.active}))?);
                 self.inspector = None;
                 self.status = message;
             }
@@ -507,13 +507,13 @@ impl App {
                     if self.active.is_empty() {
                         self.new_chat(hive)?;
                     }
-                    self.set_detail(hive.tool("control.chat.lenses", json!({"id":self.active,"lenses":lenses}))?);
+                    self.set_detail(hive.tool("control_chat_lenses", json!({"id":self.active,"lenses":lenses}))?);
                     self.inspector = None;
                     self.status = format!("Future messages: {}", lens_label(&self.detail));
                     self.follow = true;
                 }
                 Navigation::Personas => {
-                    let library = hive.tool("control.personas.list", json!({}))?;
+                    let library = hive.tool("control_personas_list", json!({}))?;
                     self.inspector = Some((
                         "Personas".into(),
                         format!("{}\nReturn with /chat.", chats::persona_list(&library)),
@@ -553,7 +553,7 @@ impl App {
                     if id == self.active {
                         self.active.clear();
                         self.detail = Value::Null;
-                        let list = hive.tool("control.chats.list", json!({}))?;
+                        let list = hive.tool("control_chats_list", json!({}))?;
                         if let Some(next) = list
                             .as_array()
                             .and_then(|rows| rows.first())
@@ -570,7 +570,7 @@ impl App {
                 }
                 Navigation::List => self.open_chats(hive)?,
                 Navigation::Genes => {
-                    let definitions = hive.tool("control.lenses.list", json!({}))?;
+                    let definitions = hive.tool("control_lenses_list", json!({}))?;
                     let entries = definitions
                         .as_array()
                         .ok_or_else(|| failure("Invalid DNA library response."))?
@@ -631,7 +631,7 @@ impl App {
             }
             "/context" => {
                 let lenses = self.detail.get("lenses").cloned().unwrap_or_else(|| json!([]));
-                let resolved = hive.tool("control.lenses.resolve", json!({"lenses":lenses}))?;
+                let resolved = hive.tool("control_lenses_resolve", json!({"lenses":lenses}))?;
                 self.inspector = Some((
                     "Next-message context preview".into(),
                     serde_json::to_string_pretty(&resolved).map_err(|_| failure("Could not display context."))?,
@@ -656,7 +656,7 @@ impl App {
                 if self.active.is_empty() {
                     self.new_chat(hive)?;
                 }
-                self.set_detail(hive.tool("control.chat.send", json!({"id":self.active,"message":text}))?);
+                self.set_detail(hive.tool("control_chat_send", json!({"id":self.active,"message":text}))?);
                 self.inspector = None;
                 self.scroll = usize::MAX;
                 self.follow = true;
@@ -1050,7 +1050,7 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
             app.new_chat(&mut hive)?;
         }
         app.set_detail(hive.tool(
-            "control.project.request",
+            "control_project_request",
             json!({"id":app.active,"path":path.to_string_lossy()}),
         )?);
         app.refresh(&mut hive)?;

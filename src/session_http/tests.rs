@@ -9,7 +9,7 @@ fn chat_listing_filters_preserve_default_bytes_and_apply_limit_last() {
     let child = crate::chat::create(&mut state);
     state.chats.iter_mut().find(|s| s.id == child).unwrap().parent_chat = Some(root);
     crate::chat::create(&mut state);
-    let read = |args| reads::ReadTool::of("control.chats.list", &args).unwrap().view(&state);
+    let read = |args| reads::ReadTool::of("control_chats_list", &args).unwrap().view(&state);
     let original = crate::chat::Listing::of(&state);
     assert_eq!(
         read(json!({})).unwrap().raw().unwrap().get(),
@@ -1933,7 +1933,7 @@ fn failed_design_answer_checkpoint_restores_question_and_does_not_resume() {
     assert!(
         change_with_save(
             &mut state,
-            "control.chat.send",
+            "control_chat_send",
             &json!({"id":id,"message":"2"}),
             |_: &mut crate::State| { Err(std::io::Error::other("disk full")) }
         )
@@ -1943,7 +1943,7 @@ fn failed_design_answer_checkpoint_restores_question_and_does_not_resume() {
     assert!(
         change_with_save(
             &mut state,
-            "control.chat.send",
+            "control_chat_send",
             &json!({"id":id,"message":"2"}),
             |_: &mut crate::State| Ok(())
         )
@@ -1983,7 +1983,7 @@ fn failed_cancel_checkpoint_restores_existing_run_and_conversation() {
         assert!(
             change_with_save(
                 &mut state,
-                "control.chat.send",
+                "control_chat_send",
                 &json!({"id":id,"message":"/cancel"}),
                 |_: &mut crate::State| Err(std::io::Error::other("disk full"))
             )
@@ -1998,7 +1998,7 @@ fn failed_chat_checkpoint_rolls_back_message_and_run() {
     let id = chat::create(&mut state);
     let error = change_with_save(
         &mut state,
-        "control.chat.send",
+        "control_chat_send",
         &json!({"id":id,"message":"Test request"}),
         |_: &mut crate::State| Err(std::io::Error::other("disk full")),
     );
@@ -2009,7 +2009,7 @@ fn failed_chat_checkpoint_rolls_back_message_and_run() {
     assert!(
         change_with_save(
             &mut state,
-            "control.chat.send",
+            "control_chat_send",
             &json!({"id":id,"message":"Test request"}),
             |_: &mut crate::State| Ok(())
         )
@@ -2025,7 +2025,7 @@ fn failed_mode_change_does_not_persist_mode_or_new_source_work() {
     assert!(
         change_with_save(
             &mut state,
-            "control.chat.send",
+            "control_chat_send",
             &json!({"id":id,"mode":"improve","message":"Discuss a simpler UI"}),
             |_: &mut crate::State| Err(std::io::Error::other("disk full"))
         )
@@ -2046,9 +2046,9 @@ fn mcp_negotiation_catalog_and_unknown_methods() {
     let names: std::collections::BTreeSet<_> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(names.len(), tools.len(), "MCP tools must have unique names");
     for expected in [
-        "control.chat.create",
-        "control.room.read",
-        "control.project.request",
+        "control_chat_create",
+        "control_room_read",
+        "control_project_request",
         "control_github_open_pr",
     ] {
         assert!(names.contains(expected));
@@ -2064,7 +2064,7 @@ fn room_checkpoint_failure_rolls_back_and_invalid_membership_creates_nothing() {
     assert!(
         change_with_save(
             &mut state,
-            "control.room.post",
+            "control_room_post",
             &json!({"room":"research","message":"A finding"}),
             |_: &mut crate::State| Err(std::io::Error::other("disk full"))
         )
@@ -2074,7 +2074,7 @@ fn room_checkpoint_failure_rolls_back_and_invalid_membership_creates_nothing() {
     assert!(
         change_with_save(
             &mut state,
-            "control.chat.create",
+            "control_chat_create",
             &json!({"room":"../../private"}),
             |_: &mut crate::State| Ok(())
         )
@@ -2083,7 +2083,7 @@ fn room_checkpoint_failure_rolls_back_and_invalid_membership_creates_nothing() {
     assert!(state.chats.is_empty());
     let chat = change_with_save(
         &mut state,
-        "control.chat.create",
+        "control_chat_create",
         &json!({"room":"research"}),
         |_: &mut crate::State| Ok(()),
     )
@@ -2141,11 +2141,11 @@ fn operator_mcp_envelopes_are_pinned() {
             json!({"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found."}}),
         ),
         (
-            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"control.packages.search","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"control_packages_search","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"Package tools are served by the HTTP MCP endpoint."}],"isError":true}}),
         ),
         (
-            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"control.chats.list","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"control_chats_list","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"[]"}],"structuredContent":{"data":[]},"isError":false}}),
         ),
     ] {

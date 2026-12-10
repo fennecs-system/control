@@ -170,9 +170,9 @@ fn knowledge_typed_graph_neighbors_subgraph_and_stale_projections() {
 
     // 5. ReadTool routes all three new tools under lock-free read snapshots.
     for (name, args) in [
-        ("control.knowledge.neighbors", json!({"target": "Auth"})),
-        ("control.knowledge.subgraph", json!({"seeds": ["Auth"]})),
-        ("control.knowledge.stale", json!({})),
+        ("control_knowledge_neighbors", json!({"target": "Auth"})),
+        ("control_knowledge_subgraph", json!({"seeds": ["Auth"]})),
+        ("control_knowledge_stale", json!({})),
     ] {
         let tool = crate::session_http::reads::ReadTool::of(name, &args).expect("registered read tool");
         let val = tool.view(&state).unwrap().value().unwrap();
@@ -456,14 +456,14 @@ fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_appr
     // 1) Request a staged folder via `control.project.request`.
     let requested = call_tool(
         &mut state,
-        "control.project.request",
+        "control_project_request",
         json!({"id": chat, "path": "/tmp/demo-project"}),
     );
     assert_eq!(requested["approval_required"], true);
     let request_id = requested["request"].as_str().unwrap().to_owned();
 
     // 2) `control.gates.list` surfaces the pending folder request.
-    let listed = call_tool(&mut state, "control.gates.list", json!({}));
+    let listed = call_tool(&mut state, "control_gates_list", json!({}));
     assert_eq!(listed["count"], 1);
     let gate = &listed["gates"][0];
     assert_eq!(gate["kind"], "folder");
@@ -491,25 +491,25 @@ fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_appr
     assert_eq!(dismissed["decision"], "dismiss");
 
     let mut state = store.guard().unwrap().clone();
-    let after_dismiss = call_tool(&mut state, "control.gates.list", json!({}));
+    let after_dismiss = call_tool(&mut state, "control_gates_list", json!({}));
     assert_eq!(after_dismiss["count"], 0);
     assert_eq!(after_dismiss["gates"].as_array().unwrap().len(), 0);
 
     // 4) Request again, then mark approved -> disappears from `control.gates.list`.
     let requested_again = call_tool(
         &mut state,
-        "control.project.request",
+        "control_project_request",
         json!({"id": chat, "path": "/tmp/demo-project-2"}),
     );
     let req2 = requested_again["request"].as_str().unwrap().to_owned();
-    let listed_again = call_tool(&mut state, "control.gates.list", json!({}));
+    let listed_again = call_tool(&mut state, "control_gates_list", json!({}));
     assert_eq!(listed_again["count"], 1);
     assert_eq!(listed_again["gates"][0]["request"], req2);
 
     let project = state.chats[0].project.as_mut().unwrap();
     project.pending = false;
     project.grant = Some("grant-1".into());
-    let after_approve = call_tool(&mut state, "control.gates.list", json!({}));
+    let after_approve = call_tool(&mut state, "control_gates_list", json!({}));
     assert_eq!(after_approve["count"], 0);
     assert_eq!(after_approve["gates"].as_array().unwrap().len(), 0);
 
@@ -518,11 +518,11 @@ fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_appr
     state.runtime.runs[0].status = crate::runtime::RunStatus::Running;
     let requested_live = call_tool(
         &mut state,
-        "control.project.request",
+        "control_project_request",
         json!({"id": chat, "path": "/tmp/demo-project-3"}),
     );
     let req3 = requested_live["request"].as_str().unwrap().to_owned();
-    assert_eq!(call_tool(&mut state, "control.gates.list", json!({}))["count"], 1);
+    assert_eq!(call_tool(&mut state, "control_gates_list", json!({}))["count"], 1);
     let store = Store::new(state);
     let mut effects = Vec::new();
     let deferred = gate_decide_with_save(
@@ -540,7 +540,7 @@ fn gates_list_includes_pending_folder_request_and_drops_it_after_dismiss_or_appr
     assert!(effects.is_empty());
     let mut state = store.guard().unwrap().clone();
     assert!(state.chats[0].project.as_ref().unwrap().approved_pending_turn);
-    assert_eq!(call_tool(&mut state, "control.gates.list", json!({}))["count"], 0);
+    assert_eq!(call_tool(&mut state, "control_gates_list", json!({}))["count"], 0);
 }
 
 #[test]

@@ -211,7 +211,7 @@ pub fn definition() -> Value {
         .collect::<Vec<_>>()
         .join("; ");
     json!({
-        "name": "control.solve",
+        "name": "control_solve",
         "description": format!(
             "Solve an optimisation or constraint model with an exact solver instead of reasoning it out in tokens: \
              assignment, scheduling, packing, routing, allocation and consistency checks. Runs in a fresh offline \

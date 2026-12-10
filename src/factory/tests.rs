@@ -171,7 +171,7 @@ fn factory_http_and_mcp_routes_answer_graph_and_search() {
             "id": 1,
             "method": "tools/call",
             "params": {
-                "name": "control.history.search",
+                "name": "control_history_search",
                 "arguments": {"query": "conveyor throughput"}
             }
         }),

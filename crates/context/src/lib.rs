@@ -39,6 +39,8 @@ pub struct Tool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mcp {
     pub name: &'static str,
+    /// True when this tool is exposed to in-container worker sessions.
+    pub worker: bool,
     /// Index line for a deferred worker tool: at most eight words.
     pub phrase: &'static str,
     /// Roles (`roles::*` bits) whose sessions list the schema at start.
@@ -73,20 +75,23 @@ pub mod roles {
         }
     }
 }
-/// An operator-protocol name with no worker exposure of its own.
+/// An operator-only protocol name with no worker exposure of its own.
 const fn op(name: &'static str) -> Mcp {
     Mcp {
         name,
+        worker: false,
         phrase: "",
         core: 0,
         judge: Judge::Denied,
         brief: "",
     }
 }
-/// A worker tool, deferred for every role until `core` says otherwise.
+/// A worker tool (which may also be exposed on operator MCP), deferred for
+/// every role until `core` says otherwise.
 const fn w(name: &'static str, phrase: &'static str) -> Mcp {
     Mcp {
         name,
+        worker: true,
         phrase,
         core: 0,
         judge: Judge::Denied,
@@ -179,8 +184,8 @@ pub const TOOLS: [Tool; 40] = [
         href: None,
         aliases: "bot persistent callback wake listen timer swarm",
         mcp_names: &[
-            op("control.bots.list"),
-            op("control.bot.manage"),
+            op("control_bots_list"),
+            op("control_bot_manage"),
             w("control_bot_request", "request a persistent event-woken bot")
                 .core(WORKERS)
                 .brief(concat!(
@@ -292,9 +297,9 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/github"),
         aliases: "github git pull request draft publish review merge squash ssh vault",
         mcp_names: &[
-            op("control.github.open_pr"),
-            op("control.github.merge_pr"),
-            op("control.github.workflow_dispatch"),
+            op("control_github_create_pr"),
+            op("control_github_merge_pr"),
+            op("control_github_workflow_dispatch"),
             w("control_github_open_pr", "draft PR"),
             w("control_github_read", "read PR, reviews, checks"),
             w("control_github_write", "comment, edit or merge"),
@@ -409,15 +414,12 @@ pub const TOOLS: [Tool; 40] = [
         description: "Read-only team and node summary: goals, progress, cost, pathologies, open requests",
         href: None,
         aliases: "intel brief daily report summary progress cost tokens pathology",
-        mcp_names: &[
-            op("control.intel.brief"),
-            w("control_intel_brief", "team or node progress, cost, pathologies")
-                .judge()
-                .brief(concat!(
-                    "Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, ",
-                    "tokens, pathologies, open operator requests."
-                )),
-        ],
+        mcp_names: &[w("control_intel_brief", "team or node progress, cost, pathologies")
+            .judge()
+            .brief(concat!(
+                "Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, ",
+                "tokens, pathologies, open operator requests."
+            ))],
         execution: "pure Rust over node state",
         surface: "operator MCP / worker MCP / channels",
         available: true,
@@ -470,10 +472,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "Open a folder or Git repository · isolated worktree",
         href: None,
         aliases: "open directory code workspace trust mount github git clone checkout repository",
-        mcp_names: &[
-            op("control.project.request"),
-            w("control_project_request", "request a folder or Git repository"),
-        ],
+        mcp_names: &[w("control_project_request", "request a folder or Git repository")],
         execution: "local Rust / explicit operator approval",
         surface: "chat / TUI / MCP",
         available: true,
@@ -500,7 +499,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "Published files · read only",
         href: None,
         aliases: "files outputs viewer",
-        mcp_names: &[op("control.artifacts.list"), op("control.artifact.read")],
+        mcp_names: &[op("control_artifacts_list"), op("control_artifact_read")],
         execution: "local Rust / published files",
         surface: "chat viewer / MCP",
         available: true,
@@ -523,20 +522,16 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/knowledge"),
         aliases: "notes files folders directories",
         mcp_names: &[
-            op("control.knowledge.search"),
-            op("control.knowledge.read"),
-            op("control.knowledge.lookup"),
-            op("control.knowledge.list"),
-            op("control.knowledge.proposals"),
-            op("control.knowledge.propose"),
-            op("control.knowledge.folders"),
-            op("control.knowledge.folder.create"),
-            op("control.knowledge.move"),
-            op("control.knowledge.graph"),
-            op("control.knowledge.neighbors"),
-            op("control.knowledge.subgraph"),
-            op("control.knowledge.stale"),
-            op("control.knowledge.save"),
+            op("control_knowledge_list"),
+            op("control_knowledge_proposals"),
+            op("control_knowledge_folders"),
+            op("control_knowledge_folder_create"),
+            op("control_knowledge_move"),
+            op("control_knowledge_graph"),
+            op("control_knowledge_neighbors"),
+            op("control_knowledge_subgraph"),
+            op("control_knowledge_stale"),
+            op("control_knowledge_save"),
             w("control_knowledge_search", "search documents").judge(),
             w("control_knowledge_read", "read a document").judge(),
             w("control_knowledge_lookup", "find a note and its backlinks").judge(),
@@ -553,10 +548,8 @@ pub const TOOLS: [Tool; 40] = [
         href: None,
         aliases: "tool package reuse version client library install",
         mcp_names: &[
-            op("control.packages.search"),
-            op("control.package.read"),
-            op("control.package.import"),
-            op("control.package.revoke"),
+            op("control_package_import"),
+            op("control_package_revoke"),
             w("control_packages_search", "search packages").judge(),
             w("control_package_read", "read one").judge(),
         ],
@@ -592,7 +585,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "Web · DuckDuckGo",
         href: Some("/tools/search"),
         aliases: "web search",
-        mcp_names: &[op("control.web.search"), w("control_web_search", "web search").judge()],
+        mcp_names: &[w("control_web_search", "web search").judge()],
         execution: "host search broker",
         surface: "search window",
         available: true,
@@ -604,9 +597,8 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/google"),
         aliases: "google docs sheets spreadsheet document vault secrets unlock",
         mcp_names: &[
-            op("control.google"),
-            op("control.secrets"),
-            op("control.vault.request_unlock"),
+            op("control_google"),
+            op("control_secrets"),
             w("control_vault_request_unlock", "request vault unlock").core(WORKERS),
             // Loaded at start while Google is connected, so they are ordinary
             // tools; never in the deferred index, which is built from state.
@@ -624,9 +616,7 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/tools/rust"),
         aliases: "code compile execute benchmark performance timing",
         mcp_names: &[
-            op("control.rust.run"),
             w("control_rust_run", "run a snippet").judge(),
-            op("control.rust.bench"),
             w("control_rust_bench", "benchmark code").judge(),
         ],
         execution: "offline Nix container",
@@ -640,12 +630,11 @@ pub const TOOLS: [Tool; 40] = [
         href: None,
         aliases: "lambda function ephemeral snippet dynamic python node sh rust json transform hook",
         mcp_names: &[
-            op("control.lambda.run"),
-            op("control.policy.get"),
-            op("control.policy.set"),
-            op("control.hooks.list"),
-            op("control.hooks.lambda.set"),
-            op("control.chat.hooks"),
+            op("control_policy_get"),
+            op("control_policy_set"),
+            op("control_hooks_list"),
+            op("control_hooks_lambda_set"),
+            op("control_chat_hooks"),
             w("control_lambda_run", "ephemeral snippet").judge(),
         ],
         execution: "offline throwaway Nix container (zero reservation)",
@@ -658,10 +647,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "Bounded text inference · configured private endpoint",
         href: None,
         aliases: "llm local model llama qwen gguf inference generate text completion",
-        mcp_names: &[
-            op("control.model.generate"),
-            w("control_model_generate", "local text generation"),
-        ],
+        mcp_names: &[w("control_model_generate", "local text generation")],
         execution: "Rust adapter / operator-run inference service",
         surface: "worker MCP / operator MCP / CLI",
         available: true,
@@ -672,10 +658,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "A* / Dijkstra over an inline graph or grid",
         href: None,
         aliases: "route routing shortest path planning graph grid astar dijkstra navigation",
-        mcp_names: &[
-            op("control.search.path"),
-            w("control_search_path", "A*/Dijkstra over graph or grid").judge(),
-        ],
+        mcp_names: &[w("control_search_path", "A*/Dijkstra over graph or grid").judge()],
         execution: "pure Rust",
         surface: "MCP",
         available: true,
@@ -689,7 +672,7 @@ pub const TOOLS: [Tool; 40] = [
             "optimization optimisation constraint lp milp mip smt sat cp scheduling assignment packing routing ",
             "minizinc"
         ),
-        mcp_names: &[op("control.solve"), w("control_solve", "LP/MIP, SMT, CP-SAT").judge()],
+        mcp_names: &[w("control_solve", "LP/MIP, SMT, CP-SAT").judge()],
         execution: "offline Nix solver container",
         surface: "MCP",
         available: true,
@@ -701,7 +684,6 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/tools/browser"),
         aliases: "screenshot preview web fetch internet access origin",
         mcp_names: &[
-            op("control.browser.capture"),
             w("control_web_fetch", "fetch an approved origin"),
             w("control_browser_capture", "screenshot HTML offline"),
         ],
@@ -733,12 +715,9 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/?view=rooms"),
         aliases: "collaboration messages",
         mcp_names: &[
-            op("control.rooms.list"),
-            op("control.room.read"),
-            op("control.room.post"),
-            op("control.room.claims"),
-            op("control.room.claim.release"),
-            op("control.room.plan"),
+            op("control_rooms_list"),
+            op("control_room_claims"),
+            op("control_room_claim_release"),
             w("control_room_list", "list channels").judge(),
             w("control_room_read", "read room posts and participants")
                 .core(ALL)
@@ -779,10 +758,10 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/?view=integrations"),
         aliases: "discord telegram whatsapp slack notify approvals away mobile channels bindings",
         mcp_names: &[
-            op("control.requests.list"),
-            op("control.channels.bindings"),
-            op("control.channel.bind"),
-            op("control.channel.unbind"),
+            op("control_requests_list"),
+            op("control_channels_bindings"),
+            op("control_channel_bind"),
+            op("control_channel_unbind"),
             // Loaded at start while at least one outbound channel binding exists;
             // never in the deferred index, which is built from state alone.
             w("control_channels_list", "list bound channels")
@@ -803,34 +782,34 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/dms"),
         aliases: "sessions messages agents",
         mcp_names: &[
-            op("control.chats.list"),
-            op("control.chat.create"),
-            op("control.chat.schedule"),
-            op("control.chat.schedule.manage"),
-            op("control.chat.read"),
-            op("control.run.scores"),
-            op("control.chat.send"),
-            op("control.chat.lenses"),
-            op("control.chat.persona"),
-            op("control.personas.list"),
-            op("control.persona.read"),
-            op("control.chat.rename"),
-            op("control.chat.delete"),
-            op("control.state.prune"),
-            op("control.chat.ask"),
-            op("control.chat.withdraw"),
-            op("control.services.list"),
-            op("control.services.stop"),
-            op("control.history.search"),
-            op("control.factory.graph"),
-            op("control.factory.apply"),
-            op("control.runs.list"),
-            op("control.run.cancel"),
-            op("control.run.retry"),
-            op("control.limits.read"),
-            op("control.limits.set"),
-            op("control.usage.stats"),
-            op("control.chat.model"),
+            op("control_chats_list"),
+            op("control_chat_create"),
+            op("control_chat_schedule"),
+            op("control_chat_schedule_manage"),
+            op("control_chat_read"),
+            op("control_run_scores"),
+            op("control_chat_send"),
+            op("control_chat_lenses"),
+            op("control_chat_persona"),
+            op("control_personas_list"),
+            op("control_persona_read"),
+            op("control_chat_rename"),
+            op("control_chat_delete"),
+            op("control_state_prune"),
+            op("control_chat_ask"),
+            op("control_chat_withdraw"),
+            op("control_services_list"),
+            op("control_services_stop"),
+            op("control_history_search"),
+            op("control_factory_graph"),
+            op("control_factory_apply"),
+            op("control_runs_list"),
+            op("control_run_cancel"),
+            op("control_run_retry"),
+            op("control_limits_read"),
+            op("control_limits_set"),
+            op("control_usage_stats"),
+            op("control_chat_model"),
             w("control_chat", "drive DMs in its own task (operator opt-in)"),
         ],
         execution: "local Rust / chat service",
@@ -844,9 +823,9 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/dna"),
         aliases: "context composition guidance on demand",
         mcp_names: &[
-            op("control.lenses.list"),
-            op("control.lens.read"),
-            op("control.lenses.resolve"),
+            op("control_lenses_list"),
+            op("control_lens_read"),
+            op("control_lenses_resolve"),
             w("control_guidance", "read captured guidance by topic")
                 .core(ALL)
                 .judge()
@@ -863,12 +842,11 @@ pub const TOOLS: [Tool; 40] = [
         href: Some("/?view=models"),
         aliases: "model local inference inkling qwen llama deploy preset gate",
         mcp_names: &[
-            op("control.models.list"),
-            op("control.models.default"),
-            op("control.gates.list"),
-            op("control.gate.decide"),
-            op("control.accounts.list"),
-            op("control.accounts.clear"),
+            op("control_models_default"),
+            op("control_gates_list"),
+            op("control_gate_decide"),
+            op("control_accounts_list"),
+            op("control_accounts_clear"),
             w("control_models_list", "models").judge(),
             w("control_model_deploy", "deploy model"),
         ],
@@ -929,8 +907,9 @@ pub fn worker_mcp_names(connected: Connected) -> Vec<&'static str> {
     TOOLS
         .iter()
         .filter(|tool| tool.available)
-        .flat_map(|tool| tool.mcp_names.iter().map(|m| m.name))
-        .filter(|name| name.starts_with("control_") && listed(name, connected))
+        .flat_map(|tool| tool.mcp_names.iter())
+        .filter(|m| m.worker && listed(m.name, connected))
+        .map(|m| m.name)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -948,22 +927,6 @@ pub fn mcp(name: &str) -> Option<&'static Mcp> {
         .filter(|tool| tool.available)
         .flat_map(|tool| tool.mcp_names)
         .find(|m| m.name == name)
-}
-/// Worker spelling of a dotted operator name that has an underscore sibling
-/// in the same family (`control.web.search` → `control_web_search`).
-pub fn worker_name(name: &str) -> Option<&'static str> {
-    let family = tool_for_mcp(name)?;
-    name.contains('.')
-        .then(|| name.replace('.', "_"))
-        .and_then(|underscored| family.mcp_names.iter().find(|m| m.name == underscored).map(|m| m.name))
-}
-/// The dotted operator name a worker spelling stands for, if any.
-pub fn dotted_name(name: &str) -> Option<&'static str> {
-    tool_for_mcp(name)?
-        .mcp_names
-        .iter()
-        .find(|m| m.name.contains('.') && m.name.replace('.', "_") == name)
-        .map(|m| m.name)
 }
 /// Whether `role`'s sessions list this worker tool's schema at start.
 pub fn loaded(name: &str, role: Audience) -> bool {

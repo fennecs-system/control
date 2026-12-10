@@ -255,22 +255,22 @@ fn mcp_read_tools_match_their_pinned_bytes() {
     let state = Store::new(fixture());
     let call = mcp_call;
     let bodies = [
-        ("mcp_chats_list", call("2", "control.chats.list", "{}")),
+        ("mcp_chats_list", call("2", "control_chats_list", "{}")),
         (
             "mcp_chat_read",
-            call(r#""read-1""#, "control.chat.read", r#"{"id":"c-100-0"}"#),
+            call(r#""read-1""#, "control_chat_read", r#"{"id":"c-100-0"}"#),
         ),
         (
             "mcp_chat_read_child",
-            call("3", "control.chat.read", r#"{"id":"c-100-1"}"#),
+            call("3", "control_chat_read", r#"{"id":"c-100-1"}"#),
         ),
         (
             "mcp_chat_read_missing",
-            call("4", "control.chat.read", r#"{"id":"c-100-9"}"#),
+            call("4", "control_chat_read", r#"{"id":"c-100-9"}"#),
         ),
         (
             "mcp_chat_read_invalid",
-            call("5", "control.chat.read", r#"{"id":"../x"}"#),
+            call("5", "control_chat_read", r#"{"id":"../x"}"#),
         ),
     ];
     assert_pinned(mcp_changed(&state, &bodies));
@@ -287,45 +287,45 @@ fn operator_read_tools_match_their_pinned_bytes() {
             "mcp_tools_list",
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_owned(),
         ),
-        ("mcp_personas_list", call("2", "control.personas.list", "{}")),
+        ("mcp_personas_list", call("2", "control_personas_list", "{}")),
         (
             "mcp_persona_read",
-            call("3", "control.persona.read", r#"{"id":"lead"}"#),
+            call("3", "control_persona_read", r#"{"id":"lead"}"#),
         ),
         (
             "mcp_persona_read_revision",
-            call("4", "control.persona.read", r#"{"id":"lead","revision":1}"#),
+            call("4", "control_persona_read", r#"{"id":"lead","revision":1}"#),
         ),
         (
             "mcp_persona_read_missing",
-            call("5", "control.persona.read", r#"{"id":"nobody"}"#),
+            call("5", "control_persona_read", r#"{"id":"nobody"}"#),
         ),
-        ("mcp_persona_read_no_id", call("6", "control.persona.read", "{}")),
-        ("mcp_lenses_list", call("7", "control.lenses.list", "{}")),
-        ("mcp_lens_read", call("8", "control.lens.read", r#"{"id":"gene-0001"}"#)),
+        ("mcp_persona_read_no_id", call("6", "control_persona_read", "{}")),
+        ("mcp_lenses_list", call("7", "control_lenses_list", "{}")),
+        ("mcp_lens_read", call("8", "control_lens_read", r#"{"id":"gene-0001"}"#)),
         (
             "mcp_lens_read_missing",
-            call("9", "control.lens.read", r#"{"id":"nope"}"#),
+            call("9", "control_lens_read", r#"{"id":"nope"}"#),
         ),
         (
             "mcp_lenses_resolve",
             call(
                 "10",
-                "control.lenses.resolve",
+                "control_lenses_resolve",
                 r#"{"lenses":["gene-0001","gene-0002"]}"#,
             ),
         ),
         (
             "mcp_lenses_resolve_unknown",
-            call("11", "control.lenses.resolve", r#"{"lenses":["nope"]}"#),
+            call("11", "control_lenses_resolve", r#"{"lenses":["nope"]}"#),
         ),
         (
             "mcp_lenses_resolve_invalid",
-            call("12", "control.lenses.resolve", r#"{"lenses":"gene-0001"}"#),
+            call("12", "control_lenses_resolve", r#"{"lenses":"gene-0001"}"#),
         ),
         (
             "mcp_knowledge_search",
-            call("13", "control.knowledge.search", r#"{"query":"claim"}"#),
+            call("13", "control_knowledge_search", r#"{"query":"claim"}"#),
         ),
         (
             "mcp_knowledge_search_alias",
@@ -333,44 +333,44 @@ fn operator_read_tools_match_their_pinned_bytes() {
         ),
         (
             "mcp_knowledge_search_invalid",
-            call("15", "control.knowledge.search", r#"{"query":""}"#),
+            call("15", "control_knowledge_search", r#"{"query":""}"#),
         ),
         (
             "mcp_knowledge_read_claim",
-            call("16", "control.knowledge.read", r#"{"id":"claim:1"}"#),
+            call("16", "control_knowledge_read", r#"{"id":"claim:1"}"#),
         ),
         (
             "mcp_knowledge_read_document",
             call(
                 "17",
-                "control.knowledge.read",
+                "control_knowledge_read",
                 r#"{"id":"document:scratchpad","offset":3,"limit":5}"#,
             ),
         ),
         (
             "mcp_knowledge_read_missing",
-            call("18", "control.knowledge.read", r#"{"id":"claim:9"}"#),
+            call("18", "control_knowledge_read", r#"{"id":"claim:9"}"#),
         ),
-        ("mcp_rooms_list", call("19", "control.rooms.list", "{}")),
+        ("mcp_rooms_list", call("19", "control_rooms_list", "{}")),
         (
             "mcp_room_read",
-            call("20", "control.room.read", r#"{"room":"engineering"}"#),
+            call("20", "control_room_read", r#"{"room":"engineering"}"#),
         ),
         (
             "mcp_room_read_unknown",
-            call("21", "control.room.read", r#"{"room":"nowhere"}"#),
+            call("21", "control_room_read", r#"{"room":"nowhere"}"#),
         ),
         (
             "mcp_run_scores",
-            call("22", "control.run.scores", r#"{"id":"c-100-1"}"#),
+            call("22", "control_run_scores", r#"{"id":"c-100-1"}"#),
         ),
         (
             "mcp_run_scores_missing",
-            call("23", "control.run.scores", r#"{"id":"c-100-9"}"#),
+            call("23", "control_run_scores", r#"{"id":"c-100-9"}"#),
         ),
         (
             "mcp_run_scores_invalid",
-            call("24", "control.run.scores", r#"{"id":"../x"}"#),
+            call("24", "control_run_scores", r#"{"id":"../x"}"#),
         ),
     ];
     assert_pinned(mcp_changed(&state, &bodies));
@@ -391,25 +391,25 @@ fn artifact_tools_match_their_pinned_bytes() {
     let bodies = [
         (
             "mcp_artifacts_none",
-            call("1", "control.artifacts.list", r#"{"id":"c-100-0"}"#),
+            call("1", "control_artifacts_list", r#"{"id":"c-100-0"}"#),
         ),
         (
             "mcp_artifacts_unreadable",
-            call("2", "control.artifacts.list", r#"{"id":"c-100-1"}"#),
+            call("2", "control_artifacts_list", r#"{"id":"c-100-1"}"#),
         ),
         (
             "mcp_artifacts_missing",
-            call("3", "control.artifacts.list", r#"{"id":"c-100-9"}"#),
+            call("3", "control_artifacts_list", r#"{"id":"c-100-9"}"#),
         ),
         (
             "mcp_artifacts_invalid",
-            call("4", "control.artifacts.list", r#"{"id":"c-100-0","extra":1}"#),
+            call("4", "control_artifacts_list", r#"{"id":"c-100-0","extra":1}"#),
         ),
         (
             "mcp_artifact_read_foreign",
             call(
                 "5",
-                "control.artifact.read",
+                "control_artifact_read",
                 r#"{"id":"c-100-0","artifact":"a-missing","path":"x"}"#,
             ),
         ),
@@ -417,7 +417,7 @@ fn artifact_tools_match_their_pinned_bytes() {
             "mcp_artifact_read_unreadable",
             call(
                 "6",
-                "control.artifact.read",
+                "control_artifact_read",
                 r#"{"id":"c-100-1","artifact":"a-missing","path":"x"}"#,
             ),
         ),
@@ -461,26 +461,26 @@ fn request_tools_match_their_pinned_bytes() {
     let state = Store::new(state);
     let call = mcp_call;
     let bodies = [
-        ("mcp_requests_list", call("1", "control.requests.list", "{}")),
+        ("mcp_requests_list", call("1", "control_requests_list", "{}")),
         (
             "mcp_services_list",
-            call("2", "control.services.list", r#"{"id":"c-100-0"}"#),
+            call("2", "control_services_list", r#"{"id":"c-100-0"}"#),
         ),
         (
             "mcp_services_list_team",
-            call("3", "control.services.list", r#"{"id":"c-100-0","team":true}"#),
+            call("3", "control_services_list", r#"{"id":"c-100-0","team":true}"#),
         ),
         (
             "mcp_services_list_discord",
-            call("4", "control.services.list", r#"{"id":"c-100-5"}"#),
+            call("4", "control_services_list", r#"{"id":"c-100-5"}"#),
         ),
         (
             "mcp_services_list_missing",
-            call("5", "control.services.list", r#"{"id":"c-100-9"}"#),
+            call("5", "control_services_list", r#"{"id":"c-100-9"}"#),
         ),
         (
             "mcp_services_list_invalid",
-            call("6", "control.services.list", r#"{"id":"../x"}"#),
+            call("6", "control_services_list", r#"{"id":"../x"}"#),
         ),
     ];
     let mut changed = mcp_changed(&state, &bodies);
@@ -509,7 +509,7 @@ fn mcp_chat_send_matches_its_pinned_bytes() {
     let state = Store::new(fixture());
     let call = |id: &str, arguments: &str| {
         format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"control.chat.send","arguments":{arguments}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"control_chat_send","arguments":{arguments}}}}}"#
         )
     };
     let bodies = [

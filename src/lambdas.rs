@@ -27,7 +27,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const TOOL_NAME: &str = "control.lambda.run";
+pub const TOOL_NAME: &str = "control_lambda_run";
 pub const MAX_CONCURRENT_LAMBDAS: usize = 8;
 pub const DEFAULT_LAMBDA_POOL_MEMORY_GIB: u64 = 8;
 pub const MAX_CODE_BYTES: usize = 32 * 1024;

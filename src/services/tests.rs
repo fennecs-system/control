@@ -1974,8 +1974,8 @@ fn chat_stops_are_saved_with_the_chat_and_undone_when_refused() {
     admit_fixture(&mut s, &run, time, |_| Ok(())).unwrap();
     let before = s.services[0].resource.phase.clone();
     for (name, arguments) in [
-        ("control.chat.send", json!({"id":chat,"message":"/services stop all"})),
-        ("control.services.stop", json!({"id":chat})),
+        ("control_chat_send", json!({"id":chat,"message":"/services stop all"})),
+        ("control_services_stop", json!({"id":chat})),
     ] {
         let saves = Cell::new(0);
         let refused = crate::session_http::change_with_save(&mut s, name, &arguments, |_: &mut State| {
@@ -1986,7 +1986,7 @@ fn chat_stops_are_saved_with_the_chat_and_undone_when_refused() {
         assert_eq!(saves.get(), 1, "only the caller saves: {name}");
         assert_eq!(s.services[0].resource.phase, before, "{name}");
     }
-    crate::session_http::change_with_save(&mut s, "control.services.stop", &json!({"id":chat}), |_: &mut State| {
+    crate::session_http::change_with_save(&mut s, "control_services_stop", &json!({"id":chat}), |_: &mut State| {
         Ok(())
     })
     .unwrap();
