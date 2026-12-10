@@ -517,24 +517,120 @@ pub(crate) fn resolve_policy_target(
                 .then(|| resolve_hook_target(state, current_backend, trimmed))
                 .flatten()
         }
-        ProviderChoice::Fallback => admit_first_ready(state, |m| m.backend != current_backend),
+        ProviderChoice::Fallback => admit_ranked(state, |m| m.backend != current_backend, |_, idx| (idx, 0u64)),
         ProviderChoice::CheapestAvailable => {
-            admit_first_ready(state, |m| m.backend == Backend::Local).or_else(|| admit_first_ready(state, |_| true))
+            let stats = observed_model_stats(state);
+            admit_ranked(
+                state,
+                |_| true,
+                |m, idx| {
+                    let key = (m.backend.id(), m.model.clone());
+                    let avg_tokens = stats.get(&key).map_or(u64::MAX, ModelStats::avg_billed_tokens);
+                    ((cost_tier(m), avg_tokens), idx)
+                },
+            )
         }
-        ProviderChoice::LowestLatency => admit_first_ready(state, |m| m.backend == Backend::Local)
-            .or_else(|| admit_first_ready(state, |m| m.backend == current_backend))
-            .or_else(|| admit_first_ready(state, |_| true)),
+        ProviderChoice::LowestLatency => {
+            let stats = observed_model_stats(state);
+            admit_ranked(
+                state,
+                |_| true,
+                |m, idx| {
+                    let key = (m.backend.id(), m.model.clone());
+                    let avg_ms = stats.get(&key).map_or(u64::MAX, ModelStats::avg_elapsed_ms);
+                    let remote_tie = u8::from(m.backend != Backend::Local);
+                    ((avg_ms, remote_tie), idx)
+                },
+            )
+        }
     }
 }
 
-fn admit_first_ready(state: &State, predicate: impl Fn(&crate::providers::Model) -> bool) -> Option<Target> {
-    crate::providers::choices(&state.runtime)
+#[derive(Default)]
+struct ModelStats {
+    elapsed_samples: u64,
+    total_elapsed_ms: u64,
+    token_samples: u64,
+    total_billed_tokens: u64,
+}
+
+impl ModelStats {
+    fn avg_elapsed_ms(&self) -> u64 {
+        self.total_elapsed_ms
+            .checked_div(self.elapsed_samples)
+            .unwrap_or(u64::MAX)
+    }
+
+    fn avg_billed_tokens(&self) -> u64 {
+        self.total_billed_tokens
+            .checked_div(self.token_samples)
+            .unwrap_or(u64::MAX)
+    }
+}
+
+fn observed_model_stats(state: &State) -> BTreeMap<(&'static str, String), ModelStats> {
+    const WINDOW_RUNS: usize = 256;
+    let mut stats: BTreeMap<(&'static str, String), ModelStats> = BTreeMap::new();
+    let runs = &state.runtime.runs;
+    let start = runs.len().saturating_sub(WINDOW_RUNS);
+    if let Some(recent) = runs.range(start..) {
+        recent.for_each(|run| {
+            for attempt in &run.attempts {
+                if attempt.status != crate::usage::AttemptStatus::Completed || attempt.model.is_empty() {
+                    continue;
+                }
+                let entry = stats.entry((attempt.backend.id(), attempt.model.clone())).or_default();
+                if attempt.elapsed_ms > 0 {
+                    entry.elapsed_samples = entry.elapsed_samples.saturating_add(1);
+                    entry.total_elapsed_ms = entry.total_elapsed_ms.saturating_add(attempt.elapsed_ms);
+                }
+                if let Some(tokens) = &attempt.tokens {
+                    let uncached = tokens.input_tokens.saturating_sub(tokens.cached_input_tokens);
+                    let weighted = uncached.saturating_add(tokens.output_tokens.saturating_mul(4));
+                    entry.token_samples = entry.token_samples.saturating_add(1);
+                    entry.total_billed_tokens = entry.total_billed_tokens.saturating_add(weighted);
+                }
+            }
+        });
+    }
+    stats
+}
+
+fn cost_tier(model: &crate::providers::Model) -> u8 {
+    if model.backend == Backend::Local {
+        return 0;
+    }
+    let id = model.model.to_ascii_lowercase();
+    if ["mini", "nano", "haiku", "flash", "lite", "small"]
+        .iter()
+        .any(|k| id.contains(k))
+    {
+        1
+    } else if ["sonnet", "fast"].iter().any(|k| id.contains(k)) {
+        2
+    } else if ["opus", "pro", "max"].iter().any(|k| id.contains(k)) {
+        4
+    } else {
+        3
+    }
+}
+
+fn admit_ranked<K: Ord>(
+    state: &State,
+    predicate: impl Fn(&crate::providers::Model) -> bool,
+    rank: impl Fn(&crate::providers::Model, usize) -> K,
+) -> Option<Target> {
+    let mut candidates: Vec<(K, crate::providers::Model)> = crate::providers::choices(&state.runtime)
         .into_iter()
-        .filter(|m| crate::providers::agent_capable(&state.runtime, m) && predicate(m))
-        .find_map(|model| {
-            let target = crate::providers::selection::admit(&state.runtime, Chooser::Operator, &model).ok()?;
-            target_ready(&target).then_some(target)
-        })
+        .enumerate()
+        .filter(|(_, m)| crate::providers::agent_capable(&state.runtime, m) && predicate(m))
+        .map(|(idx, m)| (rank(&m, idx), m))
+        .collect();
+    candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
+    candidates.into_iter().find_map(|(_, model)| {
+        let target = crate::providers::selection::admit(&state.runtime, Chooser::Operator, &model).ok()?;
+        target_ready(&target).then_some(target)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -919,11 +1015,60 @@ mod tests {
         state
             .runtime
             .models
-            .push(crate::providers::Model::captured(Backend::Claude, "sonnet".into()));
+            .push(crate::providers::Model::captured(Backend::Claude, "opus".into()));
+        state
+            .runtime
+            .models
+            .push(crate::providers::Model::captured(Backend::Claude, "haiku".into()));
         let fallback_target = resolve_policy_target(&state, Backend::Codex, &ProviderChoice::Fallback)
             .expect("fallback must resolve an alternate ready backend");
         assert_eq!(fallback_target.backend, Backend::Claude);
-        assert_eq!(fallback_target.model_or_default(), "sonnet");
+
+        // `CheapestAvailable` ranks lower-cost tiers ahead of earlier catalogue entries (`haiku` before `opus`).
+        let cheapest = resolve_policy_target(&state, Backend::Codex, &ProviderChoice::CheapestAvailable)
+            .expect("cheapest must resolve");
+        assert_eq!(cheapest.backend, Backend::Claude);
+        assert_eq!(cheapest.model_or_default(), "haiku");
+
+        // `LowestLatency` ranks by real observed attempt `elapsed_ms` regardless of catalogue order.
+        state
+            .runtime
+            .enqueue_for(
+                "slow".into(),
+                crate::runtime::RunKind::Chat,
+                "k-slow",
+                crate::identity::Actor::LocalOperator,
+                crate::identity::Action::Task,
+            )
+            .unwrap();
+        state.runtime.runs[0].attempts.push(Attempt {
+            backend: Backend::Claude,
+            model: "opus".into(),
+            status: crate::usage::AttemptStatus::Completed,
+            elapsed_ms: 9_000,
+            ..Attempt::default()
+        });
+        state
+            .runtime
+            .enqueue_for(
+                "fast".into(),
+                crate::runtime::RunKind::Chat,
+                "k-fast",
+                crate::identity::Actor::LocalOperator,
+                crate::identity::Action::Task,
+            )
+            .unwrap();
+        state.runtime.runs[1].attempts.push(Attempt {
+            backend: Backend::Claude,
+            model: "haiku".into(),
+            status: crate::usage::AttemptStatus::Completed,
+            elapsed_ms: 600,
+            ..Attempt::default()
+        });
+        let fastest = resolve_policy_target(&state, Backend::Codex, &ProviderChoice::LowestLatency)
+            .expect("lowest latency must resolve");
+        assert_eq!(fastest.backend, Backend::Claude);
+        assert_eq!(fastest.model_or_default(), "haiku");
 
         // Merging hook activity preserves live tool calls and appends/updates hook records durably.
         let mut live = vec![Activity {
