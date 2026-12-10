@@ -114,7 +114,7 @@ impl Mcp {
     }
 }
 use roles::{ALL, JUDGE, LEAD, WORKERS};
-pub const TOOLS: [Tool; 39] = [
+pub const TOOLS: [Tool; 40] = [
     Tool {
         name: "tools.search",
         title: "Tool search",
@@ -249,7 +249,7 @@ pub const TOOLS: [Tool; 39] = [
             w("control_service_start", "start a persistent offline service")
                 .core(WORKERS)
                 .brief(concat!(
-                    "Start a persistent offline container (shape: tiny/small/medium/large; reservation: spot/reserved). ",
+                    "Start a persistent offline container (shape: tiny/small/medium/large; reservation: dynamic/spot/reserved). ",
                     "Keep data in /workspace; check status."
                 )),
             w("control_service_attach", "one service's status, logs"),
@@ -631,6 +631,20 @@ pub const TOOLS: [Tool; 39] = [
         ],
         execution: "offline Nix container",
         surface: "Rust playground",
+        available: true,
+    },
+    Tool {
+        name: "lambda.run",
+        title: "Ephemeral lambda",
+        description: "Offline · one-shot sh, python, node, or rust snippet with JSON stdin/stdout",
+        href: None,
+        aliases: "lambda function ephemeral snippet dynamic python node sh rust json transform hook",
+        mcp_names: &[
+            op("control.lambda.run"),
+            w("control_lambda_run", "ephemeral snippet").judge(),
+        ],
+        execution: "offline throwaway Nix container (zero reservation)",
+        surface: "worker MCP / operator MCP / CLI",
         available: true,
     },
     Tool {

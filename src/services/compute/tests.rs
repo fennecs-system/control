@@ -507,3 +507,93 @@ fn explicit_spot_and_reserved_overrides_charge_expected_weights_and_reject_misma
     );
     assert_eq!(status(&state.services)["capacity"]["reserved"]["cpus"], 1);
 }
+
+#[test]
+fn dynamic_reservation_uses_zero_budget_enforces_tiny_hard_cap_and_concurrency_limit() {
+    let (mut state, run, _, time) = fixture();
+    // Fill the entire 20 GiB reserved pool first (8 + 8 + 4 GiB).
+    request(&mut state, &run, time, "big-1", Some(Shape::Large)).unwrap();
+    request(&mut state, &run, time, "big-2", Some(Shape::Large)).unwrap();
+    request(&mut state, &run, time, "big-3", Some(Shape::Medium)).unwrap();
+    assert_eq!(status(&state.services)["capacity"]["available"]["memory_bytes"], 0);
+
+    // Oversized or omitted shapes are refused fail-closed for Dynamic.
+    for shape in [None, Some(Shape::Small), Some(Shape::Medium), Some(Shape::Large)] {
+        let err = request_tiered(&mut state, &run, time, "bad-dyn", shape, Some(Reservation::Dynamic))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("shape \"tiny\""), "{shape:?}: {err}");
+    }
+
+    // Dynamic tiny services still admit with 0 budget weight even when the 20 GiB pool is full.
+    for slot in 0..MAX_DYNAMIC_SERVICES {
+        let out = request_tiered(
+            &mut state,
+            &run,
+            time,
+            &format!("dyn-{slot}"),
+            Some(Shape::Tiny),
+            Some(Reservation::Dynamic),
+        )
+        .unwrap();
+        assert_eq!(out["shape"], "tiny");
+        assert_eq!(out["reservation"], "dynamic");
+        assert_eq!(out["limits"]["memory_bytes"], 256 * MIB);
+        assert_eq!(out["limits"]["cpus"], 1);
+    }
+    let cap = &status(&state.services)["capacity"];
+    assert_eq!(cap["reserved"]["memory_bytes"], 20 * GIB);
+    assert_eq!(cap["dynamic"]["active"], MAX_DYNAMIC_SERVICES);
+    assert_eq!(cap["dynamic"]["limit"], MAX_DYNAMIC_SERVICES);
+
+    // Concurrency ceiling rejects the (MAX_DYNAMIC_SERVICES + 1)-th dynamic service.
+    let overflow = request_tiered(
+        &mut state,
+        &run,
+        time,
+        "dyn-overflow",
+        Some(Shape::Tiny),
+        Some(Reservation::Dynamic),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(overflow.contains("Dynamic service limit reached"), "{overflow}");
+
+    // Stopping one dynamic service frees a dynamic slot immediately.
+    state.services[3].resource.phase = Phase::Stopped(StopReason::Requested);
+    assert_eq!(
+        status(&state.services)["capacity"]["dynamic"]["active"],
+        MAX_DYNAMIC_SERVICES - 1
+    );
+    request_tiered(
+        &mut state,
+        &run,
+        time,
+        "dyn-replacement",
+        Some(Shape::Tiny),
+        Some(Reservation::Dynamic),
+    )
+    .unwrap();
+
+    // Hard container limits are still enforced by Docker verify and survive serialization.
+    let dyn_svc = &mut state.services[4];
+    assert_eq!(dyn_svc.limits(), Shape::Tiny.limits());
+    assert_eq!(
+        dyn_svc.reservation_weight(),
+        Limits {
+            memory_bytes: 0,
+            cpus: 0
+        }
+    );
+    dyn_svc.resource.phase = Phase::Creating;
+    let mut observed = inspection(dyn_svc, &"e".repeat(64));
+    observed.memory = 256 * MIB;
+    observed.cpu = 1_000_000_000;
+    observed.pids = 64;
+    assert!(verify(dyn_svc, &observed).is_ok());
+    observed.memory = 512 * MIB;
+    assert!(verify(dyn_svc, &observed).is_err());
+
+    let restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(status(&restored.services), status(&state.services));
+}

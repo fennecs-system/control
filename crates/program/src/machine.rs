@@ -4,7 +4,7 @@
 //! Zero clocks, zero I/O, zero locks: events go in, stamped [`Planned`]
 //! [`Effect`]s come out.
 
-use crate::ir::{Edge, NodeId, NodeKind, Program, Verdict};
+use crate::ir::{Edge, LambdaRuntime, NodeId, NodeKind, Program, Verdict};
 use crate::validate::{ValidationError, boundary_inputs, boundary_outputs, validate_program, validate_splice};
 use control_effect::machine::{Durability, Machine, Now, Planned, Stamp};
 use serde::{Deserialize, Serialize};
@@ -64,15 +64,20 @@ pub struct ProgramState {
     pub generation: u64,
     pub revision: u64,
     pub last_timestamp_ms: u64,
-    /// Monotonic counter issuing a unique `dispatch_id` for every emitted [`Effect::DispatchTurn`].
+    /// Monotonic counter issuing a unique `dispatch_id` for every emitted [`Effect::DispatchTurn`] or [`Effect::DispatchLambda`].
     pub next_dispatch_id: u64,
     pub turns_dispatched: u32,
+    #[serde(default)]
+    pub lambdas_dispatched: u32,
     pub ganglion_ticks: u64,
     pub splices_performed: u16,
     pub cache_hits: u64,
     pub node_status: BTreeMap<NodeId, NodeStatus>,
     /// Active dispatch fence per currently running `Turn` node (`node -> dispatch_id`).
     pub active_turn_dispatches: BTreeMap<NodeId, u64>,
+    /// Active dispatch fence per currently running `Lambda` node (`node -> dispatch_id`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_lambda_dispatches: BTreeMap<NodeId, u64>,
     /// Buffered inputs per node, keyed by input port name -> `(value, verdict)`.
     pub port_inputs: BTreeMap<NodeId, BTreeMap<String, (Value, Verdict)>>,
     /// Saved activation `(input, verdict)` for an active `SpliceSlot` (e.g., an active `Unfold` body).
@@ -92,6 +97,9 @@ pub struct ProgramState {
     pub in_flight_cache_keys: BTreeMap<NodeId, String>,
     /// Turns ready to run but waiting for a `budget.max_parallel` slot.
     pub turn_queue: VecDeque<(NodeId, Value)>,
+    /// Lambdas ready to run but waiting for a `budget.max_parallel` slot.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub lambda_queue: VecDeque<(NodeId, Value)>,
     /// Failure reason when `status == ProgramStatus::Failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<String>,
@@ -111,11 +119,13 @@ impl ProgramState {
             last_timestamp_ms: 0,
             next_dispatch_id: 0,
             turns_dispatched: 0,
+            lambdas_dispatched: 0,
             ganglion_ticks: 0,
             splices_performed: 0,
             cache_hits: 0,
             node_status,
             active_turn_dispatches: BTreeMap::new(),
+            active_lambda_dispatches: BTreeMap::new(),
             port_inputs: BTreeMap::new(),
             pending_slot_activations: BTreeMap::new(),
             join_arrivals: BTreeMap::new(),
@@ -125,6 +135,7 @@ impl ProgramState {
             memo: BTreeMap::new(),
             in_flight_cache_keys: BTreeMap::new(),
             turn_queue: VecDeque::new(),
+            lambda_queue: VecDeque::new(),
             failure_reason: None,
         }
     }
@@ -146,6 +157,17 @@ pub enum Event {
         verdict: Verdict,
     },
     TurnFailed {
+        node: NodeId,
+        dispatch_id: u64,
+        error: String,
+    },
+    LambdaCompleted {
+        node: NodeId,
+        dispatch_id: u64,
+        output: Value,
+        verdict: Verdict,
+    },
+    LambdaFailed {
         node: NodeId,
         dispatch_id: u64,
         error: String,
@@ -180,6 +202,18 @@ pub enum Effect {
         input: Value,
     },
     CancelTurn {
+        node: NodeId,
+    },
+    DispatchLambda {
+        node: NodeId,
+        dispatch_id: u64,
+        runtime: LambdaRuntime,
+        code_ref: String,
+        input: Value,
+        timeout_seconds: u32,
+        memory_mb: u32,
+    },
+    CancelLambda {
         node: NodeId,
     },
     EmitOutput {
@@ -312,9 +346,13 @@ impl ProgramMachine {
         let durability = match effect {
             Effect::StartGanglion { .. }
             | Effect::DispatchTurn { .. }
+            | Effect::DispatchLambda { .. }
             | Effect::ProgramCompleted { .. }
             | Effect::ProgramFailed { .. } => Durability::Intent,
-            Effect::StopGanglion { .. } | Effect::CancelTurn { .. } | Effect::EmitOutput { .. } => Durability::None,
+            Effect::StopGanglion { .. }
+            | Effect::CancelTurn { .. }
+            | Effect::CancelLambda { .. }
+            | Effect::EmitOutput { .. } => Durability::None,
         };
         out.push(Planned {
             stamp: Stamp {
@@ -360,12 +398,12 @@ impl ProgramMachine {
             .collect()
     }
 
-    fn active_turn_count(&self) -> usize {
+    fn active_dispatch_count(&self) -> usize {
         self.program
             .nodes
             .iter()
             .filter(|node| {
-                matches!(node.kind, NodeKind::Turn { .. })
+                matches!(node.kind, NodeKind::Turn { .. } | NodeKind::Lambda { .. })
                     && self.state.node_status.get(&node.id) == Some(&NodeStatus::Active)
             })
             .count()
@@ -412,12 +450,16 @@ impl ProgramMachine {
         })
     }
 
-    fn has_turn_with_cache_key(&self, key: &str) -> bool {
+    fn has_cached_actor_with_key(&self, key: &str) -> bool {
         self.program.nodes.iter().any(|node| match &node.kind {
             NodeKind::Turn {
-                cache_key: Some(turn_key),
+                cache_key: Some(node_key),
                 ..
-            } => turn_key == key,
+            }
+            | NodeKind::Lambda {
+                cache_key: Some(node_key),
+                ..
+            } => node_key == key,
             _ => false,
         })
     }
@@ -456,10 +498,14 @@ impl ProgramMachine {
                 progressed = true;
                 self.advance_unfold(&unfold_id, output, verdict, ctx);
             }
-            let before_queue = self.state.turn_queue.len();
+            let before_turns = self.state.turn_queue.len();
+            let before_lambdas = self.state.lambda_queue.len();
             let before_unfolds = ctx.pending_unfolds.len();
-            self.drain_turn_queue(ctx);
-            if self.state.turn_queue.len() != before_queue || ctx.pending_unfolds.len() != before_unfolds {
+            self.drain_dispatch_queues(ctx);
+            if self.state.turn_queue.len() != before_turns
+                || self.state.lambda_queue.len() != before_lambdas
+                || ctx.pending_unfolds.len() != before_unfolds
+            {
                 progressed = true;
             }
             if !progressed || self.is_terminal_program() {
@@ -574,6 +620,72 @@ impl ProgramMachine {
         self.state.in_flight_cache_keys.remove(&node);
         self.state.node_status.insert(node.clone(), NodeStatus::Failed);
         self.fail_program(format!("turn `{node}` failed: {error}"), out);
+    }
+
+    fn handle_lambda_completed(
+        &mut self,
+        node: NodeId,
+        dispatch_id: u64,
+        output: Value,
+        verdict: Verdict,
+        out: &mut Vec<Planned<String, Effect>>,
+    ) {
+        if self.state.status != ProgramStatus::Running {
+            return;
+        }
+        let is_lambda = self
+            .program
+            .node(&node)
+            .is_some_and(|n| matches!(n.kind, NodeKind::Lambda { .. }));
+        if !is_lambda
+            || self.state.node_status.get(&node) != Some(&NodeStatus::Active)
+            || self.state.active_lambda_dispatches.get(&node).copied() != Some(dispatch_id)
+        {
+            return;
+        }
+
+        self.state.active_lambda_dispatches.remove(&node);
+        if let Some(memo_key) = self.state.in_flight_cache_keys.remove(&node) {
+            self.state.memo.insert(
+                memo_key,
+                MemoEntry {
+                    value: output.clone(),
+                    verdict,
+                },
+            );
+        }
+
+        let mut ctx = StepCtx::new(out);
+        self.complete_node(&node, None, output, verdict, &mut ctx);
+        self.drain_work(&mut ctx);
+        self.maybe_complete(ctx.terminal_done, ctx.out);
+    }
+
+    fn handle_lambda_failed(
+        &mut self,
+        node: NodeId,
+        dispatch_id: u64,
+        error: String,
+        out: &mut Vec<Planned<String, Effect>>,
+    ) {
+        if self.state.status != ProgramStatus::Running {
+            return;
+        }
+        let is_lambda = self
+            .program
+            .node(&node)
+            .is_some_and(|n| matches!(n.kind, NodeKind::Lambda { .. }));
+        if !is_lambda
+            || self.state.node_status.get(&node) != Some(&NodeStatus::Active)
+            || self.state.active_lambda_dispatches.get(&node).copied() != Some(dispatch_id)
+        {
+            return;
+        }
+
+        self.state.active_lambda_dispatches.remove(&node);
+        self.state.in_flight_cache_keys.remove(&node);
+        self.state.node_status.insert(node.clone(), NodeStatus::Failed);
+        self.fail_program(format!("lambda `{node}` failed: {error}"), out);
     }
 
     fn handle_cancel(&mut self, node: NodeId, out: &mut Vec<Planned<String, Effect>>) {
@@ -799,13 +911,53 @@ impl ProgramMachine {
                     }
                 }
 
-                if self.active_turn_count() >= usize::from(self.program.budget.max_parallel) {
+                if self.active_dispatch_count() >= usize::from(self.program.budget.max_parallel) {
                     self.state.node_status.insert(node_id.clone(), NodeStatus::Queued);
                     self.state.turn_queue.push_back((node_id.clone(), input));
                     return;
                 }
 
                 self.dispatch_turn(node_id, role, prompt, model_hint, cache_key, input, ctx.out);
+            }
+            NodeKind::Lambda {
+                runtime,
+                code_ref,
+                timeout_seconds,
+                memory_mb,
+                cache_key,
+            } => {
+                if matches!(
+                    self.state.node_status.get(node_id),
+                    Some(NodeStatus::Active | NodeStatus::Queued)
+                ) {
+                    return;
+                }
+
+                if let Some(key) = &cache_key {
+                    let full_key = content_cache_key(key, &input);
+                    if let Some(cached) = self.state.memo.get(&full_key).cloned() {
+                        self.state.cache_hits = self.state.cache_hits.saturating_add(1);
+                        self.complete_node(node_id, None, cached.value, cached.verdict, ctx);
+                        return;
+                    }
+                }
+
+                if self.active_dispatch_count() >= usize::from(self.program.budget.max_parallel) {
+                    self.state.node_status.insert(node_id.clone(), NodeStatus::Queued);
+                    self.state.lambda_queue.push_back((node_id.clone(), input));
+                    return;
+                }
+
+                self.dispatch_lambda(
+                    node_id,
+                    runtime,
+                    code_ref,
+                    timeout_seconds,
+                    memory_mb,
+                    cache_key,
+                    input,
+                    ctx.out,
+                );
             }
             NodeKind::Parallel { branches } => {
                 self.state.node_status.insert(node_id.clone(), NodeStatus::Completed);
@@ -861,7 +1013,7 @@ impl ProgramMachine {
                         self.propagate_dup_hit(node_id, &cache_key, cached.value, cached.verdict, ctx);
                     }
                 } else {
-                    if !self.has_turn_with_cache_key(&cache_key) {
+                    if !self.has_cached_actor_with_key(&cache_key) {
                         self.state.memo.insert(
                             full_key,
                             MemoEntry {
@@ -943,8 +1095,83 @@ impl ProgramMachine {
         );
     }
 
-    fn drain_turn_queue(&mut self, ctx: &mut StepCtx<'_>) {
-        while !self.is_terminal_program() && self.active_turn_count() < usize::from(self.program.budget.max_parallel) {
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_lambda(
+        &mut self,
+        node_id: &NodeId,
+        runtime: LambdaRuntime,
+        code_ref: String,
+        timeout_seconds: u32,
+        memory_mb: u32,
+        cache_key: Option<String>,
+        input: Value,
+        out: &mut Vec<Planned<String, Effect>>,
+    ) {
+        self.state.next_dispatch_id = self.state.next_dispatch_id.saturating_add(1);
+        let dispatch_id = self.state.next_dispatch_id;
+        self.state.lambdas_dispatched = self.state.lambdas_dispatched.saturating_add(1);
+        self.state.node_status.insert(node_id.clone(), NodeStatus::Active);
+        self.state.active_lambda_dispatches.insert(node_id.clone(), dispatch_id);
+        if let Some(key) = cache_key {
+            let full_key = content_cache_key(&key, &input);
+            self.state.in_flight_cache_keys.insert(node_id.clone(), full_key);
+        }
+        self.plan(
+            Effect::DispatchLambda {
+                node: node_id.clone(),
+                dispatch_id,
+                runtime,
+                code_ref,
+                input,
+                timeout_seconds,
+                memory_mb,
+            },
+            out,
+        );
+    }
+
+    fn drain_dispatch_queues(&mut self, ctx: &mut StepCtx<'_>) {
+        // Prefer deterministic lambdas before turns when freeing parallel slots,
+        // since lambdas are cheap and often feed or gate downstream turns.
+        while !self.is_terminal_program()
+            && self.active_dispatch_count() < usize::from(self.program.budget.max_parallel)
+        {
+            if let Some((node_id, input)) = self.state.lambda_queue.pop_front() {
+                if self.state.node_status.get(&node_id) != Some(&NodeStatus::Queued) {
+                    continue;
+                }
+                let Some(node) = self.program.node(&node_id).cloned() else {
+                    continue;
+                };
+                if let NodeKind::Lambda {
+                    runtime,
+                    code_ref,
+                    timeout_seconds,
+                    memory_mb,
+                    cache_key,
+                } = node.kind
+                {
+                    if let Some(key) = &cache_key {
+                        let full_key = content_cache_key(key, &input);
+                        if let Some(cached) = self.state.memo.get(&full_key).cloned() {
+                            self.state.cache_hits = self.state.cache_hits.saturating_add(1);
+                            self.complete_node(&node_id, None, cached.value, cached.verdict, ctx);
+                            continue;
+                        }
+                    }
+                    self.dispatch_lambda(
+                        &node_id,
+                        runtime,
+                        code_ref,
+                        timeout_seconds,
+                        memory_mb,
+                        cache_key,
+                        input,
+                        ctx.out,
+                    );
+                }
+                continue;
+            }
             let Some((node_id, input)) = self.state.turn_queue.pop_front() else {
                 break;
             };
@@ -1030,16 +1257,20 @@ impl ProgramMachine {
             if self.is_terminal_program() {
                 break;
             }
-            let short_circuit_turn = self.program.node(&edge.to_node).is_some_and(|target| {
+            let short_circuit_actor = self.program.node(&edge.to_node).is_some_and(|target| {
                 matches!(
                     &target.kind,
                     NodeKind::Turn {
-                        cache_key: Some(turn_key),
+                        cache_key: Some(node_key),
                         ..
-                    } if turn_key == cache_key
+                    }
+                    | NodeKind::Lambda {
+                        cache_key: Some(node_key),
+                        ..
+                    } if node_key == cache_key
                 )
             });
-            if short_circuit_turn {
+            if short_circuit_actor {
                 if matches!(
                     self.state.node_status.get(&edge.to_node),
                     Some(NodeStatus::Active | NodeStatus::Queued)
@@ -1168,11 +1399,13 @@ impl ProgramMachine {
                 .unwrap_or(NodeStatus::Pending);
 
             self.state.active_turn_dispatches.remove(&current);
+            self.state.active_lambda_dispatches.remove(&current);
             self.state.port_inputs.remove(&current);
             self.state.pending_slot_activations.remove(&current);
             self.state.join_arrivals.remove(&current);
             self.state.in_flight_cache_keys.remove(&current);
             self.state.turn_queue.retain(|(queued_id, _)| queued_id != &current);
+            self.state.lambda_queue.retain(|(queued_id, _)| queued_id != &current);
 
             if prev_status == NodeStatus::Active {
                 match &node.kind {
@@ -1181,6 +1414,9 @@ impl ProgramMachine {
                     }
                     NodeKind::Turn { .. } => {
                         self.plan(Effect::CancelTurn { node: current.clone() }, out);
+                    }
+                    NodeKind::Lambda { .. } => {
+                        self.plan(Effect::CancelLambda { node: current.clone() }, out);
                     }
                     _ => {}
                 }
@@ -1217,8 +1453,14 @@ impl ProgramMachine {
         if self.is_terminal_program() {
             return;
         }
-        // Cancel all remaining active ganglions and turns cleanly.
-        let active_nodes: Vec<(NodeId, bool)> = self
+        // Cancel all remaining active ganglions, turns, and lambdas cleanly.
+        #[derive(Clone, Copy)]
+        enum ActiveKind {
+            Ganglion,
+            Turn,
+            Lambda,
+        }
+        let active_nodes: Vec<(NodeId, ActiveKind)> = self
             .program
             .nodes
             .iter()
@@ -1227,31 +1469,34 @@ impl ProgramMachine {
                     return None;
                 }
                 match node.kind {
-                    NodeKind::Ganglion { .. } => Some((node.id.clone(), true)),
-                    NodeKind::Turn { .. } => Some((node.id.clone(), false)),
+                    NodeKind::Ganglion { .. } => Some((node.id.clone(), ActiveKind::Ganglion)),
+                    NodeKind::Turn { .. } => Some((node.id.clone(), ActiveKind::Turn)),
+                    NodeKind::Lambda { .. } => Some((node.id.clone(), ActiveKind::Lambda)),
                     _ => None,
                 }
             })
             .collect();
 
-        for (id, is_ganglion) in active_nodes {
+        for (id, kind) in active_nodes {
             self.state.node_status.insert(id.clone(), NodeStatus::Cancelled);
             self.state.active_turn_dispatches.remove(&id);
+            self.state.active_lambda_dispatches.remove(&id);
             self.state.in_flight_cache_keys.remove(&id);
-            if is_ganglion {
-                self.plan(Effect::StopGanglion { node: id }, out);
-            } else {
-                self.plan(Effect::CancelTurn { node: id }, out);
+            match kind {
+                ActiveKind::Ganglion => self.plan(Effect::StopGanglion { node: id }, out),
+                ActiveKind::Turn => self.plan(Effect::CancelTurn { node: id }, out),
+                ActiveKind::Lambda => self.plan(Effect::CancelLambda { node: id }, out),
             }
         }
         self.state.turn_queue.clear();
+        self.state.lambda_queue.clear();
         self.state.status = ProgramStatus::Failed;
         self.state.failure_reason = Some(reason.clone());
         self.plan(Effect::ProgramFailed { reason }, out);
     }
 
     fn has_active_non_ganglion_work(&self) -> bool {
-        if !self.state.turn_queue.is_empty() {
+        if !self.state.turn_queue.is_empty() || !self.state.lambda_queue.is_empty() {
             return true;
         }
         for node in &self.program.nodes {
@@ -1358,6 +1603,17 @@ impl Machine for ProgramMachine {
                 dispatch_id,
                 error,
             } => self.handle_turn_failed(node, dispatch_id, error, &mut planned),
+            Event::LambdaCompleted {
+                node,
+                dispatch_id,
+                output,
+                verdict,
+            } => self.handle_lambda_completed(node, dispatch_id, output, verdict, &mut planned),
+            Event::LambdaFailed {
+                node,
+                dispatch_id,
+                error,
+            } => self.handle_lambda_failed(node, dispatch_id, error, &mut planned),
             Event::Cancel { node } => self.handle_cancel(node, &mut planned),
             Event::SpliceRequested { .. } => unreachable!(),
         }

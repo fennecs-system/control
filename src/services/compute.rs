@@ -6,6 +6,10 @@ pub(super) const MIB: u64 = 1024 * 1024;
 pub(super) const GIB: u64 = 1024 * MIB;
 const SPOT_MIN_MEMORY: u64 = 64 * MIB;
 const SPOT_MEMORY_DIVISOR: u64 = 4;
+/// Hard ceiling on concurrent `Reservation::Dynamic` services per node.
+/// Dynamic services charge 0 against the memory/CPU reservation pool while
+/// keeping a hard `Shape::Tiny` (256 MiB, 1 CPU) cgroup cap per container.
+pub(super) const MAX_DYNAMIC_SERVICES: usize = 16;
 /// The service admission budget. Memory is a strict sum of container limits.
 /// CPU limits are caps, not reservations: idle services use little, and excess
 /// demand is throttled rather than killed, so CPU is admitted against
@@ -73,7 +77,7 @@ pub(super) enum Shape {
 }
 
 /// How a service's hard container caps count against the node's admission budget.
-/// Both tiers enforce full hard Docker `--memory` and `--cpus` caps on the container.
+/// All tiers enforce full hard Docker `--memory` and `--cpus` caps on the container.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Reservation {
@@ -84,6 +88,11 @@ pub(super) enum Reservation {
     /// (25%, min 64 MiB) and oversubscribable CPU (0 reserved cores) so mostly-idle
     /// scripts and pollers pack densely without risking host OOM.
     Spot,
+    /// Zero memory and CPU reservation weight against the node pool, bounded by
+    /// `MAX_DYNAMIC_SERVICES` live containers per node and capped at `Shape::Tiny`
+    /// (256 MiB, 1 CPU) hard cgroup limits. Intended for lightweight routers,
+    /// tiny proxies, and short-lived utilities that should not consume reserved RAM.
+    Dynamic,
 }
 
 impl Reservation {
@@ -94,6 +103,7 @@ impl Reservation {
         match self {
             Self::Reserved => "reserved",
             Self::Spot => "spot",
+            Self::Dynamic => "dynamic",
         }
     }
     pub(super) fn default_for(shape: Option<Shape>) -> Self {
@@ -110,6 +120,10 @@ impl Reservation {
                 memory_bytes: (limits.memory_bytes / SPOT_MEMORY_DIVISOR)
                     .max(SPOT_MIN_MEMORY)
                     .min(limits.memory_bytes),
+                cpus: 0,
+            },
+            Self::Dynamic => Limits {
+                memory_bytes: 0,
                 cpus: 0,
             },
         }
@@ -193,6 +207,39 @@ pub(super) fn reserved(services: &[Service]) -> Limits {
     )
 }
 
+pub(super) fn dynamic_active(services: &[Service]) -> usize {
+    services
+        .iter()
+        .filter(|s| s.resource.phase.reserves_capacity() && s.reservation() == Reservation::Dynamic)
+        .count()
+}
+
+/// Admits a service with its requested `reservation` tier and hard container `limits`.
+/// `Dynamic` services charge 0 against the reservation pool, but fail closed if they
+/// exceed `Shape::Tiny` hard caps or `MAX_DYNAMIC_SERVICES` live containers.
+pub(super) fn admit_reservation(
+    services: &[Service],
+    reservation: Reservation,
+    limits: Limits,
+    capacity: Capacity,
+) -> io::Result<()> {
+    if reservation == Reservation::Dynamic {
+        let cap = Shape::Tiny.limits();
+        if limits.memory_bytes > cap.memory_bytes || limits.cpus > cap.cpus {
+            return Err(fail(
+                "Dynamic reservation requires shape \"tiny\" (256 MiB, 1 CPU max); use spot or reserved for larger shapes.",
+            ));
+        }
+        if dynamic_active(services) >= MAX_DYNAMIC_SERVICES {
+            return Err(fail(format!(
+                "Dynamic service limit reached ({MAX_DYNAMIC_SERVICES} live dynamic services per node); stop a dynamic service or use spot/reserved."
+            )));
+        }
+        return Ok(());
+    }
+    admit_within(services, reservation.weight(limits), capacity)
+}
+
 /// Stopping and fenced resources keep capacity until cleanup releases it.
 pub(super) fn admit_within(services: &[Service], requested: Limits, capacity: Capacity) -> io::Result<()> {
     let used = reserved(services);
@@ -234,7 +281,8 @@ pub(super) fn status(services: &[Service]) -> Value {
             "floor":{"lite":crate::worker_profile::Profile::Lite.service_pids(),"full":crate::worker_profile::Profile::Full.service_pids()}},
         "capacity":{"limit":{"memory_bytes":capacity.memory_bytes,"cpus":capacity.cpus},
             "cpu_oversubscription":capacity.cpu_oversubscription,"admitted_cpus":capacity.admitted_cpus(),"reserved":used,
-            "available":{"memory_bytes":capacity.memory_bytes.saturating_sub(used.memory_bytes),"cpus":capacity.admitted_cpus().saturating_sub(used.cpus)}}})
+            "available":{"memory_bytes":capacity.memory_bytes.saturating_sub(used.memory_bytes),"cpus":capacity.admitted_cpus().saturating_sub(used.cpus)},
+            "dynamic":{"active":dynamic_active(services),"limit":MAX_DYNAMIC_SERVICES,"max_memory_bytes":Shape::Tiny.limits().memory_bytes}}})
 }
 
 #[cfg(test)]

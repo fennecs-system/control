@@ -1,8 +1,8 @@
-use crate::ir::{Edge, Node, NodeId, NodeKind, PortSpec, PortType, Program, ProgramBudget, Verdict};
-use crate::machine::{Effect, Event, NodeStatus, ProgramMachine, ProgramState, ProgramStatus};
+use crate::ir::{Edge, LambdaRuntime, Node, NodeId, NodeKind, PortSpec, PortType, Program, ProgramBudget, Verdict};
+use crate::machine::{Effect, Event, NodeStatus, ProgramMachine, ProgramState, ProgramStatus, content_cache_key};
 use crate::validate::{PortDirection, ValidationError, validate_program, validate_splice};
 use control_effect::machine::{Durability, Machine, Now};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn default_budget() -> ProgramBudget {
     ProgramBudget {
@@ -2382,4 +2382,214 @@ fn cancelled_splice_slot_cannot_be_spliced_or_revived_while_program_runs() {
     );
     assert!(matches!(finished[1], Effect::ProgramCompleted { .. }));
     assert_eq!(machine.state().status, ProgramStatus::Completed);
+}
+
+#[test]
+fn lambda_node_validates_bounds_and_executes_without_spending_turn_budget() {
+    let invalid = Program {
+        id: "bad-lambda".to_owned(),
+        version: 1,
+        nodes: vec![Node::new(
+            "bad",
+            NodeKind::Lambda {
+                runtime: LambdaRuntime::Python,
+                code_ref: " ".to_owned(),
+                timeout_seconds: 99,
+                memory_mb: 512,
+                cache_key: Some("".to_owned()),
+            },
+            vec![],
+            vec![PortSpec::new("out", PortType::Json)],
+        )],
+        edges: vec![],
+        budget: default_budget(),
+    };
+    let errs = validate_program(&invalid).expect_err("invalid lambda bounds must fail validation");
+    assert_eq!(
+        errs.iter()
+            .filter(|e| matches!(e, ValidationError::InvalidLambda { .. }))
+            .count(),
+        4,
+        "expected code_ref, timeout_seconds, memory_mb, and cache_key errors: {errs:?}"
+    );
+
+    // Valid pipeline: Ganglion -> Lambda (deterministic filter/scorer) -> Turn (only runs with lambda output).
+    let program = Program {
+        id: "lambda-pipeline".to_owned(),
+        version: 1,
+        nodes: vec![
+            Node::new(
+                "score",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Sh,
+                    code_ref: "score-castle".to_owned(),
+                    timeout_seconds: 15,
+                    memory_mb: 128,
+                    cache_key: Some("castle-score".to_owned()),
+                },
+                vec![],
+                vec![PortSpec::new("metrics", PortType::Json)],
+            ),
+            Node::new(
+                "summarize",
+                NodeKind::Turn {
+                    role: "lead".to_owned(),
+                    prompt: "Report castle metrics".to_owned(),
+                    model_hint: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("metrics", PortType::Json)],
+                vec![PortSpec::new("summary", PortType::Text)],
+            ),
+        ],
+        edges: vec![Edge::new("score", "metrics", "summarize", "metrics")],
+        budget: ProgramBudget {
+            max_turns: 1,
+            max_ganglion_ticks: 0,
+            max_parallel: 1,
+            max_splices: 0,
+        },
+    };
+    let mut machine = ProgramMachine::new(program).expect("valid lambda pipeline");
+    let start = machine.step_effects(Event::Start, Now(10));
+    assert_eq!(
+        start,
+        vec![Effect::DispatchLambda {
+            node: NodeId::from("score"),
+            dispatch_id: 1,
+            runtime: LambdaRuntime::Sh,
+            code_ref: "score-castle".to_owned(),
+            input: Value::Null,
+            timeout_seconds: 15,
+            memory_mb: 128,
+        }]
+    );
+    assert_eq!(machine.state().turns_dispatched, 0);
+    assert_eq!(machine.state().lambdas_dispatched, 1);
+
+    // Stale dispatch_id is fenced and ignored.
+    let stale = machine.step_effects(
+        Event::LambdaCompleted {
+            node: NodeId::from("score"),
+            dispatch_id: 999,
+            output: json!({"blocks": 0}),
+            verdict: Verdict::Done,
+        },
+        Now(15),
+    );
+    assert!(stale.is_empty());
+
+    // Valid completion feeds the Turn node and populates memo cache.
+    let next = machine.step_effects(
+        Event::LambdaCompleted {
+            node: NodeId::from("score"),
+            dispatch_id: 1,
+            output: json!({"blocks": 240}),
+            verdict: Verdict::Done,
+        },
+        Now(20),
+    );
+    assert_eq!(
+        next,
+        vec![Effect::DispatchTurn {
+            node: NodeId::from("summarize"),
+            dispatch_id: 2,
+            role: "lead".to_owned(),
+            prompt: "Report castle metrics".to_owned(),
+            model_hint: None,
+            input: json!({"blocks": 240}),
+        }]
+    );
+    assert_eq!(machine.state().turns_dispatched, 1);
+    assert!(
+        machine
+            .state()
+            .memo
+            .contains_key(&content_cache_key("castle-score", &Value::Null))
+    );
+
+    let done = machine.step_effects(
+        Event::TurnCompleted {
+            node: NodeId::from("summarize"),
+            dispatch_id: 2,
+            output: json!("240 blocks placed"),
+            verdict: Verdict::Done,
+        },
+        Now(30),
+    );
+    assert!(matches!(done.last(), Some(Effect::ProgramCompleted { .. })));
+    assert_eq!(machine.state().status, ProgramStatus::Completed);
+}
+
+#[test]
+fn lambda_failure_and_cancel_emit_cancel_lambda_cleanly() {
+    let program = Program {
+        id: "lambda-parallel-fail".to_owned(),
+        version: 1,
+        nodes: vec![
+            Node::new(
+                "fan",
+                NodeKind::Parallel {
+                    branches: vec![NodeId::from("l1"), NodeId::from("l2")],
+                },
+                vec![],
+                vec![PortSpec::new("out", PortType::Unit)],
+            ),
+            Node::new(
+                "l1",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Rust,
+                    code_ref: "a".to_owned(),
+                    timeout_seconds: 30,
+                    memory_mb: 512,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Json)],
+            ),
+            Node::new(
+                "l2",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Node,
+                    code_ref: "b".to_owned(),
+                    timeout_seconds: 15,
+                    memory_mb: 128,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Json)],
+            ),
+        ],
+        edges: vec![Edge::new("fan", "out", "l1", "in"), Edge::new("fan", "out", "l2", "in")],
+        budget: ProgramBudget {
+            max_turns: 1,
+            max_ganglion_ticks: 0,
+            max_parallel: 2,
+            max_splices: 0,
+        },
+    };
+    let mut machine = ProgramMachine::new(program).unwrap();
+    let started = machine.step_effects(Event::Start, Now(1));
+    assert_eq!(started.len(), 2);
+
+    let failed = machine.step_effects(
+        Event::LambdaFailed {
+            node: NodeId::from("l1"),
+            dispatch_id: 1,
+            error: "exit code 1".to_owned(),
+        },
+        Now(2),
+    );
+    assert_eq!(
+        failed,
+        vec![
+            Effect::CancelLambda {
+                node: NodeId::from("l2"),
+            },
+            Effect::ProgramFailed {
+                reason: "lambda `l1` failed: exit code 1".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(machine.state().status, ProgramStatus::Failed);
 }

@@ -33,8 +33,9 @@ impl AttemptTools for Tools {
                 "between same-chat services. /home/agent and other writable-layer files are lost on removal; /tmp ",
                 "is disposable RAM scratch (128 MiB), erased on restart. Optional shape selects tiny (256 MiB, 1 ",
                 "CPU, default spot), small (2 GiB, 1 CPU), medium (4 GiB, 2 CPUs), or large (8 GiB, 2 CPUs). ",
-                "Optional reservation selects reserved (100% budget weight; default for small/medium/large) or ",
-                "spot (hard cgroup cap, 25% RAM weight min 64 MiB; default for tiny). ",
+                "Optional reservation selects reserved (100% budget weight; default for small/medium/large), ",
+                "spot (hard cgroup cap, 25% RAM weight min 64 MiB; default for tiny), or dynamic (0 budget weight, ",
+                "requires shape tiny, bounded by node concurrency limit). ",
                 "Process limit grows with RAM (status.pids_limit). Omit shape for the image default. ",
                 "The node service budget (default 20 GiB, 8 CPUs x2) bounds live services; stopping and fenced ",
                 "services keep reservations until cleanup. Many agents/bots may share one service. Stop and ",
@@ -52,8 +53,8 @@ impl AttemptTools for Tools {
                     },
                     "reservation": {
                         "type": "string",
-                        "enum": ["spot", "reserved"],
-                        "description": "Admission tier: spot (default for tiny; hard cap, 25% RAM weight min 64 MiB) or reserved (default for small/medium/large; 100% weight)."
+                        "enum": ["dynamic", "spot", "reserved"],
+                        "description": "Admission tier: dynamic (0 budget weight; requires shape tiny, capped at 16 per node), spot (default for tiny; hard cap, 25% RAM weight min 64 MiB), or reserved (default for small/medium/large; 100% weight)."
                     },
                     "command": {"type": "string", "minLength": 1, "maxLength": 16000},
                     "lease_seconds": {

@@ -669,7 +669,7 @@ fn admit_profile(
         )));
     }
     let (limits, capacity) = (compute::limits(input.shape, profile), compute::capacity());
-    compute::admit_within(&s.services, reservation.weight(limits), capacity)?;
+    compute::admit_reservation(&s.services, reservation, limits, capacity)?;
     let actor = run.actor.clone();
     let origin = Origin {
         run: run.id().as_str().to_owned().try_into().map_err(fail)?,

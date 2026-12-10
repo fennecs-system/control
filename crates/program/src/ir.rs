@@ -102,6 +102,33 @@ pub enum Verdict {
     Reject,
 }
 
+/// Supported deterministic sandbox runtimes for [`NodeKind::Lambda`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LambdaRuntime {
+    Sh,
+    Python,
+    Node,
+    Rust,
+}
+
+impl LambdaRuntime {
+    pub fn memory_range_mb(self) -> (u32, u32) {
+        match self {
+            Self::Sh | Self::Python | Self::Node => (32, 256),
+            Self::Rust => (256, 768),
+        }
+    }
+}
+
+fn default_lambda_timeout_seconds() -> u32 {
+    15
+}
+
+fn default_lambda_memory_mb() -> u32 {
+    128
+}
+
 /// Defunctionalized behavior of a node in a workflow graph.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -118,6 +145,17 @@ pub enum NodeKind {
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_key: Option<String>,
+    },
+    /// Fast deterministic sandboxed code snippet (ephemeral container, zero LLM tokens).
+    Lambda {
+        runtime: LambdaRuntime,
+        code_ref: String,
+        #[serde(default = "default_lambda_timeout_seconds")]
+        timeout_seconds: u32,
+        #[serde(default = "default_lambda_memory_mb")]
+        memory_mb: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_key: Option<String>,
     },

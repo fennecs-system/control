@@ -11,7 +11,7 @@ pub mod ir;
 pub mod machine;
 pub mod validate;
 
-pub use ir::{Edge, Node, NodeId, NodeKind, PortSpec, PortType, Program, ProgramBudget, Verdict};
+pub use ir::{Edge, LambdaRuntime, Node, NodeId, NodeKind, PortSpec, PortType, Program, ProgramBudget, Verdict};
 pub use machine::{Effect, Event, MemoEntry, NodeStatus, ProgramMachine, ProgramState, ProgramStatus, UnfoldProgress};
 pub use validate::{
     PortDirection, ValidationError, boundary_inputs, boundary_outputs, validate_program, validate_splice,
