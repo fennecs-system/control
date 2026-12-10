@@ -66,16 +66,20 @@ five harness decisions: `should_compact`, `compact_action`, `choose_effort`,
 Before a policy activates, `verify_bundle` checks five safety invariants against
 configured `SafetyBounds`:
 
-1. `NoContextOverflow` — `should_compact` must trigger once usage reaches the
-   safety threshold.
-2. `NoCompactionThrash` — `should_compact` must not fire below the minimum
-   utilization floor.
-3. `RecentContextPreserved` — `compact_action` must keep at least the configured
-   number of recent messages.
-4. `BudgetCapRespected` — `choose_effort` must stay within the configured effort
-   ceiling when budget pressure is high.
-5. `StopRefusalBounded` — `stop_check` must allow stopping once retries reach
-   the refusal limit.
+1. `NoContextOverflow` (`no_context_overflow`) — when
+   `context_used_pct >= hard_overflow_pct`, `should_compact` must return `true`.
+2. `NoCompactionThrash` (`no_compaction_thrash`) — when
+   `turns_since_compact < min_compact_cooldown` and
+   `context_used_pct < hard_overflow_pct`, `should_compact` must return `false`.
+3. `PreservePinnedEvidence` (`preserve_pinned_evidence`) — every
+   `compact_action` output must keep at least `min_pinned_turns` recent turns
+   (`NoOp` preserves all).
+4. `OperatorBudgetCeiling` (`operator_budget_ceiling`) — when
+   `budget_remaining_pct <= low_budget_pct`, `choose_effort` must not return
+   `High`.
+5. `BoundedStopRefusals` (`bounded_stop_refusals`) — when
+   `consecutive_stop_refusals >= max_stop_refusals`, `stop_check` must return
+   `AllowStop`.
 
 If any invariant fails, admission fails closed and returns the concrete
 counterexample assignment.
