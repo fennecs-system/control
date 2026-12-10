@@ -118,6 +118,8 @@ mod store;
 mod test_support;
 mod texts;
 mod tool_catalog;
+#[cfg(test)]
+mod tool_docs;
 mod tool_registry;
 mod toolbox;
 mod tools_http;
