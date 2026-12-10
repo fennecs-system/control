@@ -261,10 +261,9 @@ impl<'a> LambdaGuard<'a> {
 
 impl Drop for LambdaGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.pool.0.lock() {
-            state.active = state.active.saturating_sub(1);
-            state.memory_mb = state.memory_mb.saturating_sub(self.memory_mb);
-        }
+        let mut state = self.pool.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        state.memory_mb = state.memory_mb.saturating_sub(self.memory_mb);
     }
 }
 
@@ -693,6 +692,20 @@ mod tests {
         let state = pool.0.lock().unwrap();
         assert_eq!(state.active, 0);
         assert_eq!(state.memory_mb, 0);
+        drop(state);
+
+        // Even if the mutex is poisoned, Drop still releases reservations while new admission fails closed.
+        let poisoned = InFlightPool::new();
+        let guard = LambdaGuard::try_acquire(&poisoned, 128, budget).unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = poisoned.0.lock().unwrap();
+            panic!("poison pool mutex");
+        }));
+        drop(guard);
+        assert!(LambdaGuard::try_acquire(&poisoned, 128, budget).is_err());
+        let recovered = poisoned.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(recovered.active, 0);
+        assert_eq!(recovered.memory_mb, 0);
     }
 
     #[test]
