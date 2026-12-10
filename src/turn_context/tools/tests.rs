@@ -1304,3 +1304,117 @@ fn queue_mode_delivers_later_peer_callbacks_past_deferred_user_messages() {
         "delivered peer callback must not repeat on subsequent inbox polls"
     );
 }
+
+#[test]
+fn handoff_done_is_refused_while_chat_owns_live_room_claims() {
+    let (mut state, id, generation) = fixture();
+    let chat = state.chats[0].id.clone();
+    let room = format!("general/{chat}");
+    state.chats[0].room = Some(room.clone());
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: room.clone(),
+            key: "castle-towers".into(),
+            owner: chat.clone(),
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: "building SW tower".into(),
+            revision: 3,
+            incarnation: 1,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 1,
+        }
+        .into(),
+    );
+
+    // Working claim refuses `done` with an actionable message naming key, room, and revision.
+    let err = hand_off(
+        &mut state,
+        &id,
+        &generation,
+        "try-done-working",
+        json!({"disposition": "done"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("castle-towers")
+            && err.contains(&room)
+            && err.contains("working, rev 3")
+            && err.contains("control_room_claim"),
+        "{err}"
+    );
+    assert!(
+        state.runtime.runs[0].attempts[0]
+            .turn_mailbox
+            .as_ref()
+            .unwrap()
+            .accepted()
+            .is_none(),
+        "refused done handoff must not stage a draft"
+    );
+
+    // Blocked claim also refuses `done`.
+    state.collective.claims[0].status = crate::rooms::claims::Status::Blocked;
+    state.collective.claims[0].blocked_on = Some("cobblestone".into());
+    let blocked_err = hand_off(
+        &mut state,
+        &id,
+        &generation,
+        "try-done-blocked",
+        json!({"disposition": "done"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(blocked_err.contains("blocked, rev 3"), "{blocked_err}");
+
+    // `continue` is still allowed while owning live claims.
+    let cont = hand_off(
+        &mut state,
+        &id,
+        &generation,
+        "stage-continue",
+        json!({"disposition": "continue"}),
+    )
+    .unwrap();
+    assert_eq!(cont["staged"], true);
+
+    // Attempting to overwrite an already-staged handoff with `done` gives fence-aware guidance
+    // and preserves the staged `continue` draft.
+    let fenced_err = hand_off(
+        &mut state,
+        &id,
+        &generation,
+        "try-done-after-stage",
+        json!({"disposition": "done"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        fenced_err.contains("already staged") && fenced_err.contains("continue or wait"),
+        "{fenced_err}"
+    );
+    assert_eq!(
+        state.runtime.runs[0].attempts[0]
+            .turn_mailbox
+            .as_ref()
+            .unwrap()
+            .accepted()
+            .unwrap()
+            .disposition,
+        control_context::turn_mailbox::Disposition::Continue
+    );
+
+    // Once the claim is closed (`Done`, `Released`, or `Abandoned`), `done` succeeds cleanly.
+    for (nonce, status, abandoned) in [
+        ("done-after-close", crate::rooms::claims::Status::Done, false),
+        ("done-after-release", crate::rooms::claims::Status::Released, false),
+        ("done-after-abandon", crate::rooms::claims::Status::Working, true),
+    ] {
+        state.collective.claims[0].status = status;
+        state.collective.claims[0].abandoned = abandoned;
+        let ok = hand_off(&mut state, &id, &generation, nonce, json!({"disposition": "done"})).unwrap();
+        assert_eq!(ok["staged"], true, "{nonce}: {ok}");
+    }
+}
