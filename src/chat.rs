@@ -1833,11 +1833,12 @@ fn pending_folders(state: &State, root: &str, actor: &Actor) -> Vec<Value> {
 pub fn pending_requests(state: &State) -> Value {
     Waiting::of(state, crate::design::UnixSeconds::now()).authorized()
 }
-/// Every `(chat_id, request_actor)` with a pending operator request (waiting
-/// question, bot/port approval, notice, knowledge proposal, grant, or folder
-/// `/open`). When `request_actor` is `Some`, the request belongs to that actor
-/// (matching `design::pending` and `ports::pending_for_chat`).
-pub(crate) fn pending_request_chats(state: &State) -> impl Iterator<Item = (&str, Option<&Actor>)> {
+/// Every `(chat_id, request_actor)` with an actionable pending operator decision
+/// (waiting question, bot/port approval, knowledge proposal, grant, or
+/// unapproved folder `/open`). Excludes passive `intel::Notice` entries (such
+/// as auto-approval notices) and already-approved deferred folders so the
+/// sidebar attention dot only flashes when operator action is required.
+pub(crate) fn pending_decision_chats(state: &State) -> impl Iterator<Item = (&str, Option<&Actor>)> {
     let waiting = state
         .runtime
         .runs
@@ -1859,10 +1860,14 @@ pub(crate) fn pending_request_chats(state: &State) -> impl Iterator<Item = (&str
     waiting
         .chain(crate::bots::pending_chats(state).map(|id| (id, None)))
         .chain(ports)
-        .chain(crate::intel::pending_chats(state).map(|id| (id, None)))
         .chain(crate::knowledge_tools::pending_chats(&state.collective.proposals).map(|id| (id, None)))
         .chain(state.grants.waiting().map(|request| (request.chat.0.as_str(), None)))
         .chain(folders)
+}
+/// Every `(chat_id, request_actor)` with a pending operator decision or recent
+/// notice, for `control.requests.list` and channel forwarding.
+pub(crate) fn pending_request_chats(state: &State) -> impl Iterator<Item = (&str, Option<&Actor>)> {
+    pending_decision_chats(state).chain(crate::intel::pending_chats(state).map(|id| (id, None)))
 }
 /// `pending_requests` copied out of state: every group with something
 /// waiting, each shown only if its chat's actor may run a task. Questions'

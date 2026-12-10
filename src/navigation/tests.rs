@@ -950,3 +950,26 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         );
     }
 }
+
+#[test]
+fn sidebar_attention_dot_ignores_informational_auto_approval_notices() {
+    let mut state = crate::State::default();
+    let chat = crate::chat::create(&mut state);
+    state.bots.notices.push(crate::intel::Notice {
+        id: "policy-bot-auto".into(),
+        chat: chat.clone(),
+        team: Some(chat.clone()),
+        text: "Auto-approved bot: no action needed.".into(),
+        unix: crate::config::unix_seconds(),
+    });
+    // Passive notices stay visible in node-wide `pending_requests` for channel forwarding...
+    let requests = crate::chat::pending_requests(&state);
+    assert_eq!(requests.as_array().unwrap().len(), 1);
+    assert_eq!(requests[0]["pending_notices"].as_array().unwrap().len(), 1);
+    // ...but must NOT flash the sidebar's purple "Needs attention" dot when no action is needed.
+    let html = super::SidebarDms::of(&state, "").render();
+    assert!(
+        !html.contains("dm-attention-dot"),
+        "Informational auto-approval notices must not light up dm-attention-dot: {html}"
+    );
+}
