@@ -2395,7 +2395,7 @@ fn lambda_node_validates_bounds_and_executes_without_spending_turn_budget() {
                 runtime: LambdaRuntime::Python,
                 code_ref: " ".to_owned(),
                 timeout_seconds: 99,
-                memory_mb: 512,
+                memory_mb: Some(512),
                 cache_key: Some("".to_owned()),
             },
             vec![],
@@ -2413,7 +2413,35 @@ fn lambda_node_validates_bounds_and_executes_without_spending_turn_budget() {
         "expected code_ref, timeout_seconds, memory_mb, and cache_key errors: {errs:?}"
     );
 
-    // Valid pipeline: Ganglion -> Lambda (deterministic filter/scorer) -> Turn (only runs with lambda output).
+    // Rust lambda omitting `memory_mb` defaults to 512 MiB and validates cleanly.
+    let rust_default: Program = serde_json::from_value(json!({
+        "id": "rust-default-mem",
+        "version": 1,
+        "nodes": [{
+            "id": "compile",
+            "kind": {"kind": "lambda", "runtime": "rust", "code_ref": "check-rust"},
+            "inputs": [],
+            "outputs": [{"name": "out", "ty": "json"}]
+        }],
+        "edges": [],
+        "budget": {"max_turns": 1, "max_ganglion_ticks": 0, "max_parallel": 1, "max_splices": 0}
+    }))
+    .expect("deserialize rust lambda with omitted memory_mb");
+    let mut rust_machine = ProgramMachine::new(rust_default).expect("rust default memory_mb must validate");
+    assert_eq!(
+        rust_machine.step_effects(Event::Start, Now(1)),
+        vec![Effect::DispatchLambda {
+            node: NodeId::from("compile"),
+            dispatch_id: 1,
+            runtime: LambdaRuntime::Rust,
+            code_ref: "check-rust".to_owned(),
+            input: Value::Null,
+            timeout_seconds: 15,
+            memory_mb: 512,
+        }]
+    );
+
+    // Valid pipeline: Lambda (deterministic scorer) -> Turn (runs with lambda output).
     let program = Program {
         id: "lambda-pipeline".to_owned(),
         version: 1,
@@ -2424,7 +2452,7 @@ fn lambda_node_validates_bounds_and_executes_without_spending_turn_budget() {
                     runtime: LambdaRuntime::Sh,
                     code_ref: "score-castle".to_owned(),
                     timeout_seconds: 15,
-                    memory_mb: 128,
+                    memory_mb: None,
                     cache_key: Some("castle-score".to_owned()),
                 },
                 vec![],
@@ -2522,7 +2550,8 @@ fn lambda_node_validates_bounds_and_executes_without_spending_turn_budget() {
 }
 
 #[test]
-fn lambda_failure_and_cancel_emit_cancel_lambda_cleanly() {
+fn lambda_failure_cancel_drain_and_fifo_fairness() {
+    // 1. Parallel failure cancels active sibling lambda cleanly.
     let program = Program {
         id: "lambda-parallel-fail".to_owned(),
         version: 1,
@@ -2541,7 +2570,7 @@ fn lambda_failure_and_cancel_emit_cancel_lambda_cleanly() {
                     runtime: LambdaRuntime::Rust,
                     code_ref: "a".to_owned(),
                     timeout_seconds: 30,
-                    memory_mb: 512,
+                    memory_mb: Some(512),
                     cache_key: None,
                 },
                 vec![PortSpec::new("in", PortType::Unit)],
@@ -2553,7 +2582,7 @@ fn lambda_failure_and_cancel_emit_cancel_lambda_cleanly() {
                     runtime: LambdaRuntime::Node,
                     code_ref: "b".to_owned(),
                     timeout_seconds: 15,
-                    memory_mb: 128,
+                    memory_mb: Some(128),
                     cache_key: None,
                 },
                 vec![PortSpec::new("in", PortType::Unit)],
@@ -2592,4 +2621,97 @@ fn lambda_failure_and_cancel_emit_cancel_lambda_cleanly() {
         ]
     );
     assert_eq!(machine.state().status, ProgramStatus::Failed);
+
+    // 2. Cancelling active lambda A with max_parallel=1 immediately drains queued Turn B before later Lambda C (FIFO fairness + no stranding).
+    let fair = Program {
+        id: "cancel-drain-fifo".to_owned(),
+        version: 1,
+        nodes: vec![
+            Node::new(
+                "fan",
+                NodeKind::Parallel {
+                    branches: vec![NodeId::from("a"), NodeId::from("b"), NodeId::from("c")],
+                },
+                vec![],
+                vec![PortSpec::new("out", PortType::Unit)],
+            ),
+            Node::new(
+                "a",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Sh,
+                    code_ref: "a".to_owned(),
+                    timeout_seconds: 15,
+                    memory_mb: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Json)],
+            ),
+            Node::new(
+                "b",
+                NodeKind::Turn {
+                    role: "worker".to_owned(),
+                    prompt: "turn b".to_owned(),
+                    model_hint: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Text)],
+            ),
+            Node::new(
+                "c",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Sh,
+                    code_ref: "c".to_owned(),
+                    timeout_seconds: 15,
+                    memory_mb: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Json)],
+            ),
+        ],
+        edges: vec![
+            Edge::new("fan", "out", "a", "in"),
+            Edge::new("fan", "out", "b", "in"),
+            Edge::new("fan", "out", "c", "in"),
+        ],
+        budget: ProgramBudget {
+            max_turns: 2,
+            max_ganglion_ticks: 0,
+            max_parallel: 1,
+            max_splices: 0,
+        },
+    };
+    let mut m = ProgramMachine::new(fair).unwrap();
+    let s = m.step_effects(Event::Start, Now(1));
+    assert!(matches!(s.as_slice(), [Effect::DispatchLambda { node, dispatch_id: 1, .. }] if node.as_str() == "a"));
+    assert_eq!(m.state().node_status[&NodeId::from("b")], NodeStatus::Queued);
+    assert_eq!(m.state().node_status[&NodeId::from("c")], NodeStatus::Queued);
+
+    // Cancelling `a` must emit CancelLambda(a) AND immediately dispatch `b` (FIFO ahead of lambda `c`).
+    let after_cancel = m.step_effects(
+        Event::Cancel {
+            node: NodeId::from("a"),
+        },
+        Now(2),
+    );
+    assert_eq!(
+        after_cancel,
+        vec![
+            Effect::CancelLambda {
+                node: NodeId::from("a"),
+            },
+            Effect::DispatchTurn {
+                node: NodeId::from("b"),
+                dispatch_id: 2,
+                role: "worker".to_owned(),
+                prompt: "turn b".to_owned(),
+                model_hint: None,
+                input: Value::Null,
+            },
+        ]
+    );
+    assert_eq!(m.state().node_status[&NodeId::from("b")], NodeStatus::Active);
+    assert_eq!(m.state().node_status[&NodeId::from("c")], NodeStatus::Queued);
 }

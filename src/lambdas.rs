@@ -11,6 +11,10 @@ use control_effect::spawn::Spawner;
 use control_isolation::{
     Access, Exec, Input as ContainerInput, Isolation, Limits, Network, RunSpec, Size, Tmpfs, User,
 };
+pub use control_program::{
+    DEFAULT_LAMBDA_TIMEOUT_SECONDS, LambdaRuntime as Runtime, MAX_LAMBDA_TIMEOUT_SECONDS, MAX_RUST_LAMBDA_MEMORY_MB,
+    MIN_LAMBDA_TIMEOUT_SECONDS, MIN_SCRIPT_LAMBDA_MEMORY_MB,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -23,15 +27,11 @@ pub const TOOL_NAME: &str = "control.lambda.run";
 pub const MAX_CONCURRENT_LAMBDAS: usize = 8;
 pub const MAX_CODE_BYTES: usize = 32 * 1024;
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
-pub const MIN_TIMEOUT_SECONDS: u64 = 1;
-pub const MAX_TIMEOUT_SECONDS: u64 = 60;
-pub const DEFAULT_TIMEOUT_SECONDS: u64 = 15;
-pub const MIN_SCRIPT_MEMORY_MB: u64 = 32;
-pub const MAX_SCRIPT_MEMORY_MB: u64 = 256;
-pub const DEFAULT_SCRIPT_MEMORY_MB: u64 = 128;
-pub const MIN_RUST_MEMORY_MB: u64 = 256;
-pub const MAX_RUST_MEMORY_MB: u64 = 768;
-pub const DEFAULT_RUST_MEMORY_MB: u64 = 512;
+pub const MIN_TIMEOUT_SECONDS: u64 = MIN_LAMBDA_TIMEOUT_SECONDS as u64;
+pub const MAX_TIMEOUT_SECONDS: u64 = MAX_LAMBDA_TIMEOUT_SECONDS as u64;
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = DEFAULT_LAMBDA_TIMEOUT_SECONDS as u64;
+pub const MIN_SCRIPT_MEMORY_MB: u64 = MIN_SCRIPT_LAMBDA_MEMORY_MB as u64;
+pub const MAX_RUST_MEMORY_MB: u64 = MAX_RUST_LAMBDA_MEMORY_MB as u64;
 const STDOUT_LIMIT_BYTES: usize = 64 * 1024;
 const STDERR_LIMIT_BYTES: usize = 16 * 1024;
 
@@ -43,68 +43,24 @@ const RUST_BOOTSTRAP: &str =
 static ACTIVE_LAMBDAS: AtomicUsize = AtomicUsize::new(0);
 static LAMBDA_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Runtime {
-    Sh,
-    Python,
-    Node,
-    Rust,
+fn pids_limit(runtime: Runtime) -> u64 {
+    match runtime {
+        Runtime::Sh | Runtime::Python | Runtime::Node => 32,
+        Runtime::Rust => 64,
+    }
 }
 
-impl Runtime {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sh => "sh",
-            Self::Python => "python",
-            Self::Node => "node",
-            Self::Rust => "rust",
-        }
+fn tmpfs_mb(runtime: Runtime) -> u64 {
+    match runtime {
+        Runtime::Sh | Runtime::Python | Runtime::Node => 32,
+        Runtime::Rust => 96,
     }
+}
 
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "sh" => Some(Self::Sh),
-            "python" => Some(Self::Python),
-            "node" => Some(Self::Node),
-            "rust" => Some(Self::Rust),
-            _ => None,
-        }
-    }
-
-    pub fn default_memory_mb(self) -> u64 {
-        match self {
-            Self::Sh | Self::Python | Self::Node => DEFAULT_SCRIPT_MEMORY_MB,
-            Self::Rust => DEFAULT_RUST_MEMORY_MB,
-        }
-    }
-
-    pub fn memory_range_mb(self) -> (u64, u64) {
-        match self {
-            Self::Sh | Self::Python | Self::Node => (MIN_SCRIPT_MEMORY_MB, MAX_SCRIPT_MEMORY_MB),
-            Self::Rust => (MIN_RUST_MEMORY_MB, MAX_RUST_MEMORY_MB),
-        }
-    }
-
-    pub fn pids_limit(self) -> u64 {
-        match self {
-            Self::Sh | Self::Python | Self::Node => 32,
-            Self::Rust => 64,
-        }
-    }
-
-    pub fn tmpfs_mb(self) -> u64 {
-        match self {
-            Self::Sh | Self::Python | Self::Node => 32,
-            Self::Rust => 96,
-        }
-    }
-
-    pub fn supported_by(self, profile: Profile) -> bool {
-        match (self, profile) {
-            (Self::Sh | Self::Rust, _) | (Self::Python | Self::Node, Profile::Full) => true,
-            (Self::Python | Self::Node, Profile::Lite) => false,
-        }
+fn supported_by(runtime: Runtime, profile: Profile) -> bool {
+    match (runtime, profile) {
+        (Runtime::Sh | Runtime::Rust, _) | (Runtime::Python | Runtime::Node, Profile::Full) => true,
+        (Runtime::Python | Runtime::Node, Profile::Lite) => false,
     }
 }
 
@@ -149,8 +105,11 @@ impl LambdaRequest {
                 "Lambda timeout_seconds must be within {MIN_TIMEOUT_SECONDS}..={MAX_TIMEOUT_SECONDS}"
             )));
         }
-        let memory_mb = self.memory_mb.unwrap_or_else(|| self.runtime.default_memory_mb());
+        let memory_mb = self
+            .memory_mb
+            .unwrap_or_else(|| u64::from(self.runtime.default_memory_mb()));
         let (min_mb, max_mb) = self.runtime.memory_range_mb();
+        let (min_mb, max_mb) = (u64::from(min_mb), u64::from(max_mb));
         if !(min_mb..=max_mb).contains(&memory_mb) {
             return Err(io::Error::other(format!(
                 "Lambda memory_mb for runtime '{}' must be within {min_mb}..={max_mb}",
@@ -266,7 +225,7 @@ pub fn container_spec(name: &str, image: &str, lambda: &ValidatedLambda) -> RunS
         root: Access::ReadOnly,
         workdir: Some("/tmp".into()),
         limits: Limits {
-            pids: Some(lambda.runtime.pids_limit()),
+            pids: Some(pids_limit(lambda.runtime)),
             memory: Some(Size::Mib(lambda.memory_mb)),
             cpus: Some(1),
             ..Limits::default()
@@ -280,7 +239,7 @@ pub fn container_spec(name: &str, image: &str, lambda: &ValidatedLambda) -> RunS
     .tmpfs(Tmpfs {
         exec: tmpfs_exec,
         mode: Some(0o1777),
-        ..Tmpfs::new("/tmp", Size::Mib(lambda.runtime.tmpfs_mb()))
+        ..Tmpfs::new("/tmp", Size::Mib(tmpfs_mb(lambda.runtime)))
     })
     .env("HOME", "/tmp");
 
@@ -320,7 +279,7 @@ pub(crate) fn run_with_isolation(
     lambda: ValidatedLambda,
 ) -> io::Result<LambdaResult> {
     let profile = Profile::inspect(isolation, image)?;
-    if !lambda.runtime.supported_by(profile) {
+    if !supported_by(lambda.runtime, profile) {
         return Err(io::Error::other(format!(
             "Runtime '{}' requires a Full worker image profile (current image is {}).",
             lambda.runtime.as_str(),
@@ -395,7 +354,7 @@ mod tests {
         .validate()
         .unwrap();
         assert_eq!(valid.timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
-        assert_eq!(valid.memory_mb, DEFAULT_SCRIPT_MEMORY_MB);
+        assert_eq!(valid.memory_mb, u64::from(Runtime::Sh.default_memory_mb()));
         assert_eq!(valid.input_bytes, br#"{"x":1}"#);
 
         // Rust defaults to 512 MiB and allows 256..=768.
@@ -408,7 +367,7 @@ mod tests {
         }
         .validate()
         .unwrap();
-        assert_eq!(rust.memory_mb, DEFAULT_RUST_MEMORY_MB);
+        assert_eq!(rust.memory_mb, u64::from(Runtime::Rust.default_memory_mb()));
 
         // Empty or NUL code rejected.
         for bad_code in ["", "   \n", "echo hi\0bad", &"a".repeat(MAX_CODE_BYTES + 1)] {
@@ -501,8 +460,8 @@ mod tests {
             assert_eq!(spec.user, Some(User { uid: 65532, gid: 65532 }));
             assert!(spec.mounts.is_empty(), "lambdas mount zero host paths");
             assert!(spec.secrets.is_empty(), "lambdas mount zero secrets");
-            assert_eq!(spec.limits.memory, Some(Size::Mib(rt.default_memory_mb())));
-            assert_eq!(spec.limits.pids, Some(rt.pids_limit()));
+            assert_eq!(spec.limits.memory, Some(Size::Mib(u64::from(rt.default_memory_mb()))));
+            assert_eq!(spec.limits.pids, Some(pids_limit(rt)));
             assert_eq!(spec.limits.cpus, Some(1));
             assert_eq!(spec.tmpfs.len(), 1);
             assert_eq!(spec.tmpfs[0].exec, expected_exec);
@@ -530,10 +489,10 @@ mod tests {
                 .to_string();
             assert!(err.contains("Full worker image profile"), "{rt:?}: {err}");
         }
-        assert!(Runtime::Sh.supported_by(Profile::Lite));
-        assert!(Runtime::Rust.supported_by(Profile::Lite));
-        assert!(Runtime::Python.supported_by(Profile::Full));
-        assert!(Runtime::Node.supported_by(Profile::Full));
+        assert!(supported_by(Runtime::Sh, Profile::Lite));
+        assert!(supported_by(Runtime::Rust, Profile::Lite));
+        assert!(supported_by(Runtime::Python, Profile::Full));
+        assert!(supported_by(Runtime::Node, Profile::Full));
     }
 
     #[test]

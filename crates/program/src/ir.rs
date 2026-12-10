@@ -102,6 +102,16 @@ pub enum Verdict {
     Reject,
 }
 
+pub const MIN_LAMBDA_TIMEOUT_SECONDS: u32 = 1;
+pub const MAX_LAMBDA_TIMEOUT_SECONDS: u32 = 60;
+pub const DEFAULT_LAMBDA_TIMEOUT_SECONDS: u32 = 15;
+pub const MIN_SCRIPT_LAMBDA_MEMORY_MB: u32 = 32;
+pub const MAX_SCRIPT_LAMBDA_MEMORY_MB: u32 = 256;
+pub const DEFAULT_SCRIPT_LAMBDA_MEMORY_MB: u32 = 128;
+pub const MIN_RUST_LAMBDA_MEMORY_MB: u32 = 256;
+pub const MAX_RUST_LAMBDA_MEMORY_MB: u32 = 768;
+pub const DEFAULT_RUST_LAMBDA_MEMORY_MB: u32 = 512;
+
 /// Supported deterministic sandbox runtimes for [`NodeKind::Lambda`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,20 +123,49 @@ pub enum LambdaRuntime {
 }
 
 impl LambdaRuntime {
-    pub fn memory_range_mb(self) -> (u32, u32) {
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Sh | Self::Python | Self::Node => (32, 256),
-            Self::Rust => (256, 768),
+            Self::Sh => "sh",
+            Self::Python => "python",
+            Self::Node => "node",
+            Self::Rust => "rust",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "sh" => Some(Self::Sh),
+            "python" => Some(Self::Python),
+            "node" => Some(Self::Node),
+            "rust" => Some(Self::Rust),
+            _ => None,
+        }
+    }
+
+    pub const fn default_memory_mb(self) -> u32 {
+        match self {
+            Self::Sh | Self::Python | Self::Node => DEFAULT_SCRIPT_LAMBDA_MEMORY_MB,
+            Self::Rust => DEFAULT_RUST_LAMBDA_MEMORY_MB,
+        }
+    }
+
+    pub const fn memory_range_mb(self) -> (u32, u32) {
+        match self {
+            Self::Sh | Self::Python | Self::Node => (MIN_SCRIPT_LAMBDA_MEMORY_MB, MAX_SCRIPT_LAMBDA_MEMORY_MB),
+            Self::Rust => (MIN_RUST_LAMBDA_MEMORY_MB, MAX_RUST_LAMBDA_MEMORY_MB),
+        }
+    }
+
+    pub const fn effective_memory_mb(self, requested: Option<u32>) -> u32 {
+        match requested {
+            Some(mb) => mb,
+            None => self.default_memory_mb(),
         }
     }
 }
 
-fn default_lambda_timeout_seconds() -> u32 {
-    15
-}
-
-fn default_lambda_memory_mb() -> u32 {
-    128
+const fn default_lambda_timeout_seconds() -> u32 {
+    DEFAULT_LAMBDA_TIMEOUT_SECONDS
 }
 
 /// Defunctionalized behavior of a node in a workflow graph.
@@ -154,8 +193,8 @@ pub enum NodeKind {
         code_ref: String,
         #[serde(default = "default_lambda_timeout_seconds")]
         timeout_seconds: u32,
-        #[serde(default = "default_lambda_memory_mb")]
-        memory_mb: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_mb: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_key: Option<String>,
     },
