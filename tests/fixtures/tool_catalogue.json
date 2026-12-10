@@ -976,7 +976,12 @@
     "Policy { name: \"control.chat.model\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control.channels.bindings\", route: Chat, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control.channel.bind\", route: Chat, checkpoint: false, bridge: Hidden, http: true }",
-    "Policy { name: \"control.channel.unbind\", route: Chat, checkpoint: false, bridge: Hidden, http: true }"
+    "Policy { name: \"control.channel.unbind\", route: Chat, checkpoint: false, bridge: Hidden, http: true }",
+    "Policy { name: \"control.policy.get\", route: Chat, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.policy.set\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
+    "Policy { name: \"control.hooks.list\", route: Chat, checkpoint: false, bridge: Read, http: true }",
+    "Policy { name: \"control.hooks.lambda.set\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
+    "Policy { name: \"control.chat.hooks\", route: Chat, checkpoint: true, bridge: Hidden, http: true }"
   ],
   "context_tools": [
     "Tool { name: \"tools.search\", execution: \"Rust worker broker / same authorization as direct calls\", surface: \"worker MCP\", available: true, title: \"Tool search\", description: \"Deferred worker tools · schemas on demand\", href: None, aliases: \"tool search schema deferred index call dispatch\", mcp_names: [Mcp { name: \"control_tool_search\", phrase: \"find tools; return full schemas\", core: 7, judge: Allowed, brief: \"\" }, Mcp { name: \"control_call\", phrase: \"call a listed-elsewhere tool by name\", core: 7, judge: Allowed, brief: \"\" }] }",
@@ -1008,7 +1013,7 @@
     "Tool { name: \"search.read\", execution: \"host search broker\", surface: \"search window\", available: true, title: \"Search\", description: \"Web · DuckDuckGo\", href: Some(\"/tools/search\"), aliases: \"web search\", mcp_names: [Mcp { name: \"control.web.search\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_web_search\", phrase: \"web search\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"google.docs\", execution: \"host Google broker\", surface: \"web · CLI · TUI · MCP\", available: true, title: \"Google Docs\", description: \"Docs · Sheets · per-chat grants\", href: Some(\"/google\"), aliases: \"google docs sheets spreadsheet document vault secrets unlock\", mcp_names: [Mcp { name: \"control.google\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.secrets\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.vault.request_unlock\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_vault_request_unlock\", phrase: \"request vault unlock\", core: 3, judge: Denied, brief: \"\" }, Mcp { name: \"control_google_doc\", phrase: \"read/edit a Doc\", core: 3, judge: Denied, brief: \"\" }, Mcp { name: \"control_google_sheet\", phrase: \"read/edit a Sheet\", core: 3, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"rust.run\", execution: \"offline Nix container\", surface: \"Rust playground\", available: true, title: \"Rust playground\", description: \"Offline · standard library\", href: Some(\"/tools/rust\"), aliases: \"code compile execute benchmark performance timing\", mcp_names: [Mcp { name: \"control.rust.run\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_rust_run\", phrase: \"run a snippet\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control.rust.bench\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_rust_bench\", phrase: \"benchmark code\", core: 0, judge: Allowed, brief: \"\" }] }",
-    "Tool { name: \"lambda.run\", execution: \"offline throwaway Nix container (zero reservation)\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Ephemeral lambda\", description: \"Offline · one-shot sh, python, node, or rust snippet with JSON stdin/stdout\", href: None, aliases: \"lambda function ephemeral snippet dynamic python node sh rust json transform hook\", mcp_names: [Mcp { name: \"control.lambda.run\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_lambda_run\", phrase: \"ephemeral snippet\", core: 0, judge: Allowed, brief: \"\" }] }",
+    "Tool { name: \"lambda.run\", execution: \"offline throwaway Nix container (zero reservation)\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Ephemeral lambda\", description: \"Offline · one-shot sh, python, node, or rust snippet with JSON stdin/stdout\", href: None, aliases: \"lambda function ephemeral snippet dynamic python node sh rust json transform hook\", mcp_names: [Mcp { name: \"control.lambda.run\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.policy.get\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.policy.set\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.hooks.list\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.hooks.lambda.set\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control.chat.hooks\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_lambda_run\", phrase: \"ephemeral snippet\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"model.generate\", execution: \"Rust adapter / operator-run inference service\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Local model\", description: \"Bounded text inference · configured private endpoint\", href: None, aliases: \"llm local model llama qwen gguf inference generate text completion\", mcp_names: [Mcp { name: \"control.model.generate\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_model_generate\", phrase: \"local text generation\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"search.path\", execution: \"pure Rust\", surface: \"MCP\", available: true, title: \"Path search\", description: \"A* / Dijkstra over an inline graph or grid\", href: None, aliases: \"route routing shortest path planning graph grid astar dijkstra navigation\", mcp_names: [Mcp { name: \"control.search.path\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_search_path\", phrase: \"A*/Dijkstra over graph or grid\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"solver.solve\", execution: \"offline Nix solver container\", surface: \"MCP\", available: true, title: \"Solver\", description: \"Optimisation and constraints · HiGHS, Z3, CP-SAT\", href: None, aliases: \"optimization optimisation constraint lp milp mip smt sat cp scheduling assignment packing routing minizinc\", mcp_names: [Mcp { name: \"control.solve\", phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_solve\", phrase: \"LP/MIP, SMT, CP-SAT\", core: 0, judge: Allowed, brief: \"\" }] }",
@@ -3954,6 +3959,152 @@
     },
     {
       "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the active verified in-process harness policy bundle (Control eBPF), safety bounds, and invariant verification status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "control.policy.get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Install a verified loop-free PolicyBundle (checked against all 5 TCB safety invariants before admission) or pass policy=null to clear.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bounds": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "policy": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
+      "name": "control.policy.set"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List registered named hook lambdas and per-chat pre_turn/post_turn hook bindings.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "control.hooks.list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Register or update a named reusable hook lambda, or pass code=null to remove an unbound lambda.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 32768,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "maxLength": 240,
+            "type": "string"
+          },
+          "memory_mb": {
+            "maximum": 768,
+            "minimum": 32,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "runtime": {
+            "enum": [
+              "sh",
+              "python",
+              "node",
+              "rust"
+            ],
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "control.hooks.lambda.set"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Bind or clear named pre_turn and/or post_turn lambdas on a chat or bot DM.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "post_turn": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pre_turn": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "control.chat.hooks"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
@@ -4073,7 +4224,12 @@
     "control.chat.model",
     "control.channels.bindings",
     "control.channel.bind",
-    "control.channel.unbind"
+    "control.channel.unbind",
+    "control.policy.get",
+    "control.policy.set",
+    "control.hooks.list",
+    "control.hooks.lambda.set",
+    "control.chat.hooks"
   ],
   "operator_local": [
     "control.project.request",

@@ -160,6 +160,11 @@ policies! {
     "control.channels.bindings" => (Chat,false,Read,true),
     "control.channel.bind" => (Chat,false,Hidden,true),
     "control.channel.unbind" => (Chat,false,Hidden,true),
+    "control.policy.get" => (Chat,false,Read,true),
+    "control.policy.set" => (Chat,true,Hidden,true),
+    "control.hooks.list" => (Chat,false,Read,true),
+    "control.hooks.lambda.set" => (Chat,true,Hidden,true),
+    "control.chat.hooks" => (Chat,true,Hidden,true),
 }
 pub fn lookup(name: &str) -> Option<&'static Policy> {
     POLICIES.iter().find(|p| p.name == name)

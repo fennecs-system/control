@@ -209,6 +209,7 @@ dependencies = [
  "control-knowledge",
  "control-local",
  "control-mcp",
+ "control-policy",
  "control-program",
  "control-protocol",
  "control-search",

@@ -31,6 +31,7 @@ mod delegation;
 mod design;
 mod history;
 mod history_view;
+mod hooks;
 mod host_shell;
 mod ids;
 mod inference;

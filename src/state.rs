@@ -41,6 +41,9 @@ pub(crate) struct State {
     /// Requests the node's policy approved, newest last and bounded.
     #[serde(skip_serializing_if = "is_empty")]
     pub(crate) auto_decisions: Part<Vec<auto_approval::Record>>,
+    /// Verified in-process policy bundle and named reusable hook lambdas.
+    #[serde(default, skip_serializing_if = "no_hooks")]
+    pub(crate) hooks: Part<crate::hooks::Registry>,
 }
 
 /// Legacy `saved` flag (historical `bool`) or unix timestamp (`u64`) read
@@ -79,6 +82,7 @@ struct StateWire {
     personas: Part<control_context::persona::Library>,
     packages: Part<Vec<packages::Manifest>>,
     auto_decisions: Part<Vec<auto_approval::Record>>,
+    hooks: Part<crate::hooks::Registry>,
     note: Option<String>,
     saved: Option<LegacySaved>,
 }
@@ -122,6 +126,7 @@ impl From<StateWire> for State {
             personas: wire.personas,
             packages: wire.packages,
             auto_decisions: wire.auto_decisions,
+            hooks: wire.hooks,
         }
     }
 }
@@ -130,6 +135,9 @@ fn is_empty<T>(items: &Part<Vec<T>>) -> bool {
 }
 fn no_grants(grants: &Part<crate::grants::Records>) -> bool {
     grants.is_empty()
+}
+fn no_hooks(hooks: &Part<crate::hooks::Registry>) -> bool {
+    hooks.is_empty()
 }
 impl State {
     pub(crate) fn initial() -> Self {

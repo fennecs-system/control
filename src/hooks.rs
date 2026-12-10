@@ -1,0 +1,928 @@
+//! Two-tier typed hooks for Control:
+//!
+//! - **Tier A (in-process, ~0 ms):** Verified loop-free [`control_policy::PolicyBundle`]
+//!   ("Control eBPF") checked against all 5 TCB safety invariants via
+//!   [`control_policy::verify_bundle`] before admission, evaluated purely in Rust
+//!   for provider routing, effort selection, and stop-check decisions.
+//! - **Tier B (lifted effect, sandboxed):** Named reusable ephemeral lambdas
+//!   bound to a chat's `pre_turn` and/or `post_turn` lifecycle points, executed
+//!   strictly outside the [`crate::store::Store`] lock via [`crate::lambdas`].
+
+use crate::State;
+use crate::accounts::Chooser;
+use crate::application::effects::Effects;
+use crate::backend::Backend;
+use crate::lambdas::{LambdaRequest, Runtime, ValidatedLambda};
+use crate::providers::Target;
+use crate::usage::{Activity, Attempt};
+use control_effect::spawn::Spawner;
+use control_isolation::Isolation;
+use control_policy::{
+    EffortContext, EffortLevel, PolicyBundle, ProviderChoice, ProviderContext, SafetyBounds, StopContext, StopDecision,
+    VerificationReport, evaluate_choose_effort, evaluate_choose_provider, evaluate_stop_check, verify_bundle,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{borrow::Cow, collections::BTreeMap};
+
+pub const MAX_NAMED_LAMBDAS: usize = 64;
+pub const MAX_HOOK_NOTE_CHARS: usize = 4_000;
+pub const MAX_HOOK_METRICS: usize = 32;
+pub const MAX_DESCRIPTION_CHARS: usize = 240;
+
+pub fn valid_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+/// A named reusable lambda snippet persisted in node state and referenced by
+/// chat hooks or declarative factory blueprints.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedLambda {
+    pub name: String,
+    pub runtime: Runtime,
+    pub code: String,
+    pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl NamedLambda {
+    pub fn to_request(&self, input: Value) -> LambdaRequest {
+        LambdaRequest {
+            runtime: self.runtime,
+            code: self.code.clone(),
+            input,
+            timeout_seconds: Some(self.timeout_seconds),
+            memory_mb: self.memory_mb,
+        }
+    }
+
+    fn summary(&self) -> Value {
+        json!({
+            "name": self.name,
+            "runtime": self.runtime.as_str(),
+            "timeout_seconds": self.timeout_seconds,
+            "memory_mb": self.memory_mb.unwrap_or_else(|| u64::from(self.runtime.default_memory_mb())),
+            "code_bytes": self.code.len(),
+            "description": self.description,
+        })
+    }
+}
+
+/// Node-wide hook registry persisted in [`State::hooks`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Registry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_bounds: Option<SafetyBounds>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lambdas: BTreeMap<String, NamedLambda>,
+}
+
+impl Registry {
+    pub fn is_empty(&self) -> bool {
+        self.policy.is_none() && self.policy_bounds.is_none() && self.lambdas.is_empty()
+    }
+
+    pub fn effective_bounds(&self) -> SafetyBounds {
+        self.policy_bounds.unwrap_or_default()
+    }
+}
+
+/// Per-chat hook bindings persisted on [`crate::application::conversations::Session`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatHooks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_turn: Option<String>,
+}
+
+impl ChatHooks {
+    pub fn is_empty(&self) -> bool {
+        self.pre_turn.is_none() && self.post_turn.is_none()
+    }
+
+    pub fn references(&self, lambda: &str) -> bool {
+        self.pre_turn.as_deref() == Some(lambda) || self.post_turn.as_deref() == Some(lambda)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operator MCP read/write operations (Tier A policy + Tier B registry/bindings)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn policy_get(state: &State) -> Value {
+    let bounds = state.hooks.effective_bounds();
+    match &state.hooks.policy {
+        Some(bundle) => {
+            let report = verify_bundle(bundle, &bounds);
+            json!({
+                "active": true,
+                "verified": report.is_verified(),
+                "policy": bundle,
+                "bounds": bounds,
+                "invariants": report.results.iter().map(|r| json!({
+                    "invariant": r.invariant,
+                    "passed": r.passed,
+                })).collect::<Vec<_>>(),
+            })
+        }
+        None => json!({
+            "active": false,
+            "verified": true,
+            "policy": Value::Null,
+            "bounds": bounds,
+            "invariants": [],
+        }),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicySetArgs {
+    policy: Option<PolicyBundle>,
+    #[serde(default)]
+    bounds: Option<SafetyBounds>,
+}
+
+pub(crate) fn policy_set(state: &mut State, args: &Value) -> Result<(Value, Effects), Cow<'static, str>> {
+    let input: PolicySetArgs = serde_json::from_value(args.clone()).map_err(|err| {
+        Cow::Owned(format!(
+            "Invalid policy request (expected policy and optional bounds): {err}"
+        ))
+    })?;
+    let Some(bundle) = input.policy else {
+        state.hooks.policy = None;
+        state.hooks.policy_bounds = input.bounds;
+        return Ok((policy_get(state), Effects::none()));
+    };
+    let bounds = input.bounds.unwrap_or_default();
+    let report = verify_bundle(&bundle, &bounds);
+    if !report.is_verified() {
+        return Err(Cow::Owned(format_verification_failure(&report)));
+    }
+    state.hooks.policy = Some(bundle);
+    state.hooks.policy_bounds = input.bounds;
+    Ok((policy_get(state), Effects::none()))
+}
+
+fn format_verification_failure(report: &VerificationReport) -> String {
+    if let Some(err) = &report.validation_error {
+        return format!("Policy rejected by static validation: {err}");
+    }
+    let failed: Vec<String> = report
+        .counterexamples()
+        .map(|ce| {
+            format!(
+                "{:?} violated (output={}, assignment={:?})",
+                ce.invariant, ce.actual_output, ce.assignment
+            )
+        })
+        .collect();
+    format!("Policy rejected by safety verifier: {}", failed.join("; "))
+}
+
+pub(crate) fn hooks_list(state: &State) -> Value {
+    let lambdas: Vec<Value> = state.hooks.lambdas.values().map(NamedLambda::summary).collect();
+    let bindings: Vec<Value> = state
+        .chats
+        .iter()
+        .filter_map(|chat| {
+            let hooks = chat.hooks.as_ref().filter(|h| !h.is_empty())?;
+            Some(json!({
+                "chat_id": chat.id,
+                "title": crate::callsigns::name_or_id(&state.chats, &chat.id),
+                "pre_turn": hooks.pre_turn,
+                "post_turn": hooks.post_turn,
+            }))
+        })
+        .collect();
+    json!({
+        "lambdas": lambdas,
+        "lambda_count": state.hooks.lambdas.len(),
+        "lambda_limit": MAX_NAMED_LAMBDAS,
+        "bindings": bindings,
+        "policy_active": state.hooks.policy.is_some(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LambdaSetArgs {
+    name: String,
+    #[serde(default)]
+    runtime: Option<Runtime>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+    #[serde(default)]
+    memory_mb: Option<u64>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effects), Cow<'static, str>> {
+    let input: LambdaSetArgs = serde_json::from_value(args.clone())
+        .map_err(|err| Cow::Owned(format!("Invalid hook lambda payload: {err}")))?;
+    if !valid_name(&input.name) {
+        return Err(Cow::Borrowed(
+            "Lambda name must be 1..=64 lowercase ASCII letters, digits, '-' or '_', starting with a letter.",
+        ));
+    }
+
+    // Deleting when `code` is omitted or explicitly null.
+    let Some(code) = input.code else {
+        if input.runtime.is_some()
+            || input.timeout_seconds.is_some()
+            || input.memory_mb.is_some()
+            || input.description.is_some()
+        {
+            return Err(Cow::Borrowed(
+                "Removing a named lambda accepts only `name` (with `code: null`).",
+            ));
+        }
+        let bound_chats: Vec<&str> = state
+            .chats
+            .iter()
+            .filter(|chat| chat.hooks.as_ref().is_some_and(|h| h.references(&input.name)))
+            .map(|chat| chat.id.as_str())
+            .collect();
+        if !bound_chats.is_empty() {
+            return Err(Cow::Owned(format!(
+                "Cannot remove lambda '{}': still bound on chat(s) {}. Unbind with control.chat.hooks first.",
+                input.name,
+                bound_chats.join(", ")
+            )));
+        }
+        let removed = state.hooks.lambdas.remove(&input.name).is_some();
+        return Ok((
+            json!({"name": input.name, "removed": removed, "lambda_count": state.hooks.lambdas.len()}),
+            Effects::none(),
+        ));
+    };
+
+    let runtime = input.runtime.ok_or(Cow::Borrowed(
+        "Registering a named lambda requires `runtime` and `code`.",
+    ))?;
+    let description = input.description.unwrap_or_default().trim().to_owned();
+    if description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(Cow::Owned(format!(
+            "Lambda description must be at most {MAX_DESCRIPTION_CHARS} characters."
+        )));
+    }
+    let validated = LambdaRequest {
+        runtime,
+        code,
+        input: Value::Null,
+        timeout_seconds: input.timeout_seconds,
+        memory_mb: input.memory_mb,
+    }
+    .validate()
+    .map_err(|err| Cow::Owned(err.to_string()))?;
+
+    if !state.hooks.lambdas.contains_key(&input.name) && state.hooks.lambdas.len() >= MAX_NAMED_LAMBDAS {
+        return Err(Cow::Owned(format!(
+            "Named lambda limit reached ({MAX_NAMED_LAMBDAS}); remove an unused lambda first."
+        )));
+    }
+    let stored = NamedLambda {
+        name: input.name.clone(),
+        runtime: validated.runtime,
+        code: validated.code,
+        timeout_seconds: validated.timeout_seconds,
+        memory_mb: input.memory_mb,
+        description,
+    };
+    let summary = stored.summary();
+    state.hooks.lambdas.insert(input.name, stored);
+    Ok((
+        json!({"ok": true, "lambda": summary, "lambda_count": state.hooks.lambdas.len()}),
+        Effects::none(),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatHooksArgs {
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pre_turn: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    post_turn: Option<Option<String>>,
+}
+
+fn deserialize_patch<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+pub(crate) fn chat_hooks_set(state: &mut State, args: &Value) -> Result<(Value, Effects), Cow<'static, str>> {
+    let input: ChatHooksArgs =
+        serde_json::from_value(args.clone()).map_err(|err| Cow::Owned(format!("Invalid chat hooks request: {err}")))?;
+    if input.pre_turn.is_none() && input.post_turn.is_none() {
+        return Err(Cow::Borrowed("Specify at least one of `pre_turn` or `post_turn`."));
+    }
+    for requested in [
+        input.pre_turn.as_ref().and_then(|v| v.as_deref()),
+        input.post_turn.as_ref().and_then(|v| v.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !state.hooks.lambdas.contains_key(requested) {
+            return Err(Cow::Owned(format!(
+                "Unknown named lambda '{requested}'; register it with control.hooks.lambda.set first."
+            )));
+        }
+    }
+    let Some(chat) = state.chats.iter_mut().find(|c| c.id == input.id) else {
+        return Err(Cow::Borrowed("Chat not found."));
+    };
+    let mut updated = chat.hooks.clone().unwrap_or_default();
+    if let Some(pre) = input.pre_turn {
+        updated.pre_turn = pre;
+    }
+    if let Some(post) = input.post_turn {
+        updated.post_turn = post;
+    }
+    chat.hooks = (!updated.is_empty()).then_some(updated.clone());
+    chat.revision = chat.revision.saturating_add(1);
+    Ok((
+        json!({
+            "ok": true,
+            "id": input.id,
+            "pre_turn": updated.pre_turn,
+            "post_turn": updated.post_turn,
+        }),
+        Effects::none(),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Tier A pure evaluation helpers (in-process, ~0 ms)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PolicyPreTurn {
+    pub provider_choice: ProviderChoice,
+    pub effort: EffortLevel,
+    pub model_selector: Option<String>,
+}
+
+pub(crate) fn evaluate_policy_pre_turn(
+    state: &State,
+    backend: Backend,
+    account: &crate::accounts::AccountName,
+    retry_count: u32,
+    is_critical_path: bool,
+) -> Option<PolicyPreTurn> {
+    let bundle = state.hooks.policy.as_ref()?;
+    let cooling = crate::providers::accounts::cooling(&state.runtime, backend);
+    let primary_cooling = cooling(account);
+    let fallback_available = Backend::hosted().any(|b| b != backend && b.image().is_some());
+    let provider_ctx = ProviderContext {
+        primary_cooling,
+        primary_headroom_pct: if primary_cooling { 0 } else { 100 },
+        fallback_available,
+        budget_remaining_pct: 100,
+    };
+    let effort_ctx = EffortContext {
+        budget_remaining_pct: 100,
+        retry_count,
+        context_used_pct: 0,
+        is_critical_path,
+    };
+    let provider_choice = evaluate_choose_provider(&bundle.choose_provider, &provider_ctx);
+    let effort = evaluate_choose_effort(&bundle.choose_effort, &effort_ctx);
+    let model_selector = match &provider_choice {
+        ProviderChoice::Prefer(selector) if !selector.trim().is_empty() => Some(selector.trim().to_owned()),
+        _ => None,
+    };
+    Some(PolicyPreTurn {
+        provider_choice,
+        effort,
+        model_selector,
+    })
+}
+
+/// Evaluates the active verified `stop_check` policy, if one is installed.
+#[allow(dead_code)]
+pub(crate) fn evaluate_policy_stop_check(
+    state: &State,
+    consecutive_stop_refusals: u32,
+    open_claims: u32,
+    pending_tests: bool,
+    budget_remaining_pct: u8,
+) -> Option<StopDecision> {
+    let bundle = state.hooks.policy.as_ref()?;
+    Some(evaluate_stop_check(
+        &bundle.stop_check,
+        &StopContext {
+            consecutive_stop_refusals,
+            open_claims,
+            pending_tests,
+            budget_remaining_pct: budget_remaining_pct.min(control_policy::MAX_PERCENT),
+        },
+    ))
+}
+
+/// Validates and admits a hook-suggested model selector without bypassing
+/// provider availability, account admission, or image readiness.
+pub(crate) fn resolve_hook_target(state: &State, current_backend: Backend, selector: &str) -> Option<Target> {
+    let chosen =
+        crate::providers::selection::choose(&state.runtime, Chooser::Operator, current_backend, selector).ok()?;
+    let target = crate::providers::selection::admit(&state.runtime, Chooser::Operator, &chosen).ok()?;
+    if target.backend != Backend::Local && target.backend.image().is_none() {
+        return None;
+    }
+    Some(target)
+}
+
+// ---------------------------------------------------------------------------
+// Tier B lifted pre_turn / post_turn execution (runs strictly outside Store lock)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreTurnInput {
+    pub chat_id: String,
+    pub run_id: String,
+    pub attempt_index: usize,
+    pub objective: String,
+    pub current_model: String,
+    pub lenses: Vec<String>,
+    pub is_bot: bool,
+    pub retry_count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreTurnDecision {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub skip_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PostTurnInput {
+    pub chat_id: String,
+    pub run_id: String,
+    pub ok: bool,
+    pub status: String,
+    pub elapsed_ms: u64,
+    pub model: String,
+    pub reply_preview: String,
+    pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PostTurnDecision {
+    #[serde(default)]
+    pub metrics: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+pub(crate) struct PreTurnPlan {
+    pub policy: Option<PolicyPreTurn>,
+    pub lambda: Option<(String, ValidatedLambda)>,
+}
+
+pub(crate) struct PreTurnOutcome {
+    pub model_selector: Option<String>,
+    pub note: Option<String>,
+    pub skip_reason: Option<String>,
+    pub activity: Option<Activity>,
+}
+
+pub(crate) struct PostTurnPlan {
+    pub name: String,
+    pub lambda: ValidatedLambda,
+}
+
+pub(crate) fn plan_pre_turn(
+    state: &State,
+    run_id: &str,
+    attempt: &Attempt,
+    attempt_index: usize,
+) -> Option<PreTurnPlan> {
+    let run = state.runtime.runs.get(run_id)?;
+    let chat_id = run.chat_id.as_deref()?;
+    let chat = state.chats.iter().find(|c| c.id == chat_id)?;
+    let retry_count = u32::try_from(attempt_index.saturating_sub(1)).unwrap_or(u32::MAX);
+    let is_bot = state.bots.supervisor().definitions().any(|def| def.chat.0 == chat_id);
+    let policy = evaluate_policy_pre_turn(state, attempt.backend, &attempt.account, retry_count, !is_bot);
+    let lambda = chat
+        .hooks
+        .as_ref()
+        .and_then(|h| h.pre_turn.as_deref())
+        .and_then(|name| state.hooks.lambdas.get(name))
+        .and_then(|named| {
+            let input = serde_json::to_value(PreTurnInput {
+                chat_id: chat_id.to_owned(),
+                run_id: run_id.to_owned(),
+                attempt_index,
+                objective: run.objective.chars().take(4_000).collect(),
+                current_model: format!("{}:{}", attempt.backend.id(), attempt.model),
+                lenses: crate::chat::selected_lenses(chat),
+                is_bot,
+                retry_count,
+            })
+            .ok()?;
+            let validated = named.to_request(input).validate().ok()?;
+            Some((named.name.clone(), validated))
+        });
+    if policy.is_none() && lambda.is_none() {
+        return None;
+    }
+    Some(PreTurnPlan { policy, lambda })
+}
+
+pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PreTurnPlan) -> PreTurnOutcome {
+    let mut model_selector = plan.policy.as_ref().and_then(|p| p.model_selector.clone());
+    let mut note = None;
+    let mut skip_reason = None;
+    let mut summary_parts = Vec::new();
+    let mut status = "completed";
+
+    if let Some(policy) = &plan.policy {
+        summary_parts.push(format!(
+            "policy: effort={:?}, provider={:?}",
+            policy.effort, policy.provider_choice
+        ));
+    }
+
+    if let Some((name, validated)) = plan.lambda {
+        match crate::runtime::worker_image() {
+            Some(image) => match crate::lambdas::run_with_isolation(spawner, isolation, &image, validated) {
+                Ok(res) if res.ok => {
+                    if let Some(json_val) = res.json {
+                        match serde_json::from_value::<PreTurnDecision>(json_val) {
+                            Ok(decision) => {
+                                if let Some(m) = decision.model.filter(|s| !s.trim().is_empty()) {
+                                    model_selector = Some(m.trim().to_owned());
+                                }
+                                if let Some(n) = decision.note.filter(|s| !s.trim().is_empty()) {
+                                    note = Some(n.trim().chars().take(MAX_HOOK_NOTE_CHARS).collect());
+                                }
+                                if let Some(s) = decision.skip_reason.filter(|s| !s.trim().is_empty()) {
+                                    skip_reason = Some(s.trim().chars().take(500).collect());
+                                }
+                                summary_parts.push(format!("pre_turn:{name} ok ({}ms)", res.elapsed_ms));
+                            }
+                            Err(err) => {
+                                status = "failed";
+                                summary_parts.push(format!("pre_turn:{name} invalid decision JSON: {err}"));
+                            }
+                        }
+                    } else {
+                        summary_parts.push(format!("pre_turn:{name} ok (no JSON decision, {}ms)", res.elapsed_ms));
+                    }
+                }
+                Ok(res) => {
+                    status = "failed";
+                    let detail = if res.timed_out {
+                        "timed out".to_owned()
+                    } else {
+                        format!("exit={:?} {}", res.exit_code, res.stderr.trim())
+                    };
+                    summary_parts.push(format!("pre_turn:{name} failed: {detail}"));
+                }
+                Err(err) => {
+                    status = "failed";
+                    summary_parts.push(format!("pre_turn:{name} error: {err}"));
+                }
+            },
+            None => {
+                status = "failed";
+                summary_parts.push(format!("pre_turn:{name} skipped: no pinned worker image configured"));
+            }
+        }
+    }
+
+    let activity = (!summary_parts.is_empty()).then(|| Activity {
+        id: "hook-pre-turn".into(),
+        kind: "hook_pre_turn".into(),
+        text: summary_parts.join(" · "),
+        output: json!({
+            "model": model_selector,
+            "skip_reason": skip_reason,
+            "has_note": note.is_some(),
+        })
+        .to_string(),
+        status: status.into(),
+    });
+
+    PreTurnOutcome {
+        model_selector,
+        note,
+        skip_reason,
+        activity,
+    }
+}
+
+pub(crate) fn plan_post_turn(
+    state: &State,
+    run_id: &str,
+    attempt: &Attempt,
+    ok: bool,
+    reply_preview: &str,
+) -> Option<PostTurnPlan> {
+    let run = state.runtime.runs.get(run_id)?;
+    let chat_id = run.chat_id.as_deref()?;
+    let chat = state.chats.iter().find(|c| c.id == chat_id)?;
+    let name = chat.hooks.as_ref()?.post_turn.as_deref()?;
+    let named = state.hooks.lambdas.get(name)?;
+    let input = serde_json::to_value(PostTurnInput {
+        chat_id: chat_id.to_owned(),
+        run_id: run_id.to_owned(),
+        ok,
+        status: attempt.status.as_str().to_owned(),
+        elapsed_ms: attempt.elapsed_ms,
+        model: format!("{}:{}", attempt.backend.id(), attempt.model),
+        reply_preview: reply_preview.chars().take(4_000).collect(),
+        input_tokens: attempt.tokens.as_ref().map(|t| t.input_tokens),
+        cached_input_tokens: attempt.tokens.as_ref().map(|t| t.cached_input_tokens),
+        output_tokens: attempt.tokens.as_ref().map(|t| t.output_tokens),
+    })
+    .ok()?;
+    let validated = named.to_request(input).validate().ok()?;
+    Some(PostTurnPlan {
+        name: named.name.clone(),
+        lambda: validated,
+    })
+}
+
+pub(crate) fn run_post_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PostTurnPlan) -> Activity {
+    let name = plan.name;
+    let Some(image) = crate::runtime::worker_image() else {
+        return Activity {
+            id: "hook-post-turn".into(),
+            kind: "hook_post_turn".into(),
+            text: format!("post_turn:{name} skipped: no pinned worker image configured"),
+            output: String::new(),
+            status: "failed".into(),
+        };
+    };
+    match crate::lambdas::run_with_isolation(spawner, isolation, &image, plan.lambda) {
+        Ok(res) if res.ok => {
+            if let Some(json_val) = res.json {
+                match serde_json::from_value::<PostTurnDecision>(json_val) {
+                    Ok(mut decision) => {
+                        // Bound metrics map size and drop non-finite floats cleanly.
+                        decision.metrics.retain(|_, v| v.is_finite());
+                        while decision.metrics.len() > MAX_HOOK_METRICS {
+                            if let Some(last_key) = decision.metrics.keys().next_back().cloned() {
+                                decision.metrics.remove(&last_key);
+                            }
+                        }
+                        if let Some(note) = decision.note.as_mut() {
+                            *note = note.trim().chars().take(MAX_HOOK_NOTE_CHARS).collect();
+                        }
+                        Activity {
+                            id: "hook-post-turn".into(),
+                            kind: "hook_post_turn".into(),
+                            text: format!(
+                                "post_turn:{name} ok ({} metric(s), {}ms)",
+                                decision.metrics.len(),
+                                res.elapsed_ms
+                            ),
+                            output: serde_json::to_string(&decision).unwrap_or_default(),
+                            status: "completed".into(),
+                        }
+                    }
+                    Err(err) => Activity {
+                        id: "hook-post-turn".into(),
+                        kind: "hook_post_turn".into(),
+                        text: format!("post_turn:{name} invalid decision JSON: {err}"),
+                        output: String::new(),
+                        status: "failed".into(),
+                    },
+                }
+            } else {
+                Activity {
+                    id: "hook-post-turn".into(),
+                    kind: "hook_post_turn".into(),
+                    text: format!("post_turn:{name} ok ({}ms)", res.elapsed_ms),
+                    output: res.stdout.chars().take(1_000).collect(),
+                    status: "completed".into(),
+                }
+            }
+        }
+        Ok(res) => Activity {
+            id: "hook-post-turn".into(),
+            kind: "hook_post_turn".into(),
+            text: format!("post_turn:{name} failed (exit={:?})", res.exit_code),
+            output: res.stderr.chars().take(1_000).collect(),
+            status: "failed".into(),
+        },
+        Err(err) => Activity {
+            id: "hook-post-turn".into(),
+            kind: "hook_post_turn".into(),
+            text: format!("post_turn:{name} error: {err}"),
+            output: String::new(),
+            status: "failed".into(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use control_policy::{CmpOp, CompactAction, Expr, HookPolicy, Rule};
+
+    fn safe_bundle() -> PolicyBundle {
+        PolicyBundle {
+            should_compact: HookPolicy::new(
+                vec![
+                    Rule::new(Expr::cmp("context_used_pct", CmpOp::Ge, 90), true),
+                    Rule::new(
+                        Expr::and(vec![
+                            Expr::cmp("context_used_pct", CmpOp::Ge, 75),
+                            Expr::cmp("turns_since_compact", CmpOp::Ge, 3),
+                        ]),
+                        true,
+                    ),
+                ],
+                false,
+            ),
+            compact_action: HookPolicy::new(vec![], CompactAction::SummarizeOlder { keep_recent: 4 }),
+            choose_effort: HookPolicy::new(
+                vec![Rule::new(
+                    Expr::cmp("budget_remaining_pct", CmpOp::Lt, 10),
+                    EffortLevel::Low,
+                )],
+                EffortLevel::Medium,
+            ),
+            choose_provider: HookPolicy::new(
+                vec![Rule::new(Expr::bool_field("primary_cooling"), ProviderChoice::Fallback)],
+                ProviderChoice::Prefer("codex:gpt-6.1-sol".into()),
+            ),
+            stop_check: HookPolicy::new(
+                vec![Rule::new(
+                    Expr::cmp("consecutive_stop_refusals", CmpOp::Ge, 3),
+                    StopDecision::AllowStop,
+                )],
+                StopDecision::AllowStop,
+            ),
+        }
+    }
+
+    #[test]
+    fn policy_set_verifies_safety_invariants_and_rejects_unsafe_policies() {
+        let mut state = State::default();
+        assert_eq!(policy_get(&state)["active"], false);
+
+        // Safe policy passes exact verifier and installs cleanly.
+        let (ok, _) = policy_set(&mut state, &json!({"policy": safe_bundle()})).unwrap();
+        assert_eq!(ok["active"], true);
+        assert_eq!(ok["verified"], true);
+        assert!(state.hooks.policy.is_some());
+
+        // Evaluate Tier A in-process hooks against the installed policy.
+        let pre = evaluate_policy_pre_turn(
+            &state,
+            Backend::Codex,
+            &crate::accounts::AccountName::default(),
+            0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pre.effort, EffortLevel::Medium);
+        assert_eq!(pre.model_selector.as_deref(), Some("codex:gpt-6.1-sol"));
+        assert_eq!(
+            evaluate_policy_stop_check(&state, 0, 0, false, 100),
+            Some(StopDecision::AllowStop)
+        );
+
+        // Unsafe policy (never compacts even at 100% context!) is rejected fail-closed without mutating state.
+        let mut unsafe_bundle = safe_bundle();
+        unsafe_bundle.should_compact = HookPolicy::new(vec![], false);
+        let err = policy_set(&mut state, &json!({"policy": unsafe_bundle}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("safety verifier"), "{err}");
+        assert!(err.contains("NoContextOverflow"), "{err}");
+        // Previous verified policy stayed intact!
+        assert_eq!(policy_get(&state)["active"], true);
+
+        // Clearing policy with null works cleanly.
+        let (cleared, _) = policy_set(&mut state, &json!({"policy": null})).unwrap();
+        assert_eq!(cleared["active"], false);
+        assert!(state.hooks.is_empty());
+    }
+
+    #[test]
+    fn named_lambdas_and_chat_hooks_enforce_validation_and_referential_integrity() {
+        let mut state = State::default();
+        state.chats.push(
+            crate::application::conversations::Session {
+                id: "chat-1".into(),
+                actor: crate::identity::Actor::LocalOperator,
+                title: "Test".into(),
+                name: None,
+                model: None,
+                continuity: None,
+                activity_order: 0,
+                project: None,
+                parent_chat: None,
+                fork_context: None,
+                improve_mode: false,
+                queue_mode: false,
+                improve_workspace: None,
+                workspace: None,
+                lenses: None,
+                persona: None,
+                design_context: None,
+                room: None,
+                lens: None,
+                revision: 0,
+                cancelled_through: None,
+                memory: None,
+                goal: None,
+                scheduled_task: None,
+                document_previews: Vec::new(),
+                hooks: None,
+                messages: Vec::new(),
+            }
+            .into(),
+        );
+
+        // Invalid lambda name fails closed.
+        assert!(
+            lambda_set(
+                &mut state,
+                &json!({"name": "Bad Name!", "runtime": "sh", "code": "echo ok"})
+            )
+            .is_err()
+        );
+
+        // Register valid named lambda.
+        let (reg, _) = lambda_set(
+            &mut state,
+            &json!({
+                "name": "route_model",
+                "runtime": "sh",
+                "code": "echo '{\"model\":\"claude:sonnet\"}'",
+                "description": "Route complex prompts"
+            }),
+        )
+        .unwrap();
+        assert_eq!(reg["ok"], true);
+        assert_eq!(reg["lambda_count"], 1);
+
+        // Binding an unknown lambda fails closed.
+        assert!(chat_hooks_set(&mut state, &json!({"id": "chat-1", "pre_turn": "does_not_exist"})).is_err());
+
+        // Binding registered lambda succeeds.
+        let (bound, _) = chat_hooks_set(&mut state, &json!({"id": "chat-1", "pre_turn": "route_model"})).unwrap();
+        assert_eq!(bound["pre_turn"], "route_model");
+        assert_eq!(hooks_list(&state)["bindings"].as_array().unwrap().len(), 1);
+
+        // Removing a bound lambda is refused fail-closed.
+        let err = lambda_set(&mut state, &json!({"name": "route_model", "code": null}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("still bound"), "{err}");
+
+        // Unbinding then removing succeeds cleanly.
+        let _ = chat_hooks_set(&mut state, &json!({"id": "chat-1", "pre_turn": null})).unwrap();
+        assert!(state.chats[0].hooks.is_none());
+        let (removed, _) = lambda_set(&mut state, &json!({"name": "route_model", "code": null})).unwrap();
+        assert_eq!(removed["removed"], true);
+        assert!(state.hooks.is_empty());
+    }
+
+    #[test]
+    fn checkpoint_restores_hooks_registry_on_rollback() {
+        let mut state = State::default();
+        let checkpoint = crate::chat::Checkpoint::capture(&state, &std::collections::HashSet::new());
+        let _ = policy_set(&mut state, &json!({"policy": safe_bundle()})).unwrap();
+        let _ = lambda_set(
+            &mut state,
+            &json!({"name": "scorer", "runtime": "sh", "code": "echo '{\"metrics\":{\"score\":1}}'"}),
+        )
+        .unwrap();
+        assert!(!state.hooks.is_empty());
+        checkpoint.restore(&mut state);
+        assert!(state.hooks.is_empty());
+    }
+}

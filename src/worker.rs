@@ -422,17 +422,67 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         .workspace_id
         .clone()
         .unwrap_or_else(|| format!("{}-attempt-{}", task.0, task.5));
-    let mut outcome = execute(
-        isolation,
-        spawner,
-        &workspace_id,
-        &task.1,
-        &task.2,
-        task.3,
-        &mut attempt,
-        Some((&state, &task.0)),
-        task.6,
-    );
+    // Lifted Tier A (verified policy) + Tier B (`pre_turn` lambda) hooks run strictly
+    // outside the state lock before launching the model turn.
+    let pre_plan = state
+        .read(|s| crate::hooks::plan_pre_turn(s, &task.0, &attempt, task.5))
+        .ok()
+        .flatten();
+    let mut prompt = task.1;
+    let mut pre_skip: Option<String> = None;
+    if let Some(plan) = pre_plan {
+        let pre = crate::hooks::run_pre_turn(spawner, isolation, plan);
+        if let Some(activity) = pre.activity {
+            attempt.activity.push(activity);
+        }
+        if let Some(selector) = pre.model_selector.as_deref()
+            && let Ok(Some(target)) = state.read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
+        {
+            attempt.backend = target.backend;
+            attempt.account = target.account.clone();
+            attempt.provider = target.backend.label().into();
+            attempt.image = target.backend.image();
+            attempt.model = target.model_or_default();
+            // Keep the live in-state attempt snapshot aligned for worker tools and UI.
+            let _ = state.write(|s| {
+                if let Some(live) = s
+                    .runtime
+                    .runs
+                    .get_mut(&task.0)
+                    .and_then(|r| r.attempts.last_mut())
+                    .filter(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
+                {
+                    live.backend = attempt.backend;
+                    live.account = attempt.account.clone();
+                    live.provider.clone_from(&attempt.provider);
+                    live.image.clone_from(&attempt.image);
+                    live.model.clone_from(&attempt.model);
+                }
+            });
+        }
+        if let Some(note) = pre.note {
+            prompt = format!("[pre_turn hook note (untrusted)]\n{note}\n\n{prompt}");
+        }
+        pre_skip = pre.skip_reason;
+    }
+    let mut outcome = if let Some(reason) = pre_skip {
+        Err((
+            control_agent::Status::Blocked,
+            format!("Turn skipped by pre_turn hook: {reason}"),
+        ))
+    } else {
+        execute(
+            isolation,
+            spawner,
+            &workspace_id,
+            &prompt,
+            &task.2,
+            task.3,
+            &mut attempt,
+            Some((&state, &task.0)),
+            task.6,
+        )
+    };
     // Backends mark accounting unknown when they start the provider.
     if attempt.accounting.is_unrecorded() {
         attempt.accounting = crate::usage::Accounting::NotLaunched;
@@ -479,6 +529,21 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         crate::recovery::capture(isolation, Some((&state, &task.0)), &mut attempt);
     }
     attempt.elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    // Lifted Tier B `post_turn` lambda hook runs strictly outside the state lock
+    // once the turn outcome and elapsed time are known; its activity and emitted
+    // metrics persist with the single durable `commit` below and never alter `outcome`.
+    if !crate::shutdown::requested() {
+        let reply_preview = match &outcome {
+            Ok(text) => text.as_str(),
+            Err((_, err)) => err.as_str(),
+        };
+        if let Ok(Some(post_plan)) =
+            state.read(|s| crate::hooks::plan_post_turn(s, &task.0, &attempt, outcome.is_ok(), reply_preview))
+        {
+            let activity = crate::hooks::run_post_turn(spawner, isolation, post_plan);
+            attempt.activity.push(activity);
+        }
+    }
     // A failed checkpoint must not strand the run or stop dispatch: keep the
     // result in memory, tell the operator, and retry. Cancellation still applies.
     let mut delay = 2;
