@@ -1,12 +1,81 @@
-//! Generates the static MCP tool reference (`docs/tools.json` and `docs/tools.html`)
-//! directly from Control's compiled-in tool registries. Pure Rust + static HTML/CSS;
-//! zero JavaScript. Pinned by unit test so published docs never drift from live schemas.
+//! Standalone static GitHub Pages generator for Control.
+//!
+//! Reads the pinned `tests/fixtures/tool_catalogue.json` (verified byte-for-byte
+//! against Control's compiled-in registries by `control`'s test suite) plus the
+//! pure `control-context` metadata crate, copies static site assets (`index.html`,
+//! `style.css`, `.nojekyll`), and emits zero-JS `tools.html` and machine-readable
+//! `tools.json` into `--out`.
 
-use crate::permissions::Approvals;
-use crate::tool_registry::{Bridge, Entry};
+use control_context::tool_policy::{self, Bridge};
 use control_context::{Judge, Mcp, Tool, roles};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+const STATIC_FILES: [&str; 3] = ["index.html", "style.css", ".nojekyll"];
+
+struct Config {
+    catalogue: PathBuf,
+    static_dir: PathBuf,
+    out_dir: PathBuf,
+}
+
+impl Config {
+    fn parse(args: &[String]) -> io::Result<Self> {
+        const USAGE: &str =
+            "Usage: control-pages [--catalogue tests/fixtures/tool_catalogue.json] [--static docs] [--out _site]";
+        let mut cfg = Self {
+            catalogue: PathBuf::from("tests/fixtures/tool_catalogue.json"),
+            static_dir: PathBuf::from("docs"),
+            out_dir: PathBuf::from("_site"),
+        };
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--catalogue" => {
+                    cfg.catalogue = PathBuf::from(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?);
+                    i += 2;
+                }
+                "--static" => {
+                    cfg.static_dir = PathBuf::from(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?);
+                    i += 2;
+                }
+                "--out" => {
+                    cfg.out_dir = PathBuf::from(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?);
+                    i += 2;
+                }
+                "--help" | "-h" => {
+                    println!("{USAGE}");
+                    std::process::exit(0);
+                }
+                _ => return Err(io::Error::other(USAGE)),
+            }
+        }
+        Ok(cfg)
+    }
+}
+
+struct OperatorTool {
+    definition: Value,
+    family: String,
+    checkpoint: bool,
+    http: bool,
+    bridge: Bridge,
+}
+
+struct WorkerTool {
+    definition: Value,
+    family: String,
+    mcp: Option<&'static Mcp>,
+    improve_only: bool,
+    room_judge_only: bool,
+}
+
+struct ChatBridgeTool {
+    definition: Value,
+    opt_in: bool,
+}
 
 struct SurfaceTool {
     anchor: String,
@@ -86,93 +155,130 @@ fn is_read_only(definition: &Value, checkpoint: Option<bool>) -> bool {
     checkpoint.map(|c| !c).unwrap_or(false)
 }
 
-fn collect_operator() -> Vec<(&'static Entry, String)> {
-    crate::tool_registry::entries()
-        .iter()
-        .map(|entry| {
-            let (family, _) = catalog_meta(entry.name());
-            (entry, family)
-        })
-        .collect()
+fn array_field<'a>(catalogue: &'a Value, key: &str) -> io::Result<&'a [Value]> {
+    catalogue
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| io::Error::other(format!("Catalogue missing array field '{key}'")))
 }
 
-fn collect_worker() -> Vec<(Value, String, Option<&'static Mcp>, bool, bool)> {
+fn collect_operator(catalogue: &Value) -> io::Result<Vec<OperatorTool>> {
+    let mut out = Vec::new();
+    for def in array_field(catalogue, "operator")? {
+        let name = def["name"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Operator tool missing name"))?;
+        let policy = tool_policy::lookup(name)
+            .ok_or_else(|| io::Error::other(format!("Missing control-context policy for operator tool '{name}'")))?;
+        let (family, _) = catalog_meta(name);
+        out.push(OperatorTool {
+            definition: def.clone(),
+            family,
+            checkpoint: policy.checkpoint,
+            http: policy.http,
+            bridge: policy.bridge,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_worker(catalogue: &Value) -> io::Result<Vec<WorkerTool>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let non_improve: HashSet<String> = crate::tool_registry::worker_definitions(false)
-        .into_iter()
-        .map(|mut v| normalize_worker_name(&mut v))
+    let non_improve: HashSet<String> = array_field(catalogue, "worker")?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|raw| {
+            control_context::worker_name(raw)
+                .map(str::to_owned)
+                .unwrap_or_else(|| raw.replace('.', "_"))
+        })
         .collect();
-    for mut def in crate::tool_registry::worker_definitions(true) {
+
+    for raw_def in array_field(catalogue, "worker_improve")? {
+        let mut def = raw_def.clone();
         let name = normalize_worker_name(&mut def);
         if !seen.insert(name.clone()) {
             continue;
         }
         let (family, mcp) = catalog_meta(&name);
         let improve_only = !non_improve.contains(&name);
-        out.push((def, family, mcp, improve_only, false));
+        out.push(WorkerTool {
+            definition: def,
+            family,
+            mcp,
+            improve_only,
+            room_judge_only: false,
+        });
     }
+
     let mut non_judge_rooms = HashSet::new();
-    for mut def in crate::rooms::worker_definitions(false) {
+    for raw_def in array_field(catalogue, "worker_rooms")? {
+        let mut def = raw_def.clone();
         let name = normalize_worker_name(&mut def);
         non_judge_rooms.insert(name.clone());
         if !seen.insert(name.clone()) {
             continue;
         }
         let (family, mcp) = catalog_meta(&name);
-        out.push((def, family, mcp, false, false));
+        out.push(WorkerTool {
+            definition: def,
+            family,
+            mcp,
+            improve_only: false,
+            room_judge_only: false,
+        });
     }
-    for mut def in crate::rooms::worker_definitions(true) {
+
+    for raw_def in array_field(catalogue, "worker_rooms_judge")? {
+        let mut def = raw_def.clone();
         let name = normalize_worker_name(&mut def);
         if !seen.insert(name.clone()) {
             continue;
         }
         let (family, mcp) = catalog_meta(&name);
         let room_judge_only = !non_judge_rooms.contains(&name);
-        out.push((def, family, mcp, false, room_judge_only));
+        out.push(WorkerTool {
+            definition: def,
+            family,
+            mcp,
+            improve_only: false,
+            room_judge_only,
+        });
     }
-    out
+
+    Ok(out)
 }
 
-fn collect_chat_bridge() -> Vec<(Value, bool)> {
-    let all = Approvals {
-        folder: true,
-        port: true,
-        bot: true,
-        question: true,
-        knowledge: true,
-    };
-    let default_names: HashSet<String> = crate::mcp_chat::definitions(false, Approvals::default())
-        .into_iter()
-        .filter_map(|v| v["name"].as_str().map(str::to_owned))
-        .collect();
-    crate::mcp_chat::definitions(false, all)
-        .into_iter()
-        .map(|def| {
-            let name = def["name"].as_str().unwrap_or_default();
-            let opt_in = !default_names.contains(name) || name == "chat_schedule";
-            (def, opt_in)
-        })
-        .collect()
+fn collect_chat_bridge(catalogue: &Value) -> io::Result<Vec<ChatBridgeTool>> {
+    let mut out = Vec::new();
+    for def in array_field(catalogue, "chat_bridge")? {
+        let name = def["name"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Chat bridge tool missing name"))?;
+        let opt_in = matches!(name, "chat_decide" | "chat_schedule");
+        out.push(ChatBridgeTool {
+            definition: def.clone(),
+            opt_in,
+        });
+    }
+    Ok(out)
 }
 
-/// Builds the machine-readable OpenAPI-style MCP tool specification JSON.
-pub(crate) fn spec() -> Value {
-    let operator = collect_operator();
-    let worker = collect_worker();
-    let chat_bridge = collect_chat_bridge();
-
-    let operator_http = operator.iter().filter(|(e, _)| e.http).count();
-    let operator_stdio = operator.iter().filter(|(e, _)| e.bridge != Bridge::Hidden).count();
+fn build_spec(operator: &[OperatorTool], worker: &[WorkerTool], chat_bridge: &[ChatBridgeTool]) -> Value {
+    let operator_http = operator.iter().filter(|e| e.http).count();
+    let operator_stdio = operator.iter().filter(|e| e.bridge != Bridge::Hidden).count();
 
     let operator_json: Vec<Value> = operator
         .iter()
-        .map(|(entry, family)| {
+        .map(|entry| {
             let def = &entry.definition;
+            let name = def["name"].as_str().unwrap_or_default();
             let read_only = is_read_only(def, Some(entry.checkpoint));
             let mut obj = json!({
-                "name": entry.name(),
-                "family": family,
+                "name": name,
+                "family": entry.family,
                 "description": def["description"].as_str().unwrap_or_default(),
                 "read_only": read_only,
                 "checkpoint": entry.checkpoint,
@@ -189,15 +295,16 @@ pub(crate) fn spec() -> Value {
 
     let worker_json: Vec<Value> = worker
         .iter()
-        .map(|(def, family, mcp, improve_only, room_judge_only)| {
+        .map(|entry| {
+            let def = &entry.definition;
             let name = def["name"].as_str().unwrap_or_default();
-            let roles = mcp.map(|m| core_roles(m.core)).unwrap_or_default();
+            let roles = entry.mcp.map(|m| core_roles(m.core)).unwrap_or_default();
             let mode = if roles.is_empty() { "deferred" } else { "core" };
-            let judge = mcp.map(|m| judge_label(m.judge)).unwrap_or("denied");
-            let phrase = mcp.map(|m| m.phrase).unwrap_or_default();
+            let judge = entry.mcp.map(|m| judge_label(m.judge)).unwrap_or("denied");
+            let phrase = entry.mcp.map(|m| m.phrase).unwrap_or_default();
             let mut obj = json!({
                 "name": name,
-                "family": family,
+                "family": entry.family,
                 "description": def["description"].as_str().unwrap_or_default(),
                 "read_only": is_read_only(def, None),
                 "exposure": {
@@ -205,8 +312,8 @@ pub(crate) fn spec() -> Value {
                     "core_roles": roles,
                     "phrase": phrase,
                     "judge": judge,
-                    "improve_only": improve_only,
-                    "room_judge_only": room_judge_only,
+                    "improve_only": entry.improve_only,
+                    "room_judge_only": entry.room_judge_only,
                 },
                 "inputSchema": def["inputSchema"],
             });
@@ -219,12 +326,13 @@ pub(crate) fn spec() -> Value {
 
     let chat_json: Vec<Value> = chat_bridge
         .iter()
-        .map(|(def, opt_in)| {
+        .map(|entry| {
+            let def = &entry.definition;
             let mut obj = json!({
                 "name": def["name"].as_str().unwrap_or_default(),
                 "description": def["description"].as_str().unwrap_or_default(),
                 "read_only": is_read_only(def, None),
-                "opt_in": opt_in,
+                "opt_in": entry.opt_in,
                 "inputSchema": def["inputSchema"],
             });
             if let Some(annotations) = def.get("annotations") {
@@ -271,12 +379,17 @@ pub(crate) fn spec() -> Value {
     })
 }
 
-pub(crate) fn render_json() -> String {
-    serde_json::to_string_pretty(&spec()).expect("MCP tool spec serializes") + "\n"
-}
-
 fn push_escaped(out: &mut String, text: &str) {
-    crate::escape_into(out, text);
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
 }
 
 fn short_summary(description: &str) -> String {
@@ -392,7 +505,9 @@ fn render_param_table(out: &mut String, schema: &Value) {
         .unwrap_or_default();
 
     let sorted: BTreeMap<&String, &Value> = props.iter().collect();
-    out.push_str("<table class=\"param-table\"><thead><tr><th>Parameter</th><th>Type</th><th>Req</th><th>Details</th></tr></thead><tbody>");
+    out.push_str(
+        "<table class=\"param-table\"><thead><tr><th>Parameter</th><th>Type</th><th>Req</th><th>Details</th></tr></thead><tbody>",
+    );
     for (prop_name, prop_schema) in sorted {
         let is_req = required.contains(prop_name.as_str());
         let ty = schema_type(prop_schema);
@@ -425,6 +540,21 @@ fn render_param_table(out: &mut String, schema: &Value) {
     out.push_str("</tbody></table>");
 }
 
+fn canonicalize_json(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in sorted {
+                out.insert(k.clone(), canonicalize_json(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json).collect()),
+        other => other.clone(),
+    }
+}
+
 fn render_surface_section(
     out: &mut String,
     section_id: &str,
@@ -449,13 +579,11 @@ fn render_surface_section(
     push_escaped(out, intro);
     out.push_str("</p>\n");
 
-    // Group by family in deterministic sorted order.
     let mut grouped: BTreeMap<&str, Vec<&SurfaceTool>> = BTreeMap::new();
     for tool in tools {
         grouped.entry(tool.family.as_str()).or_default().push(tool);
     }
 
-    // Compact jump index.
     out.push_str("<div class=\"tool-index\">\n");
     for (family, group) in &grouped {
         out.push_str("<div class=\"tool-index-group\"><span class=\"tool-index-label\">");
@@ -472,7 +600,6 @@ fn render_surface_section(
     }
     out.push_str("</div>\n");
 
-    // Detailed collapsible cards per family.
     for (family, group) in &grouped {
         out.push_str("<h3 class=\"tool-family\">");
         push_escaped(out, family);
@@ -517,29 +644,12 @@ fn render_surface_section(
     out.push_str("</section>\n");
 }
 
-/// Canonicalizes object key ordering so rendered JSON Schema blocks stay stable.
-fn canonicalize_json(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let sorted: BTreeMap<&String, &Value> = map.iter().collect();
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in sorted {
-                out.insert(k.clone(), canonicalize_json(v));
-            }
-            Value::Object(out)
-        }
-        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json).collect()),
-        other => other.clone(),
-    }
-}
-
-/// Renders the static, zero-JS OpenAPI-style MCP tool reference HTML page.
-pub(crate) fn render_html() -> String {
-    let operator: Vec<SurfaceTool> = collect_operator()
-        .into_iter()
-        .map(|(entry, family)| {
+fn render_html(operator: &[OperatorTool], worker: &[WorkerTool], chat_bridge: &[ChatBridgeTool]) -> String {
+    let operator_cards: Vec<SurfaceTool> = operator
+        .iter()
+        .map(|entry| {
             let def = &entry.definition;
-            let name = entry.name().to_owned();
+            let name = def["name"].as_str().unwrap_or_default().to_owned();
             let read_only = is_read_only(def, Some(entry.checkpoint));
             let mut badges = vec![if read_only {
                 ("read", "read-only".to_owned())
@@ -559,7 +669,7 @@ pub(crate) fn render_html() -> String {
             SurfaceTool {
                 anchor: anchor_id("op", &name),
                 name,
-                family,
+                family: entry.family.clone(),
                 description: def["description"].as_str().unwrap_or_default().to_owned(),
                 badges,
                 cli_hint,
@@ -568,39 +678,40 @@ pub(crate) fn render_html() -> String {
         })
         .collect();
 
-    let worker: Vec<SurfaceTool> = collect_worker()
-        .into_iter()
-        .map(|(def, family, mcp, improve_only, room_judge_only)| {
+    let worker_cards: Vec<SurfaceTool> = worker
+        .iter()
+        .map(|entry| {
+            let def = &entry.definition;
             let name = def["name"].as_str().unwrap_or_default().to_owned();
-            let read_only = is_read_only(&def, None);
+            let read_only = is_read_only(def, None);
             let mut badges = vec![if read_only {
                 ("read", "read-only".to_owned())
             } else {
                 ("write", "write".to_owned())
             }];
-            let roles = mcp.map(|m| core_roles(m.core)).unwrap_or_default();
+            let roles = entry.mcp.map(|m| core_roles(m.core)).unwrap_or_default();
             if roles.is_empty() {
                 badges.push(("muted", "deferred".to_owned()));
             } else {
                 badges.push(("accent", format!("core:{}", roles.join("+"))));
             }
-            if let Some(m) = mcp {
+            if let Some(m) = entry.mcp {
                 match m.judge {
                     Judge::Allowed => badges.push(("transport", "judge".to_owned())),
                     Judge::Advisor => badges.push(("transport", "advisor".to_owned())),
                     Judge::Denied => {}
                 }
             }
-            if improve_only {
+            if entry.improve_only {
                 badges.push(("warn", "improve-only".to_owned()));
             }
-            if room_judge_only {
+            if entry.room_judge_only {
                 badges.push(("transport", "judge-room".to_owned()));
             }
             SurfaceTool {
                 anchor: anchor_id("wk", &name),
                 name,
-                family,
+                family: entry.family.clone(),
                 description: def["description"].as_str().unwrap_or_default().to_owned(),
                 badges,
                 cli_hint: None,
@@ -609,17 +720,18 @@ pub(crate) fn render_html() -> String {
         })
         .collect();
 
-    let chat_bridge: Vec<SurfaceTool> = collect_chat_bridge()
-        .into_iter()
-        .map(|(def, opt_in)| {
+    let chat_cards: Vec<SurfaceTool> = chat_bridge
+        .iter()
+        .map(|entry| {
+            let def = &entry.definition;
             let name = def["name"].as_str().unwrap_or_default().to_owned();
-            let read_only = is_read_only(&def, None);
+            let read_only = is_read_only(def, None);
             let mut badges = vec![if read_only {
                 ("read", "read-only".to_owned())
             } else {
                 ("write", "write".to_owned())
             }];
-            if opt_in {
+            if entry.opt_in {
                 badges.push(("warn", "opt-in".to_owned()));
             }
             let family = if name.starts_with("knowledge_") {
@@ -666,11 +778,11 @@ pub(crate) fn render_html() -> String {
         "      <div class=\"surface-nav\">\n",
         "        <a class=\"button\" href=\"#operator\">Operator tools (",
     ));
-    out.push_str(&operator.len().to_string());
+    out.push_str(&operator_cards.len().to_string());
     out.push_str(")</a>\n        <a class=\"button\" href=\"#worker\">Worker tools (");
-    out.push_str(&worker.len().to_string());
+    out.push_str(&worker_cards.len().to_string());
     out.push_str(")</a>\n        <a class=\"button\" href=\"#chat-bridge\">Chat MCP bridge (");
-    out.push_str(&chat_bridge.len().to_string());
+    out.push_str(&chat_cards.len().to_string());
     out.push_str(concat!(
         ")</a>\n",
         "      </div>\n",
@@ -690,7 +802,7 @@ pub(crate) fn render_html() -> String {
         "HTTP /mcp · CLI control tool · stdio control mcp",
         "Operator MCP tools",
         "Authenticated operator operations served at POST /mcp and via control tool NAME [JSON]. Tools marked stdio:* are also exposed by control mcp.",
-        &operator,
+        &operator_cards,
     );
 
     render_surface_section(
@@ -699,7 +811,7 @@ pub(crate) fn render_html() -> String {
         "In-container worker MCP broker",
         "Worker MCP tools",
         "Tools available to agent turns inside isolated containers. Core tools load at turn start for the listed roles; deferred tools load on demand via control_tool_search.",
-        &worker,
+        &worker_cards,
     );
 
     render_surface_section(
@@ -708,7 +820,7 @@ pub(crate) fn render_html() -> String {
         "stdio control mcp --chat",
         "Chat MCP bridge tools",
         "Operator chat and knowledge bridge for driving Control DMs from external harnesses. Opt-in tools require enabling the matching permission in Manage -> Permissions.",
-        &chat_bridge,
+        &chat_cards,
     );
 
     out.push_str(concat!(
@@ -720,45 +832,62 @@ pub(crate) fn render_html() -> String {
     out
 }
 
+fn generate_from_catalogue(catalogue: &Value) -> io::Result<(String, String)> {
+    let operator = collect_operator(catalogue)?;
+    let worker = collect_worker(catalogue)?;
+    let chat_bridge = collect_chat_bridge(catalogue)?;
+    let spec = build_spec(&operator, &worker, &chat_bridge);
+    let json_text = serde_json::to_string_pretty(&spec).map_err(io::Error::other)? + "\n";
+    let html_text = render_html(&operator, &worker, &chat_bridge);
+    Ok((json_text, html_text))
+}
+
+fn build_site(catalogue_path: &Path, static_dir: &Path, out_dir: &Path) -> io::Result<()> {
+    let raw = fs::read_to_string(catalogue_path)?;
+    let catalogue: Value = serde_json::from_str(&raw).map_err(io::Error::other)?;
+    let (json_text, html_text) = generate_from_catalogue(&catalogue)?;
+
+    fs::create_dir_all(out_dir)?;
+    for file in STATIC_FILES {
+        fs::copy(static_dir.join(file), out_dir.join(file))?;
+    }
+    fs::write(out_dir.join("tools.json"), json_text)?;
+    fs::write(out_dir.join("tools.html"), html_text)?;
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let cfg = Config::parse(&args)?;
+    build_site(&cfg.catalogue, &cfg.static_dir, &cfg.out_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn assert_pinned(pinned: &str, actual: &str, temp_name: &str, repo_rel: &str) {
-        if actual != pinned {
-            let path = std::env::temp_dir().join(temp_name);
-            std::fs::write(&path, actual).unwrap();
-            let (line, (want, got)) = pinned
-                .lines()
-                .chain(std::iter::repeat(""))
-                .zip(actual.lines().chain(std::iter::repeat("")))
-                .enumerate()
-                .find(|(_, (want, got))| want != got)
-                .unwrap();
-            panic!(
-                "Generated MCP docs drifted at {repo_rel}:{line}:\n  pinned: {want}\n  actual: {got}\n\
-                 Full output: {}\nIf the tool catalogue changed intentionally: cp {} {repo_rel}",
-                path.display(),
-                path.display(),
-                line = line + 1,
-            );
-        }
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
     }
 
     #[test]
-    fn generated_mcp_docs_match_inbuilt_catalogue() {
-        const PINNED_JSON: &str = include_str!("../docs/tools.json");
-        const PINNED_HTML: &str = include_str!("../docs/tools.html");
+    fn generates_valid_zero_js_mcp_spec_from_pinned_catalogue() {
+        let root = repo_root();
+        let raw = fs::read_to_string(root.join("tests/fixtures/tool_catalogue.json")).unwrap();
+        let catalogue: Value = serde_json::from_str(&raw).unwrap();
+        let (json_text, html_text) = generate_from_catalogue(&catalogue).unwrap();
 
-        let actual_json = render_json();
-        let actual_html = render_html();
-
-        // Sanity checks on generated spec structure.
-        let parsed: Value = serde_json::from_str(&actual_json).unwrap();
+        let parsed: Value = serde_json::from_str(&json_text).unwrap();
         assert_eq!(parsed["spec"], "control-mcp-tools/v1");
-        assert!(parsed["counts"]["operator"].as_u64().unwrap() > 40);
-        assert!(parsed["counts"]["worker"].as_u64().unwrap() > 40);
-        assert!(parsed["counts"]["chat_bridge"].as_u64().unwrap() > 15);
+        assert_eq!(
+            parsed["counts"]["operator"].as_u64().unwrap() as usize,
+            tool_policy::POLICIES.len()
+        );
         let workers = parsed["surfaces"]["worker"].as_array().unwrap();
         assert!(
             workers.iter().all(|w| !w["name"].as_str().unwrap().contains('.')),
@@ -767,7 +896,7 @@ mod tests {
         let lambda = workers
             .iter()
             .find(|w| w["name"] == "control_lambda_run")
-            .expect("control_lambda_run must be listed in worker surface");
+            .expect("control_lambda_run must be present");
         assert_eq!(lambda["exposure"]["judge"], "allowed");
         for room_tool in ["control_room_watch", "control_room_notifications", "control_room_ack"] {
             assert!(
@@ -775,27 +904,33 @@ mod tests {
                 "Missing worker room tool {room_tool}"
             );
         }
-        assert!(!actual_html.contains("<script"), "Generated HTML must stay zero-JS");
+
+        assert!(!html_text.contains("<script"), "Generated HTML must stay zero-JS");
         let mut anchors = HashSet::new();
-        for segment in actual_html.split("<details class=\"tool-card\" id=\"").skip(1) {
+        for segment in html_text.split("<details class=\"tool-card\" id=\"").skip(1) {
             let id = segment.split('"').next().unwrap();
             assert!(anchors.insert(id), "Duplicate HTML anchor id: {id}");
         }
-        assert_eq!(
-            anchors.len(),
-            (parsed["counts"]["operator"].as_u64().unwrap()
-                + parsed["counts"]["worker"].as_u64().unwrap()
-                + parsed["counts"]["chat_bridge"].as_u64().unwrap()) as usize
-        );
+        let total = parsed["counts"]["operator"].as_u64().unwrap()
+            + parsed["counts"]["worker"].as_u64().unwrap()
+            + parsed["counts"]["chat_bridge"].as_u64().unwrap();
+        assert_eq!(anchors.len(), total as usize);
+    }
 
-        if actual_json != PINNED_JSON {
-            std::fs::write(std::env::temp_dir().join("control-tools.json"), &actual_json).unwrap();
+    #[test]
+    fn build_site_emits_complete_pages_bundle() {
+        let root = repo_root();
+        let out = std::env::temp_dir().join(format!("control-pages-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        build_site(
+            &root.join("tests/fixtures/tool_catalogue.json"),
+            &root.join("docs"),
+            &out,
+        )
+        .unwrap();
+        for file in ["index.html", "style.css", ".nojekyll", "tools.html", "tools.json"] {
+            assert!(out.join(file).is_file(), "Missing generated site file: {file}");
         }
-        if actual_html != PINNED_HTML {
-            std::fs::write(std::env::temp_dir().join("control-tools.html"), &actual_html).unwrap();
-        }
-
-        assert_pinned(PINNED_JSON, &actual_json, "control-tools.json", "docs/tools.json");
-        assert_pinned(PINNED_HTML, &actual_html, "control-tools.html", "docs/tools.html");
+        let _ = fs::remove_dir_all(&out);
     }
 }

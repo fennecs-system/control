@@ -1,0 +1,12 @@
+[package]
+name = "control-pages"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Static GitHub Pages generator is independent of the Control server binary.
+[workspace]
+
+[dependencies]
+control-context = { path = "../../crates/context" }
+serde_json = "1"

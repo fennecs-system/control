@@ -62,9 +62,10 @@ nix run .#codex -- mcp add control -- "$PWD/result/bin/control" mcp
 ```
 
 Use `control mcp --chat` for the operator [chat and knowledge bridge](docs/CHAT-MCP.md).
-Every compiled-in operator, worker and chat-bridge tool schema is published in
-the generated [MCP tool reference](https://fennecs-system.github.io/control/tools.html)
-([`docs/tools.html`](docs/tools.html), machine-readable [`docs/tools.json`](docs/tools.json)).
+Every compiled-in operator, worker and chat-bridge tool schema is published on
+GitHub Pages at the [MCP tool reference](https://fennecs-system.github.io/control/tools.html)
+(machine-readable [JSON spec](https://fennecs-system.github.io/control/tools.json)),
+built in CI by [`tools/pages`](tools/pages) from the pinned tool catalogue.
 From the CLI, `control tool --list` and `control tool --schema NAME` query the
 running node directly.
 
