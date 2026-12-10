@@ -149,6 +149,12 @@ pub struct Attempt {
     /// (a usage limit cools the account down). Never saved with the attempt.
     #[serde(skip)]
     pub cause: Option<control_agent::Cause>,
+    /// Transient `pre_turn` hook note injected into the composed model input.
+    #[serde(skip)]
+    pub pre_turn_note: Option<String>,
+    /// Transient Tier A `choose_effort` policy decision applied to this attempt.
+    #[serde(skip)]
+    pub policy_effort: Option<control_policy::EffortLevel>,
 }
 impl Attempt {
     /// The workspace checkpoint identifier representing this attempt's published

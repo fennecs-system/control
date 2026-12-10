@@ -253,7 +253,9 @@ pub(crate) fn continuity(bridge: Bridge<'_>) -> (usize, bool) {
                 .and_then(|s| s.continuity.as_ref())
                 .is_some_and(|c| c.interrupted.is_some())
                 || current.is_some_and(|r| r.attempts.len() > 1);
-            (state.runtime.execution.local_agent_steps, resumed)
+            let effort = current.and_then(|r| r.attempts.last()).and_then(|a| a.policy_effort);
+            let steps = crate::hooks::apply_effort_step_budget(state.runtime.execution.local_agent_steps, effort);
+            (steps, resumed)
         })
         .unwrap_or_else(|_| (default(), false))
 }

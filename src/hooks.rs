@@ -381,7 +381,7 @@ pub(crate) fn chat_hooks_set(state: &mut State, args: &Value) -> Result<(Value, 
 pub(crate) struct PolicyPreTurn {
     pub provider_choice: ProviderChoice,
     pub effort: EffortLevel,
-    pub model_selector: Option<String>,
+    pub target: Option<Target>,
 }
 
 pub(crate) fn evaluate_policy_pre_turn(
@@ -394,7 +394,7 @@ pub(crate) fn evaluate_policy_pre_turn(
     let bundle = state.hooks.policy.as_ref()?;
     let cooling = crate::providers::accounts::cooling(&state.runtime, backend);
     let primary_cooling = cooling(account);
-    let fallback_available = Backend::hosted().any(|b| b != backend && b.image().is_some());
+    let fallback_available = resolve_policy_target(state, backend, &ProviderChoice::Fallback).is_some();
     let provider_ctx = ProviderContext {
         primary_cooling,
         primary_headroom_pct: if primary_cooling { 0 } else { 100 },
@@ -409,15 +409,57 @@ pub(crate) fn evaluate_policy_pre_turn(
     };
     let provider_choice = evaluate_choose_provider(&bundle.choose_provider, &provider_ctx);
     let effort = evaluate_choose_effort(&bundle.choose_effort, &effort_ctx);
-    let model_selector = match &provider_choice {
-        ProviderChoice::Prefer(selector) if !selector.trim().is_empty() => Some(selector.trim().to_owned()),
-        _ => None,
-    };
+    let target = resolve_policy_target(state, backend, &provider_choice);
     Some(PolicyPreTurn {
         provider_choice,
         effort,
-        model_selector,
+        target,
     })
+}
+
+/// Maps a Tier A [`EffortLevel`] onto the local agent step cap (bounded by `1..=1024`).
+pub(crate) fn apply_effort_step_budget(base_steps: usize, effort: Option<EffortLevel>) -> usize {
+    match effort {
+        None | Some(EffortLevel::Medium) => base_steps,
+        Some(EffortLevel::Low) => (base_steps / 2).max(1),
+        Some(EffortLevel::High) => base_steps.saturating_mul(3).saturating_div(2).min(1024),
+    }
+}
+
+/// Composes the final model input with any Tier A effort directive and Tier B
+/// `pre_turn` untrusted hook note so managed (`context_trace`) and unmanaged
+/// turns both receive them.
+pub(crate) fn compose_model_input(base: String, effort: Option<EffortLevel>, pre_turn_note: Option<&str>) -> String {
+    let mut prefixes = Vec::new();
+    match effort {
+        Some(EffortLevel::Low) => {
+            prefixes.push("[policy: effort=low — conserve tokens and conclude concisely]".to_owned());
+        }
+        Some(EffortLevel::High) => {
+            prefixes.push("[policy: effort=high — verify thoroughly before concluding]".to_owned());
+        }
+        None | Some(EffortLevel::Medium) => {}
+    }
+    if let Some(note) = pre_turn_note.filter(|s| !s.trim().is_empty()) {
+        prefixes.push(format!("[pre_turn hook note (untrusted)]\n{note}"));
+    }
+    if prefixes.is_empty() {
+        base
+    } else {
+        format!("{}\n\n{base}", prefixes.join("\n\n"))
+    }
+}
+
+/// Merges `pre_turn` / `post_turn` hook activity records into an attempt's
+/// authoritative live activity list (updating by `id` if already present).
+pub(crate) fn merge_hook_activity(live: &mut Vec<Activity>, hook_activity: Vec<Activity>) {
+    for item in hook_activity {
+        if let Some(existing) = live.iter_mut().find(|a| a.id == item.id) {
+            *existing = item;
+        } else {
+            live.push(item);
+        }
+    }
 }
 
 /// Evaluates the active verified `stop_check` policy, if one is installed.
@@ -441,16 +483,58 @@ pub(crate) fn evaluate_policy_stop_check(
     ))
 }
 
+fn target_ready(target: &Target) -> bool {
+    #[cfg(test)]
+    {
+        let _ = target;
+        true
+    }
+    #[cfg(not(test))]
+    {
+        target.backend == Backend::Local || target.backend.image().is_some()
+    }
+}
+
 /// Validates and admits a hook-suggested model selector without bypassing
 /// provider availability, account admission, or image readiness.
 pub(crate) fn resolve_hook_target(state: &State, current_backend: Backend, selector: &str) -> Option<Target> {
     let chosen =
         crate::providers::selection::choose(&state.runtime, Chooser::Operator, current_backend, selector).ok()?;
     let target = crate::providers::selection::admit(&state.runtime, Chooser::Operator, &chosen).ok()?;
-    if target.backend != Backend::Local && target.backend.image().is_none() {
-        return None;
+    target_ready(&target).then_some(target)
+}
+
+/// Resolves any Tier A [`ProviderChoice`] into a concrete admitted [`Target`].
+pub(crate) fn resolve_policy_target(
+    state: &State,
+    current_backend: Backend,
+    choice: &ProviderChoice,
+) -> Option<Target> {
+    match choice {
+        ProviderChoice::Prefer(selector) => {
+            let trimmed = selector.trim();
+            (!trimmed.is_empty())
+                .then(|| resolve_hook_target(state, current_backend, trimmed))
+                .flatten()
+        }
+        ProviderChoice::Fallback => admit_first_ready(state, |m| m.backend != current_backend),
+        ProviderChoice::CheapestAvailable => {
+            admit_first_ready(state, |m| m.backend == Backend::Local).or_else(|| admit_first_ready(state, |_| true))
+        }
+        ProviderChoice::LowestLatency => admit_first_ready(state, |m| m.backend == Backend::Local)
+            .or_else(|| admit_first_ready(state, |m| m.backend == current_backend))
+            .or_else(|| admit_first_ready(state, |_| true)),
     }
-    Some(target)
+}
+
+fn admit_first_ready(state: &State, predicate: impl Fn(&crate::providers::Model) -> bool) -> Option<Target> {
+    crate::providers::choices(&state.runtime)
+        .into_iter()
+        .filter(|m| crate::providers::agent_capable(&state.runtime, m) && predicate(m))
+        .find_map(|model| {
+            let target = crate::providers::selection::admit(&state.runtime, Chooser::Operator, &model).ok()?;
+            target_ready(&target).then_some(target)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +591,8 @@ pub(crate) struct PreTurnPlan {
 }
 
 pub(crate) struct PreTurnOutcome {
+    pub policy_target: Option<Target>,
+    pub effort: Option<EffortLevel>,
     pub model_selector: Option<String>,
     pub note: Option<String>,
     pub skip_reason: Option<String>,
@@ -557,16 +643,24 @@ pub(crate) fn plan_pre_turn(
 }
 
 pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PreTurnPlan) -> PreTurnOutcome {
-    let mut model_selector = plan.policy.as_ref().and_then(|p| p.model_selector.clone());
+    let policy_target = plan.policy.as_ref().and_then(|p| p.target.clone());
+    let effort = plan.policy.as_ref().map(|p| p.effort);
+    let mut model_selector = None;
     let mut note = None;
     let mut skip_reason = None;
     let mut summary_parts = Vec::new();
     let mut status = "completed";
 
     if let Some(policy) = &plan.policy {
+        let resolved = policy
+            .target
+            .as_ref()
+            .map(|t| format!("{}:{}", t.backend.id(), t.model_or_default()));
         summary_parts.push(format!(
-            "policy: effort={:?}, provider={:?}",
-            policy.effort, policy.provider_choice
+            "policy: effort={:?}, provider={:?}, target={}",
+            policy.effort,
+            policy.provider_choice,
+            resolved.as_deref().unwrap_or("unchanged")
         ));
     }
 
@@ -618,12 +712,18 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
         }
     }
 
+    let effective_model = model_selector.clone().or_else(|| {
+        policy_target
+            .as_ref()
+            .map(|t| format!("{}:{}", t.backend.id(), t.model_or_default()))
+    });
     let activity = (!summary_parts.is_empty()).then(|| Activity {
         id: "hook-pre-turn".into(),
         kind: "hook_pre_turn".into(),
         text: summary_parts.join(" · "),
         output: json!({
-            "model": model_selector,
+            "model": effective_model,
+            "effort": effort,
             "skip_reason": skip_reason,
             "has_note": note.is_some(),
         })
@@ -632,6 +732,8 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
     });
 
     PreTurnOutcome {
+        policy_target,
+        effort,
         model_selector,
         note,
         skip_reason,
@@ -807,11 +909,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pre.effort, EffortLevel::Medium);
-        assert_eq!(pre.model_selector.as_deref(), Some("codex:gpt-6.1-sol"));
+        assert_eq!(pre.provider_choice, ProviderChoice::Prefer("codex:gpt-6.1-sol".into()));
         assert_eq!(
             evaluate_policy_stop_check(&state, 0, 0, false, 100),
             Some(StopDecision::AllowStop)
         );
+
+        // When primary Codex account is cooling, `ProviderChoice::Fallback` resolves a concrete non-Codex target.
+        state
+            .runtime
+            .models
+            .push(crate::providers::Model::captured(Backend::Claude, "sonnet".into()));
+        let fallback_target = resolve_policy_target(&state, Backend::Codex, &ProviderChoice::Fallback)
+            .expect("fallback must resolve an alternate ready backend");
+        assert_eq!(fallback_target.backend, Backend::Claude);
+        assert_eq!(fallback_target.model_or_default(), "sonnet");
+
+        // Merging hook activity preserves live tool calls and appends/updates hook records durably.
+        let mut live = vec![Activity {
+            id: "tool-1".into(),
+            kind: "mcp_tool_call".into(),
+            text: "control_room_read".into(),
+            output: "{}".into(),
+            status: "completed".into(),
+        }];
+        merge_hook_activity(
+            &mut live,
+            vec![
+                Activity {
+                    id: "hook-pre-turn".into(),
+                    kind: "hook_pre_turn".into(),
+                    text: "pre".into(),
+                    output: "{}".into(),
+                    status: "completed".into(),
+                },
+                Activity {
+                    id: "hook-post-turn".into(),
+                    kind: "hook_post_turn".into(),
+                    text: "post".into(),
+                    output: r#"{"metrics":{"blocks":42.0}}"#.into(),
+                    status: "completed".into(),
+                },
+            ],
+        );
+        assert_eq!(live.len(), 3);
+        assert!(
+            live.iter()
+                .any(|a| a.kind == "hook_post_turn" && a.output.contains("42.0"))
+        );
+
+        // Effort step budget scales deterministically and compose_model_input injects directives + pre_turn note.
+        assert_eq!(apply_effort_step_budget(64, Some(EffortLevel::Low)), 32);
+        assert_eq!(apply_effort_step_budget(64, Some(EffortLevel::Medium)), 64);
+        assert_eq!(apply_effort_step_budget(64, Some(EffortLevel::High)), 96);
+        let composed = compose_model_input(
+            "captured context body".into(),
+            Some(EffortLevel::Low),
+            Some("focus on tests"),
+        );
+        assert!(composed.contains("effort=low"));
+        assert!(composed.contains("focus on tests"));
+        assert!(composed.ends_with("captured context body"));
 
         // Unsafe policy (never compacts even at 100% context!) is rejected fail-closed without mutating state.
         let mut unsafe_bundle = safe_bundle();

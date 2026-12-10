@@ -428,22 +428,35 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         .read(|s| crate::hooks::plan_pre_turn(s, &task.0, &attempt, task.5))
         .ok()
         .flatten();
-    let mut prompt = task.1;
     let mut pre_skip: Option<String> = None;
     if let Some(plan) = pre_plan {
         let pre = crate::hooks::run_pre_turn(spawner, isolation, plan);
         if let Some(activity) = pre.activity {
             attempt.activity.push(activity);
         }
-        if let Some(selector) = pre.model_selector.as_deref()
-            && let Ok(Some(target)) = state.read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
-        {
+        attempt.policy_effort = pre.effort;
+        attempt.pre_turn_note = pre.note;
+        // Tier B `pre_turn` lambda model override takes precedence over Tier A policy target.
+        let resolved_target = pre
+            .model_selector
+            .as_deref()
+            .and_then(|selector| {
+                state
+                    .read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
+                    .ok()
+                    .flatten()
+            })
+            .or(pre.policy_target);
+        let target_changed = resolved_target.is_some();
+        if let Some(target) = resolved_target {
             attempt.backend = target.backend;
             attempt.account = target.account.clone();
             attempt.provider = target.backend.label().into();
             attempt.image = target.backend.image();
             attempt.model = target.model_or_default();
-            // Keep the live in-state attempt snapshot aligned for worker tools and UI.
+        }
+        if attempt.policy_effort.is_some() || target_changed {
+            // Keep the live in-state attempt snapshot aligned for worker tools, local_agent, and UI.
             let _ = state.write(|s| {
                 if let Some(live) = s
                     .runtime
@@ -457,11 +470,9 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
                     live.provider.clone_from(&attempt.provider);
                     live.image.clone_from(&attempt.image);
                     live.model.clone_from(&attempt.model);
+                    live.policy_effort = attempt.policy_effort;
                 }
             });
-        }
-        if let Some(note) = pre.note {
-            prompt = format!("[pre_turn hook note (untrusted)]\n{note}\n\n{prompt}");
         }
         pre_skip = pre.skip_reason;
     }
@@ -475,7 +486,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
             isolation,
             spawner,
             &workspace_id,
-            &prompt,
+            &task.1,
             &task.2,
             task.3,
             &mut attempt,
@@ -853,7 +864,9 @@ fn commit(
     // next turn resumes; it shares this transaction and its rollback.
     let mut interrupted = None;
     let previous_attempt = r.attempts.last_mut().map(|last| {
+        let hook_activity = std::mem::take(&mut attempt.activity);
         attempt.activity = std::mem::take(&mut last.activity);
+        crate::hooks::merge_hook_activity(&mut attempt.activity, hook_activity);
         attempt.tool_calls = crate::goal::ToolCalls::of(&attempt.activity);
         attempt.command_jobs = std::mem::take(&mut last.command_jobs);
         if status == RunStatus::Failed {
@@ -1737,29 +1750,33 @@ fn execute(
         ))
     });
     let absolute = prepared?;
-    let prompt = match own_prompt {
-        // Its own prompt unless the attempt captured its turn context.
-        Some(own) => crate::turn_context::input(attempt)
-            .map_err(|e| failed(&e.to_string()))?
-            .unwrap_or(own),
-        None => captured.unwrap_or_else(|| {
-            let room = bridge.and_then(|(state, run_id)| {
-                state
-                    .read(|s| {
-                        let run = s.runtime.runs.get(run_id)?;
-                        s.chats
-                            .iter()
-                            .find(|c| Some(&c.id) == run.chat_id.as_ref())?
-                            .room
-                            .clone()
-                            .filter(|r| crate::rooms::valid(r))
-                    })
-                    .ok()
-                    .flatten()
-            });
-            render_prompt(objective, scope, room.as_deref(), bridge.is_some())
-        }),
-    };
+    let prompt = crate::hooks::compose_model_input(
+        match own_prompt {
+            // Its own prompt unless the attempt captured its turn context.
+            Some(own) => crate::turn_context::input(attempt)
+                .map_err(|e| failed(&e.to_string()))?
+                .unwrap_or(own),
+            None => captured.unwrap_or_else(|| {
+                let room = bridge.and_then(|(state, run_id)| {
+                    state
+                        .read(|s| {
+                            let run = s.runtime.runs.get(run_id)?;
+                            s.chats
+                                .iter()
+                                .find(|c| Some(&c.id) == run.chat_id.as_ref())?
+                                .room
+                                .clone()
+                                .filter(|r| crate::rooms::valid(r))
+                        })
+                        .ok()
+                        .flatten()
+                });
+                render_prompt(objective, scope, room.as_deref(), bridge.is_some())
+            }),
+        },
+        attempt.policy_effort,
+        attempt.pre_turn_note.as_deref(),
+    );
     let local = if own_loop {
         crate::local_agent::resolve(attempt, bridge)?
     } else {
