@@ -68,6 +68,7 @@ mod integrations;
 mod intel;
 mod knowledge;
 mod knowledge_tools;
+mod lambdas;
 mod lens_library;
 mod lens_ui;
 mod lifecycle;

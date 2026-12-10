@@ -1,10 +1,10 @@
 HTTP/1.1 200 OK
 Content-Type: application/json
-Content-Length: 797
+Content-Length: 805
 Cache-Control: no-store
 Connection: close
 X-Content-Type-Options: nosniff
 Referrer-Policy: same-origin
 Content-Security-Policy: default-src 'self'; script-src 'none'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'
 
-{"id":8,"jsonrpc":"2.0","result":{"content":[{"text":"{\"documents\":[],\"id\":\"gene-0001\",\"includes\":[\"gene-0000\"],\"instructions\":\"Keep relay port 25566 open; record castle decisions.\",\"name\":\"Gene 1: castle <&> relay\",\"revision\":2,\"tools\":[\"service.score\",\"service.persistent\",\"team.monitor\",\"workspace.commands\",\"context.inspect\",\"search.read\",\"solver.solve\",\"chats.manage\"]}","type":"text"}],"isError":false,"structuredContent":{"data":{"documents":[],"id":"gene-0001","includes":["gene-0000"],"instructions":"Keep relay port 25566 open; record castle decisions.","name":"Gene 1: castle <&> relay","revision":2,"tools":["service.score","service.persistent","team.monitor","workspace.commands","context.inspect","search.read","solver.solve","chats.manage"]}}}}
+{"id":8,"jsonrpc":"2.0","result":{"content":[{"text":"{\"documents\":[],\"id\":\"gene-0001\",\"includes\":[\"gene-0000\"],\"instructions\":\"Keep relay port 25566 open; record castle decisions.\",\"name\":\"Gene 1: castle <&> relay\",\"revision\":2,\"tools\":[\"service.score\",\"service.persistent\",\"team.monitor\",\"workspace.commands\",\"context.inspect\",\"search.read\",\"search.path\",\"channels.operator\"]}","type":"text"}],"isError":false,"structuredContent":{"data":{"documents":[],"id":"gene-0001","includes":["gene-0000"],"instructions":"Keep relay port 25566 open; record castle decisions.","name":"Gene 1: castle <&> relay","revision":2,"tools":["service.score","service.persistent","team.monitor","workspace.commands","context.inspect","search.read","search.path","channels.operator"]}}}}

@@ -129,6 +129,7 @@ policies! {
     "control.solve" => (Toolbox,false,Local,true),
     "control.model.generate" => (Toolbox,false,Local,true),
     "control.search.path" => (Toolbox,false,Local,true),
+    "control.lambda.run" => (Toolbox,false,Local,true),
     "control.artifacts.list" => (Artifacts,false,Read,true),
     "control.artifact.read" => (Artifacts,false,Read,true),
     "control.browser.capture" => (Browser,false,Local,false),

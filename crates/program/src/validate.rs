@@ -1,6 +1,8 @@
 //! Static validation for typed port-graph workflows and runtime splices.
 
-use crate::ir::{Node, NodeId, NodeKind, PortSpec, PortType, Program};
+use crate::ir::{
+    MAX_LAMBDA_TIMEOUT_SECONDS, MIN_LAMBDA_TIMEOUT_SECONDS, Node, NodeId, NodeKind, PortSpec, PortType, Program,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -79,6 +81,10 @@ pub enum ValidationError {
         reason: String,
     },
     InvalidDup {
+        node: NodeId,
+        reason: String,
+    },
+    InvalidLambda {
         node: NodeId,
         reason: String,
     },
@@ -179,6 +185,9 @@ impl fmt::Display for ValidationError {
             }
             Self::InvalidDup { node, reason } => {
                 write!(f, "dup node `{node}` is invalid: {reason}")
+            }
+            Self::InvalidLambda { node, reason } => {
+                write!(f, "lambda node `{node}` is invalid: {reason}")
             }
             Self::SpliceSlotPortMismatch {
                 node,
@@ -438,7 +447,7 @@ pub fn validate_program(program: &Program) -> Result<(), Vec<ValidationError>> {
                         errors.push(ValidationError::InvalidUnfoldBody {
                             node: node.id.clone(),
                             body_node: body_node.clone(),
-                            reason: "body_node must be a single-step node (turn, dup, branch, erase, unfold, or splice_slot)".to_owned(),
+                            reason: "body_node must be a single-step node (turn, lambda, dup, branch, erase, unfold, or splice_slot)".to_owned(),
                         });
                     }
                     if incoming_edge_counts.get(body_node).copied().unwrap_or(0) > 0 {
@@ -555,6 +564,46 @@ pub fn validate_program(program: &Program) -> Result<(), Vec<ValidationError>> {
                         direction: PortDirection::Output,
                         expected: expected_out.clone(),
                         actual: actual_out,
+                    });
+                }
+            }
+            NodeKind::Lambda {
+                runtime,
+                code_ref,
+                timeout_seconds,
+                memory_mb,
+                cache_key,
+            } => {
+                if code_ref.trim().is_empty() {
+                    errors.push(ValidationError::InvalidLambda {
+                        node: node.id.clone(),
+                        reason: "code_ref must not be empty".to_owned(),
+                    });
+                }
+                if !(MIN_LAMBDA_TIMEOUT_SECONDS..=MAX_LAMBDA_TIMEOUT_SECONDS).contains(timeout_seconds) {
+                    errors.push(ValidationError::InvalidLambda {
+                        node: node.id.clone(),
+                        reason: format!(
+                            "timeout_seconds ({timeout_seconds}) must be within {MIN_LAMBDA_TIMEOUT_SECONDS}..={MAX_LAMBDA_TIMEOUT_SECONDS}"
+                        ),
+                    });
+                }
+                let effective_memory_mb = runtime.effective_memory_mb(*memory_mb);
+                let (min_mb, max_mb) = runtime.memory_range_mb();
+                if !(min_mb..=max_mb).contains(&effective_memory_mb) {
+                    errors.push(ValidationError::InvalidLambda {
+                        node: node.id.clone(),
+                        reason: format!(
+                            "memory_mb ({effective_memory_mb}) must be within {min_mb}..={max_mb} for {runtime:?}"
+                        ),
+                    });
+                }
+                if let Some(key) = cache_key
+                    && key.trim().is_empty()
+                {
+                    errors.push(ValidationError::InvalidLambda {
+                        node: node.id.clone(),
+                        reason: "cache_key must not be empty when set".to_owned(),
                     });
                 }
             }

@@ -14,6 +14,7 @@ pub fn definitions() -> Vec<Value> {
         crate::solver::definition(),
         crate::model_calls::tool::definition(),
         crate::graph_search::definition(),
+        crate::lambdas::definition(),
         search::definition(),
         json!({
             "name": "control.rust.run",
@@ -48,6 +49,7 @@ pub fn call(
         // Workers dispatch this themselves to also observe attempt cancellation.
         crate::model_calls::tool::NAME => crate::model_calls::tool::call(spawner, args, &crate::shutdown::requested),
         "control.search.path" => crate::graph_search::call(args),
+        crate::lambdas::TOOL_NAME => crate::lambdas::call(spawner, args),
         search::NAME => search::call(integrations.search(), args),
         "control.rust.run" => {
             #[derive(serde::Deserialize)]

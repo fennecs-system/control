@@ -210,6 +210,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
             let result = global.connect()?.tool(tool, arguments)?;
             print_json(&result)
         }
+        Some("lambda") => {
+            let (tool, arguments) = parse_lambda_command(tail)?;
+            let result = global.connect()?.tool(tool, arguments)?;
+            print_json(&result)
+        }
         Some("apply") => {
             let (file, dry_run) = parse_apply_command(tail)?;
             let meta = std::fs::metadata(file)?;
@@ -1146,9 +1151,98 @@ fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, V
     Ok(("control.github.workflow_dispatch", Value::Object(map)))
 }
 
+fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]";
+    if args.first().map(String::as_str) != Some("run") {
+        return Err(io::Error::other(USAGE));
+    }
+    let mut runtime: Option<crate::lambdas::Runtime> = None;
+    let mut code: Option<String> = None;
+    let mut input: Option<Value> = None;
+    let mut timeout_seconds: Option<u64> = None;
+    let mut memory_mb: Option<u64> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--runtime" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                runtime = Some(
+                    crate::lambdas::Runtime::parse(raw)
+                        .ok_or_else(|| io::Error::other("Runtime must be sh, python, node, or rust."))?,
+                );
+                i += 2;
+            }
+            "--code" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                code = Some(if let Some(path) = raw.strip_prefix('@') {
+                    let meta = std::fs::metadata(path)?;
+                    if meta.len() > crate::lambdas::MAX_CODE_BYTES as u64 {
+                        return Err(io::Error::other("Lambda code file exceeds 32 KiB limit."));
+                    }
+                    std::fs::read_to_string(path)?
+                } else {
+                    raw.clone()
+                });
+                i += 2;
+            }
+            "--input" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                let text = if let Some(path) = raw.strip_prefix('@') {
+                    let meta = std::fs::metadata(path)?;
+                    if meta.len() > crate::lambdas::MAX_INPUT_BYTES as u64 {
+                        return Err(io::Error::other("Lambda input file exceeds 256 KiB limit."));
+                    }
+                    std::fs::read_to_string(path)?
+                } else {
+                    raw.clone()
+                };
+                input = Some(
+                    serde_json::from_str(&text)
+                        .map_err(|err| io::Error::other(format!("Invalid lambda input JSON: {err}")))?,
+                );
+                i += 2;
+            }
+            "--timeout" => {
+                let v: u64 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other(USAGE))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Timeout must be an integer in 1..=60."))?;
+                timeout_seconds = Some(v);
+                i += 2;
+            }
+            "--memory-mb" => {
+                let v: u64 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other(USAGE))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Memory limit must be an integer in MiB."))?;
+                memory_mb = Some(v);
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    let runtime = runtime.ok_or_else(|| io::Error::other(USAGE))?;
+    let code = code.ok_or_else(|| io::Error::other(USAGE))?;
+    let mut map = serde_json::Map::new();
+    map.insert("runtime".into(), json!(runtime.as_str()));
+    map.insert("code".into(), json!(code));
+    if let Some(input) = input {
+        map.insert("input".into(), input);
+    }
+    if let Some(timeout) = timeout_seconds {
+        map.insert("timeout_seconds".into(), json!(timeout));
+    }
+    if let Some(memory) = memory_mb {
+        map.insert("memory_mb".into(), json!(memory));
+    }
+    Ok((crate::lambdas::TOOL_NAME, Value::Object(map)))
+}
+
 fn print_help() {
     println!(
-        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | discord | doctor | config | open | browser | federation | package]\n\
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | lambda | discord | doctor | config | open | browser | federation | package]\n\
 serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
 web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
 auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
@@ -1165,6 +1259,7 @@ limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\
 channels bindings [--adapter NAME] | bind CHANNEL_ID --mode post_only|mention_only|respond_all [--chat ID] [--label NAME] [--adapter NAME] | unbind CHANNEL_ID [--adapter NAME]: manage external channel bindings\n\
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\
 apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
+lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]: run an ephemeral offline lambda\n\
 discord --enable: listen to this node's configured DMs\n\
 doctor: offline prerequisites; no model calls\n\
 config init | path: initialize or locate personal configuration\n\
