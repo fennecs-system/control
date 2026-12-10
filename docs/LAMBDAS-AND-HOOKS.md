@@ -7,8 +7,9 @@ per-turn control hooks:
   against the node's service memory/CPU pool.
 - **Ephemeral lambdas** run one-shot offline snippets with JSON stdin/stdout
   and zero persistent reservation.
-- **Tier A verified policies** evaluate loop-free routing, effort, compaction
-  and stop-check rules in-process after static safety verification.
+- **Tier A verified policies** verify a loop-free policy bundle (`PolicyBundle`)
+  against static safety invariants before admission and evaluate provider
+  routing and effort selection in-process before each turn.
 - **Tier B turn hooks** bind named ephemeral lambdas to a chat's `pre_turn`
   and `post_turn` lifecycle points.
 
@@ -41,7 +42,7 @@ and also parsed into `json` when valid JSON.
 | `rust` | Lite, Full | 256–768 MiB (512 MiB) | 64 | 96 MiB (`exec`) |
 
 Bounds: code up to 32 KiB, JSON input up to 256 KiB, timeout 1–60 s (default
-10 s), stdout 64 KiB, stderr 16 KiB, max 8 concurrent lambdas per node.
+15 s), stdout 64 KiB, stderr 16 KiB, max 8 concurrent lambdas per node.
 
 - **Operator MCP:** `control.lambda.run`
 - **Worker MCP (deferred; judges allowed):** `control_lambda_run`
@@ -79,12 +80,15 @@ configured `SafetyBounds`:
 If any invariant fails, admission fails closed and returns the concrete
 counterexample assignment.
 
-Live pre-turn evaluation supports:
+Live pre-turn runtime dispatch currently evaluates `choose_provider` and
+`choose_effort` (`should_compact`, `compact_action`, and `stop_check` are
+verified at admission and stored in the bundle, without active runtime callers
+yet):
 
-- `choose_provider`: `Prefer { backend, model }`, `Fallback`, `LowestLatency`
-  (ranked from committed attempt durations), and `CheapestAvailable` (ranked by
-  model cost tier and weighted billed tokens), admitted through standard
-  provider readiness checks.
+- `choose_provider`: `Prefer(selector)` (a `backend:model` selector string),
+  `Fallback`, `LowestLatency` (ranked from committed attempt durations), and
+  `CheapestAvailable` (ranked by model cost tier and weighted billed tokens),
+  admitted through standard provider readiness checks.
 - `choose_effort`: `Low`, `Medium`, or `High`, applied to local-agent step
   budgets and turn effort guidance.
 

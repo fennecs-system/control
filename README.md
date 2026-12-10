@@ -125,9 +125,10 @@ Chat `/` commands work on the web, in the TUI and in authorized Discord DMs
   `/workspace` volumes, [scoped TCP ports](docs/PORTS.md), [watches](docs/WATCHES.md)
   and admission tiers (`reserved`, `spot`, `dynamic`; [persistent tools](docs/PERSISTENT-TOOLS.md)).
 - **Lambdas, verified policies and turn hooks.** One-shot offline lambdas
-  (`control.lambda.run` / `control_lambda_run`), statically verified routing/effort/compaction
-  policies (`control.policy.*`), and per-chat `pre_turn`/`post_turn` lambda hooks
-  (`control.hooks.*`, `control.chat.hooks`). [Reference →](docs/LAMBDAS-AND-HOOKS.md)
+  (`control.lambda.run` / `control_lambda_run`), statically verified policy
+  bundles (`control.policy.*`, driving live provider routing and effort), and
+  per-chat `pre_turn`/`post_turn` lambda hooks (`control.hooks.*`,
+  `control.chat.hooks`). [Reference →](docs/LAMBDAS-AND-HOOKS.md)
 - **Knowledge and rooms.** Markdown notes with `[[links]]`, typed graph queries
   and [reviewed proposals](docs/KNOWLEDGE-TOOLS.md); task threads, claims and
   [room notifications](docs/ROOM-NOTIFICATIONS.md).

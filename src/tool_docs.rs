@@ -66,9 +66,17 @@ fn core_roles(core: u8) -> Vec<&'static str> {
 fn catalog_meta(name: &str) -> (String, Option<&'static Mcp>) {
     let tool: Option<&'static Tool> = control_context::tool_for_mcp(name);
     let family = tool.map(|t| t.title.to_owned()).unwrap_or_else(|| "General".to_owned());
-    let worker_name = name.replace('.', "_");
-    let mcp = tool.and_then(|t| t.mcp_names.iter().find(|m| m.name == name || m.name == worker_name));
+    let mcp = tool.and_then(|t| t.mcp_names.iter().find(|m| m.name == name));
     (family, mcp)
+}
+
+fn normalize_worker_name(def: &mut Value) -> String {
+    let raw = def["name"].as_str().unwrap_or_default().to_owned();
+    let normalized = control_context::worker_name(&raw)
+        .map(str::to_owned)
+        .unwrap_or_else(|| raw.replace('.', "_"));
+    def["name"] = json!(normalized);
+    normalized
 }
 
 fn is_read_only(definition: &Value, checkpoint: Option<bool>) -> bool {
@@ -93,10 +101,10 @@ fn collect_worker() -> Vec<(Value, String, Option<&'static Mcp>, bool, bool)> {
     let mut out = Vec::new();
     let non_improve: HashSet<String> = crate::tool_registry::worker_definitions(false)
         .into_iter()
-        .filter_map(|v| v["name"].as_str().map(str::to_owned))
+        .map(|mut v| normalize_worker_name(&mut v))
         .collect();
-    for def in crate::tool_registry::worker_definitions(true) {
-        let name = def["name"].as_str().unwrap_or_default().to_owned();
+    for mut def in crate::tool_registry::worker_definitions(true) {
+        let name = normalize_worker_name(&mut def);
         if !seen.insert(name.clone()) {
             continue;
         }
@@ -104,12 +112,18 @@ fn collect_worker() -> Vec<(Value, String, Option<&'static Mcp>, bool, bool)> {
         let improve_only = !non_improve.contains(&name);
         out.push((def, family, mcp, improve_only, false));
     }
-    let non_judge_rooms: HashSet<String> = crate::rooms::worker_definitions(false)
-        .into_iter()
-        .filter_map(|v| v["name"].as_str().map(str::to_owned))
-        .collect();
-    for def in crate::rooms::worker_definitions(true) {
-        let name = def["name"].as_str().unwrap_or_default().to_owned();
+    let mut non_judge_rooms = HashSet::new();
+    for mut def in crate::rooms::worker_definitions(false) {
+        let name = normalize_worker_name(&mut def);
+        non_judge_rooms.insert(name.clone());
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let (family, mcp) = catalog_meta(&name);
+        out.push((def, family, mcp, false, false));
+    }
+    for mut def in crate::rooms::worker_definitions(true) {
+        let name = normalize_worker_name(&mut def);
         if !seen.insert(name.clone()) {
             continue;
         }
@@ -745,6 +759,22 @@ mod tests {
         assert!(parsed["counts"]["operator"].as_u64().unwrap() > 40);
         assert!(parsed["counts"]["worker"].as_u64().unwrap() > 40);
         assert!(parsed["counts"]["chat_bridge"].as_u64().unwrap() > 15);
+        let workers = parsed["surfaces"]["worker"].as_array().unwrap();
+        assert!(
+            workers.iter().all(|w| !w["name"].as_str().unwrap().contains('.')),
+            "Worker tools must use normalized underscore names"
+        );
+        let lambda = workers
+            .iter()
+            .find(|w| w["name"] == "control_lambda_run")
+            .expect("control_lambda_run must be listed in worker surface");
+        assert_eq!(lambda["exposure"]["judge"], "allowed");
+        for room_tool in ["control_room_watch", "control_room_notifications", "control_room_ack"] {
+            assert!(
+                workers.iter().any(|w| w["name"] == room_tool),
+                "Missing worker room tool {room_tool}"
+            );
+        }
         assert!(!actual_html.contains("<script"), "Generated HTML must stay zero-JS");
         let mut anchors = HashSet::new();
         for segment in actual_html.split("<details class=\"tool-card\" id=\"").skip(1) {

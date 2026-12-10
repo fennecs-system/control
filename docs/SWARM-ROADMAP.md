@@ -454,7 +454,7 @@ later research track.
 **Verified harness policy hooks (`crates/policy`) and lifted turn hooks (first slice shipped; see [lambdas and hooks](LAMBDAS-AND-HOOKS.md)):**
 
 - Control's Rust runtime stays the Trusted Computing Base (TCB) owning token/cost accounting, compaction execution, and sandbox boundaries.
-- **Tier A (shipped):** Pure, loop-free `PolicyBundle` AST covering `should_compact`, `compact_action`, `choose_effort`, `choose_provider`, and `stop_check`, verified against all five safety invariants before activation (`control.policy.get/set`, `control policy`), returning concrete counterexamples on failure. Remaining: per-persona/per-chat policy scoping and SMT-LIB2/Z3 verification for richer predicates if needed.
+- **Tier A (shipped):** Pure, loop-free `PolicyBundle` AST covering `should_compact`, `compact_action`, `choose_effort`, `choose_provider`, and `stop_check`, verified against all five safety invariants before activation (`control.policy.get/set`, `control policy`), returning concrete counterexamples on failure, with live pre-turn evaluation of `choose_provider` and `choose_effort`. Remaining: runtime callers for `should_compact`, `compact_action`, and `stop_check`, per-persona/per-chat policy scoping, and SMT-LIB2/Z3 verification for richer predicates if needed.
 - **Tier B (shipped):** Named offline lambdas (`control.hooks.lambda.set`) bound to per-chat `pre_turn` and `post_turn` hooks (`control.chat.hooks`, `control hooks`), executed strictly outside the `Store` lock.
 
 ## H1: layered control
