@@ -111,5 +111,8 @@ pub struct Session {
     pub goal: Option<Box<crate::goal::Goal>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) scheduled_task: Option<std::sync::Arc<crate::bots::scheduled::Task>>,
+    /// Optional named lambda hooks bound to this chat's `pre_turn` / `post_turn` lifecycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<crate::hooks::ChatHooks>,
     pub messages: Vec<Message>,
 }

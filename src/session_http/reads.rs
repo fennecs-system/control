@@ -36,6 +36,8 @@ pub(crate) enum ReadTool {
     LimitsRead,
     UsageStats(Value),
     ChannelsBindings(Value),
+    PolicyGet,
+    HooksList,
 }
 /// The families answered in full under the lock.
 pub(crate) enum Lookup {
@@ -80,6 +82,8 @@ impl ReadTool {
             "control.limits.read" => Self::LimitsRead,
             "control.usage.stats" => Self::UsageStats(arguments.clone()),
             "control.channels.bindings" => Self::ChannelsBindings(arguments.clone()),
+            "control.policy.get" => Self::PolicyGet,
+            "control.hooks.list" => Self::HooksList,
             name if crate::knowledge_tools::reads(name) => return lookup(Lookup::Knowledge),
             _ => return None,
         })
@@ -118,6 +122,8 @@ impl ReadTool {
             Self::LimitsRead => Viewed::Value(crate::operator_tools::limits_read(state)),
             Self::UsageStats(args) => Viewed::Value(crate::operator_tools::usage_stats(state, &args)?),
             Self::ChannelsBindings(args) => Viewed::ChannelsBindings(args),
+            Self::PolicyGet => Viewed::Value(crate::hooks::policy_get(state)),
+            Self::HooksList => Viewed::Value(crate::hooks::hooks_list(state)),
             Self::Lookup(family, name, arguments) => Viewed::Value(match family {
                 Lookup::Personas => crate::personas::read(&state.personas, &name, &arguments),
                 Lookup::Lenses => crate::lens_library::tool(crate::lens_library::Sources::of(state), &name, &arguments),

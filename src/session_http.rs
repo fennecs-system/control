@@ -507,6 +507,12 @@ fn tool_change(
         crate::operator_tools::limits_set(state, arguments).map_err(Into::into)
     } else if name == "control.chat.model" {
         crate::operator_tools::chat_model(state, arguments)
+    } else if name == "control.policy.set" {
+        crate::hooks::policy_set(state, arguments)
+    } else if name == "control.hooks.lambda.set" {
+        crate::hooks::lambda_set(state, arguments)
+    } else if name == "control.chat.hooks" {
+        crate::hooks::chat_hooks_set(state, arguments)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))

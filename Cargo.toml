@@ -51,6 +51,7 @@ control-google = { path = "crates/google" }
 control-grants = { path = "crates/grants" }
 control-secrets = { path = "crates/secrets" }
 control-knowledge = { path = "crates/knowledge", features = ["serde"] }
+control-policy = { path = "crates/policy" }
 control-program = { path = "crates/program" }
 control-tui = { path = "crates/tui", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

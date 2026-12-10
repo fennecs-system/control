@@ -522,6 +522,7 @@ pub fn create(state: &mut State) -> String {
             memory: None,
             goal: None,
             scheduled_task: None,
+            hooks: None,
             messages: Vec::new(),
         }
         .into(),
@@ -564,6 +565,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 memory: None,
                 goal: None,
                 scheduled_task: None,
+                hooks: None,
                 messages: Vec::new(),
             }
             .into(),
@@ -2349,6 +2351,8 @@ pub(crate) struct Checkpoint {
     grants: Part<crate::grants::Records>,
     /// Shared, not copied: approving `Access::WebOrigin` inserts a web lease.
     web_grants: Part<Vec<crate::web_access::Grant>>,
+    /// Shared, not copied: policy and named hook lambda mutations roll back atomically.
+    hooks: Part<crate::hooks::Registry>,
     /// Only when the command may change bots (`changes_bots`): a clone of
     /// every bot's state is the costliest part of a capture.
     bots: Option<crate::bots::Bots>,
@@ -2386,6 +2390,7 @@ impl Checkpoint {
             services: state.services.clone(),
             grants: state.grants.clone(),
             web_grants: state.web_grants.clone(),
+            hooks: state.hooks.clone(),
             bots: bots.then(|| (*state.bots).clone()),
             mailbox_origins: state
                 .runtime
@@ -2422,6 +2427,7 @@ impl Checkpoint {
         state.services = self.services;
         state.grants = self.grants;
         state.web_grants = self.web_grants;
+        state.hooks = self.hooks;
         if let Some(bots) = self.bots {
             *state.bots = bots;
         }

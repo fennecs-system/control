@@ -641,6 +641,11 @@ pub const TOOLS: [Tool; 40] = [
         aliases: "lambda function ephemeral snippet dynamic python node sh rust json transform hook",
         mcp_names: &[
             op("control.lambda.run"),
+            op("control.policy.get"),
+            op("control.policy.set"),
+            op("control.hooks.list"),
+            op("control.hooks.lambda.set"),
+            op("control.chat.hooks"),
             w("control_lambda_run", "ephemeral snippet").judge(),
         ],
         execution: "offline throwaway Nix container (zero reservation)",

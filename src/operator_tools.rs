@@ -329,6 +329,65 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
+        json!({
+            "name": "control.policy.get",
+            "description": "Read the active verified in-process harness policy bundle (Control eBPF), safety bounds, and invariant verification status.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.policy.set",
+            "description": "Install a verified loop-free PolicyBundle (checked against all 5 TCB safety invariants before admission) or pass policy=null to clear.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "policy": {"type": ["object", "null"]},
+                    "bounds": {"type": ["object", "null"]}
+                },
+                "required": ["policy"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.hooks.list",
+            "description": "List registered named hook lambdas and per-chat pre_turn/post_turn hook bindings.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.hooks.lambda.set",
+            "description": "Register or update a named reusable hook lambda, or pass code=null to remove an unbound lambda.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "runtime": {"type": "string", "enum": ["sh", "python", "node", "rust"]},
+                    "code": {"type": ["string", "null"], "maxLength": crate::lambdas::MAX_CODE_BYTES},
+                    "timeout_seconds": {"type": "integer", "minimum": crate::lambdas::MIN_TIMEOUT_SECONDS, "maximum": crate::lambdas::MAX_TIMEOUT_SECONDS},
+                    "memory_mb": {"type": "integer", "minimum": crate::lambdas::MIN_SCRIPT_MEMORY_MB, "maximum": crate::lambdas::MAX_RUST_MEMORY_MB},
+                    "description": {"type": "string", "maxLength": crate::hooks::MAX_DESCRIPTION_CHARS}
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
+        json!({
+            "name": "control.chat.hooks",
+            "description": "Bind or clear named pre_turn and/or post_turn lambdas on a chat or bot DM.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "pre_turn": {"type": ["string", "null"], "maxLength": 64},
+                    "post_turn": {"type": ["string", "null"], "maxLength": 64}
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
     ]
 }
 

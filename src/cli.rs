@@ -215,6 +215,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
             let result = global.connect()?.tool(tool, arguments)?;
             print_json(&result)
         }
+        Some("policy") => {
+            let (tool, arguments) = parse_policy_command(tail)?;
+            let result = global.connect()?.tool(tool, arguments)?;
+            print_json(&result)
+        }
+        Some("hooks") => {
+            let (tool, arguments) = parse_hooks_command(tail)?;
+            let result = global.connect()?.tool(tool, arguments)?;
+            print_json(&result)
+        }
         Some("apply") => {
             let (file, dry_run) = parse_apply_command(tail)?;
             let meta = std::fs::metadata(file)?;
@@ -1240,9 +1250,151 @@ fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     Ok((crate::lambdas::TOOL_NAME, Value::Object(map)))
 }
 
+fn parse_policy_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control policy show | set FILE [--bounds FILE] | clear";
+    match args.first().map(String::as_str) {
+        None | Some("show" | "get") if args.len() <= 1 => Ok(("control.policy.get", json!({}))),
+        Some("clear") if args.len() == 1 => Ok(("control.policy.set", json!({"policy": null}))),
+        Some("set") => {
+            let file = args.get(1).ok_or_else(|| io::Error::other(USAGE))?;
+            let meta = std::fs::metadata(file)?;
+            if meta.len() > 256 * 1024 {
+                return Err(io::Error::other("Policy file exceeds 256 KiB limit."));
+            }
+            let policy: Value = serde_json::from_str(&std::fs::read_to_string(file)?)
+                .map_err(|err| io::Error::other(format!("Invalid policy JSON: {err}")))?;
+            let mut map = serde_json::Map::new();
+            map.insert("policy".into(), policy);
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--bounds" => {
+                        let bfile = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        let bounds: Value = serde_json::from_str(&std::fs::read_to_string(bfile)?)
+                            .map_err(|err| io::Error::other(format!("Invalid bounds JSON: {err}")))?;
+                        map.insert("bounds".into(), bounds);
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            Ok(("control.policy.set", Value::Object(map)))
+        }
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
+fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control hooks list | set-lambda NAME --runtime R --code CODE|@FILE [--timeout S] [--memory-mb M] [--description TEXT] | remove-lambda NAME | bind CHAT_ID [--pre NAME|none] [--post NAME|none]";
+    match args.first().map(String::as_str) {
+        None | Some("list") if args.len() <= 1 => Ok(("control.hooks.list", json!({}))),
+        Some("remove-lambda") => {
+            let name = args
+                .get(1)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| io::Error::other(USAGE))?;
+            if args.len() != 2 {
+                return Err(io::Error::other(USAGE));
+            }
+            Ok(("control.hooks.lambda.set", json!({"name": name, "code": null})))
+        }
+        Some("set-lambda") => {
+            let name = args
+                .get(1)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| io::Error::other(USAGE))?;
+            let mut map = serde_json::Map::new();
+            map.insert("name".into(), json!(name));
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--runtime" => {
+                        let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        let rt = crate::lambdas::Runtime::parse(raw)
+                            .ok_or_else(|| io::Error::other("Runtime must be sh, python, node, or rust."))?;
+                        map.insert("runtime".into(), json!(rt.as_str()));
+                        i += 2;
+                    }
+                    "--code" => {
+                        let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        let code = if let Some(path) = raw.strip_prefix('@') {
+                            let meta = std::fs::metadata(path)?;
+                            if meta.len() > crate::lambdas::MAX_CODE_BYTES as u64 {
+                                return Err(io::Error::other("Lambda code file exceeds 32 KiB limit."));
+                            }
+                            std::fs::read_to_string(path)?
+                        } else {
+                            raw.clone()
+                        };
+                        map.insert("code".into(), json!(code));
+                        i += 2;
+                    }
+                    "--timeout" => {
+                        let v: u64 = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other(USAGE))?
+                            .parse()
+                            .map_err(|_| io::Error::other("Timeout must be an integer in 1..=60."))?;
+                        map.insert("timeout_seconds".into(), json!(v));
+                        i += 2;
+                    }
+                    "--memory-mb" => {
+                        let v: u64 = args
+                            .get(i + 1)
+                            .ok_or_else(|| io::Error::other(USAGE))?
+                            .parse()
+                            .map_err(|_| io::Error::other("Memory limit must be an integer in MiB."))?;
+                        map.insert("memory_mb".into(), json!(v));
+                        i += 2;
+                    }
+                    "--description" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        map.insert("description".into(), json!(v));
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            if !map.contains_key("runtime") || !map.contains_key("code") {
+                return Err(io::Error::other(USAGE));
+            }
+            Ok(("control.hooks.lambda.set", Value::Object(map)))
+        }
+        Some("bind") => {
+            let chat_id = args
+                .get(1)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| io::Error::other(USAGE))?;
+            let mut map = serde_json::Map::new();
+            map.insert("id".into(), json!(chat_id));
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--pre" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        map.insert("pre_turn".into(), if v == "none" { Value::Null } else { json!(v) });
+                        i += 2;
+                    }
+                    "--post" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        map.insert("post_turn".into(), if v == "none" { Value::Null } else { json!(v) });
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            if !map.contains_key("pre_turn") && !map.contains_key("post_turn") {
+                return Err(io::Error::other(USAGE));
+            }
+            Ok(("control.chat.hooks", Value::Object(map)))
+        }
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
 fn print_help() {
     println!(
-        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | lambda | discord | doctor | config | open | browser | federation | package]\n\
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | lambda | policy | hooks | discord | doctor | config | open | browser | federation | package]\n\
 serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
 web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
 auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
@@ -1260,6 +1412,8 @@ channels bindings [--adapter NAME] | bind CHANNEL_ID --mode post_only|mention_on
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\
 apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
 lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]: run an ephemeral offline lambda\n\
+policy show | set FILE [--bounds FILE] | clear: inspect or install a verified Control eBPF harness policy\n\
+hooks list | set-lambda NAME ... | remove-lambda NAME | bind CHAT_ID [--pre NAME|none] [--post NAME|none]: manage named hook lambdas and per-chat bindings\n\
 discord --enable: listen to this node's configured DMs\n\
 doctor: offline prerequisites; no model calls\n\
 config init | path: initialize or locate personal configuration\n\
