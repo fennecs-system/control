@@ -184,7 +184,9 @@ fn a_known_failure_gets_the_fixed_message_and_an_unknown_one_the_clis_ending() {
 #[test]
 fn the_backend_is_selected_by_its_prefix_and_treated_like_the_shared_default() {
     // Control's shared framing and captured turn context, not its own prompt.
-    assert!(Antigravity.own_prompt("", false).is_none() && Antigravity.host_shell() && !Antigravity.review_mount());
+    assert!(
+        Antigravity.own_prompt("", false, false).is_none() && Antigravity.host_shell() && !Antigravity.review_mount()
+    );
     assert_eq!(
         (Antigravity.mailbox(), Antigravity.probe_workspace()),
         (Some("antigravity-mailbox"), "antigravity-isolation-probe")

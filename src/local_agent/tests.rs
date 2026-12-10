@@ -5,12 +5,13 @@ use serde_json::json;
 
 #[test]
 fn worker_tool_schemas_fit_the_declared_overhead_reserve() {
-    use crate::worker_tools::deferred::{Facts, listed, offered};
+    use crate::worker_tools::deferred::{Facts, Profile, listed, offered};
     use control_context::Audience;
     for role in Audience::ALL {
         for improve in [false, true] {
             let facts = Facts {
                 role,
+                profile: Profile::Full,
                 improve,
                 managed: true,
                 judge: role == Audience::Advisor,

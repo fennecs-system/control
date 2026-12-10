@@ -329,6 +329,10 @@ pub(crate) struct PlannedContext {
     /// The room events this projection shows a wake, recorded at admission
     /// as its `wake` receipt. Same snapshot as the projection.
     pub wake: Option<control_context::turn_mailbox::Delivery>,
+    /// Core-tool profile resolved for this attempt's prompt index and frozen on
+    /// the attempt at checkpoint so `tools/list`, `control_tool_search`, and
+    /// the deferred index stay identical for the whole attempt.
+    pub tool_profile: crate::worker_tools::deferred::Profile,
 }
 impl PlannedContext {
     pub fn prepare(state: &State, index: usize) -> io::Result<Self> {
@@ -338,13 +342,15 @@ impl PlannedContext {
             .iter()
             .find(|c| Some(&c.id) == run.chat_id.as_ref())
             .ok_or_else(|| io::Error::other("Chat not found"))?;
+        let tool_profile = crate::worker_tools::deferred::Profile::resolve(state, run);
         Ok(Self {
             run: run.id().as_str().to_owned(),
             chat: run.chat_id.clone(),
             revision: chat.revision,
             generation: format!("{}-attempt-{}", run.id(), run.attempts.len() + 1),
-            prepared: project(state, run.id())?,
+            prepared: project_with_profile(state, run.id(), &crate::compaction::selector(state), Some(tool_profile))?,
             wake: tools::wake_page(state, run).map(|page| page.delivery),
+            tool_profile,
         })
     }
     pub fn current(&self, state: &State) -> bool {
@@ -354,6 +360,7 @@ impl PlannedContext {
                 && run.chat_id == self.chat
                 && managed(state, run)
                 && self.generation == format!("{}-attempt-{}", run.id(), run.attempts.len() + 1)
+                && crate::worker_tools::deferred::Profile::resolve(state, run) == self.tool_profile
                 && state
                     .chats
                     .iter()
@@ -406,10 +413,14 @@ pub(crate) fn capture(state: &State, index: usize) -> io::Result<TraceRef> {
         .filter(|id| crate::chat::valid_id(id))
         .ok_or_else(|| io::Error::other("Missing attempt identity"))?;
     let objective = crate::chat::prompt(state, run.id()).unwrap_or_else(|| run.objective.to_string());
-    let text = match run.target.backend.agent().own_prompt(&objective, attempt.review_only) {
+    let scope = crate::identity::authorize(&run.actor, run.action).map_err(io::Error::other)?;
+    let text = match run.target.backend.agent().own_prompt(
+        &objective,
+        attempt.review_only,
+        scope == crate::identity::Workspace::ControlSource,
+    ) {
         Some(own) => own,
         None => {
-            let scope = crate::identity::authorize(&run.actor, run.action).map_err(io::Error::other)?;
             let room = state
                 .chats
                 .iter()
@@ -486,13 +497,23 @@ fn wake_text(page: &tools::WakePage) -> String {
     )
 }
 /// Agent admission uses the configured history view; raw positions are stable.
+#[cfg(test)]
 fn project(state: &State, id: &str) -> io::Result<PreparedContext> {
-    project_with(state, id, &crate::compaction::selector(state))
+    project_with_profile(state, id, &crate::compaction::selector(state), None)
 }
+#[cfg(test)]
 fn project_with(
     state: &State,
     id: &str,
     compactor: &dyn crate::conversation::Compactor,
+) -> io::Result<PreparedContext> {
+    project_with_profile(state, id, compactor, None)
+}
+fn project_with_profile(
+    state: &State,
+    id: &str,
+    compactor: &dyn crate::conversation::Compactor,
+    profile: Option<crate::worker_tools::deferred::Profile>,
 ) -> io::Result<PreparedContext> {
     use control_context::{
         agent_policy::PromptRole,
@@ -513,20 +534,23 @@ fn project_with(
         .position(id)
         .ok_or_else(|| io::Error::other("Run has no conversation entry"))?;
     let scope = crate::identity::authorize(&run.actor, run.action).map_err(io::Error::other)?;
-    let prefix = match run
-        .target
-        .backend
-        .agent()
-        .own_prompt("", crate::delegation::is_judge(run))
-    {
+    let prefix = match run.target.backend.agent().own_prompt(
+        "",
+        crate::delegation::is_judge(run),
+        scope == crate::identity::Workspace::ControlSource,
+    ) {
         Some(own) => own,
         // Every other backend receives the same Control-owned policy text.
         None => crate::worker::render_prompt_mode("", scope, session.room.as_deref(), true, true),
     };
+    let index = match profile {
+        Some(profile) => crate::worker_tools::prompt_index_with_profile(state, run, profile),
+        None => crate::worker_tools::prompt_index(state, run),
+    };
     let policy = format!(
         "{}{}\n{}\n",
         crate::chat::prompt_prefix(run, session),
-        crate::worker_tools::prompt_index(state, run),
+        index,
         control_context::agent_policy::ACTIVE_SESSION_GUIDANCE
     );
     let mut working = session

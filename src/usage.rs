@@ -136,6 +136,11 @@ pub struct Attempt {
     /// Advisory notes already appended to this attempt's tool results.
     #[serde(skip_serializing_if = "crate::worker_tools::nudges::Nudges::is_clear")]
     pub nudges: crate::worker_tools::nudges::Nudges,
+    /// Core-tool listing profile frozen at attempt dispatch so `tools/list`,
+    /// `control_tool_search`, and the deferred index stay aligned even if chat
+    /// settings (room, lenses, bot) change mid-attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_profile: Option<crate::worker_tools::deferred::Profile>,
     /// A local turn's latest reasoning when it was cut off, bounded, for the
     /// host checkpoint the worker builds next. Never saved with the attempt.
     #[serde(skip)]

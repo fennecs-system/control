@@ -190,6 +190,28 @@ fn tool_calls_skip_messages_and_turn_bookkeeping() {
     ]);
     assert_eq!(calls, ToolCalls(3));
     assert!(ToolCalls::of(&[activity("1", "message", "Done")]).is_zero());
+    // Synthetic empty workspace-diff recorded on zero-edit turns must not count as a tool call.
+    assert!(
+        ToolCalls::of(&[
+            activity("1", "message", "wuff hi :33"),
+            activity("workspace-diff", "file_change", ""),
+        ])
+        .is_zero()
+    );
+    // A non-empty workspace-diff with real file changes still counts.
+    assert_eq!(
+        ToolCalls::of(&[
+            activity("1", "message", "Updated file"),
+            Activity {
+                id: "workspace-diff".into(),
+                kind: "file_change".into(),
+                text: "1 file changed".into(),
+                output: "diff --git a/foo b/foo".into(),
+                status: "completed".into(),
+            },
+        ]),
+        ToolCalls(1)
+    );
 }
 
 /// A bot DM whose first turn finished with an attempt.

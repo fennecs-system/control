@@ -6,6 +6,7 @@ use crate::store::Store;
 fn facts(role: Audience) -> Facts {
     Facts {
         role,
+        profile: Profile::Full,
         improve: false,
         managed: true,
         judge: role == Audience::Advisor,
@@ -605,4 +606,132 @@ fn integration_tools_are_listed_only_while_connected_and_never_indexed() {
         assert!(names(&listed(&on)).contains(&"control_channel_post"));
         assert!(!index(&on).contains("channel_post"));
     }
+}
+
+#[test]
+fn standalone_dm_uses_lean_profile_while_room_lens_bot_and_improve_use_full() {
+    let mut state = State::default();
+    let plain = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &plain, "wuff hi :33", "test").unwrap();
+    let plain_run = state.runtime.runs[0].clone();
+    let standalone = Facts::of(&state, &plain_run, true);
+    assert_eq!(standalone.profile, Profile::Standalone);
+
+    let full = Facts {
+        profile: Profile::Full,
+        ..standalone.clone()
+    };
+    let listed_standalone = listed(&standalone);
+    let listed_full = listed(&full);
+    assert!(
+        bytes(&listed_standalone) + 3_000 < bytes(&listed_full),
+        "standalone tools/list ({} B) should be meaningfully smaller than full ({} B)",
+        bytes(&listed_standalone),
+        bytes(&listed_full)
+    );
+    // Core DM essentials remain listed upfront; room/service/watch/swarm schemas are deferred.
+    for kept in [
+        "control_turn_context",
+        "control_turn_handoff",
+        "control_design_ask",
+        "control_guidance",
+        SEARCH,
+        CALL,
+    ] {
+        assert!(names(&listed_standalone).contains(&kept), "missing {kept}");
+    }
+    let idx = index(&standalone);
+    for moved in [
+        "control_room_read",
+        "control_service_start",
+        "control_watch_start",
+        "control_agent_spawn",
+        "control_bot_request",
+    ] {
+        assert!(!names(&listed_standalone).contains(&moved), "should defer {moved}");
+        assert!(
+            idx.contains(moved.trim_start_matches("control_")),
+            "deferred index must still advertise {moved}: {idx}"
+        );
+    }
+    // Deferred tools remain discoverable with full schemas on demand via control_tool_search.
+    let found = search(
+        &standalone,
+        &json!({"names": ["control_service_start", "control_room_read"]}),
+    )
+    .unwrap();
+    let found_names: Vec<&str> = found["tools"].as_array().unwrap().iter().map(name).collect();
+    assert!(found_names.contains(&"control_service_start"));
+    assert!(found_names.contains(&"control_room_read"));
+    assert!(found.get("already_listed").is_none());
+
+    // Exact partition: offered == (listed minus loaders) U deferred.
+    let listed_core = listed_standalone.len() - 2;
+    assert_eq!(listed_core + deferred(&standalone).len(), offered(&standalone).len());
+
+    // Room-linked, lensed, improve-mode, or persistent-bot DMs switch cleanly to Full.
+    state.chats[0].room = Some(format!("general/{plain}"));
+    assert_eq!(Facts::of(&state, &plain_run, true).profile, Profile::Full);
+    state.chats[0].room = None;
+    state.chats[0].lenses = Some(vec!["swarm".into()]);
+    assert_eq!(Facts::of(&state, &plain_run, true).profile, Profile::Full);
+    state.chats[0].lenses = None;
+    let mut improve_run = plain_run.clone();
+    improve_run.action = crate::identity::Action::Improve;
+    assert_eq!(Facts::of(&state, &improve_run, true).profile, Profile::Full);
+    crate::bots::command(&mut state, &plain, "on every 10").unwrap();
+    assert_eq!(Facts::of(&state, &plain_run, true).profile, Profile::Full);
+}
+
+#[test]
+fn frozen_attempt_profile_survives_mid_attempt_promotion_and_updates_on_retry() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat, "Quick hello", "test").unwrap();
+    let idx = crate::worker::checkpoint_next(&mut state, |_| Ok(())).expect("first attempt");
+    assert_eq!(
+        state.runtime.runs[idx].attempts[0].tool_profile,
+        Some(Profile::Standalone)
+    );
+
+    // Promote the chat mid-attempt (room + lens + bot): the running attempt stays
+    // frozen at Standalone so search, index, and tools/list stay aligned.
+    state.chats[0].room = Some(format!("general/{chat}"));
+    state.chats[0].lenses = Some(vec!["swarm".into()]);
+    crate::bots::command(&mut state, &chat, "on every 10").unwrap();
+    let mid_facts = Facts::of(&state, &state.runtime.runs[idx], true);
+    assert_eq!(mid_facts.profile, Profile::Standalone);
+    let found = search(&mid_facts, &json!({"names": ["control_room_read"]})).unwrap();
+    assert!(
+        found["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| name(t) == "control_room_read"),
+        "mid-attempt search must return full schema for tool unlisted at launch: {found}"
+    );
+    assert!(found.get("already_listed").is_none());
+
+    // Retrying the run after failure resolves a fresh Full profile for attempt 2,
+    // and PlannedContext builds its prompt index against Full rather than attempt 1.
+    state.runtime.runs[idx].status = RunStatus::Failed;
+    state.runtime.runs[idx].attempts[0].status = crate::usage::AttemptStatus::Failed;
+    let id = state.runtime.runs[idx].id().as_str().to_owned();
+    state.runtime.retry(&id);
+    let plan = crate::turn_context::PlannedContext::prepare(&state, idx).unwrap();
+    assert_eq!(plan.tool_profile, Profile::Full);
+    // Changing chat back invalidates the stale plan.
+    state.chats[0].room = None;
+    state.chats[0].lenses = None;
+    crate::bots::command(&mut state, &chat, "off").unwrap();
+    assert!(!plan.current(&state));
+    // Re-promoting and dispatching attempt 2 freezes Full on the new attempt.
+    state.chats[0].room = Some(format!("general/{chat}"));
+    let idx2 = crate::worker::checkpoint_next(&mut state, |_| Ok(())).expect("retry attempt");
+    assert_eq!(state.runtime.runs[idx2].attempts.len(), 2);
+    assert_eq!(state.runtime.runs[idx2].attempts[1].tool_profile, Some(Profile::Full));
+    assert_eq!(
+        Facts::of(&state, &state.runtime.runs[idx2], true).profile,
+        Profile::Full
+    );
 }

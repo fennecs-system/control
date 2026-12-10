@@ -272,12 +272,75 @@ fn ordinary_agents_receive_the_shared_continuity_mcp_without_bot_authority() {
             None,
         );
         let tools = listed["result"]["tools"].as_array().unwrap();
-        for name in ["control_turn_context", "control_turn_handoff", "control_room_read"] {
+        for name in ["control_turn_context", "control_turn_handoff", "control_guidance"] {
             assert!(tools.iter().any(|t| t["name"] == name), "{backend:?}: {name}");
         }
         for name in ["control_room_ack", "control_room_notifications"] {
             assert!(!tools.iter().any(|t| t["name"] == name));
         }
+        // Mid-attempt chat changes (room/lenses/bot) must NOT flip the frozen attempt
+        // profile, so `control_tool_search` still returns full schemas for tools that
+        // were omitted from the attempt's initial `tools/list`.
+        shared
+            .write(|state| {
+                state.chats[0].room = Some(format!("general/{chat}"));
+                state.chats[0].lenses = Some(vec!["swarm".into()]);
+                crate::bots::command(state, &chat, "on every 10").unwrap();
+            })
+            .unwrap();
+        let search_resp = rpc_at(
+            &shared,
+            &id,
+            &json!({
+                "request": {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "control_tool_search",
+                        "arguments": {"names": ["control_room_read", "control_service_start"]}
+                    }
+                }
+            }),
+            None,
+        );
+        let payload: Value =
+            serde_json::from_str(search_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let returned: Vec<&str> = payload["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            returned.contains(&"control_room_read") && returned.contains(&"control_service_start"),
+            "{backend:?}: mid-attempt promotion must still return full schemas: {payload}"
+        );
+        assert!(
+            payload.get("already_listed").is_none(),
+            "{backend:?}: mid-attempt promotion must not claim unlisted tools are already_listed: {payload}"
+        );
+        // The next attempt dispatched after the chat changes freezes Profile::Full.
+        shared
+            .write(|state| {
+                state.runtime.runs[0].status = RunStatus::Completed;
+                crate::chat::send(state, &chat, "Second turn in room", "test").unwrap();
+                state.runtime.runs[1].target.backend = backend;
+                crate::worker::checkpoint_next(state, |_| Ok(())).unwrap();
+            })
+            .unwrap();
+        let next_id = shared.read(|state| state.runtime.runs[1].id().to_string()).unwrap();
+        let linked = rpc_at(
+            &shared,
+            &next_id,
+            &json!({"request":{"jsonrpc":"2.0","id":3,"method":"tools/list"}}),
+            None,
+        );
+        let linked_tools = linked["result"]["tools"].as_array().unwrap();
+        assert!(
+            linked_tools.iter().any(|t| t["name"] == "control_room_read"),
+            "{backend:?}: next attempt in room-linked chat should list control_room_read"
+        );
     }
 }
 #[test]

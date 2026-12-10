@@ -17,10 +17,54 @@ const NAMED_RESULTS: usize = 16;
 /// Byte bound on one search result's schemas.
 const RESULT_BYTES: usize = 32 * 1024;
 
+/// Which core-tool profile a session lists upfront in `tools/list`.
+/// Kept to two stable shapes so provider prompt caches stay warm across turns.
+/// Frozen on each `Attempt` at dispatch so mid-attempt chat edits (linking a
+/// room, selecting a lens, enabling a bot) never desynchronize `tools/list`,
+/// `control_tool_search`, and the prompt's deferred index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// Full role core set: room-linked chats, bots, spawned members, advisors,
+    /// improve-mode chats, and chats with selected lenses/genes.
+    #[default]
+    Full,
+    /// Lean core set for plain standalone DMs (no room, no lenses, no bot,
+    /// non-improve, top-level): defers room, service, watch, swarm, and bot
+    /// schemas behind `control_tool_search` and `control_call` while keeping
+    /// every tool callable on demand.
+    Standalone,
+}
+impl Profile {
+    /// Resolves the profile for a new attempt from current chat and run state.
+    pub(crate) fn resolve(state: &crate::State, run: &crate::runtime::Run) -> Self {
+        let standing = crate::personas::of(&state.bots, run);
+        let judge = standing.read_only();
+        let role = crate::lens_library::audience(run);
+        let improve = run.action == crate::identity::Action::Improve;
+        let chat = state.chats.iter().find(|c| Some(&c.id) == run.chat_id.as_ref());
+        if role == Audience::Lead
+            && !improve
+            && !judge
+            && chat.is_some_and(|c| {
+                c.parent_chat.is_none()
+                    && c.room.as_deref().is_none_or(|r| !crate::rooms::valid(r))
+                    && crate::chat::selected_lenses(c).is_empty()
+                    && !state.bots.persists(&c.id)
+            })
+        {
+            Self::Standalone
+        } else {
+            Self::Full
+        }
+    }
+}
+
 /// Host facts that decide what a run's session may see.
 #[derive(Clone, Debug)]
 pub(crate) struct Facts {
     pub role: Audience,
+    pub profile: Profile,
     pub improve: bool,
     pub managed: bool,
     pub judge: bool,
@@ -42,10 +86,18 @@ impl Facts {
     pub(crate) fn of(state: &crate::State, run: &crate::runtime::Run, managed: bool) -> Self {
         let standing = crate::personas::of(&state.bots, run);
         let judge = standing.read_only();
+        let role = crate::lens_library::audience(run);
+        let improve = run.action == crate::identity::Action::Improve;
         let chat = state.chats.iter().find(|c| Some(&c.id) == run.chat_id.as_ref());
+        let profile = run
+            .attempts
+            .last()
+            .and_then(|attempt| attempt.tool_profile)
+            .unwrap_or_else(|| Profile::resolve(state, run));
         Self {
-            role: crate::lens_library::audience(run),
-            improve: run.action == crate::identity::Action::Improve,
+            role,
+            profile,
+            improve,
             managed,
             judge,
             // An approved advisor is a judge whose one extra effect is evidence notes.
@@ -55,6 +107,35 @@ impl Facts {
             rooms: chat.is_some_and(|chat| chat.actor == run.actor),
             standing,
             connected: control_context::Connected::default(),
+        }
+    }
+    /// Whether this session lists `tool`'s schema upfront in `tools/list`
+    /// (as opposed to deferring it behind `control_tool_search` / `control_call`).
+    pub(crate) fn is_listed(&self, tool: &str) -> bool {
+        if !control_context::loaded(tool, self.role) {
+            return false;
+        }
+        match self.profile {
+            Profile::Full => true,
+            Profile::Standalone => !matches!(
+                tool,
+                "control_room_read"
+                    | "control_room_post"
+                    | "control_room_claim"
+                    | "control_room_plan"
+                    | "control_service_start"
+                    | "control_service_status"
+                    | "control_service_stop"
+                    | "control_service_exec"
+                    | "control_service_exec_status"
+                    | "control_service_copy"
+                    | "control_watch_start"
+                    | "control_watch_events"
+                    | "control_agent_message"
+                    | "control_agent_spawn"
+                    | "control_bot_request"
+                    | "control_bot_status"
+            ),
         }
     }
 }
@@ -103,7 +184,7 @@ pub(crate) fn offered(facts: &Facts) -> Vec<Value> {
 pub(crate) fn listed(facts: &Facts) -> Vec<Value> {
     let mut tools = offered(facts)
         .into_iter()
-        .filter(|tool| control_context::loaded(name(tool), facts.role))
+        .filter(|tool| facts.is_listed(name(tool)))
         .map(|tool| as_listed(facts, tool))
         .collect::<Vec<_>>();
     tools.extend(definitions(facts.local).into_iter().map(|mut tool| {
@@ -212,7 +293,7 @@ fn compact(schema: &mut Value) {
 pub(crate) fn deferred(facts: &Facts) -> Vec<Value> {
     offered(facts)
         .into_iter()
-        .filter(|tool| !control_context::loaded(name(tool), facts.role))
+        .filter(|tool| !facts.is_listed(name(tool)))
         .collect()
 }
 fn definitions(local: bool) -> Vec<Value> {
@@ -303,9 +384,7 @@ pub(crate) fn search(facts: &Facts, args: &Value) -> std::io::Result<Value> {
     // with their index phrase, plus (when asked by name) only what the
     // listing left out.
     let split = |found: Vec<&Value>, named: bool| {
-        let (listed, new): (Vec<&Value>, Vec<&Value>) = found
-            .into_iter()
-            .partition(|t| control_context::loaded(name(t), facts.role));
+        let (listed, new): (Vec<&Value>, Vec<&Value>) = found.into_iter().partition(|t| facts.is_listed(name(t)));
         let found_new = !new.is_empty();
         let mut value = json!({"tools":bounded(new),"next":next});
         if !listed.is_empty() {
@@ -357,7 +436,7 @@ pub(crate) fn search(facts: &Facts, args: &Value) -> std::io::Result<Value> {
     if words.is_empty() {
         let listing = tools
             .iter()
-            .filter(|t| !control_context::loaded(name(t), facts.role))
+            .filter(|t| !facts.is_listed(name(t)))
             .filter_map(|t| {
                 control_context::mcp(name(t))
                     .map(|m| json!({"name":m.name,"phrase":m.phrase,"family":tool_for_mcp(m.name).map(|f| f.title)}))

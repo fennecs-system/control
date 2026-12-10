@@ -242,7 +242,9 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                                 return Launch::Stale;
                             }
                             let wake = planned.as_ref().and_then(|plan| plan.wake.clone());
-                            let Some(index) = checkpoint_prepared(s, captured, wake, |s| stage.save(s)) else {
+                            let tool_profile = planned.as_ref().map(|plan| plan.tool_profile);
+                            let Some(index) = checkpoint_prepared(s, captured, wake, tool_profile, |s| stage.save(s))
+                            else {
                                 return Launch::Idle;
                             };
                             let run = &s.runtime.runs[index];
@@ -891,13 +893,13 @@ pub(crate) fn checkpoint_next(
     save: impl FnOnce(&mut State) -> std::io::Result<()>,
 ) -> Option<usize> {
     let index = crate::scheduler::next_in(state)?;
-    let (captured, wake) = if crate::turn_context::managed(state, &state.runtime.runs[index]) {
+    let (captured, wake, tool_profile) = if crate::turn_context::managed(state, &state.runtime.runs[index]) {
         let plan = crate::turn_context::PlannedContext::prepare(state, index).ok()?;
-        (Some(plan.persist().ok()?), plan.wake)
+        (Some(plan.persist().ok()?), plan.wake, Some(plan.tool_profile))
     } else {
-        (None, None)
+        (None, None, None)
     };
-    checkpoint_prepared(state, captured, wake, save)
+    checkpoint_prepared(state, captured, wake, tool_profile, save)
 }
 /// One reconcile of the dispatcher pass, saving through the pass's stage.
 type Reconcile = fn(&mut State, &mut Stage<'_>) -> Result<(), &'static str>;
@@ -956,6 +958,7 @@ fn checkpoint_prepared(
     state: &mut State,
     captured: Option<crate::turn_context::TraceRef>,
     wake: Option<control_context::turn_mailbox::Delivery>,
+    tool_profile: Option<crate::worker_tools::deferred::Profile>,
     save: impl FnOnce(&mut State) -> std::io::Result<()>,
 ) -> Option<usize> {
     if crate::shutdown::requested() {
@@ -1121,9 +1124,12 @@ fn checkpoint_prepared(
     } else {
         None
     };
+    let tool_profile = tool_profile
+        .unwrap_or_else(|| crate::worker_tools::deferred::Profile::resolve(state, &state.runtime.runs[index]));
     let run = &mut state.runtime.runs[index];
     run.status = RunStatus::Running;
     let mut attempt = crate::usage::Attempt::new();
+    attempt.tool_profile = Some(tool_profile);
     attempt.explicit_timeout_seconds = crate::config::configured_worker_deadline().map(|d| d.as_secs());
     attempt.bot_timeout_seconds = crate::config::bot_turn_deadline();
     if run.target.backend.runs_control_loop() {
@@ -1594,7 +1600,7 @@ fn execute(
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
     let scope = identity::authorize(actor, action).map_err(blocked)?;
     let agent = attempt.backend.agent();
-    let own_prompt = agent.own_prompt(objective, attempt.review_only);
+    let own_prompt = agent.own_prompt(objective, attempt.review_only, scope == Workspace::ControlSource);
     let captured = if own_prompt.is_some() {
         None
     } else {
@@ -1935,9 +1941,13 @@ pub(crate) fn render_prompt_mode(
     } else {
         format!(" Room #{r}: read control_room_notifications, then acknowledge its through cursor with control_room_ack; control_room_watch wake=true requests one follow-up after this human task. Never poll in a shell loop. Posts are public: never copy private history into them.")
     }).unwrap_or_default();
-    let language = control_context::agent_policy::CODE_LANGUAGE_GUIDANCE;
+    let language = if scope == Workspace::ControlSource {
+        format!(" {}", control_context::agent_policy::CODE_LANGUAGE_GUIDANCE)
+    } else {
+        String::new()
+    };
     format!(
-        "{context} Edit files in /workspace; /tmp is scratch; prefer rg and fd. {environment}{tools}{room_context} {language} Never inspect credentials or .env files, change authority policy, deploy or contact Discord. Routine edits, builds and tests need no approval; control_design_ask is only for consequential decisions. Reply directly and briefly; report changes, checks and limits only when relevant. Objective:\n{objective}"
+        "{context} Edit files in /workspace; /tmp is scratch; prefer rg and fd. {environment}{tools}{room_context}{language} Never inspect credentials or .env files, change authority policy, deploy or contact Discord. Routine edits, builds and tests need no approval; control_design_ask is only for consequential decisions. Reply directly and briefly; report changes, checks and limits only when relevant. Objective:\n{objective}"
     )
 }
 
