@@ -2641,8 +2641,8 @@
             "description": "Optional JSON payload passed to the lambda on stdin (defaults to null; max 256 KiB)."
           },
           "memory_mb": {
-            "description": "Hard container RAM cap in MiB (32..=256 default 128 for sh/python/node; 256..=768 default 512 for rust).",
-            "maximum": 768,
+            "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 4096 MiB within an 8 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib).",
+            "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
@@ -4035,7 +4035,7 @@
             "type": "string"
           },
           "memory_mb": {
-            "maximum": 768,
+            "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
@@ -4586,8 +4586,8 @@
             "description": "Optional JSON payload passed to the lambda on stdin (defaults to null; max 256 KiB)."
           },
           "memory_mb": {
-            "description": "Hard container RAM cap in MiB (32..=256 default 128 for sh/python/node; 256..=768 default 512 for rust).",
-            "maximum": 768,
+            "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 4096 MiB within an 8 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib).",
+            "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },

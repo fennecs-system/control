@@ -3,8 +3,9 @@
 //! Runs a short deterministic snippet (`sh`, `python`, `node`, or `rust`) inside
 //! a read-only-root, network-disabled, throwaway Nix container (`--rm`), passing
 //! JSON `input` on stdin and capturing structured JSON/text output. Consumes zero
-//! persistent service reservation pool budget; bounded by [`MAX_CONCURRENT_LAMBDAS`]
-//! and per-runtime hard cgroup limits.
+//! persistent service reservation pool budget; bounded by a configurable
+//! aggregate in-flight RAM pool and concurrency ceiling ([`Budget`]) plus
+//! per-container hard cgroup limits.
 
 use crate::worker_profile::Profile;
 use control_effect::spawn::Spawner;
@@ -12,35 +13,112 @@ use control_isolation::{
     Access, Exec, Input as ContainerInput, Isolation, Limits, Network, RunSpec, Size, Tmpfs, User,
 };
 pub use control_program::{
-    DEFAULT_LAMBDA_TIMEOUT_SECONDS, LambdaRuntime as Runtime, MAX_LAMBDA_TIMEOUT_SECONDS, MAX_RUST_LAMBDA_MEMORY_MB,
-    MIN_LAMBDA_TIMEOUT_SECONDS, MIN_SCRIPT_LAMBDA_MEMORY_MB,
+    DEFAULT_LAMBDA_TIMEOUT_SECONDS, DEFAULT_MAX_LAMBDA_MEMORY_MB, LambdaRuntime as Runtime, MAX_LAMBDA_MEMORY_MB,
+    MAX_LAMBDA_TIMEOUT_SECONDS, MIN_LAMBDA_TIMEOUT_SECONDS, MIN_SCRIPT_LAMBDA_MEMORY_MB,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const TOOL_NAME: &str = "control.lambda.run";
 pub const MAX_CONCURRENT_LAMBDAS: usize = 8;
+pub const DEFAULT_LAMBDA_POOL_MEMORY_GIB: u64 = 8;
 pub const MAX_CODE_BYTES: usize = 32 * 1024;
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
 pub const MIN_TIMEOUT_SECONDS: u64 = MIN_LAMBDA_TIMEOUT_SECONDS as u64;
 pub const MAX_TIMEOUT_SECONDS: u64 = MAX_LAMBDA_TIMEOUT_SECONDS as u64;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = DEFAULT_LAMBDA_TIMEOUT_SECONDS as u64;
 pub const MIN_SCRIPT_MEMORY_MB: u64 = MIN_SCRIPT_LAMBDA_MEMORY_MB as u64;
-pub const MAX_RUST_MEMORY_MB: u64 = MAX_RUST_LAMBDA_MEMORY_MB as u64;
+pub const DEFAULT_MAX_MEMORY_MB: u64 = DEFAULT_MAX_LAMBDA_MEMORY_MB as u64;
+pub const MAX_MEMORY_MB: u64 = MAX_LAMBDA_MEMORY_MB as u64;
 const STDOUT_LIMIT_BYTES: usize = 64 * 1024;
 const STDERR_LIMIT_BYTES: usize = 16 * 1024;
+
+/// Configurable node-wide admission budget for in-flight ephemeral lambdas.
+///
+/// Defaults keep lambdas lightweight (128 MiB script / 512 MiB rust) while
+/// still allowing occasional larger one-off calculations (up to 4 GiB per call
+/// within an 8 GiB aggregate in-flight pool). Operators on high-RAM hosts can
+/// raise these via `lambda-memory-gib`, `lambda-max-memory-mib`, and
+/// `lambda-max-concurrent` files in the node configuration directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub pool_memory_mb: u64,
+    pub max_memory_mb: u64,
+    pub max_concurrent: usize,
+}
+
+impl Budget {
+    pub const DEFAULT: Self = Self {
+        pool_memory_mb: DEFAULT_LAMBDA_POOL_MEMORY_GIB * 1024,
+        max_memory_mb: DEFAULT_MAX_MEMORY_MB,
+        max_concurrent: MAX_CONCURRENT_LAMBDAS,
+    };
+
+    pub fn from_settings(setting: impl Fn(&str) -> Option<String>) -> Self {
+        let read = |name: &str, range: std::ops::RangeInclusive<u64>| {
+            setting(name)
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .filter(|value| range.contains(value))
+        };
+        let pool_memory_mb =
+            read("lambda-memory-gib", 1..=4096).map_or(Self::DEFAULT.pool_memory_mb, |gib| gib.saturating_mul(1024));
+        let max_memory_mb = read("lambda-max-memory-mib", 256..=MAX_MEMORY_MB)
+            .unwrap_or(Self::DEFAULT.max_memory_mb)
+            .min(pool_memory_mb);
+        let max_concurrent = read("lambda-max-concurrent", 1..=64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(Self::DEFAULT.max_concurrent);
+        Self {
+            pool_memory_mb,
+            max_memory_mb,
+            max_concurrent,
+        }
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) fn budget() -> Budget {
+    let directory = crate::config::directory().ok();
+    Budget::from_settings(|name| std::fs::read_to_string(directory.as_ref()?.join(name)).ok())
+}
+
+/// Unit tests never read the operator's node configuration.
+#[cfg(test)]
+pub(crate) fn budget() -> Budget {
+    Budget::DEFAULT
+}
 
 /// Fixed in-container bootstrap for `Runtime::Rust`: writes source from `$1` to
 /// `/tmp/main.rs`, compiles with `rustc`, and execs `/tmp/main` inheriting stdin.
 const RUST_BOOTSTRAP: &str =
     "printf '%s' \"$1\" > /tmp/main.rs && rustc --edition=2024 -O /tmp/main.rs -o /tmp/main && exec /tmp/main";
 
-static ACTIVE_LAMBDAS: AtomicUsize = AtomicUsize::new(0);
+#[derive(Default)]
+struct InFlightState {
+    active: usize,
+    memory_mb: u64,
+}
+
+struct InFlightPool(Mutex<InFlightState>);
+
+impl InFlightPool {
+    const fn new() -> Self {
+        Self(Mutex::new(InFlightState {
+            active: 0,
+            memory_mb: 0,
+        }))
+    }
+}
+
+static IN_FLIGHT: InFlightPool = InFlightPool::new();
 static LAMBDA_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn pids_limit(runtime: Runtime) -> u64 {
@@ -88,6 +166,10 @@ pub struct ValidatedLambda {
 
 impl LambdaRequest {
     pub fn validate(self) -> io::Result<ValidatedLambda> {
+        self.validate_with_budget(budget())
+    }
+
+    pub fn validate_with_budget(self, budget: Budget) -> io::Result<ValidatedLambda> {
         if self.code.trim().is_empty() || self.code.len() > MAX_CODE_BYTES || self.code.contains('\0') {
             return Err(io::Error::other(format!(
                 "Lambda code must contain 1..={MAX_CODE_BYTES} bytes without NUL"
@@ -108,11 +190,11 @@ impl LambdaRequest {
         let memory_mb = self
             .memory_mb
             .unwrap_or_else(|| u64::from(self.runtime.default_memory_mb()));
-        let (min_mb, max_mb) = self.runtime.memory_range_mb();
-        let (min_mb, max_mb) = (u64::from(min_mb), u64::from(max_mb));
+        let min_mb = u64::from(self.runtime.min_memory_mb());
+        let max_mb = budget.max_memory_mb.min(MAX_MEMORY_MB);
         if !(min_mb..=max_mb).contains(&memory_mb) {
             return Err(io::Error::other(format!(
-                "Lambda memory_mb for runtime '{}' must be within {min_mb}..={max_mb}",
+                "Lambda memory_mb for runtime '{}' must be within {min_mb}..={max_mb} (configure lambda-max-memory-mib / lambda-memory-gib to raise)",
                 self.runtime.as_str()
             )));
         }
@@ -140,30 +222,48 @@ pub struct LambdaResult {
     pub json: Option<Value>,
 }
 
-/// RAII concurrency guard backed by an atomic counter so slots always release
-/// on early return or panic.
-struct SlotGuard {
-    counter: &'static AtomicUsize,
+/// RAII admission guard reserving one concurrency slot and `memory_mb` from
+/// the aggregate in-flight lambda pool. Always releases on early return or panic.
+struct LambdaGuard<'a> {
+    pool: &'a InFlightPool,
+    memory_mb: u64,
 }
 
-impl SlotGuard {
-    fn try_acquire(counter: &'static AtomicUsize, limit: usize) -> io::Result<Self> {
-        counter
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                (current < limit).then_some(current + 1)
-            })
-            .map(|_| Self { counter })
-            .map_err(|_| {
-                io::Error::other(format!(
-                    "Lambda concurrency limit reached ({limit} concurrent lambdas); retry shortly"
-                ))
-            })
+impl<'a> LambdaGuard<'a> {
+    fn try_acquire(pool: &'a InFlightPool, memory_mb: u64, budget: Budget) -> io::Result<Self> {
+        if memory_mb > budget.max_memory_mb {
+            return Err(io::Error::other(format!(
+                "Lambda memory_mb ({memory_mb} MiB) exceeds node per-lambda cap ({} MiB; configure lambda-max-memory-mib / lambda-memory-gib)",
+                budget.max_memory_mb
+            )));
+        }
+        let mut state = pool
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("Lambda admission pool state unavailable"))?;
+        if state.active >= budget.max_concurrent {
+            return Err(io::Error::other(format!(
+                "Lambda concurrency limit reached ({} concurrent lambdas; configure lambda-max-concurrent or retry shortly)",
+                budget.max_concurrent
+            )));
+        }
+        if state.memory_mb.saturating_add(memory_mb) > budget.pool_memory_mb {
+            return Err(io::Error::other(format!(
+                "Lambda memory pool busy ({memory_mb} MiB requested, {} MiB in flight of {} MiB pool; configure lambda-memory-gib or retry shortly)",
+                state.memory_mb, budget.pool_memory_mb
+            )));
+        }
+        state.active += 1;
+        state.memory_mb = state.memory_mb.saturating_add(memory_mb);
+        Ok(Self { pool, memory_mb })
     }
 }
 
-impl Drop for SlotGuard {
+impl Drop for LambdaGuard<'_> {
     fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
+        let mut state = self.pool.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        state.memory_mb = state.memory_mb.saturating_sub(self.memory_mb);
     }
 }
 
@@ -202,8 +302,8 @@ pub fn definition() -> Value {
                 "memory_mb": {
                     "type": "integer",
                     "minimum": MIN_SCRIPT_MEMORY_MB,
-                    "maximum": MAX_RUST_MEMORY_MB,
-                    "description": "Hard container RAM cap in MiB (32..=256 default 128 for sh/python/node; 256..=768 default 512 for rust)."
+                    "maximum": MAX_MEMORY_MB,
+                    "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 4096 MiB within an 8 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib)."
                 }
             },
             "required": ["runtime", "code"],
@@ -286,7 +386,7 @@ pub(crate) fn run_with_isolation(
             profile.label()
         )));
     }
-    let _slot = SlotGuard::try_acquire(&ACTIVE_LAMBDAS, MAX_CONCURRENT_LAMBDAS)?;
+    let _slot = LambdaGuard::try_acquire(&IN_FLIGHT, lambda.memory_mb, budget())?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -357,7 +457,7 @@ mod tests {
         assert_eq!(valid.memory_mb, u64::from(Runtime::Sh.default_memory_mb()));
         assert_eq!(valid.input_bytes, br#"{"x":1}"#);
 
-        // Rust defaults to 512 MiB and allows 256..=768.
+        // Rust defaults to 512 MiB; larger one-off calcs (e.g. 1 GiB Python, 2 GiB Rust) pass within default 4 GiB cap.
         let rust = LambdaRequest {
             runtime: Runtime::Rust,
             code: "fn main() {}".into(),
@@ -368,6 +468,28 @@ mod tests {
         .validate()
         .unwrap();
         assert_eq!(rust.memory_mb, u64::from(Runtime::Rust.default_memory_mb()));
+
+        let one_gib_py = LambdaRequest {
+            runtime: Runtime::Python,
+            code: "print(1)".into(),
+            input: Value::Null,
+            timeout_seconds: None,
+            memory_mb: Some(1024),
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(one_gib_py.memory_mb, 1024);
+
+        let two_gib_rust = LambdaRequest {
+            runtime: Runtime::Rust,
+            code: "fn main() {}".into(),
+            input: Value::Null,
+            timeout_seconds: None,
+            memory_mb: Some(2048),
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(two_gib_rust.memory_mb, 2048);
 
         // Empty or NUL code rejected.
         for bad_code in ["", "   \n", "echo hi\0bad", &"a".repeat(MAX_CODE_BYTES + 1)] {
@@ -399,13 +521,13 @@ mod tests {
             );
         }
 
-        // Memory bounds enforced per runtime.
+        // Memory bounds enforced per runtime and default node cap (4096 MiB).
         for (rt, bad_mem) in [
             (Runtime::Sh, 16),
-            (Runtime::Sh, 512),
-            (Runtime::Python, 257),
+            (Runtime::Sh, DEFAULT_MAX_MEMORY_MB + 1),
+            (Runtime::Python, DEFAULT_MAX_MEMORY_MB + 1),
             (Runtime::Rust, 128),
-            (Runtime::Rust, 1024),
+            (Runtime::Rust, DEFAULT_MAX_MEMORY_MB + 1),
         ] {
             assert!(
                 LambdaRequest {
@@ -496,16 +618,94 @@ mod tests {
     }
 
     #[test]
-    fn concurrency_slot_guard_enforces_ceiling_and_releases_on_drop() {
-        static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let g1 = SlotGuard::try_acquire(&TEST_COUNTER, 2).unwrap();
-        let g2 = SlotGuard::try_acquire(&TEST_COUNTER, 2).unwrap();
-        assert!(SlotGuard::try_acquire(&TEST_COUNTER, 2).is_err());
+    fn budget_reads_configurable_settings_and_clamps_per_lambda_to_pool() {
+        assert_eq!(Budget::from_settings(|_| None), Budget::DEFAULT);
+
+        // High-RAM host: 64 GiB pool, 16 GiB per lambda, 16 concurrent.
+        let big = Budget::from_settings(|key| match key {
+            "lambda-memory-gib" => Some("64\n".into()),
+            "lambda-max-memory-mib" => Some("16384".into()),
+            "lambda-max-concurrent" => Some("16".into()),
+            _ => None,
+        });
+        assert_eq!(big.pool_memory_mb, 64 * 1024);
+        assert_eq!(big.max_memory_mb, 16_384);
+        assert_eq!(big.max_concurrent, 16);
+
+        // 12 GiB calc validates cleanly against the raised host budget.
+        let twelve_gib = LambdaRequest {
+            runtime: Runtime::Python,
+            code: "print(1)".into(),
+            input: Value::Null,
+            timeout_seconds: None,
+            memory_mb: Some(12 * 1024),
+        }
+        .validate_with_budget(big)
+        .unwrap();
+        assert_eq!(twelve_gib.memory_mb, 12 * 1024);
+
+        // Per-lambda cap never exceeds aggregate pool.
+        let clamped = Budget::from_settings(|key| match key {
+            "lambda-memory-gib" => Some("2".into()),
+            "lambda-max-memory-mib" => Some("8192".into()),
+            _ => None,
+        });
+        assert_eq!(clamped.pool_memory_mb, 2048);
+        assert_eq!(clamped.max_memory_mb, 2048);
+
+        // Invalid or out-of-range settings keep defaults.
+        let invalid = Budget::from_settings(|key| match key {
+            "lambda-memory-gib" => Some("0".into()),
+            "lambda-max-memory-mib" => Some("999999".into()),
+            "lambda-max-concurrent" => Some("nope".into()),
+            _ => None,
+        });
+        assert_eq!(invalid, Budget::DEFAULT);
+    }
+
+    #[test]
+    fn pool_guard_enforces_concurrency_and_aggregate_memory_and_releases_on_drop() {
+        let pool = InFlightPool::new();
+        let budget = Budget {
+            pool_memory_mb: 2048,
+            max_memory_mb: 1536,
+            max_concurrent: 2,
+        };
+
+        // Per-lambda cap enforced even if pool is empty.
+        assert!(LambdaGuard::try_acquire(&pool, 2048, budget).is_err());
+
+        // One 1024 MiB calc succeeds; a second 1536 MiB calc exceeds 2048 MiB pool.
+        let g1 = LambdaGuard::try_acquire(&pool, 1024, budget).unwrap();
+        assert!(LambdaGuard::try_acquire(&pool, 1536, budget).is_err());
+
+        // A second 1024 MiB calc fits exact pool (2048 MiB), then concurrency cap (2) blocks a 3rd.
+        let g2 = LambdaGuard::try_acquire(&pool, 1024, budget).unwrap();
+        assert!(LambdaGuard::try_acquire(&pool, 32, budget).is_err());
+
+        // Dropping g1 frees 1 slot and 1024 MiB immediately.
         drop(g1);
-        let g3 = SlotGuard::try_acquire(&TEST_COUNTER, 2).unwrap();
+        let g3 = LambdaGuard::try_acquire(&pool, 1024, budget).unwrap();
         drop(g2);
         drop(g3);
-        assert_eq!(TEST_COUNTER.load(Ordering::Acquire), 0);
+
+        let state = pool.0.lock().unwrap();
+        assert_eq!(state.active, 0);
+        assert_eq!(state.memory_mb, 0);
+        drop(state);
+
+        // Even if the mutex is poisoned, Drop still releases reservations while new admission fails closed.
+        let poisoned = InFlightPool::new();
+        let guard = LambdaGuard::try_acquire(&poisoned, 128, budget).unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = poisoned.0.lock().unwrap();
+            panic!("poison pool mutex");
+        }));
+        drop(guard);
+        assert!(LambdaGuard::try_acquire(&poisoned, 128, budget).is_err());
+        let recovered = poisoned.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(recovered.active, 0);
+        assert_eq!(recovered.memory_mb, 0);
     }
 
     #[test]
