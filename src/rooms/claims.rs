@@ -218,6 +218,16 @@ pub(crate) fn find<'a>(state: &'a State, room: &str, key: &str) -> Option<&'a Cl
         .find(|c| c.room == room && c.key == key)
         .map(|c| &**c)
 }
+/// Live (`working` or `blocked`) room claims currently owned by `owner`.
+pub(crate) fn live_owned<'a>(state: &'a State, owner: &str) -> Vec<&'a Claim> {
+    state
+        .collective
+        .claims
+        .iter()
+        .filter(|c| c.owner == owner && c.state().is_live())
+        .map(|c| &**c)
+        .collect()
+}
 /// Chats that can still act on their claims: an active or queued turn, or a
 /// persistent bot. Computed once per pass.
 pub(crate) fn active_owners(state: &State) -> HashSet<&str> {

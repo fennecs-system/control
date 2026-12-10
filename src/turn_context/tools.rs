@@ -889,6 +889,38 @@ fn respond(
         let input: HandoffInput = serde_json::from_value(args.clone()).map_err(|error| shape(args, &error))?;
         let mut adjusted = Vec::new();
         let disposition = disposition(state, &chat.id, input.disposition, &mut adjusted)?;
+        if matches!(disposition, Disposition::Done) && !crate::delegation::is_judge(run) {
+            let open = crate::rooms::claims::live_owned(state, &chat.id);
+            if !open.is_empty() {
+                let summary = open
+                    .iter()
+                    .take(6)
+                    .map(|c| {
+                        let status = match c.state() {
+                            crate::rooms::claims::ClaimState::Blocked { .. } => "blocked",
+                            _ => "working",
+                        };
+                        format!("{} in #{} ({status}, rev {})", c.key, c.room, c.revision)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let extra = if open.len() > 6 {
+                    format!(" (+{} more)", open.len() - 6)
+                } else {
+                    String::new()
+                };
+                let message = if mailbox.accepted().is_some() {
+                    format!(
+                        "Cannot hand off with disposition done while you still own open room claim(s): {summary}{extra}. A handoff is already staged, so room claims cannot be edited this turn; retry control_turn_handoff with disposition continue or wait instead."
+                    )
+                } else {
+                    format!(
+                        "Cannot hand off with disposition done while you still own open room claim(s): {summary}{extra}. If work remains, retry control_turn_handoff with disposition continue (or wait for a real dependency/routine). If you are truly finished or stepping away, update each claim to done or release it with control_room_claim first."
+                    )
+                };
+                return Err(err(message));
+            }
+        }
         if input.base_revision.is_some_and(|base| base != revision) {
             // One writer per chat: the committed revision cannot move during
             // this attempt, so a different number is a stale copy, not a race.
