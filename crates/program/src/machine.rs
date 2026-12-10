@@ -864,7 +864,9 @@ impl ProgramMachine {
                     }
                 }
 
-                if self.active_dispatch_count() >= usize::from(self.program.budget.max_parallel) {
+                if !self.state.turn_queue.is_empty()
+                    || self.active_dispatch_count() >= usize::from(self.program.budget.max_parallel)
+                {
                     self.state.node_status.insert(node_id.clone(), NodeStatus::Queued);
                     self.state.turn_queue.push_back((node_id.clone(), input));
                     return;
@@ -895,7 +897,9 @@ impl ProgramMachine {
                     }
                 }
 
-                if self.active_dispatch_count() >= usize::from(self.program.budget.max_parallel) {
+                if !self.state.turn_queue.is_empty()
+                    || self.active_dispatch_count() >= usize::from(self.program.budget.max_parallel)
+                {
                     self.state.node_status.insert(node_id.clone(), NodeStatus::Queued);
                     self.state.turn_queue.push_back((node_id.clone(), input));
                     return;

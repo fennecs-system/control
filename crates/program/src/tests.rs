@@ -2714,4 +2714,97 @@ fn lambda_failure_cancel_drain_and_fifo_fairness() {
     );
     assert_eq!(m.state().node_status[&NodeId::from("b")], NodeStatus::Active);
     assert_eq!(m.state().node_status[&NodeId::from("c")], NodeStatus::Queued);
+
+    // 3. Completion-path FIFO fairness: with max_parallel=1, active A, queued B, and downstream C of A,
+    // completing A must enqueue C behind B and dispatch B first.
+    let completion_fifo = Program {
+        id: "completion-fifo".to_owned(),
+        version: 1,
+        nodes: vec![
+            Node::new(
+                "fan",
+                NodeKind::Parallel {
+                    branches: vec![NodeId::from("a"), NodeId::from("b")],
+                },
+                vec![],
+                vec![PortSpec::new("out", PortType::Unit)],
+            ),
+            Node::new(
+                "a",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Sh,
+                    code_ref: "a".to_owned(),
+                    timeout_seconds: 15,
+                    memory_mb: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Json)],
+            ),
+            Node::new(
+                "b",
+                NodeKind::Turn {
+                    role: "worker".to_owned(),
+                    prompt: "turn b".to_owned(),
+                    model_hint: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Unit)],
+                vec![PortSpec::new("out", PortType::Text)],
+            ),
+            Node::new(
+                "c",
+                NodeKind::Lambda {
+                    runtime: LambdaRuntime::Sh,
+                    code_ref: "c".to_owned(),
+                    timeout_seconds: 15,
+                    memory_mb: None,
+                    cache_key: None,
+                },
+                vec![PortSpec::new("in", PortType::Json)],
+                vec![PortSpec::new("out", PortType::Json)],
+            ),
+        ],
+        edges: vec![
+            Edge::new("fan", "out", "a", "in"),
+            Edge::new("fan", "out", "b", "in"),
+            Edge::new("a", "out", "c", "in"),
+        ],
+        budget: ProgramBudget {
+            max_turns: 2,
+            max_ganglion_ticks: 0,
+            max_parallel: 1,
+            max_splices: 0,
+        },
+    };
+    let mut cf = ProgramMachine::new(completion_fifo).unwrap();
+    let started = cf.step_effects(Event::Start, Now(1));
+    assert!(matches!(
+        started.as_slice(),
+        [Effect::DispatchLambda { node, dispatch_id: 1, .. }] if node.as_str() == "a"
+    ));
+    assert_eq!(cf.state().node_status[&NodeId::from("b")], NodeStatus::Queued);
+
+    let after_a = cf.step_effects(
+        Event::LambdaCompleted {
+            node: NodeId::from("a"),
+            dispatch_id: 1,
+            output: json!({"step": 1}),
+            verdict: Verdict::Done,
+        },
+        Now(2),
+    );
+    assert_eq!(
+        after_a,
+        vec![Effect::DispatchTurn {
+            node: NodeId::from("b"),
+            dispatch_id: 2,
+            role: "worker".to_owned(),
+            prompt: "turn b".to_owned(),
+            model_hint: None,
+            input: Value::Null,
+        }]
+    );
+    assert_eq!(cf.state().node_status[&NodeId::from("b")], NodeStatus::Active);
+    assert_eq!(cf.state().node_status[&NodeId::from("c")], NodeStatus::Queued);
 }
