@@ -166,11 +166,25 @@ Omit `shape` to use the image default: 1 CPU, 512 MiB RAM and 64 processes
 (Full image: 2 GiB and 128 processes). Presets are independent of the Lite/Full
 image:
 
-| `shape` | RAM limit | CPU limit |
+| `shape` | RAM limit | CPU limit | Default `reservation` |
+| --- | --- | --- | --- |
+| `tiny` | 256 MiB | 1 | `spot` |
+| `small` | 2 GiB | 1 | `reserved` |
+| `medium` | 4 GiB | 2 | `reserved` |
+| `large` | 8 GiB | 2 | `reserved` |
+
+Optional `reservation` sets how a service's hard cgroup caps count against the
+node budget:
+
+| `reservation` | Budget weight | Constraints |
 | --- | --- | --- |
-| `small` | 2 GiB | 1 |
-| `medium` | 4 GiB | 2 |
-| `large` | 8 GiB | 2 |
+| `reserved` | 100% RAM and CPU | Default for `small`, `medium`, `large`, and omitted `shape`. |
+| `spot` | 25% RAM (min 64 MiB), 0 CPU | Default for `tiny`; full hard cgroup caps still apply. |
+| `dynamic` | 0 RAM, 0 CPU | Requires `shape: "tiny"` (256 MiB, 1 CPU); max 16 live dynamic services per node. |
+
+For one-shot offline snippets that do not need a persistent container or
+`/workspace` volume, use ephemeral lambdas (`control_lambda_run` /
+`control.lambda.run`); see [lambdas and hooks](LAMBDAS-AND-HOOKS.md).
 
 Preset limits are immutable and saved with the service. Resizing means stopping
 and replacing the service in the same chat; it reopens `/workspace`, but ports

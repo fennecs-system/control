@@ -58,10 +58,10 @@ non-Rust runtimes stay inside explicitly configured tool/agent containers.
 | P1 | [W1 schedules](#w1-cron-style-schedules) | Durable occurrence IDs and operator-only schedule writes. |
 | P1, before more fan-out | [S1 service resources](#s1-service-resource-requests), [Q1 team admission](#q1-team-admission), and [Q2 usage & quota stats](#q2-usage-and-quota-telemetry) | Typed requests, aggregate capacity reserved before provisioning, and lock-free per-provider/model token telemetry (`control.usage.stats` / `control usage`). |
 | P1 | [V1 Vault](#v1-manage-vault-and-scoped-secret-injection) | Agents use secrets by opaque reference; values never reach model context. |
-| P2 | [U2 interactive browser](#u2-computer-use-starting-with-an-interactive-browser); [W2 typed workflows & `/swarm`](#w2-a-small-workflow-layer) | Scoped browser sessions; defunctionalized port-graph workflows (`Ganglion` + `Turn` actors, `Dup`/`Unfold`/`Splice`) and multi-provider `/swarm` dispatch. |
+| P2 | [U2 interactive browser](#u2-computer-use-starting-with-an-interactive-browser); [W2 typed workflows & `/swarm` UX](#w2-a-small-workflow-layer) | Scoped browser sessions; defunctionalized port-graph workflows (`Ganglion`, `Turn`, `Lambda` nodes; `Dup`/`Unfold`/`Splice`) and a thin `/swarm` chat shortcut reusing existing personas, genes, `spawn` and routing policy. |
 | P2 | [M1 follow-ups](#m1-model-follow-ups) | Hosted API adapters behind `control-local::tool_loop`; local parallel tools; multi-model review turns. |
 | Later | [M2 `/dream`](#m2-dream-an-entropy-step-for-the-memory-tree) | Direction only: compress a chat's Memory Tree back into its useful region, judged by the compression scores. |
-| P2 | [L1 personas](#l1-versioned-personas-and-soulmd) (first slice shipped); [L2/L3 self-improvement & verified harness hooks](#l2l3-a-reviewed-self-improvement-loop) | Host-installed behaviours, procedure revisions, SMT-verified Rust Policy AST ("Control eBPF") hooks, and closed-loop `control eval` trials. |
+| P2 | [L1 personas](#l1-versioned-personas-and-soulmd) (first slice shipped); [L2/L3 self-improvement & verified harness hooks](#l2l3-a-reviewed-self-improvement-loop) | Host-installed behaviours, procedure revisions, verified policy & turn hooks (first slice shipped; see [lambdas and hooks](LAMBDAS-AND-HOOKS.md)), and closed-loop `control eval` trials. |
 | P2 | [H1 layered control](#h1-layered-control) | Fewer model turns per milestone in a paired trial. |
 | P2 | [I1 immune system](#i1-immune-system--antibodies-and-intel): antibodies, pathology facts, intel briefs | First slice in review; next a Google Workspace `Transport` and a paired trial of antibody notes. |
 | Later | [X1 execution backends](#x1-pluggable-execution-backends), [deferred items](#deferred) | Demonstrated local need. |
@@ -174,9 +174,11 @@ can see remaining headroom per plan alongside live cooldown state.
 
 ### S1: service resource requests
 
-Services already take an optional `shape` (`small` 2 GiB/1 CPU, `medium`
-4 GiB/2 CPUs, `large` 8 GiB/2 CPUs) within an operator-configured node service
-budget; see [persistent tools](PERSISTENT-TOOLS.md). Remaining:
+Services already take an optional `shape` (`tiny` 256 MiB/1 CPU, `small`
+2 GiB/1 CPU, `medium` 4 GiB/2 CPUs, `large` 8 GiB/2 CPUs) and `reservation`
+(`reserved`, `spot`, or `dynamic` with zero pool weight, capped at 16 `tiny`
+containers per node) within an operator-configured node service budget; see
+[persistent tools](PERSISTENT-TOOLS.md) and [lambdas and hooks](LAMBDAS-AND-HOOKS.md). Remaining:
 
 - raw CPU/RAM requests and operator-defined presets;
 - explicit GPU device grants (never privileged mode or arbitrary passthrough),
@@ -317,12 +319,12 @@ state-machine routines (see [H1](#h1-layered-control)) can be recipe steps.
 First exit: a scheduled inspect/build/review recipe survives a restart and a
 human decision wait, posts one outcome and leaves unrelated work running.
 
-**Architecture direction (defunctionalized port-graph IR + dual-speed actors + `/swarm`):**
+**Architecture direction (defunctionalized port-graph IR + dual-speed actors + `/swarm` UX):**
 
 - Represent workflow programs as a serializable, **defunctionalized typed port-graph IR** (`crates/program`, pure `control-effect::Machine`) rather than opaque runtime closures, keeping the surface 100% MCP/CLI-driven (`control.program.submit|status|control`) with zero frontend graph-wiring complexity.
-- Support **dual-speed actors** in one typed-port graph: fast deterministic **`Ganglion`** nodes (µs–ms game/reflex/watcher loops emitting threshold signals) feeding slow deliberative **`Turn`** nodes (real sandboxed LLM tool-calling turns).
+- Support **multi-speed actors** in one typed-port graph: deterministic **`Ganglion`** loops, bounded offline **`Lambda`** nodes (IR shipped), and deliberative **`Turn`** nodes (real sandboxed LLM tool-calling turns).
 - Support typed ports, optimal sharing (`Dup` / content-addressed memoization to avoid redundant LLM turns), cancellation propagation (`Erase`), bounded `Unfold` loops (`max_steps` + `Verdict`), and organic runtime expansion via typed **`Splice`** sub-programs validated against port types and budget caps before admission.
-- Compose **direct `/swarm` (`control.swarm.dispatch`)** over `Parallel` + `Join` using `control.usage.stats` (Q2), live account cooldowns, and `choose_provider` policy hooks to distribute work across Claude, Codex, Grok, Antigravity, and local models.
+- Keep **`/swarm <goal>`** strictly as a thin chat UX shortcut that reuses existing primitives (applying the `lead` persona and `swarm` gene, fanning out via `spawn` / parallel turns, and routing across providers through `choose_provider` policy hooks and account cooldowns) rather than introducing a separate dispatch engine or competing tool.
 
 ## M1: model follow-ups
 
@@ -449,11 +451,11 @@ Remaining:
 Runtime registration never auto-installs agent code. Model-weight training is a
 later research track.
 
-**Verified harness policy hooks ("Control eBPF", `crates/policy`):**
+**Verified harness policy hooks (`crates/policy`) and lifted turn hooks (first slice shipped; see [lambdas and hooks](LAMBDAS-AND-HOOKS.md)):**
 
-- Keep Control's Rust runtime as the strict Trusted Computing Base (TCB) owning token/cost accounting, compaction execution, and sandbox boundaries.
-- Expose narrow, pure, loop-free policy hooks authored in a tiny total **Rust Policy AST / JSON-IR** (zero Python): `should_compact`, `compact_action`, `choose_effort`, `choose_provider`, and `stop_check`.
-- Before any hook policy activates (per-chat, per-persona, or via `/improve`), encode the AST + safety invariants (no context overflow, no compaction thrash, pinned/recent evidence preservation, operator budget ceiling, bounded stop refusals) into SMT-LIB2 and verify unsatisfiability of `¬Invariant` via Nix-provided Z3 (~20 ms), returning concrete counterexamples on failure so agents can repair policies deterministically.
+- Control's Rust runtime stays the Trusted Computing Base (TCB) owning token/cost accounting, compaction execution, and sandbox boundaries.
+- **Tier A (shipped):** Pure, loop-free `PolicyBundle` AST covering `should_compact`, `compact_action`, `choose_effort`, `choose_provider`, and `stop_check`, verified against all five safety invariants before activation (`control.policy.get/set`, `control policy`), returning concrete counterexamples on failure, with live pre-turn evaluation of `choose_provider` and `choose_effort`. Remaining: runtime callers for `should_compact`, `compact_action`, and `stop_check`, per-persona/per-chat policy scoping, and SMT-LIB2/Z3 verification for richer predicates if needed.
+- **Tier B (shipped):** Named offline lambdas (`control.hooks.lambda.set`) bound to per-chat `pre_turn` and `post_turn` hooks (`control.chat.hooks`, `control hooks`), executed strictly outside the `Store` lock.
 
 ## H1: layered control
 

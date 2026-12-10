@@ -11,19 +11,22 @@
 <body>
   <header>
     <a class="wordmark" href="./">control<span aria-hidden="true">_</span></a>
-    <nav aria-label="Main"><a href="#setup">Setup</a><a href="https://github.com/fennecs-system/control">Source ↗</a></nav>
+    <nav aria-label="Main"><a href="#setup">Setup</a><a href="tools.html">MCP tools</a><a href="tools.json">tools.json</a><a href="https://github.com/fennecs-system/control">Source ↗</a></nav>
   </header>
   <main>
     <section class="intro" aria-labelledby="title">
       <p class="eyebrow">Rust / Nix / WASM</p>
       <h1 id="title">A workspace for agents,<br>tools and knowledge.</h1>
-      <p>Run your own Control node. Chat on the web, in the terminal or through Discord. Give agents isolated Nix-built environments, keep their work between turns, and inspect the files they produce.</p>
-      <a class="button" href="#setup">Build Control <span aria-hidden="true">→</span></a>
+      <p>Run your own Control node. Chat on the web, in the terminal or through Discord. Run Codex, Claude, Grok, Antigravity or local models in isolated Nix-built containers, keep their work between turns, and inspect the files they produce.</p>
+      <div class="surface-nav">
+        <a class="button" href="#setup">Build Control <span aria-hidden="true">→</span></a>
+        <a class="button" href="tools.html">MCP tool reference <span aria-hidden="true">→</span></a>
+      </div>
     </section>
     <section class="features" aria-label="How it fits together">
-      <article><h2>Compose context</h2><p>Lenses are pure, composable selections of knowledge, instructions and tool descriptions. Permissions remain a separate boundary.</p></article>
-      <article><h2>Keep the work</h2><p>Chats retain history and published workspace checkpoints. The artifact explorer opens files in a read-only text viewer.</p></article>
-      <article><h2>Own your node</h2><p>Local configuration, local state and explicit roles. Control also exposes tools over MCP for other harnesses.</p></article>
+      <article><h2>Compose context</h2><p>Lenses (DNA) and personas select knowledge, instructions and tool descriptions. Host permissions remain a separate boundary.</p></article>
+      <article><h2>Isolated execution</h2><p>Chats keep history and workspace checkpoints. Services, dynamic containers, offline lambdas and turn hooks run in Nix sandboxes.</p></article>
+      <article><h2>Own your node</h2><p>Local configuration, local state, encrypted vault and explicit roles. Control exposes operator, worker and chat tools over MCP.</p></article>
     </section>
     <section id="setup" aria-labelledby="setup-title">
       <p class="eyebrow">From source</p>
@@ -52,10 +55,10 @@ nix run .#setup</code></pre>
     </section>
     <section class="status" aria-labelledby="status-title">
       <h2 id="status-title">Where things stand</h2>
-      <p>Codex and Claude Code are connected backends. Claude can also use Control through MCP; see <a href="https://github.com/fennecs-system/control/blob/main/docs/CLAUDE.md">both setup paths</a>. Native API and self-hosted adapters, live federation, and artifact editing are still on the roadmap. Cancellation and startup reconciliation verify owned resources; unknown containers pause dispatch for inspection. Snapshot publication is bounded, but live workspaces do not yet have a hard disk quota.</p>
+      <p>Codex, Claude, Grok Build, Antigravity and local model endpoints are connected backends. External harnesses can connect over stdio or HTTP MCP; see the generated <a href="tools.html">MCP tool reference</a> (<a href="tools.json">JSON spec</a>) and <a href="https://github.com/fennecs-system/control/blob/main/docs/LAMBDAS-AND-HOOKS.md">lambdas and hooks</a>. Native hosted API adapters, live federation and artifact editing remain on the roadmap. Cancellation and startup reconciliation verify owned resources; unknown containers pause dispatch for inspection. Snapshot publication is bounded, but live workspaces do not yet have a hard disk quota.</p>
       <p>Use model access according to your provider’s terms. Sharing a personal subscription with others may violate those terms and risk suspension.</p>
     </section>
   </main>
-  <footer><span>control_</span><a href="https://github.com/fennecs-system/control#readme">Full setup &amp; reference ↗</a><a href="https://github.com/fennecs-system/control/blob/main/docs/SWARM-ROADMAP.md">Roadmap ↗</a></footer>
+  <footer><span>control_</span><a href="tools.html">MCP tools</a><a href="tools.json">tools.json</a><a href="https://github.com/fennecs-system/control#readme">Full setup &amp; reference ↗</a><a href="https://github.com/fennecs-system/control/blob/main/docs/SWARM-ROADMAP.md">Roadmap ↗</a></footer>
 </body>
 </html>

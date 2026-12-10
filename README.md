@@ -1,31 +1,27 @@
 # Control
 
-A bot harness for agents, tools and knowledge, built with Rust, WASM
-and Nix. Chat in a UI, in a terminal or through Discord; run Codex, Claude,
-Grok or Antigravity in isolated containers and keep their work between turns.
+A local harness for agents, tools and knowledge, written in Rust, WASM and Nix.
+Chat in the web UI, terminal UI or Discord; run Codex, Claude, Grok, Antigravity
+or local models in isolated containers and keep their work between turns.
 
 ## Install
 
-Try the native Apple Silicon preview on macOS 14 or later. The DMG contains
-Control, its web UI, and the TUI. Follow the included Read me to start a
-preview and set up Linux workers with Docker. The preview is ad hoc signed.
-[Find the macOS preview DMG and checksum on Releases](https://github.com/fennecs-system/control/releases).
-
-For a local NixOS machine, see the [NixOS deployment guide](docs/NIXOS.md)
-for one-command setup and an optional systemd user service.
-
-To build from source on macOS, you need **Nix with flakes, Git, a running Linux container engine, and an
-`aarch64-linux` Nix builder** (Apple Silicon only; `nix run .#builder` starts one).
-See [setup](docs/setup.md) for the builder or the individual build steps.
+- **macOS (Apple Silicon, macOS 14+):** Download the ad hoc signed preview DMG
+  and checksum from [Releases](https://github.com/fennecs-system/control/releases).
+  It includes Control, the web UI, the TUI and Docker worker setup instructions.
+- **NixOS:** See the [NixOS deployment guide](docs/NIXOS.md).
+- **From source:** Requires Nix with flakes, Git, a Linux container engine, and
+  an `aarch64-linux` Nix builder on Apple Silicon (`nix run .#builder` starts
+  one; see [setup](docs/setup.md)).
 
 ```sh
 git clone https://github.com/fennecs-system/control.git
 cd control
-nix build           # ./result/bin/control, with the web UI built in
-nix run .#setup     # build, load and pin the worker image; initialize configuration
+nix build           # ./result/bin/control with embedded web UI
+nix run .#setup     # build, load and pin the worker image; initialize config
 ```
 
-Sign in to Codex, check the installation, then start the server:
+Sign in to a provider (Codex is the default), verify the setup and start Control:
 
 ```sh
 nix run .#codex -- -c 'cli_auth_credentials_store="file"' login
@@ -33,171 +29,122 @@ nix run .#codex -- -c 'cli_auth_credentials_store="file"' login
 ./result/bin/control serve
 ```
 
-In another terminal, run `./result/bin/control open` for the web UI, or
-`./result/bin/control tui` for terminal chat. Add `--directory /path/to/project`
-to request an isolated project workspace. Try a small task, then a
-follow-up about the same files. Open **Artifacts** to inspect the result.
+Open the web UI (`./result/bin/control open`) or terminal UI
+(`./result/bin/control tui`) in another terminal.
 
-In a web or terminal chat, send `/open https://github.com/OWNER/REPO` to
-check out a public GitHub repository, or `/open --new NAME` to start an empty
-local Git repository. Review the project request to open it at
-`/workspace/NAME`. GitHub checkout takes the tip of the default branch when
-you approve, with shallow history. GitHub checkouts and new repositories have
-no remote configured. For a local checkout, use `/open /absolute/path`; the
-source stays unchanged.
+Configuration lives in `~/.config/control/`; chats, runs and outputs live in
+`~/.local/state/control/`. Rerunning `nix run .#setup` preserves both.
+See [setup](docs/setup.md) for background services and state resets.
 
-For a private GitHub repository, store a GitHub token with read access to
-that repository in the secrets vault, using Integrations or
-`control secrets add github-read --tier standard`. Then bind it on the Control node with
-`control github allow-checkout OWNER/REPO --secret github-read` and request
-`/open github:OWNER/REPO`. Approve the request and confirm Touch ID if your
-vault requires it. This checkout binding applies to one repository. The GitHub
-PR integration uses its own configured improvement repository.
+**Worker profiles:** The default **lite** image includes Rust tools. Pass
+`-- --full` to `nix run .#setup` to add Nix, Node/npm, a headless JDK, Python
+and curl inside credential-free workspace tools, services and lambdas. See
+[worker profiles](docs/WORKER-PROFILES.md).
 
-MCP callers can request the same sources using `control.project.request`
-with `id` and `path` (the GitHub URL, `github:OWNER/REPO`, or `new:NAME`).
+## Backends and MCP
 
-Configuration lives in `~/.config/control/`; chats and outputs live in
-`~/.local/state/control/`. Setup preserves both. Repeat `nix run .#setup` to
-rebuild after pulling updates. [Configuration and background services →](docs/setup.md)
-To start with fresh history, stop Control and delete `state.json`, `state.log`, `history/`,
-`runs/` and `artifacts/` from `~/.local/state/control/`; configuration, node
-identity and pinned images stay.
+| Backend | Setup | Login | Chat selector |
+| --- | --- | --- | --- |
+| Codex (default) | `nix run .#setup` | `control codex login --account NAME` | `/model codex:MODEL` |
+| [Claude](docs/CLAUDE.md) | `nix run .#setup -- --claude` | `control claude login` | `/model claude:MODEL` |
+| [Grok Build](docs/GROK.md) | `nix run .#setup -- --grok` | `control grok login` | `/model grok:MODEL` |
+| [Antigravity](docs/ANTIGRAVITY.md) | `nix run .#setup -- --antigravity` | `control antigravity login` | `/model antigravity:MODEL` |
+| [Local models](docs/LOCAL-MODELS.md) | `nix run .#inference` | Configured endpoint | `/model local:NAME` |
 
-The default **lite** worker includes Rust tools. For Nix, Node/npm, a headless
-JDK, Python and curl inside worker containers, use `nix run .#setup -- --full`
-(add `--claude` for Claude). Credential-free workspace tools and new persistent
-services get a private writable Nix store/database; the pinned base and model
-CLI container remain read-only. Local Nix builds work offline; remote packages
-still need separate scoped network access. See [worker profiles](docs/WORKER-PROFILES.md).
+Use your own model access according to your provider's terms.
 
-## Model backends
-
-Codex is the default. To start with Claude inside Control:
-
-```sh
-nix run .#setup -- --claude
-./result/bin/control claude login
-```
-
-On a fresh node, `--claude` selects Claude's `sonnet` model. Rerunning setup
-preserves your saved models and selection.
-
-[Grok Build](docs/GROK.md) is a third backend: `nix run .#setup -- --grok`, then
-`control grok login`, and `/model grok:MODEL` in a chat.
-
-[Antigravity](docs/ANTIGRAVITY.md) is a fourth: `nix run .#setup -- --antigravity`, then
-`control antigravity login` (or a Gemini API key file), and
-`/model antigravity:MODEL`.
-
-Choose a saved model under **Manage → Models & providers**. **+ New model** adds
-another model; clicking its row selects it for new runs.
-
-[Local models and compaction](docs/LOCAL-MODELS.md) describes independent
-local summarizers for Codex/Claude chats, configurable history windows and the
-web/TUI summary-tree inspector. It also covers bounded local text generation for
-agents (`control_model_generate`) and local-model agent turns (`/model
-local:NAME`, driven by Control's native tool loop). `nix run .#inference` starts
-llama.cpp with Metal on Apple Silicon or in the Nix container elsewhere. A Qwen
-27B setup and benchmark guide is included.
-
-You can also use Control's tools from your existing Claude Code or Codex CLI.
-With Control running, register its MCP server from the checkout:
+**MCP server and tool reference:** Register Control's stdio MCP server with
+Claude Code or Codex CLI while `control serve` is running:
 
 ```sh
 claude mcp add --transport stdio control -- "$PWD/result/bin/control" mcp
 nix run .#codex -- mcp add control -- "$PWD/result/bin/control" mcp
 ```
 
-This bridge provides read-only chat, lens, room and artifact access, plus search,
-Rust snippets, [solvers](docs/SOLVERS.md), browser capture and project access requests
-requiring operator approval. Add `--browser` to setup for the browser image and
-`--solver` for the HiGHS, Z3 and CP-SAT solver image.
-See [Claude setup and authentication](docs/CLAUDE.md) for both integration paths.
-Use your own model access according to your provider's terms.
+Use `control mcp --chat` for the operator [chat and knowledge bridge](docs/CHAT-MCP.md).
+Every compiled-in operator, worker and chat-bridge tool schema is published on
+GitHub Pages at the [MCP tool reference](https://fennecs-system.github.io/control/tools.html)
+(machine-readable [JSON spec](https://fennecs-system.github.io/control/tools.json)),
+built in CI by [`tools/pages`](tools/pages) from the pinned tool catalogue.
+From the CLI, `control tool --list` and `control tool --schema NAME` query the
+running node directly.
 
-For self-development, a scoped [GitHub tool](docs/GITHUB.md) can publish completed
-improvements as draft pull requests using a private node credential reference.
-Add `--build-environment` to setup for offline Rust/WASM checks. Workers can
-[spawn N tasks or request a read-only judge](docs/DELEGATION.md) using the captured
-provider/model. Team budgets and execution concurrency are configured separately.
+Add `--browser` to setup for offline Firefox capture and `--solver` for HiGHS,
+Z3 and CP-SAT ([solvers](docs/SOLVERS.md)). Add `--build-environment` for
+offline Rust/WASM checks in `/improve` ([GitHub integration](docs/GITHUB.md)).
 
 ## Commands
 
-Run `./result/bin/control <command>`:
+Run `./result/bin/control <command>` (global flags `--server ORIGIN`, `--allow-lan`):
 
 | Command | Purpose |
 | --- | --- |
-| `serve` | Start the local web and MCP server. |
-| `open` / `open --link` | Open an authenticated web session, or print a one-use link for another browser. |
-| `tui` | Start a fresh terminal chat; `--resume ID` opens an existing one. Tab completes `/` commands; `/help` lists commands and shortcuts. Enter sends; Ctrl+Q quits. See [terminal development](docs/TERMINAL.md). |
-| `doctor` | Check local prerequisites and sandbox isolation without calling a model. |
-| `config init` / `config path` | Initialize or locate private configuration. |
-| `mcp` / `mcp --chat` | Serve local tools to an external MCP client, or [drive chats](docs/CHAT-MCP.md) as the local operator. |
-| `discord --enable` | Listen for configured Discord DMs. [Setup →](docs/setup.md#discord) |
-| `browser capture FILE [WIDTH HEIGHT]` | Capture an offline HTML preview. |
-| `--help` | List commands, including Claude, Grok, Antigravity and offline federation helpers. |
+| `serve` | Start the local web and MCP server (default `127.0.0.1:8080`). |
+| `open` / `open --link` | Open an authenticated web session, or print a one-use login link. |
+| `tui` | Terminal chat (`--resume ID`, `/help`, Ctrl+Q quits). [Details →](docs/TERMINAL.md) |
+| `doctor` | Check local prerequisites and container isolation without calling a model. |
+| `status` / `usage` | JSON node snapshot, or token/attempt telemetry by provider, model, account and chat. |
+| `tool NAME [JSON]` | Call any operator MCP tool (`--list [--json]`, `--schema NAME`). |
+| `mcp` / `mcp --chat` | Serve stdio MCP bridge (read-only + local tools, or [chat bridge](docs/CHAT-MCP.md)). |
+| `lambda run ...` | Run an offline one-shot `sh`, `python`, `node` or `rust` snippet with JSON stdin/stdout. |
+| `policy show\|set\|clear` | Inspect or install a verified in-process harness policy (`crates/policy`). |
+| `hooks list\|set-lambda\|bind` | Manage named hook lambdas and per-chat `pre_turn`/`post_turn` bindings. |
+| `gate` / `bots` / `rooms` / `runs` | Inspect or decide operator gates, bots, room threads and runs. |
+| `knowledge` / `limits` / `channels` | Query/save knowledge notes and graph, adjust scheduling limits, manage channel bindings. |
+| `secrets` / `github` / `accounts` | Manage encrypted vault entries, GitHub bindings/PRs/workflows, and provider accounts. |
+| `apply FILE [--dry-run]` | Plan or apply a declarative room/bot blueprint. |
+| `discord --enable` | Run the Discord DM and bound-channel bridge. [Setup →](docs/setup.md#discord) |
+| `config init\|path` / `--help` | Initialize or locate config, or list all commands and flags. |
 
-Web, TUI and operator MCP chats accept messages up to 20,000 Unicode characters.
-Discord messages and shared room posts keep their separate 2,000-character limits.
-
-These chat commands work on the web, in the TUI and in authorized Discord DMs:
+Chat `/` commands work on the web, in the TUI and in authorized Discord DMs
+(20,000-character limit on web/TUI/MCP; 2,000-character limit on Discord/rooms):
 
 | Command | Purpose |
 | --- | --- |
-| `/steer direction` | Queue a direction for the next turn. |
-| `/btw question` | Ask in a linked side conversation. |
-| `/spawn task` | Start a linked agent conversation. |
-| `/listen` / `/listen off` | Enable or stop room-triggered turns in a linked chat. |
-| `/open /absolute/path` | Add an approved folder at `/workspace/<name>`; list several paths (spaces, commas or one per line) to request them together; use `--as NAME` for duplicate names. [Workspaces →](docs/WORKSPACES.md) |
-| `/services` / `/services stop ID` | List or stop the running services of this DM and its team (`stop all` stops every one); `/workspace` is kept. [Persistent tools →](docs/PERSISTENT-TOOLS.md#stopping-from-a-chat) |
-| `/cancel` / `/cancel RUN` / `/cancel all` | Stop the active or oldest queued task in this DM, one run, or every run and bot of this DM and the DMs it spawned. A run's Cancel button on the web pages is `/cancel RUN` in its DM. |
-| `/rename NAME` | Name this DM (up to 32 characters). DMs are otherwise shown by a callsign such as Bravo or Indigo. |
-| `/answer QUESTION_ID answer` | Answer an agent's pending design question. |
-| `/port allow ID` / `/port deny ID` | TUI port approval; add `--loopback` to allow an exact loopback target. Web requests appear inline. |
-| `/improve` / `/improve off` | Enter or leave architect-only Control improvement mode. |
+| `/open PATH\|URL\|--new NAME` | Request a local folder, public/authorized GitHub repo, or empty Git repo at `/workspace/<name>`. [Workspaces →](docs/WORKSPACES.md) |
+| `/model BACKEND:MODEL` | Select the model for future turns. |
+| `/steer TEXT` / `/btw QUESTION` | Queue direction for the next turn, or ask in a linked side chat. |
+| `/spawn TASK` / `/listen [off]` | Start a linked agent chat, or toggle room-triggered turns. |
+| `/services [stop ID\|all]` | List or stop services in this DM's task tree; `/workspace` is kept. |
+| `/cancel [RUN\|all]` | Stop the active/queued turn, one run, or the task tree and its bots. |
+| `/rename NAME` | Name this DM (up to 32 characters) instead of using its callsign. |
+| `/answer ID TEXT` / `/port allow\|deny ID` | Decide pending design questions or port requests from chat. |
+| `/improve [off]` | Enter or leave architect-only Control self-improvement mode. |
 
-## Features
+## Capabilities
 
-- **DMs and artifacts.** Persistent one-to-one conversations with an agent (DMs), live command activity.
-- **Bots and runs.** See active tasks, the queue and execution history. Cancel
-  work, retry an interrupted attempt, or spawn background tasks with queued completion updates.
-  Approved bots keep useful sessions active; durable handoffs continue runnable
-  work or wait for relevant events while their services keep running.
-- **DNA.** Each gene bundles knowledge, instructions and descriptive tool context; a DM's selected genes are its DNA, inherited by the workers it spawns.
-  Engineering and Research are built from smaller reusable genes. Optional
-  [task autonomy and bounded investigation](docs/LENSES.md) guide recovery from
-  blocked plans without changing host permissions.
-- **Personas.** Named, versioned compositions of a purpose (`SOUL.md`), DNA,
-  standing, a default model and opt-in behaviours: spawn a `worker`, `advisor`
-  or `antibody`, or give a DM the `lead` persona ([personas](docs/PERSONAS.md)).
-- **Knowledge.** Write Markdown notes, connect them with `[[links]]`, explore the
-  graph and [review agent-proposed claims](docs/KNOWLEDGE-TOOLS.md).
-- **Rooms.** Shared updates, durable inboxes and opt-in
-  [room-triggered turns](docs/ROOM-NOTIFICATIONS.md).
-  Bots can pause their own automatic wakes with `control_bot_pause`;
-  use `/bot resume` in that chat to resume them.
-- **Services.** Persistent Nix tool containers with separately approved,
-  [scoped TCP ports](docs/PORTS.md) and [commands in their private workspace](docs/PERSISTENT-TOOLS.md).
-- **Tools.** Search the catalogue by tool name, MCP name or `lens:engineering`.
-  [Approved web fetch and offline Firefox capture](docs/WEB-ACCESS.md), search
-  and Rust playground have dedicated views.
-  MCP also offers [optimized Rust microbenchmarks](docs/PERFORMANCE.md) and
-  [planning tools](docs/PLANNING-TOOLS.md): a claim-graph plan and A* path search.
-- **Design decisions.** Agents can pause for a choice or your own direction,
-  then continue from the saved workspace when you answer.
-  Chat's Requests panel groups pending decisions, ports, folders and bot requests
-  from that conversation and its agents.
-- **Discord.** DM your node through a bot with explicit numeric-ID bindings.
-  User and architect roles are separate; server-channel messages are ignored.
-- **Usage.** Inspect provider-reported tokens by person, model, day and run.
-  Missing telemetry is marked unknown.
-- **Improve.** Discuss and implement Control changes in an isolated source
-  snapshot. Changes stay separate from the running installation for review.
+- **DMs and artifacts.** Persistent one-to-one chats with live command activity
+  and read-only artifact inspection.
+- **Bots and delegation.** Queue, cancel, retry, schedule, or spawn parallel
+  workers and read-only judges ([delegation](docs/DELEGATION.md)). Approved bots
+  resume on room/watch events while services stay up.
+- **DNA and personas.** Reusable genes bundle knowledge, instructions and tool
+  descriptions without granting permissions ([lenses](docs/LENSES.md)). Versioned
+  [personas](docs/PERSONAS.md) combine purpose (`SOUL.md`), DNA, standing,
+  default model and behaviours (`lead`, `worker`, `advisor`, `antibody`, `judge`).
+- **Services and dynamic tier.** Persistent offline Nix containers with
+  `/workspace` volumes, [scoped TCP ports](docs/PORTS.md), [watches](docs/WATCHES.md)
+  and admission tiers (`reserved`, `spot`, `dynamic`; [persistent tools](docs/PERSISTENT-TOOLS.md)).
+- **Lambdas, verified policies and turn hooks.** One-shot offline lambdas
+  (`control.lambda.run` / `control_lambda_run`), statically verified policy
+  bundles (`control.policy.*`, driving live provider routing and effort), and
+  per-chat `pre_turn`/`post_turn` lambda hooks (`control.hooks.*`,
+  `control.chat.hooks`). [Reference →](docs/LAMBDAS-AND-HOOKS.md)
+- **Knowledge and rooms.** Markdown notes with `[[links]]`, typed graph queries
+  and [reviewed proposals](docs/KNOWLEDGE-TOOLS.md); task threads, claims and
+  [room notifications](docs/ROOM-NOTIFICATIONS.md).
+- **Approvals and vault.** Host-enforced gates for folders, ports, bots,
+  knowledge, grants and design questions; encrypted secret vault outside the
+  checkout.
+- **Built-in tools.** Web search, [approved web fetch and offline Firefox capture](docs/WEB-ACCESS.md),
+  Rust playground and [microbenchmarks](docs/PERFORMANCE.md), [solvers](docs/SOLVERS.md),
+  [planning tools](docs/PLANNING-TOOLS.md), local-model compaction and
+  [bounded generation](docs/LOCAL-MODELS.md).
+- **Usage and Improve.** Provider-reported token accounting per person, model,
+  day and run (unknown values marked unknown). `/improve` edits an isolated
+  snapshot separate from the running node.
 
-This is an early local preview. API/self-hosted adapters, live federation and
-artifact editing are still planned; live workspaces do not yet have hard disk
-quotas. See [about Control](docs/about.md), the [architecture](docs/ARCHITECTURE.md)
-and the [roadmap](docs/SWARM-ROADMAP.md) for current boundaries and direction.
-
-For development checks and the PR workflow, see [CONTRIBUTING.md](CONTRIBUTING.md).
+This is an early local preview. Hosted API adapters, live federation, artifact
+editing and hard live-workspace disk quotas are not implemented yet. See
+[about Control](docs/about.md), [architecture](docs/ARCHITECTURE.md),
+[roadmap](docs/SWARM-ROADMAP.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

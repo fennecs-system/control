@@ -31,5 +31,39 @@ pre code { overflow-wrap: normal; font-size: .9rem; }
 .status { border-top: 1px solid var(--line); padding-top: 1.5rem; }
 footer { flex-wrap: wrap; border-top: 1px solid var(--line); padding-block: 1.5rem 3rem; color: var(--muted); font-size: .85rem; }
 footer span { margin-right: auto; }
-@media (max-width: 640px) { .features { grid-template-columns: 1fr; gap: 1rem; } section { margin-block: 3rem; } header, main, footer { width: calc(100% - 2rem); } nav { gap: 1rem; } }
+.surface-nav { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: 1rem 1.5rem; }
+.surface-nav .button { margin-top: 0; gap: .5rem; font-size: .9rem; }
+.tool-index { display: grid; gap: .6rem; margin-block: 1.5rem 2.2rem; padding: 1rem 1.2rem; background: var(--panel); border: 1px solid var(--line); }
+.tool-index-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .85rem; font-size: .82rem; }
+.tool-index-label { color: var(--text); font-weight: 500; min-width: 11rem; }
+.tool-index-group a { text-decoration: none; color: var(--muted); }
+.tool-index-group a:hover { color: var(--accent); text-decoration: underline; }
+.tool-family { margin-top: 2.2rem; margin-bottom: .75rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+.tool-card { margin-bottom: .6rem; border: 1px solid var(--line); background: var(--panel); }
+.tool-card[open], .tool-card:target { border-color: var(--accent); }
+.tool-card > summary { list-style: none; cursor: pointer; padding: .75rem 1rem; display: flex; flex-direction: column; gap: .25rem; }
+.tool-card > summary::-webkit-details-marker { display: none; }
+.tool-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.tool-name { color: var(--text); font-weight: 500; font-size: .95rem; }
+.tool-badges { display: flex; flex-wrap: wrap; gap: .35rem; }
+.badge { font-size: .72rem; line-height: 1.3; padding: .1rem .45rem; border: 1px solid var(--line); color: var(--muted); }
+.badge-read { border-color: #3f4f4a; color: #9ecfc0; }
+.badge-write { border-color: #55426b; color: var(--accent); }
+.badge-accent { border-color: var(--accent); color: var(--accent); }
+.badge-warn { border-color: #6b4e3d; color: #e2b08a; }
+.badge-transport { border-color: var(--line); color: var(--text); }
+.tool-summary { color: var(--muted); font-size: .85rem; }
+.tool-body { padding: .25rem 1rem 1rem; border-top: 1px solid var(--line); }
+.tool-body p { margin-block: .65rem; font-size: .9rem; max-width: none; }
+.tool-cli { font-size: .82rem; color: var(--muted); }
+.tool-empty { font-size: .85rem; color: var(--muted); }
+.param-table { width: 100%; border-collapse: collapse; margin-block: .85rem; font-size: .82rem; }
+.param-table th, .param-table td { text-align: left; vertical-align: top; padding: .45rem .6rem; border-bottom: 1px solid var(--line); }
+.param-table th { color: var(--text); font-weight: 500; }
+.param-table td { color: var(--muted); }
+.param-meta { color: var(--accent); }
+.schema-raw { margin-top: .75rem; }
+.schema-raw > summary { cursor: pointer; font-size: .82rem; color: var(--accent); }
+.schema-raw pre { margin-top: .5rem; padding: .85rem; background: var(--bg); font-size: .8rem; }
+@media (max-width: 640px) { .features { grid-template-columns: 1fr; gap: 1rem; } section { margin-block: 3rem; } header, main, footer { width: calc(100% - 2rem); } nav { gap: 1rem; } .tool-index-label { min-width: 100%; } .param-table { display: block; overflow-x: auto; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
