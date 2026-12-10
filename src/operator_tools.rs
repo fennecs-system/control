@@ -365,7 +365,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "runtime": {"type": "string", "enum": ["sh", "python", "node", "rust"]},
                     "code": {"type": ["string", "null"], "maxLength": crate::lambdas::MAX_CODE_BYTES},
                     "timeout_seconds": {"type": "integer", "minimum": crate::lambdas::MIN_TIMEOUT_SECONDS, "maximum": crate::lambdas::MAX_TIMEOUT_SECONDS},
-                    "memory_mb": {"type": "integer", "minimum": crate::lambdas::MIN_SCRIPT_MEMORY_MB, "maximum": crate::lambdas::MAX_RUST_MEMORY_MB},
+                    "memory_mb": {"type": "integer", "minimum": crate::lambdas::MIN_SCRIPT_MEMORY_MB, "maximum": crate::lambdas::MAX_MEMORY_MB},
                     "description": {"type": "string", "maxLength": crate::hooks::MAX_DESCRIPTION_CHARS}
                 },
                 "required": ["name"],
