@@ -23,7 +23,7 @@
         },
         "type": "object"
       },
-      "name": "chats_list"
+      "name": "control_chats_list"
     },
     {
       "annotations": {
@@ -47,7 +47,7 @@
             "type": "integer"
           },
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           },
           "limit": {
@@ -69,7 +69,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_read"
+      "name": "control_chat_read"
     },
     {
       "annotations": {
@@ -81,7 +81,7 @@
       "inputSchema": {
         "properties": {
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           }
         },
@@ -90,7 +90,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_team"
+      "name": "control_chat_team"
     },
     {
       "annotations": {
@@ -102,7 +102,7 @@
       "inputSchema": {
         "properties": {
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           }
         },
@@ -111,7 +111,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_requests"
+      "name": "control_chat_requests"
     },
     {
       "annotations": {
@@ -149,7 +149,7 @@
         },
         "type": "object"
       },
-      "name": "knowledge_list"
+      "name": "control_knowledge_list"
     },
     {
       "annotations": {
@@ -163,7 +163,7 @@
         "properties": {},
         "type": "object"
       },
-      "name": "knowledge_folders"
+      "name": "control_knowledge_folders"
     },
     {
       "annotations": {
@@ -186,7 +186,7 @@
         ],
         "type": "object"
       },
-      "name": "knowledge_folder_create"
+      "name": "control_knowledge_folder_create"
     },
     {
       "annotations": {
@@ -217,7 +217,7 @@
         ],
         "type": "object"
       },
-      "name": "knowledge_move"
+      "name": "control_knowledge_move"
     },
     {
       "annotations": {
@@ -225,7 +225,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Read one note (by name or by id, as knowledge_list or knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
+      "description": "Read one note (by name or by id, as control_knowledge_list or control_knowledge_search show it) or admitted claim: its properties and Markdown body, at most 4000 characters per call; continue with offset.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -249,7 +249,7 @@
         },
         "type": "object"
       },
-      "name": "knowledge_read"
+      "name": "control_knowledge_read"
     },
     {
       "annotations": {
@@ -277,7 +277,7 @@
         ],
         "type": "object"
       },
-      "name": "knowledge_search"
+      "name": "control_knowledge_search"
     },
     {
       "annotations": {
@@ -300,7 +300,7 @@
         ],
         "type": "object"
       },
-      "name": "knowledge_lookup"
+      "name": "control_knowledge_lookup"
     },
     {
       "annotations": {
@@ -332,7 +332,7 @@
         },
         "type": "object"
       },
-      "name": "knowledge_proposals"
+      "name": "control_knowledge_proposals"
     },
     {
       "annotations": {
@@ -340,7 +340,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a DM as the local operator, optionally with a title, model (as /model accepts, e.g. codex:MODEL, codex+ACCOUNT:MODEL or claude:opus), genes (lens IDs; its DNA) and persona. Returns its ID. Send the prompt with chat_send.",
+      "description": "Create a DM as the local operator, optionally with a title, model (as /model accepts, e.g. codex:MODEL, codex+ACCOUNT:MODEL or claude:opus), genes (lens IDs; its DNA) and persona. Returns its ID. Send the prompt with control_chat_send.",
       "inputSchema": {
         "properties": {
           "genes": {
@@ -366,7 +366,7 @@
         },
         "type": "object"
       },
-      "name": "chat_create"
+      "name": "control_chat_create"
     },
     {
       "annotations": {
@@ -449,7 +449,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_schedule"
+      "name": "control_chat_schedule"
     },
     {
       "annotations": {
@@ -480,7 +480,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_schedule_manage"
+      "name": "control_chat_schedule_manage"
     },
     {
       "annotations": {
@@ -488,11 +488,11 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Send a prompt to a chat as the local operator, starting or queueing a turn. Plain text only: slash commands are refused (use chat_model, chat_genes, chat_cancel), as are improve-mode chats and chats waiting on a design question.",
+      "description": "Send a prompt to a chat as the local operator, starting or queueing a turn. Plain text only: slash commands are refused (use control_chat_model, control_chat_genes, control_chat_cancel), as are improve-mode chats and chats waiting on a design question.",
       "inputSchema": {
         "properties": {
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           },
           "message": {
@@ -507,7 +507,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_send"
+      "name": "control_chat_send"
     },
     {
       "annotations": {
@@ -519,7 +519,7 @@
       "inputSchema": {
         "properties": {
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           },
           "model": {
@@ -532,7 +532,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_model"
+      "name": "control_chat_model"
     },
     {
       "annotations": {
@@ -548,7 +548,7 @@
             "type": "string"
           },
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           }
         },
@@ -557,7 +557,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_goal"
+      "name": "control_chat_goal"
     },
     {
       "annotations": {
@@ -576,7 +576,7 @@
             "type": "array"
           },
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           }
         },
@@ -586,7 +586,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_genes"
+      "name": "control_chat_genes"
     },
     {
       "annotations": {
@@ -594,7 +594,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Cancel a chat's current or queued turn (or run_id). all=true cancels every run and stops every bot in the chat and every chat it spawned (/cancel all); services keep running (chat_stop_services).",
+      "description": "Cancel a chat's current or queued turn (or run_id). all=true cancels every run and stops every bot in the chat and every chat it spawned (/cancel all); services keep running (control_chat_stop_services).",
       "inputSchema": {
         "properties": {
           "all": {
@@ -602,7 +602,7 @@
             "type": "boolean"
           },
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           },
           "run_id": {
@@ -615,7 +615,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_cancel"
+      "name": "control_chat_cancel"
     },
     {
       "annotations": {
@@ -627,7 +627,7 @@
       "inputSchema": {
         "properties": {
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           },
           "service_id": {
@@ -644,7 +644,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_stop_services"
+      "name": "control_chat_stop_services"
     },
     {
       "annotations": {
@@ -656,7 +656,7 @@
       "inputSchema": {
         "properties": {
           "id": {
-            "description": "Chat ID (c-…), as chats_list shows it.",
+            "description": "Chat ID (c-…), as control_chats_list shows it.",
             "type": "string"
           },
           "paths": {
@@ -676,7 +676,7 @@
         ],
         "type": "object"
       },
-      "name": "chat_open"
+      "name": "control_chat_open"
     },
     {
       "annotations": {
@@ -684,7 +684,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Propose a knowledge note for the operator's review: a new note, or an update of one with base_revision set to the revision you read (a stale base is refused). body is Markdown; link notes with [[name]] (unresolved links are fine). It lands as a pending request in the given operator DM or the Decisions DM; nothing is written until the operator accepts it in Control. Returns at once; follow it with knowledge_proposals.",
+      "description": "Propose a knowledge note for the operator's review: a new note, or an update of one with base_revision set to the revision you read (a stale base is refused). body is Markdown; link notes with [[name]] (unresolved links are fine). It lands as a pending request in the given operator DM or the Decisions DM; nothing is written until the operator accepts it in Control. Returns at once; follow it with control_knowledge_proposals.",
       "inputSchema": {
         "properties": {
           "base_revision": {
@@ -740,7 +740,7 @@
         ],
         "type": "object"
       },
-      "name": "knowledge_propose"
+      "name": "control_knowledge_propose"
     },
     {
       "annotations": {
@@ -748,7 +748,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "The decision tool Control's agents use, for this caller: ask the operator a consequential choice with 2–4 options and optionally a recommended index. The question is listed by chat_requests, shown in the web UI and TUI and forwarded to Discord; the operator answers it there. Asking approves nothing and pauses nothing. With id it is asked in that DM, which must be an idle operator DM; otherwise in the operator's Decisions DM. The answer is appended to that DM: read it with chat_read.",
+      "description": "The decision tool Control's agents use, for this caller: ask the operator a consequential choice with 2–4 options and optionally a recommended index. The question is listed by control_chat_requests, shown in the web UI and TUI and forwarded to Discord; the operator answers it there. Asking approves nothing and pauses nothing. With id it is asked in that DM, which must be an idle operator DM; otherwise in the operator's Decisions DM. The answer is appended to that DM: read it with control_chat_read.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -793,7 +793,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Withdraw a pending question this caller asked with control_design_ask, for example when it became moot or was settled elsewhere, with an optional short reason. It leaves chat_requests, the web UI, TUI and Discord and stays in that DM's history as withdrawn. Questions an agent asked can be withdrawn here only when the operator enabled question decisions in Manage → Permissions; the run waiting on one ends as if cancelled.",
+      "description": "Withdraw a pending question this caller asked with control_design_ask, for example when it became moot or was settled elsewhere, with an optional short reason. It leaves control_chat_requests, the web UI, TUI and Discord and stays in that DM's history as withdrawn. Questions an agent asked can be withdrawn here only when the operator enabled question decisions in Manage → Permissions; the run waiting on one ends as if cancelled.",
       "inputSchema": {
         "properties": {
           "question_id": {
@@ -820,7 +820,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Decide a pending request that chat_requests listed, for the kinds the operator enabled in Manage → Permissions (listed only when one is). kind folder or port: decision allow|deny (loopback=true for a loopback port target); bot: allow|deny; knowledge: allow (accept) or deny (reject); question: answer text.",
+      "description": "Decide a pending request that control_chat_requests listed, for the kinds the operator enabled in Manage → Permissions (listed only when one is). kind folder or port: decision allow|deny (loopback=true for a loopback port target); bot: allow|deny; knowledge: allow (accept) or deny (reject); question: answer text.",
       "inputSchema": {
         "properties": {
           "answer": {
@@ -835,7 +835,7 @@
             "type": "string"
           },
           "id": {
-            "description": "The chat chat_requests names for this request.",
+            "description": "The chat control_chat_requests names for this request.",
             "type": "string"
           },
           "kind": {
@@ -864,20 +864,20 @@
         ],
         "type": "object"
       },
-      "name": "chat_decide"
+      "name": "control_chat_decide"
     }
   ],
   "chat_bridge_read_only": [
-    "chats_list",
-    "chat_read",
-    "chat_team",
-    "chat_requests",
-    "knowledge_list",
-    "knowledge_folders",
-    "knowledge_read",
-    "knowledge_search",
-    "knowledge_lookup",
-    "knowledge_proposals"
+    "control_chats_list",
+    "control_chat_read",
+    "control_chat_team",
+    "control_chat_requests",
+    "control_knowledge_list",
+    "control_knowledge_folders",
+    "control_knowledge_read",
+    "control_knowledge_search",
+    "control_knowledge_lookup",
+    "control_knowledge_proposals"
   ],
   "context_guidance": [
     "Control's own source stays Rust/WASM, Haskell, Lean and Nix; other languages (Node, Python) are fine inside granted tool containers, never as host services or in shared images.",

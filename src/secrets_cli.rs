@@ -9,7 +9,7 @@ use control_secrets::{
     Error, Expect, HardwareFactor, Keys, Paths, Secret, SecretName, Session, Store, Tier, UnixSeconds,
 };
 
-const USAGE: &str = "control secrets init --recovery-out PATH [--secure-enclave] | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey [--secure-enclave] | recover --recovery-key PATH [--secure-enclave]\n\
+const USAGE: &str = "control secrets init --recovery-out PATH [--secure-enclave] | add NAME --tier TIER [--replace] | list [--json] | remove NAME | retier NAME --tier TIER | rekey [--secure-enclave] | recover --recovery-key PATH [--secure-enclave]\n\
 TIER is how a secret may be used, chosen when it is added:\n\
   everyday: low-threat keys (dev API keys); the server holds them open while it runs\n\
   standard: OAuth refresh tokens, production keys; with a hardware factor each unlock is a touch, lasting until the auto-lock\n\
@@ -174,17 +174,36 @@ pub fn run(
             }
             Ok(())
         }
-        (Some("list"), None, None, None, None, None) => Store::unlock(paths)
-            .and_then(|store| store.list())
-            .map_err(fail)?
-            .iter()
-            .try_for_each(|(name, entry)| {
+        (Some("list"), flag, None, None, None, None) if flag.is_none() || flag == Some("--json") => {
+            let entries = Store::unlock(paths).and_then(|store| store.list()).map_err(fail)?;
+            if flag == Some("--json") {
+                let items: Vec<serde_json::Value> = entries
+                    .iter()
+                    .map(|(name, entry)| {
+                        serde_json::json!({
+                            "name": name.as_str(),
+                            "tier": entry.tier.to_string(),
+                            "generation": entry.generation.0,
+                            "created": entry.created.0,
+                            "updated": entry.updated.0,
+                        })
+                    })
+                    .collect();
                 writeln!(
                     out,
-                    "{name}\t{}\tgeneration {}\tcreated {}\tupdated {}",
-                    entry.tier, entry.generation.0, entry.created.0, entry.updated.0
+                    "{}",
+                    serde_json::to_string_pretty(&items).map_err(io::Error::other)?
                 )
-            }),
+            } else {
+                entries.iter().try_for_each(|(name, entry)| {
+                    writeln!(
+                        out,
+                        "{name}\t{}\tgeneration {}\tcreated {}\tupdated {}",
+                        entry.tier, entry.generation.0, entry.created.0, entry.updated.0
+                    )
+                })
+            }
+        }
         (Some("remove"), Some(name), None, None, None, None) => {
             let name = SecretName::try_from(name).map_err(fail)?;
             Store::unlock(paths)
@@ -379,6 +398,19 @@ mod tests {
         assert!(listing.contains("visa\tguarded\tgeneration 2\t"), "{listing}");
         assert!(listing.contains("token\tstandard\tgeneration 1\t"), "{listing}");
         transcript.push(listing);
+        let listing_json = call(&paths, &["list", "--json"], "").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&listing_json).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert!(
+            arr.iter()
+                .any(|e| e["name"] == "visa" && e["tier"] == "guarded" && e["generation"] == 2)
+        );
+        assert!(
+            arr.iter()
+                .any(|e| e["name"] == "token" && e["tier"] == "standard" && e["generation"] == 1)
+        );
+        transcript.push(listing_json);
         // Without a presence factor nothing can read a guarded secret, not even to retier it.
         transcript.push(call(&paths, &["retier", "visa", "--tier", "everyday"], "").unwrap_err());
         transcript.push(call(&paths, &["retier", "token", "--tier", "everyday"], "").unwrap());

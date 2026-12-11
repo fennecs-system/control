@@ -248,10 +248,10 @@ fn operator_views() {
                 chat::requests(s, "benchmark-chat").unwrap().len()
             }),
             ("web_bots_page", &|s| crate::bots::overview(s, "").len()),
-            ("chat_read", &|s| {
+            ("control_chat_read", &|s| {
                 chat::detail(s, "benchmark-chat").unwrap().to_string().len()
             }),
-            ("chats_list", &|s| {
+            ("control_chats_list", &|s| {
                 serde_json::to_string(&chat::Listing::of(s)).unwrap().len()
             }),
             ("requests_list", &|s| chat::pending_requests(s).to_string().len()),
@@ -331,7 +331,7 @@ fn chat_lists() {
         }
         let active: &'static str = state.chats[chats / 2].id.clone().leak();
         let workloads: [(&str, &View); 3] = [
-            ("chats_list", &|s| {
+            ("control_chats_list", &|s| {
                 serde_json::to_string(&chat::Listing::of(s)).unwrap().len()
             }),
             ("web_conversation_tree", &move |s| {

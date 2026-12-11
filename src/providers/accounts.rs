@@ -466,14 +466,14 @@ pub(crate) fn clear(runtime: &mut crate::runtime::Runtime, backend: Backend, acc
 /// `control accounts …`, parsed once.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    List,
+    List { json: bool },
     Add(crate::accounts::Entry<Backend>),
     Remove(Backend, AccountName),
     Default(Backend, AccountName),
     Clear(Backend, AccountName),
     Agents(Backend, AccountName, AgentUse),
 }
-pub(crate) const USAGE: &str = "Use control accounts list | add BACKEND NAME [--kind subscription|api-key|cloud] [--cap N] [--label TEXT] [--disabled] [--agents-may-use] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME | agents BACKEND NAME on|off";
+pub(crate) const USAGE: &str = "Use control accounts list [--json] | add BACKEND NAME [--kind subscription|api-key|cloud] [--cap N] [--label TEXT] [--disabled] [--agents-may-use] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME | agents BACKEND NAME on|off";
 impl TryFrom<&[String]> for Command {
     type Error = String;
     fn try_from(args: &[String]) -> Result<Self, String> {
@@ -486,7 +486,8 @@ impl TryFrom<&[String]> for Command {
         };
         let name = |text: &str| AccountName::try_from(text).map_err(|error| format!("Invalid account: {error}."));
         match words.as_slice() {
-            [] | ["list"] => Ok(Self::List),
+            [] | ["list"] => Ok(Self::List { json: false }),
+            ["--json"] | ["list", "--json"] => Ok(Self::List { json: true }),
             ["remove", id, account] => Ok(Self::Remove(backend(id)?, name(account)?)),
             ["default", id, account] => Ok(Self::Default(backend(id)?, name(account)?)),
             ["clear", id, account] => Ok(Self::Clear(backend(id)?, name(account)?)),
@@ -541,14 +542,25 @@ impl TryFrom<&[String]> for Command {
 pub(crate) fn command(args: &[String]) -> io::Result<()> {
     let command = Command::try_from(args).map_err(io::Error::other)?;
     match &command {
-        Command::List => {
+        Command::List { json } => {
             let store = read()?;
             let cooling = live();
             let notes = cooling.as_deref().unwrap_or_default();
-            Backend::hosted()
-                .flat_map(|backend| listing(backend, &store, notes))
-                .chain(cooling.as_ref().err().cloned())
-                .for_each(|line| println!("{line}"));
+            if *json {
+                let entries: Vec<serde_json::Value> = Backend::hosted()
+                    .flat_map(|backend| listing_json(backend, &store, notes))
+                    .collect();
+                let body = serde_json::json!({
+                    "accounts": entries,
+                    "cooldown_error": cooling.as_ref().err(),
+                });
+                println!("{}", serde_json::to_string_pretty(&body).map_err(io::Error::other)?);
+            } else {
+                Backend::hosted()
+                    .flat_map(|backend| listing(backend, &store, notes))
+                    .chain(cooling.as_ref().err().cloned())
+                    .for_each(|line| println!("{line}"));
+            }
             return Ok(());
         }
         Command::Clear(backend, name) => {
@@ -568,7 +580,7 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
             Command::Remove(backend, name) => store.remove(*backend, name),
             Command::Default(backend, name) => store.set_default(*backend, name),
             Command::Agents(backend, name, agents) => store.set_agents(*backend, name, *agents),
-            Command::List | Command::Clear(..) => unreachable!("read or server action completed above"),
+            Command::List { .. } | Command::Clear(..) => unreachable!("read or server action completed above"),
         }?;
         write(&changed)
     })?;
@@ -597,7 +609,7 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
                 AgentUse::OperatorOnly => "only the operator chooses it",
             }
         ),
-        Command::List | Command::Clear(..) => {}
+        Command::List { .. } | Command::Clear(..) => {}
     }
     Ok(())
 }
@@ -644,6 +656,28 @@ fn listing(backend: Backend, store: &Store<Backend>, cooling: &[Note]) -> Vec<St
             } else {
                 format!("{line} [{}]", notes.join(", "))
             }
+        })
+        .collect()
+}
+
+/// Structured JSON per account of `backend` for `control accounts list --json`.
+fn listing_json(backend: Backend, store: &Store<Backend>, cooling: &[Note]) -> Vec<serde_json::Value> {
+    let default = store.default_name(backend);
+    crate::logins::report(backend, store, cooling)
+        .into_iter()
+        .zip(store.of(backend))
+        .map(|(status, account)| {
+            serde_json::json!({
+                "backend": backend.id(),
+                "name": account.id.name.as_str(),
+                "kind": account.kind.as_str(),
+                "enabled": account.enabled,
+                "default": account.id.name == default,
+                "cap": account.cap,
+                "label": account.label.as_ref().map(|l| l.as_str()),
+                "agent_use": agent_use(&account),
+                "status": status,
+            })
         })
         .collect()
 }

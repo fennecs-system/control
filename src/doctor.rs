@@ -6,16 +6,33 @@ fn private(path: &Path, directory: bool) -> bool {
         .is_ok_and(|m| m.permissions().mode() & 0o077 == 0 && if directory { m.is_dir() } else { m.is_file() })
 }
 
-pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
+#[derive(serde::Serialize)]
+struct Check {
+    label: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<String>,
+}
+
+pub fn run(spawner: &control_effect::spawn::Spawner, json_output: bool) -> io::Result<()> {
     let config = crate::config::directory().map_err(io::Error::other)?;
     let state = crate::config::state_directory().map_err(io::Error::other)?;
-    let mut failures = 0;
+    let mut checks: Vec<Check> = Vec::new();
+    let mut failures = 0usize;
     let mut check = |label: &str, passed: bool, fix: &str| {
-        if passed {
+        if !passed {
+            failures += 1;
+        }
+        if json_output {
+            checks.push(Check {
+                label: label.to_owned(),
+                ok: passed,
+                fix: (!passed && !fix.is_empty()).then(|| fix.to_owned()),
+            });
+        } else if passed {
             println!("ok  {label}");
         } else {
             println!("fix {label}: {fix}");
-            failures += 1;
         }
     };
     check(
@@ -148,6 +165,17 @@ pub fn run(spawner: &control_effect::spawn::Spawner) -> io::Result<()> {
                 "discord.env must be a private regular file (mode 0600)",
             );
         }
+    }
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": failures == 0,
+                "failures": failures,
+                "checks": checks,
+            }))
+            .map_err(io::Error::other)?
+        );
     }
     if failures == 0 {
         Ok(())

@@ -500,7 +500,7 @@ fn tool_change(
     } else if name == "control_knowledge_save" {
         crate::operator_tools::knowledge_save(state, arguments).map_err(Into::into)
     } else if name == "control_run_cancel" {
-        crate::operator_tools::run_cancel(state, arguments).map_err(Into::into)
+        crate::operator_tools::run_cancel(state, arguments)
     } else if name == "control_run_retry" {
         crate::operator_tools::run_retry(state, arguments).map_err(Into::into)
     } else if name == "control_limits_set" {

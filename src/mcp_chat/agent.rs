@@ -17,18 +17,18 @@ use std::{collections::HashSet, io};
 
 /// The chat tools an agent may call through `control_chat`.
 pub const TOOLS: [&str; 10] = [
-    "chats_list",
-    "chat_read",
-    "chat_team",
-    "chat_requests",
-    "chat_create",
-    "chat_send",
-    "chat_model",
-    "chat_genes",
-    "chat_cancel",
-    "chat_stop_services",
+    "control_chats_list",
+    "control_chat_read",
+    "control_chat_team",
+    "control_chat_requests",
+    "control_chat_create",
+    "control_chat_send",
+    "control_chat_model",
+    "control_chat_genes",
+    "control_chat_cancel",
+    "control_chat_stop_services",
 ];
-/// Chats one task may hold before `chat_create` refuses.
+/// Chats one task may hold before `control_chat_create` refuses.
 const MAX_TEAM: usize = 32;
 const READS: [&str; 4] = [
     "control_chats_list",
@@ -36,12 +36,14 @@ const READS: [&str; 4] = [
     "control_requests_list",
     "control_services_list",
 ];
-const WRITES: [&str; 6] = [
+const WRITES: [&str; 8] = [
     "control_chat_create",
     "control_chat_send",
     "control_chat_lenses",
     "control_chat_rename",
     "control_chat_persona",
+    "control_chat_model",
+    "control_run_cancel",
     "control_services_stop",
 ];
 
@@ -77,17 +79,16 @@ impl Scoped<'_> {
                 ));
             }
         }
-        // Only the commands chat_model and chat_cancel build; never a decision.
+        // Only the bare read-only `/model` query (no arguments) is permitted;
+        // mutations use control_chat_model and control_run_cancel directly.
         let command = arguments["message"]
             .as_str()
-            .map(str::trim_start)
+            .map(str::trim)
             .filter(|m| m.starts_with('/'));
-        if command.is_some_and(|m| {
-            !["/model", "/cancel"]
-                .iter()
-                .any(|c| m == *c || m.starts_with(&format!("{c} ")))
-        }) {
-            return Err(io::Error::other("Agents send plain text, /model or /cancel only."));
+        if command.is_some_and(|m| m != "/model") {
+            return Err(io::Error::other(
+                "Agents send plain text only (or bare /model to list choices).",
+            ));
         }
         if name == "control_chat_create" && team.len() >= MAX_TEAM {
             return Err(io::Error::other(format!("This task already has {MAX_TEAM} chats.")));
@@ -197,7 +198,7 @@ impl AttemptTools for Tools {
             return Vec::new();
         }
         vec![
-            json!({"name":"control_chat","description":"Drive DMs inside your own task the way the operator would, for example a test DM in an improvement loop. tool is one of the chat tools; arguments are its arguments (chat_create makes a DM spawned below you; others take id). You see your chat and the chats below it, and change only those below it. Turns you start count against the operator's model quota. You cannot decide requests or open folders.","inputSchema":{"type":"object","properties":{
+            json!({"name":"control_chat","description":"Drive DMs inside your own task the way the operator would, for example a test DM in an improvement loop. tool is one of the chat tools; arguments are its arguments (control_chat_create makes a DM spawned below you; others take id). You see your chat and the chats below it, and change only those below it. Turns you start count against the operator's model quota. You cannot decide requests or open folders.","inputSchema":{"type":"object","properties":{
             "tool":{"type":"string","enum":TOOLS},
             "arguments":{"type":"object"}},"required":["tool"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),

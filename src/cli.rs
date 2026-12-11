@@ -111,6 +111,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
             Ok(())
         }
         Some("secrets") => crate::secrets_cli::command(tail),
+        Some("tools") => {
+            let discovery = match tail {
+                [] => ToolDiscovery::List { json: false },
+                [flag] if flag == "--json" => ToolDiscovery::List { json: true },
+                _ => return Err(io::Error::other("control tools [--json]")),
+            };
+            let tools = global.connect()?.rpc("tools/list", json!({}))?;
+            println!("{}", discovery.render(&tools)?);
+            Ok(())
+        }
         Some("tool") => match ToolCommand::parse(tail)? {
             ToolCommand::Discover(discovery) => {
                 let tools = global.connect()?.rpc("tools/list", json!({}))?;
@@ -181,7 +191,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         Some("prune") => crate::cleanup::cli_prune(tail),
         Some("chat") => crate::cleanup::cli_chat(tail),
-        Some("doctor") => doctor::run(&spawner),
+        Some("doctor") => match tail {
+            [] => doctor::run(&spawner, false),
+            [flag] if flag == "--json" => doctor::run(&spawner, true),
+            _ => Err(io::Error::other("Usage: control doctor [--json]")),
+        },
         Some("discord") => {
             discord_bridge::command(&spawner, rest);
             Ok(())
@@ -445,10 +459,17 @@ fn run_auth(args: &[String], global_allow_lan: bool) -> io::Result<()> {
 
 fn run_config(tail: &[String]) -> io::Result<()> {
     let directory = config::directory().map_err(io::Error::other)?;
-    match tail.first().map(String::as_str) {
-        Some("path") => println!("{}", directory.display()),
-        Some("init") => {
-            let (provider, source_root) = providers::initialization_options(tail.get(1..).unwrap_or(&[]))?;
+    match tail {
+        [cmd] if cmd == "path" => println!("{}", directory.display()),
+        [cmd, flag] if cmd == "path" && flag == "--json" => {
+            let state = config::state_directory().map_err(io::Error::other)?;
+            print_json(&json!({
+                "config": directory.display().to_string(),
+                "state": state.display().to_string(),
+            }))?;
+        }
+        [cmd, rest @ ..] if cmd == "init" => {
+            let (provider, source_root) = providers::initialization_options(rest)?;
             config::initialize(include_bytes!("../assets/discord-access.example.json"))?;
             storage::initialize()?;
             if let Some(source_root) = source_root {
@@ -459,7 +480,11 @@ fn run_config(tail: &[String]) -> io::Result<()> {
             }
             println!("Private node configuration ready in {}", directory.display());
         }
-        _ => return Err(io::Error::other("Use control config init or control config path")),
+        _ => {
+            return Err(io::Error::other(
+                "Use control config init or control config path [--json]",
+            ));
+        }
     }
     Ok(())
 }
@@ -1410,13 +1435,14 @@ runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry 
 limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\n\
 channels bindings [--adapter NAME] | bind CHANNEL_ID --mode post_only|mention_only|respond_all [--chat ID] [--label NAME] [--adapter NAME] | unbind CHANNEL_ID [--adapter NAME]: manage external channel bindings\n\
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\
+tools [--json]: shorthand for control tool --list [--json]\n\
 apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
 lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]: run an ephemeral offline lambda\n\
 policy show | set FILE [--bounds FILE] | clear: inspect or install a verified Control eBPF harness policy\n\
 hooks list | set-lambda NAME ... | remove-lambda NAME | bind CHAT_ID [--pre NAME|none] [--post NAME|none]: manage named hook lambdas and per-chat bindings\n\
 discord --enable: listen to this node's configured DMs\n\
-doctor: offline prerequisites; no model calls\n\
-config init | path: initialize or locate personal configuration\n\
+doctor [--json]: offline prerequisites; no model calls\n\
+config init | path [--json]: initialize or locate personal configuration\n\
 open [--link | --desktop-setup]: sign in to the local website\n\
 browser capture FILE [WIDTH HEIGHT]: offline Nix Firefox capture\n\
 federation help: signed offline lens exchange\n\
@@ -1429,10 +1455,10 @@ package import | revoke | list | show: admit and inspect reusable tool packages\
 claude login | check [--account NAME]: container login or offline tool isolation check\n\
 grok login | check [--account NAME]: the same for Grok Build\n\
 antigravity login | check [--account NAME]: the same for the Antigravity CLI\n\
-accounts list | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\n\
+accounts list [--json] | add BACKEND NAME [--kind K] [--cap N] [--label TEXT] [--disabled] | remove BACKEND NAME | default BACKEND NAME | clear BACKEND NAME: a backend's named accounts (accounts.json)\n\
 config init [--provider codex|claude|grok|antigravity] [--source-root PATH]: initialize private configuration without replacing saved choices\n\
 --bind-discord LABEL ID: bind a configured principal locally\n\
-secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault\n\
+secrets init --recovery-out PATH | add NAME --tier TIER [--replace] | list [--json] | remove NAME | retier NAME --tier TIER | rekey: the encrypted vault\n\
 github configure | add-repo | remove-repo | open-pr | merge | dispatch | allow-checkout: bind GitHub repositories, open or merge PRs, dispatch workflows or authorize checkout\n\
 models list | test | generate | bench | stats | compare: list configured models or inspect local text endpoints\n\
 prune [--delete-chats] [--dry-run]: reclaim orphaned run workspaces, artifacts, checkpoints and history\n\
