@@ -217,6 +217,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 let value = global.connect()?.tool(tool, arguments)?;
                 print_json(&value)
             }
+            Some("issues") => {
+                let (tool, arguments) = parse_github_issues_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
+            Some("issue") => {
+                let (tool, arguments) = parse_github_issue_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
             _ => github::cli(tail),
         },
         Some("package") => {
@@ -1204,6 +1214,84 @@ fn parse_secret_header_spec(raw: &str) -> io::Result<crate::lambdas::SecretHeade
     };
     header_binding.validate()?;
     Ok(header_binding)
+}
+
+fn parse_github_issues_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    use control_context::github::{IssueState, Query, Section};
+    const USAGE: &str = "Usage: control github issues [--state open|closed|all] [--page N]";
+    let mut query = Query {
+        pull_request: None,
+        issue: None,
+        section: Section::Issues,
+        page: 1,
+        state: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--state" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                query.state = Some(
+                    IssueState::parse(raw).ok_or_else(|| io::Error::other("State must be open, closed, or all."))?,
+                );
+                i += 2;
+            }
+            "--page" => {
+                query.page = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other(USAGE))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Page must be an integer in 1..=1000."))?;
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    query.validate().map_err(io::Error::other)?;
+    Ok((
+        "control_github_read",
+        json!({"query": serde_json::to_value(&query).map_err(io::Error::other)?}),
+    ))
+}
+
+fn parse_github_issue_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    use control_context::github::{Query, Section};
+    const USAGE: &str = "Usage: control github issue NUMBER [--comments] [--page N]";
+    let number: u32 = args
+        .first()
+        .ok_or_else(|| io::Error::other(USAGE))?
+        .parse()
+        .map_err(|_| io::Error::other("Issue number must be a positive integer."))?;
+    let mut query = Query {
+        pull_request: None,
+        issue: Some(number),
+        section: Section::Issue,
+        page: 1,
+        state: None,
+    };
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--comments" => {
+                query.section = Section::IssueComments;
+                i += 1;
+            }
+            "--page" => {
+                query.page = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other(USAGE))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Page must be an integer in 1..=1000."))?;
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    query.validate().map_err(io::Error::other)?;
+    Ok((
+        "control_github_read",
+        json!({"query": serde_json::to_value(&query).map_err(io::Error::other)?}),
+    ))
 }
 
 fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {

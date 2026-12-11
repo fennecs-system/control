@@ -31,9 +31,11 @@ impl Api for Mock {
 }
 fn query(section: Section) -> Query {
     Query {
-        pull_request: 17,
+        pull_request: Some(17),
+        issue: None,
         section,
         page: 1,
+        state: None,
     }
 }
 #[test]
@@ -163,5 +165,165 @@ fn ordinary_stale_judge_and_changed_owner_attempts_cannot_inspect() {
     assert!(
         execute(&shared, caller, query(Section::Overview)).is_err(),
         "authorization fails before configuration or credentials are read"
+    );
+    assert!(shared.read(|s| authorize(s, Caller::Operator)).unwrap().is_ok());
+}
+
+#[test]
+fn issues_listing_filters_prs_and_single_issue_reads_stay_bounded_and_scoped() {
+    struct IssueMock {
+        issue: Value,
+        list: Value,
+        comments: Value,
+        paths: RefCell<Vec<String>>,
+    }
+    impl Api for IssueMock {
+        fn request(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<Value> {
+            assert_eq!(method, "GET");
+            assert!(body.is_none());
+            self.paths.borrow_mut().push(path.into());
+            if path.starts_with("/repos/example/project/issues?") {
+                Ok(self.list.clone())
+            } else if path == "/repos/example/project/issues/503" {
+                Ok(self.issue.clone())
+            } else if path.starts_with("/repos/example/project/issues/503/comments?") {
+                Ok(self.comments.clone())
+            } else {
+                Err(io::Error::other(format!("unexpected path {path}")))
+            }
+        }
+    }
+
+    let api = IssueMock {
+        issue: json!({
+            "number": 503,
+            "title": "Pluggable placement",
+            "body": "Details about placement hooks",
+            "state": "open",
+            "state_reason": null,
+            "html_url": "https://github.com/example/project/issues/503",
+            "repository_url": "https://api.github.com/repos/example/project",
+            "comments": 2,
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-02T00:00:00Z",
+            "user": {"login": "alice"},
+            "labels": [{"name": "scheduling"}, {"name": "enhancement"}]
+        }),
+        list: json!([
+            {
+                "number": 503,
+                "title": "Pluggable placement",
+                "body": "Body 503",
+                "state": "open",
+                "html_url": "https://github.com/example/project/issues/503",
+                "comments": 2,
+                "user": {"login": "alice"},
+                "labels": [{"name": "scheduling"}]
+            },
+            {
+                "number": 504,
+                "title": "Actually a PR",
+                "pull_request": {"url": "https://api.github.com/repos/example/project/pulls/504"},
+                "user": {"login": "bob"}
+            }
+        ]),
+        comments: json!([
+            {
+                "id": 99,
+                "body": "Agreed, keep core policy-free",
+                "html_url": "https://github.com/example/project/issues/503#issuecomment-99",
+                "created_at": "2026-12-02T01:00:00Z",
+                "updated_at": "2026-12-02T01:00:00Z",
+                "user": {"login": "bob"}
+            }
+        ]),
+        paths: RefCell::new(Vec::new()),
+    };
+
+    let listed = inspect(
+        &api,
+        "example/project",
+        &Query {
+            pull_request: None,
+            issue: None,
+            section: Section::Issues,
+            page: 1,
+            state: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(listed["state"], "open");
+    assert_eq!(listed["filtered_pull_requests"], 1);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["number"], 503);
+    assert_eq!(listed["items"][0]["labels"], json!(["scheduling"]));
+    assert_eq!(
+        api.paths.borrow()[0],
+        "/repos/example/project/issues?state=open&per_page=10&page=1"
+    );
+
+    let single = inspect(
+        &api,
+        "example/project",
+        &Query {
+            pull_request: None,
+            issue: Some(503),
+            section: Section::Issue,
+            page: 1,
+            state: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(single["issue"], 503);
+    assert_eq!(single["overview"]["title"], "Pluggable placement");
+    assert_eq!(single["overview"]["labels"], json!(["scheduling", "enhancement"]));
+
+    let comments = inspect(
+        &api,
+        "example/project",
+        &Query {
+            pull_request: None,
+            issue: Some(503),
+            section: Section::IssueComments,
+            page: 1,
+            state: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(comments["items"].as_array().unwrap().len(), 1);
+    assert_eq!(comments["items"][0]["author"], "bob");
+
+    // Reject a PR returned when inspecting an issue, and reject a mismatched repository_url.
+    let mut pr_as_issue = api;
+    pr_as_issue.issue["pull_request"] = json!({"url": "https://api.github.com/repos/example/project/pulls/503"});
+    assert!(
+        inspect(
+            &pr_as_issue,
+            "example/project",
+            &Query {
+                pull_request: None,
+                issue: Some(503),
+                section: Section::Issue,
+                page: 1,
+                state: None,
+            },
+        )
+        .is_err()
+    );
+    pr_as_issue.issue.as_object_mut().unwrap().remove("pull_request");
+    pr_as_issue.issue["repository_url"] = json!("https://api.github.com/repos/other/project");
+    assert!(
+        inspect(
+            &pr_as_issue,
+            "example/project",
+            &Query {
+                pull_request: None,
+                issue: Some(503),
+                section: Section::Issue,
+                page: 1,
+                state: None,
+            },
+        )
+        .is_err()
     );
 }

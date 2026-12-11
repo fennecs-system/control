@@ -484,7 +484,7 @@ fn github_mcp_envelopes_are_pinned() {
         ),
         (
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"control_github_read","arguments":{}}}),
-            failure(json!(3), "Expected chat_id and a bounded query"),
+            failure(json!(3), "Expected a bounded query (and optional chat_id)"),
         ),
         (
             json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control_github_open_pr"}}),

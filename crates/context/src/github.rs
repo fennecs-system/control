@@ -1,7 +1,7 @@
 //! Typed GitHub operations shared with the host broker. No credentials.
 use serde::{Deserialize, Serialize};
 
-pub const USAGE: &str = "/github PR [overview|files|comments|reviews|review-comments|checks|statuses] [PAGE]\n/github PR comment|title|body TEXT\n/github PR merge HEAD_SHA [squash|merge|rebase]";
+pub const USAGE: &str = "/github PR [overview|files|comments|reviews|review-comments|checks|statuses] [PAGE]\n/github issues [open|closed|all] [PAGE]\n/github issue N [comments] [PAGE]\n/github PR comment|title|body TEXT\n/github PR merge HEAD_SHA [squash|merge|rebase]";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -120,6 +120,32 @@ impl Command {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    #[default]
+    Open,
+    Closed,
+    All,
+}
+impl IssueState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+            Self::All => "all",
+        }
+    }
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "open" => Some(Self::Open),
+            "closed" => Some(Self::Closed),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Section {
     #[default]
@@ -130,48 +156,136 @@ pub enum Section {
     ReviewComments,
     Checks,
     Statuses,
+    Issues,
+    Issue,
+    IssueComments,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
-    pub pull_request: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u32>,
     #[serde(default)]
     pub section: Section,
     #[serde(default = "first_page")]
     pub page: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<IssueState>,
 }
 fn first_page() -> u16 {
     1
 }
 impl Query {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.pull_request == 0
-            || !(1..=1000).contains(&self.page)
-            || (self.section == Section::Overview && self.page != 1)
-        {
-            return Err("Supply a positive PR number and page 1–1000; overview uses page 1");
+        if !(1..=1000).contains(&self.page) {
+            return Err("Supply page 1–1000");
+        }
+        match self.section {
+            Section::Issues => {
+                if self.pull_request.is_some() || self.issue.is_some() {
+                    return Err("Listing issues does not take pull_request or issue numbers");
+                }
+            }
+            Section::Issue | Section::IssueComments => {
+                if self.pull_request.is_some()
+                    || self.state.is_some()
+                    || !self.issue.is_some_and(|n| n > 0)
+                    || (self.section == Section::Issue && self.page != 1)
+                {
+                    return Err("Supply a positive issue number and page 1–1000; issue overview uses page 1");
+                }
+            }
+            Section::Overview
+            | Section::Files
+            | Section::Comments
+            | Section::Reviews
+            | Section::ReviewComments
+            | Section::Checks
+            | Section::Statuses => {
+                if self.issue.is_some()
+                    || self.state.is_some()
+                    || !self.pull_request.is_some_and(|n| n > 0)
+                    || (self.section == Section::Overview && self.page != 1)
+                {
+                    return Err("Supply a positive PR number and page 1–1000; overview uses page 1");
+                }
+            }
         }
         Ok(())
     }
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         let words = text.split_whitespace().collect::<Vec<_>>();
-        if !(1..=3).contains(&words.len()) {
+        if words.is_empty() || words.len() > 4 {
             return Err(USAGE);
         }
-        let section = match words.get(1).copied().unwrap_or("overview") {
-            "overview" => Section::Overview,
-            "files" => Section::Files,
-            "comments" => Section::Comments,
-            "reviews" => Section::Reviews,
-            "review-comments" => Section::ReviewComments,
-            "checks" => Section::Checks,
-            "statuses" => Section::Statuses,
-            _ => return Err(USAGE),
-        };
-        let query = Self {
-            pull_request: words[0].parse().map_err(|_| USAGE)?,
-            section,
-            page: words.get(2).map_or(Ok(1), |word| word.parse().map_err(|_| USAGE))?,
+        let query = match words[0] {
+            "issues" => {
+                let (state, page) = match words.len() {
+                    1 => (None, 1),
+                    2 => {
+                        if let Some(st) = IssueState::parse(words[1]) {
+                            (Some(st), 1)
+                        } else {
+                            (None, words[1].parse().map_err(|_| USAGE)?)
+                        }
+                    }
+                    3 => (
+                        Some(IssueState::parse(words[1]).ok_or(USAGE)?),
+                        words[2].parse().map_err(|_| USAGE)?,
+                    ),
+                    _ => return Err(USAGE),
+                };
+                Self {
+                    pull_request: None,
+                    issue: None,
+                    section: Section::Issues,
+                    page,
+                    state,
+                }
+            }
+            "issue" => {
+                if !(2..=4).contains(&words.len()) {
+                    return Err(USAGE);
+                }
+                let issue: u32 = words[1].parse().map_err(|_| USAGE)?;
+                let (section, page) = match words.len() {
+                    2 => (Section::Issue, 1),
+                    3 if words[2] == "comments" => (Section::IssueComments, 1),
+                    4 if words[2] == "comments" => (Section::IssueComments, words[3].parse().map_err(|_| USAGE)?),
+                    _ => return Err(USAGE),
+                };
+                Self {
+                    pull_request: None,
+                    issue: Some(issue),
+                    section,
+                    page,
+                    state: None,
+                }
+            }
+            _ => {
+                if words.len() > 3 {
+                    return Err(USAGE);
+                }
+                let section = match words.get(1).copied().unwrap_or("overview") {
+                    "overview" => Section::Overview,
+                    "files" => Section::Files,
+                    "comments" => Section::Comments,
+                    "reviews" => Section::Reviews,
+                    "review-comments" => Section::ReviewComments,
+                    "checks" => Section::Checks,
+                    "statuses" => Section::Statuses,
+                    _ => return Err(USAGE),
+                };
+                Self {
+                    pull_request: Some(words[0].parse().map_err(|_| USAGE)?),
+                    issue: None,
+                    section,
+                    page: words.get(2).map_or(Ok(1), |word| word.parse().map_err(|_| USAGE))?,
+                    state: None,
+                }
+            }
         };
         query.validate()?;
         Ok(query)
