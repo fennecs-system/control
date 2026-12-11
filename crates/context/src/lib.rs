@@ -301,7 +301,7 @@ pub const TOOLS: [Tool; 40] = [
             op("control_github_merge_pr"),
             op("control_github_workflow_dispatch"),
             w("control_github_open_pr", "draft PR"),
-            w("control_github_read", "read PR, reviews, checks"),
+            w("control_github_read", "read PR, issues, checks"),
             w("control_github_write", "comment, edit or merge"),
         ],
         execution: "Rust credential broker / GitHub API",

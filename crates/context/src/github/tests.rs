@@ -53,12 +53,54 @@ fn terminal_queries_are_bounded_and_cannot_name_repositories_or_urls() {
     assert_eq!(
         Query::parse("170").unwrap(),
         Query {
-            pull_request: 170,
+            pull_request: Some(170),
+            issue: None,
             section: Section::Overview,
-            page: 1
+            page: 1,
+            state: None,
         }
     );
     assert_eq!(Query::parse("170 checks 2").unwrap().page, 2);
+    assert_eq!(
+        Query::parse("issues").unwrap(),
+        Query {
+            pull_request: None,
+            issue: None,
+            section: Section::Issues,
+            page: 1,
+            state: None,
+        }
+    );
+    assert_eq!(
+        Query::parse("issues closed 2").unwrap(),
+        Query {
+            pull_request: None,
+            issue: None,
+            section: Section::Issues,
+            page: 2,
+            state: Some(IssueState::Closed),
+        }
+    );
+    assert_eq!(
+        Query::parse("issue 503").unwrap(),
+        Query {
+            pull_request: None,
+            issue: Some(503),
+            section: Section::Issue,
+            page: 1,
+            state: None,
+        }
+    );
+    assert_eq!(
+        Query::parse("issue 503 comments 2").unwrap(),
+        Query {
+            pull_request: None,
+            issue: Some(503),
+            section: Section::IssueComments,
+            page: 2,
+            state: None,
+        }
+    );
     for text in [
         "",
         "0",
@@ -69,13 +111,47 @@ fn terminal_queries_are_bounded_and_cannot_name_repositories_or_urls() {
         "owner/repo/170",
         "https://github.com/a/b/pull/170",
         "170 checks 1 extra",
+        "issues bogus",
+        "issues open 0",
+        "issues open 1001",
+        "issue",
+        "issue 0",
+        "issue 503 2",
+        "issue 503 comments 0",
+        "issue 503 comments 1 extra",
     ] {
         assert!(Query::parse(text).is_err(), "{text}");
     }
     for value in [
         serde_json::json!({"pull_request":170,"url":"https://example.com"}),
         serde_json::json!({"pull_request":170,"section":"merge"}),
+        serde_json::json!({"section":"issues","state":"invalid"}),
     ] {
         assert!(serde_json::from_value::<Query>(value).is_err());
+    }
+    for bad in [
+        Query {
+            pull_request: Some(1),
+            issue: None,
+            section: Section::Issues,
+            page: 1,
+            state: None,
+        },
+        Query {
+            pull_request: None,
+            issue: Some(1),
+            section: Section::Overview,
+            page: 1,
+            state: None,
+        },
+        Query {
+            pull_request: None,
+            issue: Some(503),
+            section: Section::Issue,
+            page: 2,
+            state: None,
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
     }
 }

@@ -217,6 +217,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 let value = global.connect()?.tool(tool, arguments)?;
                 print_json(&value)
             }
+            Some("issues") => {
+                let (tool, arguments) = parse_github_issues_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
+            Some("issue") => {
+                let (tool, arguments) = parse_github_issue_command(&tail[1..])?;
+                let value = global.connect()?.tool(tool, arguments)?;
+                print_json(&value)
+            }
             _ => github::cli(tail),
         },
         Some("package") => {
@@ -1204,6 +1214,90 @@ fn parse_secret_header_spec(raw: &str) -> io::Result<crate::lambdas::SecretHeade
     };
     header_binding.validate()?;
     Ok(header_binding)
+}
+
+fn parse_github_issues_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control github issues [--state open|closed|all] [--page N]";
+    let mut query = serde_json::Map::new();
+    query.insert("section".into(), json!("issues"));
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--state" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                if !matches!(raw.as_str(), "open" | "closed" | "all") {
+                    return Err(io::Error::other("State must be open, closed, or all."));
+                }
+                query.insert("state".into(), json!(raw));
+                i += 2;
+            }
+            "--page" => {
+                let page: u16 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other(USAGE))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Page must be an integer in 1..=1000."))?;
+                if !(1..=1000).contains(&page) {
+                    return Err(io::Error::other("Page must be an integer in 1..=1000."));
+                }
+                query.insert("page".into(), json!(page));
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    Ok(("control_github_read", json!({"query": Value::Object(query)})))
+}
+
+fn parse_github_issue_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control github issue NUMBER [--comments] [--page N]";
+    let number: u32 = args
+        .first()
+        .ok_or_else(|| io::Error::other(USAGE))?
+        .parse()
+        .map_err(|_| io::Error::other("Issue number must be a positive integer."))?;
+    if number == 0 {
+        return Err(io::Error::other("Issue number must be a positive integer."));
+    }
+    let mut comments = false;
+    let mut page: Option<u16> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--comments" => {
+                comments = true;
+                i += 1;
+            }
+            "--page" => {
+                let p: u16 = args
+                    .get(i + 1)
+                    .ok_or_else(|| io::Error::other(USAGE))?
+                    .parse()
+                    .map_err(|_| io::Error::other("Page must be an integer in 1..=1000."))?;
+                if !(1..=1000).contains(&p) {
+                    return Err(io::Error::other("Page must be an integer in 1..=1000."));
+                }
+                page = Some(p);
+                i += 2;
+            }
+            _ => return Err(io::Error::other(USAGE)),
+        }
+    }
+    if !comments && page.is_some_and(|p| p != 1) {
+        return Err(io::Error::other(
+            "Issue overview uses page 1; pass --comments to page comments.",
+        ));
+    }
+    let mut query = serde_json::Map::new();
+    query.insert(
+        "section".into(),
+        json!(if comments { "issue-comments" } else { "issue" }),
+    );
+    query.insert("issue".into(), json!(number));
+    if let Some(p) = page {
+        query.insert("page".into(), json!(p));
+    }
+    Ok(("control_github_read", json!({"query": Value::Object(query)})))
 }
 
 fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
