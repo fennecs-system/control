@@ -8,13 +8,13 @@ use std::{
 };
 
 static PLAYGROUND: Mutex<()> = Mutex::new(());
-pub fn definitions() -> Vec<Value> {
+pub fn operator_definitions() -> Vec<Value> {
     vec![
         crate::rust_bench::definition(),
         crate::solver::definition(),
         crate::model_calls::tool::definition(),
         crate::graph_search::definition(),
-        crate::lambdas::definition(),
+        crate::lambdas::operator_definition(),
         search::definition(),
         json!({
             "name": "control_rust_run",

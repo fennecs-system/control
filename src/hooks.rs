@@ -55,6 +55,10 @@ pub struct NamedLambda {
     pub memory_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<crate::web_access::Origin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_headers: Vec<crate::lambdas::SecretHeader>,
 }
 
 impl NamedLambda {
@@ -68,15 +72,52 @@ impl NamedLambda {
         }
     }
 
-    fn summary(&self) -> Value {
-        json!({
+    pub(crate) fn summary(&self) -> Value {
+        let mut obj = json!({
             "name": self.name,
             "runtime": self.runtime.as_str(),
             "timeout_seconds": self.timeout_seconds,
             "memory_mb": self.memory_mb.unwrap_or_else(|| u64::from(self.runtime.default_memory_mb())),
             "code_bytes": self.code.len(),
             "description": self.description,
-        })
+        });
+        if !self.allowed_origins.is_empty() {
+            obj["allowed_origins"] = json!(
+                self.allowed_origins
+                    .iter()
+                    .map(crate::web_access::Origin::as_str)
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !self.secret_headers.is_empty() {
+            obj["secret_headers"] = json!(
+                self.secret_headers
+                    .iter()
+                    .map(crate::lambdas::SecretHeader::operator_summary)
+                    .collect::<Vec<_>>()
+            );
+        }
+        obj
+    }
+
+    /// Model-visible metadata for `control_lambda_run list_named=true`: never
+    /// reveals source code or vault secret header bindings.
+    pub(crate) fn worker_summary(&self) -> Value {
+        let mut obj = json!({
+            "name": self.name,
+            "runtime": self.runtime.as_str(),
+            "timeout_seconds": self.timeout_seconds,
+            "description": self.description,
+        });
+        if !self.allowed_origins.is_empty() {
+            obj["allowed_origins"] = json!(
+                self.allowed_origins
+                    .iter()
+                    .map(crate::web_access::Origin::as_str)
+                    .collect::<Vec<_>>()
+            );
+        }
+        obj
     }
 }
 
@@ -255,6 +296,10 @@ struct LambdaSetArgs {
     memory_mb: Option<u64>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    allowed_origins: Vec<String>,
+    #[serde(default)]
+    secret_headers: Vec<crate::lambdas::SecretHeader>,
 }
 
 pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effects), Cow<'static, str>> {
@@ -322,6 +367,9 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
     .validate()
     .map_err(|err| Cow::Owned(err.to_string()))?;
 
+    let network = crate::lambdas::NetworkPolicy::validate(&input.allowed_origins, input.secret_headers)
+        .map_err(|err| Cow::Owned(err.to_string()))?;
+
     if !state.hooks.lambdas.contains_key(&input.name) && state.hooks.lambdas.len() >= MAX_NAMED_LAMBDAS {
         return Err(Cow::Owned(format!(
             "Named lambda limit reached ({MAX_NAMED_LAMBDAS}); remove an unused lambda first."
@@ -334,6 +382,8 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
         timeout_seconds: validated.timeout_seconds,
         memory_mb: input.memory_mb,
         description,
+        allowed_origins: network.allowed_origins,
+        secret_headers: network.secret_headers,
     };
     let summary = stored.summary();
     state.hooks.lambdas.insert(input.name, stored);

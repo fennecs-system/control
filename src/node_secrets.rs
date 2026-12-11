@@ -186,6 +186,56 @@ impl NodeSecrets {
         }
     }
 
+    /// Reads an Everyday or Standard vault secret by name inside a zeroizing
+    /// closure. Guarded secrets require per-use hardware approval and are refused.
+    pub(crate) fn with_secret<T>(
+        &self,
+        name: &control_secrets::SecretName,
+        use_secret: impl FnOnce(&control_secrets::Secret) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        use control_secrets::{Tier, Unlock};
+        let store = self.store().ok_or_else(|| {
+            std::io::Error::other("Secrets vault is unavailable. Open /secrets to initialize or recover it.")
+        })?;
+        let tier = store
+            .list()
+            .map_err(std::io::Error::other)?
+            .into_iter()
+            .find(|(entry_name, _)| entry_name == name)
+            .map(|(_, entry)| entry.tier)
+            .ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "Vault secret '{}' was not found. Add it at /github or /secrets.",
+                    name.as_str()
+                ))
+            })?;
+        let now = UnixSeconds(crate::config::unix_seconds());
+        match tier {
+            Tier::Everyday => {
+                let (outcome, _) = store
+                    .with_secret(name, Unlock::Everyday, now, use_secret)
+                    .map_err(std::io::Error::other)?;
+                outcome
+            }
+            Tier::Standard => {
+                let (outcome, _) = self
+                    .with_standard(now, |store, session| {
+                        store.with_secret(name, Unlock::Standard(session), now, use_secret)
+                    })
+                    .map_err(|err| match err {
+                        Error::Locked => std::io::Error::other(
+                            "Secrets vault is locked for Standard secrets. Unlock it on /github or /secrets first.",
+                        ),
+                        other => std::io::Error::other(other),
+                    })?;
+                outcome
+            }
+            Tier::Guarded => Err(std::io::Error::other(
+                "Guarded vault secrets require per-use hardware approval; store this credential in Everyday or Standard tier.",
+            )),
+        }
+    }
+
     /// Sweep expired in-memory keys on the server's existing maintenance tick.
     pub(crate) fn expire(&self, now: UnixSeconds) {
         self.open.lock().unwrap_or_else(PoisonError::into_inner).expire(now);

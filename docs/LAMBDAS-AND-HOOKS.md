@@ -60,7 +60,45 @@ these ceilings:
 ```sh
 control lambda run --runtime sh --code 'cat' --input '{"x":1}'
 control lambda run --runtime python --code @transform.py --input @payload.json --timeout 15
+control lambda run --list-named
+control lambda run --named ocr-ingest --input @doc.json
 ```
+
+### Host-brokered lambda networking (vault-free containers)
+
+Lambda containers always stay `--network none` with zero credentials and no
+host network interface. When a lambda needs outbound HTTP(S) (for example,
+news ingest or calling an OCR API):
+
+1. The operator registers a named lambda with an explicit allowlist of public
+   HTTP(S) origins (`allowed_origins`) and optional host-injected vault auth
+   headers (`secret_headers`):
+
+```sh
+control hooks set-lambda ocr-ingest \
+  --runtime python --code @ocr.py \
+  --allow-origin https://api.mistral.ai \
+  --secret-header 'https://api.mistral.ai|Authorization=mistral-api-key|Bearer '
+```
+
+2. Models can list registered named lambdas (`control_lambda_run {"list_named": true}`,
+   returning only `name`, `runtime`, `description`, and `allowed_origins` — never
+   source code or vault secret references) and invoke them by name
+   (`control_lambda_run {"named": "ocr-ingest", "input": {...}}`). Inline worker
+   lambdas may also pass `origins` limited strictly to public origins already
+   approved for that chat via `WebOrigin` grants (with zero secret headers).
+3. Inside the container, `$CONTROL_HTTP_DIR` (`/run/control-http`) is mounted
+   when origins are configured, and `$CONTROL_HTTP_ORIGINS` lists the allowed
+   origins. The lambda writes `req-<id>.json` (atomically via rename from
+   `.tmp`):
+   `{"method":"POST","url":"https://api.mistral.ai/v1/ocr","headers":{...},"body":"..."}`
+   (or `"body_base64"` for binary uploads) and reads `res-<id>.json`:
+   `{"ok":true,"status":200,"headers":{...},"body":"...","body_base64":null,"truncated":false}`.
+4. The host broker enforces public unicast DNS resolution (blocking loopback,
+   RFC1918 LAN, link-local metadata, and private IPv6), validates every redirect
+   hop against `allowed_origins`, injects bound vault headers strictly on exact
+   origin matches (stripping them on cross-origin redirects), and bounds calls
+   to 16 requests per run (1 MiB request body / 2 MiB response body).
 
 - **Workflow IR (`control-program`):** `NodeKind::Lambda` embeds the same
   runtime, timeout and memory bounds inside typed port-graph workflows alongside

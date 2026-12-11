@@ -106,6 +106,13 @@ impl Grant {
         self.chat == chat && &self.actor == actor && lease_valid && self.origin.0 == url.origin().ascii_serialization()
     }
 }
+pub(crate) fn permits_origin(state: &State, chat: &str, actor: &Actor, origin: &Origin, time: u64) -> bool {
+    let Ok(url) = Url::parse(origin.as_str()) else {
+        return false;
+    };
+    state.web_grants.iter().any(|g| g.permits(chat, actor, &url, time))
+}
+
 /// Each grant as a connection of its chat to the origin's host, for the Bots
 /// page's flows.
 pub(crate) fn flow_facts(grants: &[Grant]) -> impl Iterator<Item = crate::bots::flows::Fact> + '_ {
@@ -122,7 +129,7 @@ pub(crate) fn flow_facts(grants: &[Grant]) -> impl Iterator<Item = crate::bots::
         at: Some(crate::design::UnixSeconds(grant.issued)),
     })
 }
-fn checked_url(value: &str) -> io::Result<Url> {
+pub(crate) fn checked_url(value: &str) -> io::Result<Url> {
     if value.len() > 2048 || value.chars().any(char::is_control) {
         return Err(io::Error::other("Invalid URL"));
     }
@@ -204,7 +211,7 @@ pub(crate) fn public_ip(ip: IpAddr) -> bool {
         }
     }
 }
-fn addresses(url: &Url, resolved: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
+pub(crate) fn addresses(url: &Url, resolved: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
     let port = url
         .port_or_known_default()
         .ok_or_else(|| io::Error::other("Missing port"))?;

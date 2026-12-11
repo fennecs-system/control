@@ -2648,12 +2648,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Run a bounded, offline, credential-free ephemeral snippet (sh, python, node, or rust) in a read-only-root throwaway Nix container. JSON input is delivered on stdin; stdout is returned as text and parsed as json when valid JSON. Consumes zero persistent service memory reservations. python and node require the Full worker image; sh and rust run on Lite and Full.",
+      "description": "Run a bounded ephemeral snippet (sh, python, node, or rust) or an operator-registered named lambda in a read-only-root, --network none throwaway Nix container. JSON input is delivered on stdin; stdout is returned as text and parsed as json when valid JSON. When allowed origins are configured, outbound HTTP(S) runs through the host broker at $CONTROL_HTTP_DIR (/run/control-http) with public-IP checks and host-only auth header injection. Pass list_named=true to list registered named lambdas.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "code": {
-            "description": "Source code to execute. Reads JSON input from stdin; write JSON or text to stdout.",
+            "description": "Inline source code to execute. Reads JSON input from stdin; write JSON or text to stdout.",
             "maxLength": 32768,
             "minLength": 1,
             "type": "string"
@@ -2661,14 +2661,33 @@
           "input": {
             "description": "Optional JSON payload passed to the lambda on stdin (defaults to null; max 256 KiB)."
           },
+          "list_named": {
+            "description": "When true, return operator-registered named lambdas (name, runtime, description, allowed_origins) without running a container.",
+            "type": "boolean"
+          },
           "memory_mb": {
             "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib).",
             "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
+          "named": {
+            "description": "Invoke an operator-registered named lambda (inherits its operator-defined code, allowed_origins, and host-injected auth headers).",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "origins": {
+            "description": "Optional allowlist of public HTTP(S) origins reachable through the host HTTP mailbox ($CONTROL_HTTP_DIR=/run/control-http) while the container remains --network none. Workers may only name origins already approved for this chat.",
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "runtime": {
-            "description": "Execution runtime inside the offline container.",
+            "description": "Execution runtime inside the container (required for inline code).",
             "enum": [
               "sh",
               "python",
@@ -2677,6 +2696,40 @@
             ],
             "type": "string"
           },
+          "secret_headers": {
+            "description": "Operator-only host-injected vault secret headers bound to exact allowed origins (never exposed to containers or models).",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "header": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "origin": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "prefix": {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                "secret": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "origin",
+                "header",
+                "secret"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "timeout_seconds": {
             "default": 15,
             "maximum": 60,
@@ -2684,10 +2737,6 @@
             "type": "integer"
           }
         },
-        "required": [
-          "runtime",
-          "code"
-        ],
         "type": "object"
       },
       "name": "control_lambda_run"
@@ -4044,6 +4093,15 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "allowed_origins": {
+            "description": "Public HTTP(S) origins this named lambda may reach via the host HTTP broker ($CONTROL_HTTP_DIR=/run/control-http).",
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "code": {
             "maxLength": 32768,
             "type": [
@@ -4073,6 +4131,40 @@
               "rust"
             ],
             "type": "string"
+          },
+          "secret_headers": {
+            "description": "Host-injected vault secret headers bound to exact allowed origins (never exposed to models or containers).",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "header": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "origin": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "prefix": {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                "secret": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "origin",
+                "header",
+                "secret"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
           },
           "timeout_seconds": {
             "maximum": 60,
@@ -4631,12 +4723,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Run a bounded, offline, credential-free ephemeral snippet (sh, python, node, or rust) in a read-only-root throwaway Nix container. JSON input is delivered on stdin; stdout is returned as text and parsed as json when valid JSON. Consumes zero persistent service memory reservations. python and node require the Full worker image; sh and rust run on Lite and Full.",
+      "description": "Run a bounded ephemeral snippet (sh, python, node, or rust) or an operator-registered named lambda in a read-only-root, --network none throwaway Nix container. JSON input is delivered on stdin; stdout is returned as text and parsed as json when valid JSON. When allowed origins are configured, outbound HTTP(S) runs through the host broker at $CONTROL_HTTP_DIR (/run/control-http) with public-IP checks and host-only auth header injection. Pass list_named=true to list registered named lambdas.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "code": {
-            "description": "Source code to execute. Reads JSON input from stdin; write JSON or text to stdout.",
+            "description": "Inline source code to execute. Reads JSON input from stdin; write JSON or text to stdout.",
             "maxLength": 32768,
             "minLength": 1,
             "type": "string"
@@ -4644,14 +4736,33 @@
           "input": {
             "description": "Optional JSON payload passed to the lambda on stdin (defaults to null; max 256 KiB)."
           },
+          "list_named": {
+            "description": "When true, return operator-registered named lambdas (name, runtime, description, allowed_origins) without running a container.",
+            "type": "boolean"
+          },
           "memory_mb": {
             "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib).",
             "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
+          "named": {
+            "description": "Invoke an operator-registered named lambda (inherits its operator-defined code, allowed_origins, and host-injected auth headers).",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "origins": {
+            "description": "Optional allowlist of public HTTP(S) origins reachable through the host HTTP mailbox ($CONTROL_HTTP_DIR=/run/control-http) while the container remains --network none. Workers may only name origins already approved for this chat.",
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "runtime": {
-            "description": "Execution runtime inside the offline container.",
+            "description": "Execution runtime inside the container (required for inline code).",
             "enum": [
               "sh",
               "python",
@@ -4667,10 +4778,6 @@
             "type": "integer"
           }
         },
-        "required": [
-          "runtime",
-          "code"
-        ],
         "type": "object"
       },
       "name": "control_lambda_run"

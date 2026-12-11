@@ -200,7 +200,11 @@ fn unlocked(
             if !acknowledged || version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Embedded)
             } else {
-                let result = crate::toolbox::call(shared.integrations(), spawner, name, call.arguments);
+                let result = if name == crate::lambdas::TOOL_NAME {
+                    crate::lambdas::call_operator(shared, spawner, call.arguments)
+                } else {
+                    crate::toolbox::call(shared.integrations(), spawner, name, call.arguments)
+                };
                 (
                     Ok(control_mcp::reply(id, crate::toolbox::result(result))),
                     Policy::Embedded,
