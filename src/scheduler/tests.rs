@@ -67,7 +67,7 @@ fn private_limits_are_validated_and_do_not_come_from_saved_runtime_state() {
     let directory = crate::test_support::scratch("control-limits");
     std::fs::create_dir(&directory).unwrap();
     let file = directory.join("execution.json");
-    assert_eq!(load_limits_in(&file, None).unwrap().max_parallel_runs, 3);
+    assert_eq!(load_limits_in(&file, None).unwrap().max_parallel_runs, 16);
     assert_eq!(load_limits_in(&file, None).unwrap().max_agents_per_root, 64);
     assert_eq!(load_limits_in(&file, None).unwrap().max_pending_agent_intents, 256);
     assert_eq!(load_limits_in(&file, None).unwrap().advisor_stall_turns, 24);
@@ -168,7 +168,7 @@ fn private_limits_are_validated_and_do_not_come_from_saved_runtime_state() {
     assert!(load_limits_in(&file, None).is_err());
     let restored: Runtime =
         serde_json::from_value(serde_json::json!({"execution":{"max_parallel_runs":1000}})).unwrap();
-    assert_eq!(restored.execution.max_parallel_runs, 3);
+    assert_eq!(restored.execution.max_parallel_runs, 16);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

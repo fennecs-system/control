@@ -68,7 +68,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_parallel_runs: 3,
+            max_parallel_runs: 16,
             max_agents_per_root: 64,
             max_pending_agent_intents: 256,
             max_advisors_per_root: 3,

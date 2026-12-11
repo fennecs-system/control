@@ -583,8 +583,14 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
     }) {
         adjusted.push(format!("ignored unknown disposition field {unknown}"));
     }
+    let continuation_enabled = crate::bots::continuation_enabled(state, chat);
     match kind {
-        "continue" => return Ok(Disposition::Continue),
+        "continue" => {
+            if !continuation_enabled {
+                adjusted.push("continuation is off for this chat (not an approved persistent bot): disposition continue will not automatically schedule another turn; this chat stays idle until a human message, spawned child completion, or urgent lead message arrives".into());
+            }
+            return Ok(Disposition::Continue);
+        }
         "done" => return Ok(Disposition::Done),
         "wait" => {}
         _ => return Err(err(HANDOFF_SHAPE)),
@@ -613,9 +619,13 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
         }
     };
     let recheck_seconds = recheck_seconds.filter(|_| {
-        let timers = crate::bots::offered_for(state, chat, crate::bots::TIMER_TOOL);
+        let timers = continuation_enabled && crate::bots::offered_for(state, chat, crate::bots::TIMER_TOOL);
         if !timers {
-            adjusted.push("recheck_seconds dropped: this team did not select the timers gene, so the wait is for events only (messages, claims, and a routine's notifications or exit still wake you)".into());
+            if !continuation_enabled {
+                adjusted.push("recheck_seconds dropped: continuation is off for this chat (not an approved persistent bot), so timers, room posts, claims, and non-urgent messages will not wake it".into());
+            } else {
+                adjusted.push("recheck_seconds dropped: this team did not select the timers gene, so the wait is for events only (messages, claims, and a routine's notifications or exit still wake you)".into());
+            }
         }
         timers
     });
@@ -634,6 +644,9 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
     let requested: Vec<String> = match &value["topics"] {
         Value::Null => {
             adjusted.push("wait named no topics: waiting on every current subscription".into());
+            if !continuation_enabled {
+                adjusted.push("continuation is off for this chat (not an approved persistent bot): wait topics will not automatically wake this chat; it only wakes on a human message, spawned child completion, operator port/grant decision, or urgent lead message".into());
+            }
             return Ok(Disposition::Wait {
                 topics: everything(),
                 recheck_seconds,
@@ -644,7 +657,7 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
         _ => return Err(err(HANDOFF_SHAPE)),
     };
     let mut topics: Vec<String> = Vec::new();
-    let (mut resolved, mut awaited) = (false, false);
+    let (mut resolved, mut awaited, mut non_bot_claim) = (false, false, false);
     for raw in &requested {
         let topic = raw.trim();
         let add = |topic: String, topics: &mut Vec<String>| {
@@ -656,7 +669,12 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
         // published before the wait is admitted still releases it.
         if let Some(name) = topic.strip_prefix("claim:") {
             match crate::rooms::claims::wait_topic(state, chat, name) {
-                Ok(topic) => add(topic, &mut topics),
+                Ok(topic) => {
+                    if !continuation_enabled {
+                        non_bot_claim = true;
+                    }
+                    add(topic, &mut topics);
+                }
                 Err(message) if message.contains("already resolved") => {
                     resolved = true;
                     adjusted.push(format!("{message} Recorded continue instead of waiting."));
@@ -728,7 +746,7 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
     if resolved {
         // Only a free-running chat starts a successor for a recorded continue;
         // elsewhere nothing would wake this chat, so keep the turn going.
-        if !crate::bots::continuation_enabled(state, chat) {
+        if !continuation_enabled {
             let decided: Vec<&str> = adjusted
                 .iter()
                 .filter_map(|a| a.strip_suffix(" Recorded continue instead of waiting."))
@@ -739,6 +757,14 @@ fn disposition(state: &State, chat: &str, value: Value, adjusted: &mut Vec<Strin
             )));
         }
         return Ok(Disposition::Continue);
+    }
+    if non_bot_claim && !awaited {
+        return Err(err(format!(
+            "claim: wait topics require an approved persistent bot (continuation is off for this chat, so a claim resolution would never wake it). Keep working in this turn, or hand off with disposition done (spawned children wake their parent automatically when they finish). {OPERATOR_FIX}."
+        )));
+    }
+    if !continuation_enabled && !awaited {
+        adjusted.push("continuation is off for this chat (not an approved persistent bot): wait topics will not automatically wake this chat; it only wakes on a human message, spawned child completion, operator port/grant decision, or urgent lead message".into());
     }
     if !requested.is_empty() && topics.is_empty() && !awaited {
         adjusted.push("no named topic matched a current subscription: waiting on every current subscription".into());

@@ -77,6 +77,10 @@ pub struct Sent {
     /// exact same feedback even if the recipient later wakes or changes waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recipient_waiting_on: Option<Vec<String>>,
+    /// True when this retained non-urgent message reached an idle non-bot
+    /// recipient (no active run and no bot wait topics).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) recipient_idle: bool,
 }
 fn is_zero(value: &u64) -> bool {
     *value == 0
@@ -94,7 +98,15 @@ fn waiting_hint(topics: &[String]) -> String {
 impl From<&Sent> for MessageResult {
     fn from(sent: &Sent) -> Self {
         let peer = sent.peer_cursor.is_some();
-        let hint = sent.recipient_waiting_on.as_deref().map(waiting_hint);
+        let hint = sent.recipient_waiting_on.as_deref().map(waiting_hint).or_else(|| {
+            sent.recipient_idle.then(|| {
+                if sent.digest {
+                    "Recipient is idle and not a persistent bot; this non-urgent message will wait for a delayed digest instead of waking it immediately. Resend with urgent: true to wake it now.".to_owned()
+                } else {
+                    "Recipient is idle and not a persistent bot, so this retained peer message will NOT wake it on its own; coordinate via your lead or wait for the operator if it needs another turn.".to_owned()
+                }
+            })
+        });
         Self {
             chat_id: sent.chat.clone(),
             run_id: sent.run.clone(),
@@ -833,7 +845,13 @@ pub(crate) fn plan(
         reply: String::new(),
     };
     let urgent = call.urgent || asked;
+    let recipient_active = state
+        .runs
+        .iter()
+        .any(|run| run.chat_id.as_deref() == Some(session.id.as_str()) && run.status.is_active());
     let recipient_waiting_on = recipient_waiting_on(&state, session, retained_only, urgent, advisor);
+    let recipient_idle =
+        retained_only && !urgent && !advisor && !bot && !recipient_active && recipient_waiting_on.is_none();
     let receipt = Sent {
         key,
         origin: attempt.run.into(),
@@ -849,6 +867,7 @@ pub(crate) fn plan(
         digest: ((descendant && !call.urgent) || advisor) && !bot,
         at_ms: 0,
         recipient_waiting_on,
+        recipient_idle,
     };
     let result = MessageResult::from(&receipt);
     Ok(Decision::Deliver(Box::new(Delivery {

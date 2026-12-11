@@ -234,6 +234,26 @@ pub(crate) fn diff_open_child(directory: &fs::File, name: &std::ffi::OsStr) -> i
     }
     Ok(unsafe { fs::File::from_raw_fd(fd) })
 }
+/// Opens one directory component beneath a pinned parent descriptor without
+/// following symlinks.
+pub(crate) fn open_directory(directory: &fs::File, name: &std::ffi::OsStr) -> io::Result<fs::File> {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    };
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| io::Error::other("Invalid directory name"))?;
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
 pub(crate) fn diff_directory_names(directory: &fs::File) -> io::Result<Vec<std::ffi::OsString>> {
     directory_names(directory, Some(2050))
 }

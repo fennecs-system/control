@@ -317,6 +317,7 @@ fn connections_appear_in_the_bots_graph_with_obstacle_avoiding_arrows() {
         digest: false,
         at_ms: 0,
         recipient_waiting_on: None,
+        recipient_idle: false,
     });
     crate::web_access::grant_origin(
         &mut state,

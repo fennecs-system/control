@@ -69,6 +69,15 @@ fn completions_are_coalesced_and_do_not_keep_enqueuing_while_a_callback_waits() 
     reconcile(&mut state, |_| Ok(())).unwrap();
     assert_eq!(state.runtime.runs.len(), 5);
     assert_eq!(state.runtime.runs[0].spawns[0].completions.len(), 2);
+    let first_cb = &state.runtime.runs[4].objective;
+    assert!(
+        first_cb.contains("Still running in this batch")
+            && first_cb.contains(state.runtime.runs[3].id().as_str())
+            && !first_cb
+                .contains("does not ask you to restart the original task, spawn more agents, or apply child edits")
+            && first_cb.contains("section=summary/files/file/stage"),
+        "{first_cb}"
+    );
     state.runtime.runs[3].status = RunStatus::Failed;
     reconcile(&mut state, |_| panic!("Coalesce behind pending callback")).unwrap();
     state.runtime.runs[4].status = RunStatus::Completed;

@@ -348,3 +348,119 @@ fn child_continuations_are_followed_but_forged_cross_chat_chains_are_denied() {
     s.runtime.runs[3].chat_id = s.runtime.runs[0].chat_id.clone();
     assert!(prepare(&s, "resumed", json!({"child":"child","section":"summary"})).is_err());
 }
+
+#[test]
+fn stage_copies_verified_child_files_into_exclusive_workspace_folder_and_fails_closed() {
+    let store = Store::new();
+    let mut s = fixture();
+    let caller_ws = store.0.join("caller-workspace");
+    fs::create_dir(&caller_ws).unwrap();
+    // Give the active `resumed` run a writable attempt.
+    s.runtime.runs[2].attempts.push(Attempt {
+        workspace_id: Some("resumed-attempt-1".into()),
+        status: crate::usage::AttemptStatus::Running,
+        ..Attempt::default()
+    });
+    let big = "export const row = 42;\n".repeat(2200); // > 50 KB
+    let bin = b"\0PNG\r\n\x1a\nbinary-payload";
+    store.publish(
+        "parent-attempt-1",
+        &[("same.txt", b"unchanged"), ("src/models.js", b"old")],
+    );
+    store.publish(
+        "child-attempt-1",
+        &[
+            ("same.txt", b"unchanged"),
+            ("src/models.js", big.as_bytes()),
+            ("assets/icon.bin", bin),
+        ],
+    );
+
+    let stage_with = |s: &State, ws: &Path, args: Value| -> Result<Value, &'static str> {
+        let mut plan = prepare(s, "resumed", args)?;
+        plan.stage_workspace = Some(ws.to_path_buf());
+        execute_with(
+            plan,
+            |id| artifacts::manifest_in(&store.0.join("artifacts"), id),
+            |manifest, path| artifacts::read_in(&store.0.join("artifacts"), manifest, path),
+        )
+    };
+
+    // Default stage copies only added/modified files (including large & binary files), skipping unchanged.
+    let res = stage_with(&s, &caller_ws, json!({"child":"child","section":"stage"})).unwrap();
+    assert_eq!(res["directory"], "/workspace/.control-child-child");
+    assert_eq!(res["total_files"], 2);
+    let staged_root = caller_ws.join(".control-child-child");
+    assert_eq!(fs::read_to_string(staged_root.join("src/models.js")).unwrap(), big);
+    assert_eq!(fs::read(staged_root.join("assets/icon.bin")).unwrap(), bin);
+    assert!(!staged_root.join("same.txt").exists());
+
+    // Exclusive creation: re-staging while .control-child-child exists fails closed.
+    let err = stage_with(&s, &caller_ws, json!({"child":"child","section":"stage"})).unwrap_err();
+    assert!(err.contains("already staged"), "{err}");
+
+    // Explicit paths stages only requested files into a fresh workspace.
+    fs::remove_dir_all(&staged_root).unwrap();
+    let res = stage_with(
+        &s,
+        &caller_ws,
+        json!({"child":"child","section":"stage","paths":["same.txt"]}),
+    )
+    .unwrap();
+    assert_eq!(res["total_files"], 1);
+    assert_eq!(fs::read_to_string(staged_root.join("same.txt")).unwrap(), "unchanged");
+    assert!(!staged_root.join("src/models.js").exists());
+
+    // Symlink workspace root fails closed (O_NOFOLLOW).
+    let link_ws = store.0.join("symlink-workspace");
+    std::os::unix::fs::symlink(&caller_ws, &link_ws).unwrap();
+    assert!(stage_with(&s, &link_ws, json!({"child":"child","section":"stage"})).is_err());
+
+    // Invalid paths, judges, review_only, and non-stage paths fail closed.
+    for bad in [
+        json!({"child":"child","section":"stage","paths":[]}),
+        json!({"child":"child","section":"stage","paths":["../escape.txt"]}),
+        json!({"child":"child","section":"stage","paths":[".env"]}),
+        json!({"child":"child","section":"files","paths":["same.txt"]}),
+    ] {
+        assert!(prepare(&s, "resumed", bad).is_err());
+    }
+    s.runtime.runs[2].attempts[0].review_only = true;
+    assert!(prepare(&s, "resumed", json!({"child":"child","section":"stage"})).is_err());
+    s.runtime.runs[2].attempts[0].review_only = false;
+    s.runtime.runs[2].persona.as_mut().unwrap().role = Role::Judge;
+    assert!(prepare(&s, "resumed", json!({"child":"child","section":"stage"})).is_err());
+
+    // Fault injection: a write failure after the first file cleans up the
+    // temporary staging directory, leaves no partial final directory behind,
+    // and allows a subsequent retry to succeed cleanly.
+    let retry_ws = store.0.join("retry-workspace");
+    fs::create_dir(&retry_ws).unwrap();
+    let payloads = vec![
+        ("a/first.txt", "sha1", b"one".to_vec()),
+        ("b/second.txt", "sha2", b"two".to_vec()),
+    ];
+    let mut calls = 0usize;
+    let err = stage_into_workspace_with(&retry_ws, ".control-child-child", &payloads, |file, bytes| {
+        calls += 1;
+        if calls == 2 {
+            return Err(io::Error::other("injected disk full"));
+        }
+        file.write_all(bytes)
+    })
+    .unwrap_err();
+    assert!(err.contains("write staged child file"), "{err}");
+    assert!(
+        fs::read_dir(&retry_ws).unwrap().next().is_none(),
+        "failed staging must leave neither partial final dir nor temp dir behind"
+    );
+    stage_into_workspace(&retry_ws, ".control-child-child", &payloads).unwrap();
+    assert_eq!(
+        fs::read_to_string(retry_ws.join(".control-child-child/a/first.txt")).unwrap(),
+        "one"
+    );
+    assert_eq!(
+        fs::read_to_string(retry_ws.join(".control-child-child/b/second.txt")).unwrap(),
+        "two"
+    );
+}
