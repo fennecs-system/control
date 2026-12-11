@@ -353,7 +353,29 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "code": {"type": ["string", "null"], "maxLength": crate::lambdas::MAX_CODE_BYTES},
                     "timeout_seconds": {"type": "integer", "minimum": crate::lambdas::MIN_TIMEOUT_SECONDS, "maximum": crate::lambdas::MAX_TIMEOUT_SECONDS},
                     "memory_mb": {"type": "integer", "minimum": crate::lambdas::MIN_SCRIPT_MEMORY_MB, "maximum": crate::lambdas::MAX_MEMORY_MB},
-                    "description": {"type": "string", "maxLength": crate::hooks::MAX_DESCRIPTION_CHARS}
+                    "description": {"type": "string", "maxLength": crate::hooks::MAX_DESCRIPTION_CHARS},
+                    "allowed_origins": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 256},
+                        "maxItems": crate::lambdas::MAX_ALLOWED_ORIGINS,
+                        "description": "Public HTTP(S) origins this named lambda may reach via the host HTTP broker ($CONTROL_HTTP_DIR=/run/control-http)."
+                    },
+                    "secret_headers": {
+                        "type": "array",
+                        "maxItems": crate::lambdas::MAX_SECRET_HEADERS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "origin": {"type": "string", "maxLength": 256},
+                                "header": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "secret": {"type": "string", "minLength": 1, "maxLength": 128},
+                                "prefix": {"type": "string", "maxLength": 64}
+                            },
+                            "required": ["origin", "header", "secret"],
+                            "additionalProperties": false
+                        },
+                        "description": "Host-injected vault secret headers bound to exact allowed origins (never exposed to models or containers)."
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false

@@ -55,6 +55,10 @@ pub struct NamedLambda {
     pub memory_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<crate::web_access::Origin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_headers: Vec<crate::lambdas::SecretHeader>,
 }
 
 impl NamedLambda {
@@ -68,15 +72,52 @@ impl NamedLambda {
         }
     }
 
-    fn summary(&self) -> Value {
-        json!({
+    pub(crate) fn summary(&self) -> Value {
+        let mut obj = json!({
             "name": self.name,
             "runtime": self.runtime.as_str(),
             "timeout_seconds": self.timeout_seconds,
             "memory_mb": self.memory_mb.unwrap_or_else(|| u64::from(self.runtime.default_memory_mb())),
             "code_bytes": self.code.len(),
             "description": self.description,
-        })
+        });
+        if !self.allowed_origins.is_empty() {
+            obj["allowed_origins"] = json!(
+                self.allowed_origins
+                    .iter()
+                    .map(crate::web_access::Origin::as_str)
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !self.secret_headers.is_empty() {
+            obj["secret_headers"] = json!(
+                self.secret_headers
+                    .iter()
+                    .map(crate::lambdas::SecretHeader::operator_summary)
+                    .collect::<Vec<_>>()
+            );
+        }
+        obj
+    }
+
+    /// Model-visible metadata for `control_lambda_run list_named=true`: never
+    /// reveals source code or vault secret header bindings.
+    pub(crate) fn worker_summary(&self) -> Value {
+        let mut obj = json!({
+            "name": self.name,
+            "runtime": self.runtime.as_str(),
+            "timeout_seconds": self.timeout_seconds,
+            "description": self.description,
+        });
+        if !self.allowed_origins.is_empty() {
+            obj["allowed_origins"] = json!(
+                self.allowed_origins
+                    .iter()
+                    .map(crate::web_access::Origin::as_str)
+                    .collect::<Vec<_>>()
+            );
+        }
+        obj
     }
 }
 
@@ -255,6 +296,10 @@ struct LambdaSetArgs {
     memory_mb: Option<u64>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    allowed_origins: Vec<String>,
+    #[serde(default)]
+    secret_headers: Vec<crate::lambdas::SecretHeader>,
 }
 
 pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effects), Cow<'static, str>> {
@@ -322,6 +367,9 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
     .validate()
     .map_err(|err| Cow::Owned(err.to_string()))?;
 
+    let network = crate::lambdas::NetworkPolicy::validate(&input.allowed_origins, input.secret_headers)
+        .map_err(|err| Cow::Owned(err.to_string()))?;
+
     if !state.hooks.lambdas.contains_key(&input.name) && state.hooks.lambdas.len() >= MAX_NAMED_LAMBDAS {
         return Err(Cow::Owned(format!(
             "Named lambda limit reached ({MAX_NAMED_LAMBDAS}); remove an unused lambda first."
@@ -334,6 +382,8 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
         timeout_seconds: validated.timeout_seconds,
         memory_mb: input.memory_mb,
         description,
+        allowed_origins: network.allowed_origins,
+        secret_headers: network.secret_headers,
     };
     let summary = stored.summary();
     state.hooks.lambdas.insert(input.name, stored);
@@ -839,7 +889,7 @@ pub struct PostTurnDecision {
 
 pub(crate) struct PreTurnPlan {
     pub policy: Option<PolicyPreTurn>,
-    pub lambda: Option<(String, ValidatedLambda)>,
+    pub lambda: Option<(String, ValidatedLambda, crate::lambdas::NetworkPolicy)>,
 }
 
 pub(crate) struct PreTurnOutcome {
@@ -856,6 +906,7 @@ pub(crate) struct PreTurnOutcome {
 pub(crate) struct PostTurnPlan {
     pub name: String,
     pub lambda: ValidatedLambda,
+    pub network: crate::lambdas::NetworkPolicy,
 }
 
 fn format_target_selector(backend: Backend, account: &str, model: &str) -> String {
@@ -1135,7 +1186,12 @@ pub(crate) fn plan_pre_turn(
                 build_pre_turn_input(state, run_id, attempt, attempt_index, crate::config::unix_seconds())?;
             let input = serde_json::to_value(input_struct).ok()?;
             let validated = named.to_request(input).validate().ok()?;
-            Some((named.name.clone(), validated))
+            let network = crate::lambdas::NetworkPolicy {
+                allowed_origins: named.allowed_origins.clone(),
+                secret_headers: named.secret_headers.clone(),
+                grant_scope: None,
+            };
+            Some((named.name.clone(), validated, network))
         });
     if policy.is_none() && lambda.is_none() {
         return None;
@@ -1143,7 +1199,12 @@ pub(crate) fn plan_pre_turn(
     Some(PreTurnPlan { policy, lambda })
 }
 
-pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PreTurnPlan) -> PreTurnOutcome {
+pub(crate) fn run_pre_turn(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    shared: &crate::store::Store,
+    plan: PreTurnPlan,
+) -> PreTurnOutcome {
     let policy_target = plan.policy.as_ref().and_then(|p| p.target.clone());
     let effort = plan.policy.as_ref().map(|p| p.effort);
     let mut model_selector = None;
@@ -1167,9 +1228,11 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
         ));
     }
 
-    if let Some((name, validated)) = plan.lambda {
+    if let Some((name, validated, network)) = plan.lambda {
+        let net = (!network.is_empty()).then(|| (Some(shared.clone()), network));
         match crate::runtime::worker_image() {
-            Some(image) => match crate::lambdas::run_with_isolation(spawner, isolation, &image, validated) {
+            Some(image) => match crate::lambdas::run_with_isolation_network(spawner, isolation, &image, validated, net)
+            {
                 Ok(res) if res.ok => {
                     if let Some(json_val) = res.json {
                         match serde_json::from_value::<PreTurnDecision>(json_val) {
@@ -1286,13 +1349,24 @@ pub(crate) fn plan_post_turn(
     })
     .ok()?;
     let validated = named.to_request(input).validate().ok()?;
+    let network = crate::lambdas::NetworkPolicy {
+        allowed_origins: named.allowed_origins.clone(),
+        secret_headers: named.secret_headers.clone(),
+        grant_scope: None,
+    };
     Some(PostTurnPlan {
         name: named.name.clone(),
         lambda: validated,
+        network,
     })
 }
 
-pub(crate) fn run_post_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PostTurnPlan) -> Activity {
+pub(crate) fn run_post_turn(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    shared: &crate::store::Store,
+    plan: PostTurnPlan,
+) -> Activity {
     let name = plan.name;
     let Some(image) = crate::runtime::worker_image() else {
         return Activity {
@@ -1303,7 +1377,8 @@ pub(crate) fn run_post_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: 
             status: "failed".into(),
         };
     };
-    match crate::lambdas::run_with_isolation(spawner, isolation, &image, plan.lambda) {
+    let net = (!plan.network.is_empty()).then(|| (Some(shared.clone()), plan.network));
+    match crate::lambdas::run_with_isolation_network(spawner, isolation, &image, plan.lambda, net) {
         Ok(res) if res.ok => {
             if let Some(json_val) = res.json {
                 match serde_json::from_value::<PostTurnDecision>(json_val) {
@@ -1760,7 +1835,7 @@ mod tests {
 
         // Node default pre_turn resolves automatically for chats without a per-chat binding.
         let planned = plan_pre_turn(&state, &child_run, &attempt, 1).unwrap();
-        assert_eq!(planned.lambda.as_ref().map(|(n, _)| n.as_str()), Some("router"));
+        assert_eq!(planned.lambda.as_ref().map(|(n, _, _)| n.as_str()), Some("router"));
 
         // Clear defaults and verify cleanup succeeds.
         let (_, _) = defaults_set(&mut state, &json!({"pre_turn": null, "signal_room": null})).unwrap();

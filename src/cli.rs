@@ -1186,19 +1186,51 @@ fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, V
     Ok(("control_github_workflow_dispatch", Value::Object(map)))
 }
 
+fn parse_secret_header_spec(raw: &str) -> io::Result<crate::lambdas::SecretHeader> {
+    // Syntax: ORIGIN|HEADER=SECRET[|PREFIX] (pipe avoids ambiguity with https:// and ports).
+    let mut parts = raw.splitn(3, '|');
+    let origin_str = parts.next().map(str::trim).unwrap_or("");
+    let binding = parts.next().unwrap_or("");
+    let prefix = parts.next().unwrap_or("").to_owned();
+    let (header, secret) = binding
+        .split_once('=')
+        .ok_or_else(|| io::Error::other("Expected --secret-header 'ORIGIN|HEADER=SECRET[|PREFIX]'"))?;
+    let origin = crate::web_access::Origin::try_from(origin_str.to_owned()).map_err(io::Error::other)?;
+    let header_binding = crate::lambdas::SecretHeader {
+        origin,
+        header: header.trim().to_owned(),
+        secret: secret.trim().to_owned(),
+        prefix,
+    };
+    header_binding.validate()?;
+    Ok(header_binding)
+}
+
 fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
-    const USAGE: &str = "Usage: control lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]";
+    const USAGE: &str = "Usage: control lambda run (--list-named | --named NAME | --runtime sh|python|node|rust --code CODE|@FILE) [--input JSON|@FILE] [--timeout S] [--memory-mb M] [--allow-origin ORIGIN]... [--secret-header 'ORIGIN|HEADER=SECRET[|PREFIX]']...";
     if args.first().map(String::as_str) != Some("run") {
         return Err(io::Error::other(USAGE));
     }
+    let mut list_named = false;
+    let mut named: Option<String> = None;
     let mut runtime: Option<crate::lambdas::Runtime> = None;
     let mut code: Option<String> = None;
     let mut input: Option<Value> = None;
     let mut timeout_seconds: Option<u64> = None;
     let mut memory_mb: Option<u64> = None;
+    let mut origins: Vec<String> = Vec::new();
+    let mut secret_headers: Vec<crate::lambdas::SecretHeader> = Vec::new();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--list-named" => {
+                list_named = true;
+                i += 1;
+            }
+            "--named" => {
+                named = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone());
+                i += 2;
+            }
             "--runtime" => {
                 let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
                 runtime = Some(
@@ -1255,14 +1287,56 @@ fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                 memory_mb = Some(v);
                 i += 2;
             }
+            "--allow-origin" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                origins.push(raw.clone());
+                i += 2;
+            }
+            "--secret-header" => {
+                let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                secret_headers.push(parse_secret_header_spec(raw)?);
+                i += 2;
+            }
             _ => return Err(io::Error::other(USAGE)),
         }
     }
-    let runtime = runtime.ok_or_else(|| io::Error::other(USAGE))?;
-    let code = code.ok_or_else(|| io::Error::other(USAGE))?;
     let mut map = serde_json::Map::new();
-    map.insert("runtime".into(), json!(runtime.as_str()));
-    map.insert("code".into(), json!(code));
+    if list_named {
+        if named.is_some()
+            || runtime.is_some()
+            || code.is_some()
+            || input.is_some()
+            || !origins.is_empty()
+            || !secret_headers.is_empty()
+        {
+            return Err(io::Error::other(USAGE));
+        }
+        map.insert("list_named".into(), json!(true));
+        return Ok((crate::lambdas::TOOL_NAME, Value::Object(map)));
+    }
+    if let Some(name) = named {
+        if runtime.is_some() || code.is_some() || !origins.is_empty() || !secret_headers.is_empty() {
+            return Err(io::Error::other(USAGE));
+        }
+        map.insert("named".into(), json!(name));
+    } else {
+        let runtime = runtime.ok_or_else(|| io::Error::other(USAGE))?;
+        let code = code.ok_or_else(|| io::Error::other(USAGE))?;
+        if !origins.is_empty() || !secret_headers.is_empty() {
+            crate::lambdas::NetworkPolicy::validate(&origins, secret_headers.clone())?;
+        }
+        map.insert("runtime".into(), json!(runtime.as_str()));
+        map.insert("code".into(), json!(code));
+        if !origins.is_empty() {
+            map.insert("origins".into(), json!(origins));
+        }
+        if !secret_headers.is_empty() {
+            map.insert(
+                "secret_headers".into(),
+                serde_json::to_value(&secret_headers).map_err(io::Error::other)?,
+            );
+        }
+    }
     if let Some(input) = input {
         map.insert("input".into(), input);
     }
@@ -1310,7 +1384,7 @@ fn parse_policy_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 }
 
 fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
-    const USAGE: &str = "Usage: control hooks list | set-lambda NAME --runtime R --code CODE|@FILE [--timeout S] [--memory-mb M] [--description TEXT] | remove-lambda NAME | defaults [--pre NAME|none] [--post NAME|none] [--signal-room ROOM|none] | bind CHAT_ID [--pre NAME|none] [--post NAME|none]";
+    const USAGE: &str = "Usage: control hooks list | set-lambda NAME --runtime R --code CODE|@FILE [--timeout S] [--memory-mb M] [--description TEXT] [--allow-origin ORIGIN]... [--secret-header 'ORIGIN|HEADER=SECRET[|PREFIX]']... | remove-lambda NAME | defaults [--pre NAME|none] [--post NAME|none] [--signal-room ROOM|none] | bind CHAT_ID [--pre NAME|none] [--post NAME|none]";
     match args.first().map(String::as_str) {
         None | Some("list") if args.len() <= 1 => Ok(("control_hooks_list", json!({}))),
         Some("remove-lambda") => {
@@ -1330,6 +1404,8 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                 .ok_or_else(|| io::Error::other(USAGE))?;
             let mut map = serde_json::Map::new();
             map.insert("name".into(), json!(name));
+            let mut origins: Vec<String> = Vec::new();
+            let mut secret_headers: Vec<crate::lambdas::SecretHeader> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -1377,11 +1453,33 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                         map.insert("description".into(), json!(v));
                         i += 2;
                     }
+                    "--allow-origin" => {
+                        let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        origins.push(raw.clone());
+                        i += 2;
+                    }
+                    "--secret-header" => {
+                        let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        secret_headers.push(parse_secret_header_spec(raw)?);
+                        i += 2;
+                    }
                     _ => return Err(io::Error::other(USAGE)),
                 }
             }
             if !map.contains_key("runtime") || !map.contains_key("code") {
                 return Err(io::Error::other(USAGE));
+            }
+            if !origins.is_empty() || !secret_headers.is_empty() {
+                crate::lambdas::NetworkPolicy::validate(&origins, secret_headers.clone())?;
+            }
+            if !origins.is_empty() {
+                map.insert("allowed_origins".into(), json!(origins));
+            }
+            if !secret_headers.is_empty() {
+                map.insert(
+                    "secret_headers".into(),
+                    serde_json::to_value(&secret_headers).map_err(io::Error::other)?,
+                );
             }
             Ok(("control_hooks_lambda_set", Value::Object(map)))
         }

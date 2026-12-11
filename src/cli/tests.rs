@@ -526,3 +526,62 @@ fn hooks_defaults_cli_parser_maps_to_canonical_mcp_tool() {
     assert!(parse_hooks_command(&words(&["defaults", "--pre"])).is_err());
     assert!(parse_hooks_command(&words(&["defaults", "--bogus", "x"])).is_err());
 }
+
+#[test]
+fn lambda_and_hooks_networking_cli_parsers_validate_origins_and_secret_headers() {
+    assert_eq!(
+        parse_lambda_command(&words(&["run", "--list-named"])).unwrap(),
+        ("control_lambda_run", json!({"list_named": true}))
+    );
+    assert_eq!(
+        parse_lambda_command(&words(&["run", "--named", "ocr-ingest", "--input", r#"{"page":1}"#])).unwrap(),
+        (
+            "control_lambda_run",
+            json!({"named": "ocr-ingest", "input": {"page": 1}})
+        )
+    );
+    assert_eq!(
+        parse_hooks_command(&words(&[
+            "set-lambda",
+            "ocr-ingest",
+            "--runtime",
+            "python",
+            "--code",
+            "print(1)",
+            "--allow-origin",
+            "https://api.example.com",
+            "--secret-header",
+            "https://api.example.com|Authorization=ocr-key|Bearer ",
+        ]))
+        .unwrap(),
+        (
+            "control_hooks_lambda_set",
+            json!({
+                "name": "ocr-ingest",
+                "runtime": "python",
+                "code": "print(1)",
+                "allowed_origins": ["https://api.example.com"],
+                "secret_headers": [{
+                    "origin": "https://api.example.com",
+                    "header": "Authorization",
+                    "secret": "ocr-key",
+                    "prefix": "Bearer ",
+                }],
+            })
+        )
+    );
+    // Secret header without matching --allow-origin is rejected upfront.
+    assert!(
+        parse_hooks_command(&words(&[
+            "set-lambda",
+            "bad",
+            "--runtime",
+            "sh",
+            "--code",
+            "true",
+            "--secret-header",
+            "https://api.example.com|Authorization=ocr-key|Bearer ",
+        ]))
+        .is_err()
+    );
+}

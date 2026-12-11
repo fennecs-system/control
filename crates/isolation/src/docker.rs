@@ -139,6 +139,13 @@ fn arguments(mode: Mode, spec: &RunSpec) -> io::Result<Vec<String>> {
         joined("--memory", limits.memory.map(size)),
         joined("--memory-swap", limits.memory_swap.map(size)),
         joined("--cpus", limits.cpus),
+        limits
+            .file_size
+            .map(|limit| {
+                let bytes = limit.bytes();
+                pair("--ulimit", &format!("fsize={bytes}:{bytes}"))
+            })
+            .unwrap_or_default(),
         logs(&spec.logs),
         spec.tmpfs.iter().flat_map(|fs| pair("--tmpfs", &tmpfs(fs))).collect(),
         spec.disk

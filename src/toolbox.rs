@@ -8,13 +8,13 @@ use std::{
 };
 
 static PLAYGROUND: Mutex<()> = Mutex::new(());
-pub fn definitions() -> Vec<Value> {
+pub fn operator_definitions() -> Vec<Value> {
     vec![
         crate::rust_bench::definition(),
         crate::solver::definition(),
         crate::model_calls::tool::definition(),
         crate::graph_search::definition(),
-        crate::lambdas::definition(),
+        crate::lambdas::operator_definition(),
         search::definition(),
         json!({
             "name": "control_rust_run",
@@ -134,6 +134,7 @@ pub(crate) fn playground_mode(
             stdout_bytes: 65536,
             stderr_bytes: None,
             unavailable: "Could not start the Nix playground",
+            abort: None,
         },
     )?;
     let (bytes, truncated, status) = (finished.stdout, finished.stdout_truncated, finished.status);

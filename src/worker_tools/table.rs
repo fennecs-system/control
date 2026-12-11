@@ -154,6 +154,8 @@ fn table() -> HashMap<&'static str, Entry> {
                 Handler::External(&MODEL_GENERATE)
             } else if name == crate::toolbox::search::NAME {
                 Handler::External(&WEB_SEARCH)
+            } else if name == crate::lambdas::TOOL_NAME {
+                Handler::External(&LAMBDA_RUN)
             } else {
                 Handler::Pure(toolbox)
             };
@@ -427,6 +429,14 @@ static WEB_SEARCH: External<String> = External {
             &run,
             call.arguments,
         ))
+    },
+};
+static LAMBDA_RUN: External<crate::lambdas::PreparedLambda> = External {
+    prepare: |state, caller, call| {
+        crate::lambdas::prepare_worker(state, caller.run(state), call.arguments).map_err(Refusal::from)
+    },
+    run: |prepared, shared, call| {
+        crate::toolbox::result(crate::lambdas::execute_prepared(call.spawner, shared, prepared))
     },
 };
 /// Checked against the chat's grants under the lock; after release Google is

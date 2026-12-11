@@ -7,10 +7,10 @@
 //! aggregate in-flight RAM pool and concurrency ceiling ([`Budget`]) plus
 //! per-container hard cgroup limits.
 
-use crate::worker_profile::Profile;
+use crate::{State, runtime::Run, store::Store, worker_profile::Profile};
 use control_effect::spawn::Spawner;
 use control_isolation::{
-    Access, Exec, Input as ContainerInput, Isolation, Limits, Network, RunSpec, Size, Tmpfs, User,
+    Access, Exec, Input as ContainerInput, Isolation, Limits, Mount, Network, RunSpec, Size, Source, Tmpfs, User,
 };
 pub use control_program::{
     DEFAULT_LAMBDA_TIMEOUT_SECONDS, DEFAULT_MAX_LAMBDA_MEMORY_MB, LambdaRuntime as Runtime, MAX_LAMBDA_MEMORY_MB,
@@ -20,11 +20,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io,
+    path::Path,
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub(crate) mod http_broker;
+pub use http_broker::{
+    CONTAINER_HTTP_DIR, CONTAINER_HTTP_REQ_FILE, CONTAINER_HTTP_RES_DIR, MAX_ALLOWED_ORIGINS, MAX_REQUEST_FILE_BYTES,
+    MAX_SECRET_HEADERS, NetworkPolicy, SecretHeader, validate_origins,
 };
 
 pub const TOOL_NAME: &str = "control_lambda_run";
@@ -268,52 +275,131 @@ impl Drop for LambdaGuard<'_> {
 }
 
 pub fn definition() -> Value {
+    definition_for(false)
+}
+
+pub fn operator_definition() -> Value {
+    definition_for(true)
+}
+
+fn definition_for(operator: bool) -> Value {
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "list_named".into(),
+        json!({
+            "type": "boolean",
+            "description": "When true, return operator-registered named lambdas (name, runtime, description, allowed_origins) without running a container."
+        }),
+    );
+    properties.insert(
+        "named".into(),
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Invoke an operator-registered named lambda (inherits its operator-defined code, allowed_origins, and host-injected auth headers)."
+        }),
+    );
+    properties.insert(
+        "runtime".into(),
+        json!({
+            "type": "string",
+            "enum": ["sh", "python", "node", "rust"],
+            "description": "Execution runtime inside the container (required for inline code)."
+        }),
+    );
+    properties.insert(
+        "code".into(),
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_CODE_BYTES,
+            "description": "Inline source code to execute. Reads JSON input from stdin; write JSON or text to stdout."
+        }),
+    );
+    properties.insert(
+        "input".into(),
+        json!({
+            "description": "Optional JSON payload passed to the lambda on stdin (defaults to null; max 256 KiB)."
+        }),
+    );
+    properties.insert(
+        "timeout_seconds".into(),
+        json!({
+            "type": "integer",
+            "minimum": MIN_TIMEOUT_SECONDS,
+            "maximum": MAX_TIMEOUT_SECONDS,
+            "default": DEFAULT_TIMEOUT_SECONDS
+        }),
+    );
+    properties.insert(
+        "memory_mb".into(),
+        json!({
+            "type": "integer",
+            "minimum": MIN_SCRIPT_MEMORY_MB,
+            "maximum": MAX_MEMORY_MB,
+            "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib)."
+        }),
+    );
+    properties.insert(
+        "origins".into(),
+        json!({
+            "type": "array",
+            "items": {"type": "string", "maxLength": 256},
+            "maxItems": MAX_ALLOWED_ORIGINS,
+            "description": "Optional allowlist of public HTTP(S) origins reachable through the host HTTP mailbox ($CONTROL_HTTP_DIR=/run/control-http) while the container remains --network none. Workers may only name origins already approved for this chat."
+        }),
+    );
+    if operator {
+        properties.insert(
+            "secret_headers".into(),
+            json!({
+                "type": "array",
+                "maxItems": MAX_SECRET_HEADERS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "origin": {"type": "string", "maxLength": 256},
+                        "header": {"type": "string", "minLength": 1, "maxLength": 64},
+                        "secret": {"type": "string", "minLength": 1, "maxLength": 128},
+                        "prefix": {"type": "string", "maxLength": 64}
+                    },
+                    "required": ["origin", "header", "secret"],
+                    "additionalProperties": false
+                },
+                "description": "Operator-only host-injected vault secret headers bound to exact allowed origins (never exposed to containers or models)."
+            }),
+        );
+    }
     json!({
         "name": TOOL_NAME,
         "description": concat!(
-            "Run a bounded, offline, credential-free ephemeral snippet (sh, python, node, or rust) in a ",
-            "read-only-root throwaway Nix container. JSON input is delivered on stdin; stdout is returned as text ",
-            "and parsed as json when valid JSON. Consumes zero persistent service memory reservations. ",
-            "python and node require the Full worker image; sh and rust run on Lite and Full."
+            "Run a bounded ephemeral snippet (sh, python, node, or rust) or an operator-registered named lambda in a ",
+            "read-only-root, --network none throwaway Nix container. JSON input is delivered on stdin; stdout is returned ",
+            "as text and parsed as json when valid JSON. When allowed origins are configured, outbound HTTP(S) runs ",
+            "through the host broker at $CONTROL_HTTP_DIR (/run/control-http) with public-IP checks and host-only auth ",
+            "header injection. Pass list_named=true to list registered named lambdas."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "runtime": {
-                    "type": "string",
-                    "enum": ["sh", "python", "node", "rust"],
-                    "description": "Execution runtime inside the offline container."
-                },
-                "code": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_CODE_BYTES,
-                    "description": "Source code to execute. Reads JSON input from stdin; write JSON or text to stdout."
-                },
-                "input": {
-                    "description": "Optional JSON payload passed to the lambda on stdin (defaults to null; max 256 KiB)."
-                },
-                "timeout_seconds": {
-                    "type": "integer",
-                    "minimum": MIN_TIMEOUT_SECONDS,
-                    "maximum": MAX_TIMEOUT_SECONDS,
-                    "default": DEFAULT_TIMEOUT_SECONDS
-                },
-                "memory_mb": {
-                    "type": "integer",
-                    "minimum": MIN_SCRIPT_MEMORY_MB,
-                    "maximum": MAX_MEMORY_MB,
-                    "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib)."
-                }
-            },
-            "required": ["runtime", "code"],
+            "properties": Value::Object(properties),
             "additionalProperties": false
         },
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
     })
 }
 
+#[cfg(test)]
 pub fn container_spec(name: &str, image: &str, lambda: &ValidatedLambda) -> RunSpec {
+    container_spec_with_http(name, image, lambda, None)
+}
+
+pub(crate) fn container_spec_with_http(
+    name: &str,
+    image: &str,
+    lambda: &ValidatedLambda,
+    http: Option<(&Path, &Path, &NetworkPolicy)>,
+) -> RunSpec {
     let tmpfs_exec = match lambda.runtime {
         Runtime::Rust => Exec::Allow,
         Runtime::Sh | Runtime::Python | Runtime::Node => Exec::Deny,
@@ -343,6 +429,32 @@ pub fn container_spec(name: &str, image: &str, lambda: &ValidatedLambda) -> RunS
     })
     .env("HOME", "/tmp");
 
+    if let Some((req_file, res_dir, policy)) = http {
+        // Kernel-enforced RLIMIT_FSIZE bounds the single writable host-mounted
+        // req.json file even while an HTTP request is in flight. Rust needs room
+        // for compiled binary output in /tmp; host broker still enforces
+        // MAX_REQUEST_FILE_BYTES on req.json and aborts if exceeded.
+        spec.limits.file_size = Some(match lambda.runtime {
+            Runtime::Rust => Size::Mib(32),
+            Runtime::Sh | Runtime::Python | Runtime::Node => Size::Bytes(MAX_REQUEST_FILE_BYTES as u64),
+        });
+        spec.mounts.push(Mount {
+            source: Source::Bind(req_file.to_path_buf()),
+            target: CONTAINER_HTTP_REQ_FILE.into(),
+            access: Access::ReadWrite,
+        });
+        spec.mounts.push(Mount {
+            source: Source::Bind(res_dir.to_path_buf()),
+            target: CONTAINER_HTTP_RES_DIR.into(),
+            access: Access::ReadOnly,
+        });
+        spec = spec
+            .env("CONTROL_HTTP_DIR", CONTAINER_HTTP_DIR)
+            .env("CONTROL_HTTP_REQ_FILE", CONTAINER_HTTP_REQ_FILE)
+            .env("CONTROL_HTTP_RES_DIR", CONTAINER_HTTP_RES_DIR)
+            .env("CONTROL_HTTP_ORIGINS", &policy.origins_csv());
+    }
+
     spec = match lambda.runtime {
         Runtime::Sh => spec.args(["bash", "-e", "-u", "-o", "pipefail", "-c", lambda.code.as_str()]),
         Runtime::Python => spec.args(["python3", "-I", "-c", lambda.code.as_str()]),
@@ -350,6 +462,244 @@ pub fn container_spec(name: &str, image: &str, lambda: &ValidatedLambda) -> RunS
         Runtime::Rust => spec.args(["sh", "-c", RUST_BOOTSTRAP, "lambda", lambda.code.as_str()]),
     };
     spec
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerLambdaCall {
+    #[serde(default)]
+    list_named: bool,
+    #[serde(default)]
+    named: Option<String>,
+    #[serde(default)]
+    runtime: Option<Runtime>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    input: Value,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+    #[serde(default)]
+    memory_mb: Option<u64>,
+    #[serde(default)]
+    origins: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorLambdaCall {
+    #[serde(default)]
+    list_named: bool,
+    #[serde(default)]
+    named: Option<String>,
+    #[serde(default)]
+    runtime: Option<Runtime>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    input: Value,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+    #[serde(default)]
+    memory_mb: Option<u64>,
+    #[serde(default)]
+    origins: Vec<String>,
+    #[serde(default)]
+    secret_headers: Vec<SecretHeader>,
+}
+
+pub(crate) enum PreparedLambda {
+    ListNamed(Vec<Value>),
+    Run {
+        lambda: ValidatedLambda,
+        policy: NetworkPolicy,
+    },
+}
+
+pub(crate) fn prepare_worker(state: &State, run: &Run, args: &Value) -> Result<PreparedLambda, String> {
+    let call: WorkerLambdaCall = serde_json::from_value(args.clone())
+        .map_err(|err| format!("Invalid lambda request (expected list_named, named, or runtime+code): {err}"))?;
+    if call.list_named {
+        if call.named.is_some() || call.runtime.is_some() || call.code.is_some() || !call.origins.is_empty() {
+            return Err("list_named cannot be combined with named, runtime, code, or origins.".into());
+        }
+        let entries = state
+            .hooks
+            .lambdas
+            .values()
+            .map(crate::hooks::NamedLambda::worker_summary)
+            .collect();
+        return Ok(PreparedLambda::ListNamed(entries));
+    }
+    if let Some(name) = call.named.as_deref() {
+        if call.runtime.is_some() || call.code.is_some() || !call.origins.is_empty() {
+            return Err("Invoking a named lambda cannot override runtime, code, or origins.".into());
+        }
+        let stored =
+            state.hooks.lambdas.get(name).ok_or_else(|| {
+                format!("Unknown named lambda '{name}'; pass list_named=true to see available lambdas.")
+            })?;
+        let timeout = call
+            .timeout_seconds
+            .map(|t| t.min(stored.timeout_seconds))
+            .unwrap_or(stored.timeout_seconds);
+        let max_mem = stored
+            .memory_mb
+            .unwrap_or_else(|| u64::from(stored.runtime.default_memory_mb()));
+        let memory_mb = call.memory_mb.map(|m| m.min(max_mem)).or(stored.memory_mb);
+        let validated = LambdaRequest {
+            runtime: stored.runtime,
+            code: stored.code.clone(),
+            input: call.input,
+            timeout_seconds: Some(timeout),
+            memory_mb,
+        }
+        .validate()
+        .map_err(|e| e.to_string())?;
+        let policy = NetworkPolicy {
+            allowed_origins: stored.allowed_origins.clone(),
+            secret_headers: stored.secret_headers.clone(),
+            grant_scope: None,
+        };
+        return Ok(PreparedLambda::Run {
+            lambda: validated,
+            policy,
+        });
+    }
+    let (Some(runtime), Some(code)) = (call.runtime, call.code) else {
+        return Err("Specify list_named=true, named, or both runtime and code.".into());
+    };
+    let origins = validate_origins(&call.origins).map_err(|e| e.to_string())?;
+    let grant_scope = if origins.is_empty() {
+        None
+    } else {
+        let chat = run
+            .chat_id
+            .as_deref()
+            .ok_or("A chat is required for networked lambdas.")?;
+        let now = crate::config::unix_seconds();
+        for origin in &origins {
+            if !crate::web_access::permits_origin(state, chat, &run.actor, origin, now) {
+                return Err(format!(
+                    "Origin {} is not approved for this chat; request approval via control_web_fetch or ask the operator to register a named lambda.",
+                    origin.as_str()
+                ));
+            }
+        }
+        Some((chat.to_owned(), run.actor.clone()))
+    };
+    let validated = LambdaRequest {
+        runtime,
+        code,
+        input: call.input,
+        timeout_seconds: call.timeout_seconds,
+        memory_mb: call.memory_mb,
+    }
+    .validate()
+    .map_err(|e| e.to_string())?;
+    Ok(PreparedLambda::Run {
+        lambda: validated,
+        policy: NetworkPolicy {
+            allowed_origins: origins,
+            secret_headers: Vec::new(),
+            grant_scope,
+        },
+    })
+}
+
+pub(crate) fn execute_prepared(spawner: &Spawner, shared: &Store, prepared: PreparedLambda) -> io::Result<Value> {
+    match prepared {
+        PreparedLambda::ListNamed(lambdas) => Ok(json!({"named_lambdas": lambdas})),
+        PreparedLambda::Run { lambda, policy } => {
+            if crate::shutdown::requested() {
+                return Err(io::Error::other("Control is stopping; lambda was not started."));
+            }
+            let image = crate::runtime::worker_image()
+                .ok_or_else(|| io::Error::other("No pinned Nix development image configured"))?;
+            let network = (!policy.is_empty()).then(|| (Some(shared.clone()), policy));
+            let result = run_with_isolation_network(spawner, crate::engine::isolation(), &image, lambda, network)?;
+            serde_json::to_value(result).map_err(io::Error::other)
+        }
+    }
+}
+
+pub(crate) fn call_operator(shared: &Store, spawner: &Spawner, args: &Value) -> io::Result<Value> {
+    let call: OperatorLambdaCall = serde_json::from_value(args.clone()).map_err(|err| {
+        io::Error::other(format!(
+            "Invalid lambda request (expected list_named, named, or runtime+code): {err}"
+        ))
+    })?;
+    if call.list_named {
+        if call.named.is_some()
+            || call.runtime.is_some()
+            || call.code.is_some()
+            || !call.origins.is_empty()
+            || !call.secret_headers.is_empty()
+        {
+            return Err(io::Error::other(
+                "list_named cannot be combined with named, runtime, code, origins, or secret_headers.",
+            ));
+        }
+        let entries = shared
+            .read(|state| {
+                state
+                    .hooks
+                    .lambdas
+                    .values()
+                    .map(crate::hooks::NamedLambda::summary)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|_| io::Error::other("Control state is unavailable."))?;
+        return Ok(json!({"named_lambdas": entries}));
+    }
+    let prepared = if let Some(name) = call.named.as_deref() {
+        if call.runtime.is_some() || call.code.is_some() || !call.origins.is_empty() || !call.secret_headers.is_empty()
+        {
+            return Err(io::Error::other(
+                "Invoking a named lambda cannot override runtime, code, origins, or secret_headers.",
+            ));
+        }
+        let stored = shared
+            .read(|state| state.hooks.lambdas.get(name).cloned())
+            .map_err(|_| io::Error::other("Control state is unavailable."))?
+            .ok_or_else(|| io::Error::other(format!("Unknown named lambda '{name}'.")))?;
+        let validated = LambdaRequest {
+            runtime: stored.runtime,
+            code: stored.code,
+            input: call.input,
+            timeout_seconds: call.timeout_seconds.or(Some(stored.timeout_seconds)),
+            memory_mb: call.memory_mb.or(stored.memory_mb),
+        }
+        .validate()?;
+        PreparedLambda::Run {
+            lambda: validated,
+            policy: NetworkPolicy {
+                allowed_origins: stored.allowed_origins,
+                secret_headers: stored.secret_headers,
+                grant_scope: None,
+            },
+        }
+    } else {
+        let (Some(runtime), Some(code)) = (call.runtime, call.code) else {
+            return Err(io::Error::other(
+                "Specify list_named=true, named, or both runtime and code.",
+            ));
+        };
+        let policy = NetworkPolicy::validate(&call.origins, call.secret_headers)?;
+        let validated = LambdaRequest {
+            runtime,
+            code,
+            input: call.input,
+            timeout_seconds: call.timeout_seconds,
+            memory_mb: call.memory_mb,
+        }
+        .validate()?;
+        PreparedLambda::Run {
+            lambda: validated,
+            policy,
+        }
+    };
+    execute_prepared(spawner, shared, prepared)
 }
 
 pub fn call(spawner: &Spawner, args: &Value) -> io::Result<Value> {
@@ -378,6 +728,16 @@ pub(crate) fn run_with_isolation(
     image: &str,
     lambda: ValidatedLambda,
 ) -> io::Result<LambdaResult> {
+    run_with_isolation_network(spawner, isolation, image, lambda, None)
+}
+
+pub(crate) fn run_with_isolation_network(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    image: &str,
+    lambda: ValidatedLambda,
+    network: Option<(Option<Store>, NetworkPolicy)>,
+) -> io::Result<LambdaResult> {
     let profile = Profile::inspect(isolation, image)?;
     if !supported_by(lambda.runtime, profile) {
         return Err(io::Error::other(format!(
@@ -393,7 +753,22 @@ pub(crate) fn run_with_isolation(
         .as_nanos();
     let seq = LAMBDA_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = format!("control-lambda-{stamp}-{seq}");
-    let run = container_spec(&name, image, &lambda);
+    let deadline = Instant::now() + Duration::from_secs(lambda.timeout_seconds);
+    let broker = match network {
+        Some((shared, policy)) if !policy.is_empty() => {
+            let tag = format!("{stamp}-{seq}");
+            let broker = http_broker::HttpBroker::start(spawner, shared, policy.clone(), deadline, &tag)?;
+            Some((broker, policy))
+        }
+        _ => None,
+    };
+    let abort = broker.as_ref().map(|(b, _)| b.abort_flag());
+    let run = container_spec_with_http(
+        &name,
+        image,
+        &lambda,
+        broker.as_ref().map(|(b, p)| (b.host_req_file(), b.host_res_dir(), p)),
+    );
     let finished = crate::engine::ephemeral::run(
         spawner,
         isolation,
@@ -404,8 +779,10 @@ pub(crate) fn run_with_isolation(
             stdout_bytes: STDOUT_LIMIT_BYTES,
             stderr_bytes: Some(STDERR_LIMIT_BYTES),
             unavailable: "Could not start the ephemeral lambda container",
+            abort,
         },
     )?;
+    drop(broker);
     Ok(decode_finished(lambda.runtime, finished))
 }
 
@@ -757,5 +1134,150 @@ mod tests {
         assert!(!timeout_res.ok);
         assert!(timeout_res.timed_out);
         assert_eq!(timeout_res.json, None);
+    }
+
+    #[test]
+    fn worker_prepare_hides_vault_refs_enforces_origin_grants_and_keeps_network_none() {
+        let mut state = State::default();
+        let chat = crate::chat::create(&mut state);
+        crate::chat::send(&mut state, &chat, "Ingest news", "test").unwrap();
+        let run = state.runtime.runs[0].clone();
+
+        // Operator registers a networked OCR lambda with a vault secret header.
+        let (_, _) = crate::hooks::lambda_set(
+            &mut state,
+            &json!({
+                "name": "ocr-ingest",
+                "runtime": "python",
+                "code": "print('{}')",
+                "description": "OCR via Mistral",
+                "allowed_origins": ["https://api.example.com"],
+                "secret_headers": [{
+                    "origin": "https://api.example.com",
+                    "header": "Authorization",
+                    "secret": "mistral-ocr-key",
+                    "prefix": "Bearer "
+                }]
+            }),
+        )
+        .unwrap();
+
+        // Worker list_named never exposes source code or secret_headers / vault secret names.
+        let listed = prepare_worker(&state, &run, &json!({"list_named": true})).unwrap();
+        let PreparedLambda::ListNamed(items) = listed else {
+            panic!("expected ListNamed");
+        };
+        assert_eq!(items.len(), 1);
+        let serialized = serde_json::to_string(&items[0]).unwrap();
+        assert!(serialized.contains("ocr-ingest"));
+        assert!(serialized.contains("https://api.example.com"));
+        assert!(!serialized.contains("mistral-ocr-key"));
+        assert!(!serialized.contains("secret_headers"));
+        assert!(!serialized.contains("print"));
+
+        // Worker schema rejects secret_headers outright.
+        assert!(
+            prepare_worker(
+                &state,
+                &run,
+                &json!({
+                    "runtime": "sh",
+                    "code": "true",
+                    "origins": ["https://api.example.com"],
+                    "secret_headers": [{
+                        "origin": "https://api.example.com",
+                        "header": "Authorization",
+                        "secret": "mistral-ocr-key"
+                    }]
+                })
+            )
+            .is_err()
+        );
+
+        // Worker invoking a named lambda inherits its operator-defined policy and cannot override code/origins.
+        assert!(
+            prepare_worker(
+                &state,
+                &run,
+                &json!({"named": "ocr-ingest", "origins": ["https://evil.example.net"]})
+            )
+            .is_err()
+        );
+        let named = prepare_worker(&state, &run, &json!({"named": "ocr-ingest", "input": {"url": "x"}})).unwrap();
+        let PreparedLambda::Run { lambda, policy } = named else {
+            panic!("expected Run");
+        };
+        assert_eq!(policy.allowed_origins.len(), 1);
+        assert_eq!(policy.secret_headers.len(), 1);
+
+        // Container spec with HTTP broker still strictly enforces Network::None,
+        // mounts single pre-created req.json read-write with kernel RLIMIT_FSIZE,
+        // and mounts res/ read-only.
+        let spec = container_spec_with_http(
+            "test-net-lambda",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            &lambda,
+            Some((Path::new("/tmp/fake-req.json"), Path::new("/tmp/fake-res"), &policy)),
+        );
+        assert_eq!(spec.network, Network::None);
+        assert_eq!(spec.limits.file_size, Some(Size::Bytes(MAX_REQUEST_FILE_BYTES as u64)));
+        let args = control_isolation::Docker::run_arguments(&spec).unwrap();
+        assert!(args.iter().any(|a| a == "--ulimit"));
+        assert!(
+            args.iter()
+                .any(|a| a == &format!("fsize={MAX_REQUEST_FILE_BYTES}:{MAX_REQUEST_FILE_BYTES}"))
+        );
+        assert!(
+            spec.mounts
+                .iter()
+                .any(|m| m.target == CONTAINER_HTTP_REQ_FILE && m.access == Access::ReadWrite)
+        );
+        assert!(
+            spec.mounts
+                .iter()
+                .any(|m| m.target == CONTAINER_HTTP_RES_DIR && m.access == Access::ReadOnly)
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "CONTROL_HTTP_DIR" && v == CONTAINER_HTTP_DIR)
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "CONTROL_HTTP_REQ_FILE" && v == CONTAINER_HTTP_REQ_FILE)
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "CONTROL_HTTP_RES_DIR" && v == CONTAINER_HTTP_RES_DIR)
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "CONTROL_HTTP_ORIGINS" && v == "https://api.example.com")
+        );
+
+        // Inline worker lambda requesting an unapproved origin fails closed.
+        assert!(
+            prepare_worker(
+                &state,
+                &run,
+                &json!({"runtime": "sh", "code": "true", "origins": ["https://news.ycombinator.com"]})
+            )
+            .is_err()
+        );
+
+        // Worker definition never advertises secret_headers; operator definition does.
+        assert!(
+            definition()["inputSchema"]["properties"]
+                .get("secret_headers")
+                .is_none()
+        );
+        assert!(
+            operator_definition()["inputSchema"]["properties"]
+                .get("secret_headers")
+                .is_some()
+        );
     }
 }

@@ -15,6 +15,7 @@ fn a_full_spec_renders_one_exact_vector() {
             memory: Some(Size::Gib(2)),
             memory_swap: Some(Size::Mib(2048)),
             cpus: Some(2),
+            file_size: None,
         },
         seccomp: Some("/policy.json".into()),
         proc: Proc::Unmasked,

@@ -504,7 +504,7 @@ pub fn entries() -> &'static [Entry] {
         entries.push(entry(crate::github::definition()));
         entries.push(entry(crate::github::inspection::definition(true)));
         entries.push(entry(crate::github::operations::definition(true)));
-        entries.extend(crate::toolbox::definitions().into_iter().map(entry));
+        entries.extend(crate::toolbox::operator_definitions().into_iter().map(entry));
         entries.extend(crate::artifacts::definitions().into_iter().map(entry));
         entries.extend(crate::packages::definitions().into_iter().map(entry));
         entries.extend(crate::operator_integrations::definitions().into_iter().map(entry));
@@ -548,7 +548,13 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
     let mut tools = entries()
         .iter()
         .filter(|e| e.route == Route::Toolbox)
-        .map(|e| e.definition.clone())
+        .map(|e| {
+            if e.name() == crate::lambdas::TOOL_NAME {
+                crate::lambdas::definition()
+            } else {
+                e.definition.clone()
+            }
+        })
         .collect::<Vec<_>>();
     tools.push(crate::design::definition());
     tools.extend(crate::knowledge_tools::worker_definitions());

@@ -117,6 +117,15 @@ pub enum Size {
     Mib(u64),
     Gib(u64),
 }
+impl Size {
+    pub const fn bytes(self) -> u64 {
+        match self {
+            Self::Bytes(n) => n,
+            Self::Mib(n) => n.saturating_mul(1024 * 1024),
+            Self::Gib(n) => n.saturating_mul(1024 * 1024 * 1024),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -197,6 +206,8 @@ pub struct Limits {
     /// Memory plus swap; equal to `memory` forbids swapping.
     pub memory_swap: Option<Size>,
     pub cpus: Option<u64>,
+    /// Per-file write size limit (`RLIMIT_FSIZE`, `--ulimit fsize=N:N`).
+    pub file_size: Option<Size>,
 }
 /// Whether `/proc` keeps the engine's masked paths. `Unmasked` lets an inner
 /// sandbox mount its own proc; no capability is granted with it.

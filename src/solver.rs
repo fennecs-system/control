@@ -444,6 +444,7 @@ fn container(image: &str, name: &str, request: &Request) -> RunSpec {
             memory: Some(memory),
             memory_swap: Some(memory),
             cpus: Some(u64::from(CPUS)),
+            ..Limits::default()
         },
         network: Network::None,
         logs: Logs::None,
@@ -482,6 +483,7 @@ fn run(
             stdout_bytes: STDOUT_BYTES,
             stderr_bytes: Some(STDERR_BYTES),
             unavailable: "Could not start the container engine for the solver",
+            abort: None,
         },
     )?;
     Ok(Raw {
