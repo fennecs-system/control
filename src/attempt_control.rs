@@ -95,24 +95,32 @@ pub fn poll(bridge: Option<(&Store, &str)>, attempt: &Attempt, elapsed: Duration
         })
         .unwrap_or(Decision::Continue)
 }
-/// An operator asked for this turn and reads its reply in the chat; a wake,
-/// delegation or agent message has no one waiting on its wording.
+/// An operator or parent reads this turn's reply directly (in chat or via
+/// `control_agent_result` / completion notification); background wakes and agent
+/// messages prefer their staged progress line.
 pub fn requested(run: &crate::runtime::Run) -> bool {
     use crate::runtime::RunKind;
-    matches!(run.kind, RunKind::Chat | RunKind::Steering | RunKind::DesignAnswer)
+    matches!(
+        run.kind,
+        RunKind::Chat | RunKind::Steering | RunKind::DesignAnswer | RunKind::AgentCompletion | RunKind::Spawned
+    )
 }
 /// The reply an accepted handoff publishes. A requested turn answers with the
-/// agent's last message; any other turn keeps its progress line.
+/// agent's last message (falling back to progress); any other turn prefers its
+/// progress line and falls back to the agent's last message rather than erasing
+/// it with a placeholder.
 pub fn reply(requested: bool, activity: &[crate::usage::Activity], progress: Option<&str>) -> String {
     let said = activity
         .iter()
         .rev()
-        .filter(|_| requested)
-        .find(|a| a.kind == "message" && !a.text.trim().is_empty());
-    said.map(|a| a.text.as_str())
-        .or(progress)
-        .unwrap_or("Agent yielded with a committed handoff.")
-        .to_owned()
+        .find(|a| a.kind == "message" && !a.text.trim().is_empty())
+        .map(|a| a.text.as_str());
+    let chosen = if requested {
+        said.or(progress)
+    } else {
+        progress.or(said)
+    };
+    chosen.unwrap_or("Agent yielded with a committed handoff.").to_owned()
 }
 /// Stop all attempt-owned writers using current durable job identities. Persistent
 /// services are separate resources and intentionally survive a model yield.

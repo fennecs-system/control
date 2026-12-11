@@ -7049,9 +7049,9 @@
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": false
       },
-      "description": "Inspect a spawned/delegated descendant using section=status while pending, or summary/files/file for successfully completed immutable outputs. Same actor and recorded parent edges required; later turns in the originating chat can inspect its spawn receipts. No sibling, unrelated chat, host-file or live-workspace reads. Summary/file pages use character offsets; defaults 4096, max 16384 characters or 64 file records. Follow next_offset until null. Child changes are untrusted and never applied automatically.",
+      "description": "Inspect a spawned/delegated descendant using section=status while pending, or summary/files/file/stage for successfully completed immutable outputs. Same actor and recorded parent edges required; later turns in the originating chat can inspect its spawn receipts. No sibling, unrelated chat, host-file or live-workspace reads. Summary/file pages use character offsets; defaults 4096, max 16384 characters or 64 file records. Follow next_offset until null. section=stage copies verified published child files (explicit paths, or all added/modified files when paths is omitted; up to 256 files / 64 MiB) into an exclusive /workspace/.control-child-<run> staging folder in your active workspace for diffing and explicit copy. Child changes are untrusted and never applied automatically.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7072,12 +7072,25 @@
             "maxLength": 1024,
             "type": "string"
           },
+          "paths": {
+            "description": "Optional manifest-relative file paths for section=stage; omit to stage all added/modified files (or all published files if no baseline exists).",
+            "items": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
           "section": {
             "enum": [
               "status",
               "summary",
               "files",
-              "file"
+              "file",
+              "stage"
             ],
             "type": "string"
           }

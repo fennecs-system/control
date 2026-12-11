@@ -470,6 +470,7 @@ fn receipts_of_running_attempts_are_never_evicted() {
         digest: false,
         at_ms: 0,
         recipient_waiting_on: None,
+        recipient_idle: false,
     }));
     assert!(
         send(&mut state, "n1", &child).is_err(),
@@ -875,8 +876,58 @@ fn lead_messages_tag_sender_as_lead_while_peer_and_non_root_parent_messages_stay
         "digest resolves lead callsign and keeps no-DM tag: {digest}"
     );
 
-    // Peer-to-peer message stays framed as ordinary peer coordination.
+    // Non-urgent lead DM to an idle non-bot child surfaces a clear hint about delayed digest vs urgent=true.
+    let idle_lead_res = handle(
+        &mut state,
+        &AttemptRef {
+            run: &lead_run,
+            generation: "attempt-a",
+            nonce: "lead-dm-hint",
+        },
+        MessageCall {
+            chat_id: sibling.clone(),
+            text: "Check status when ready".into(),
+            services: vec![],
+            urgent: false,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(idle_lead_res["queued"], false);
+    assert!(
+        idle_lead_res["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("idle") && h.contains("urgent: true")),
+        "{idle_lead_res}"
+    );
+
+    // Peer-to-peer message to an idle non-bot sibling warns that retained peer messages will NOT wake it.
     let child_run = activate(&mut state, &child);
+    let idle_peer_res = handle(
+        &mut state,
+        &AttemptRef {
+            run: &child_run,
+            generation: "peer-attempt",
+            nonce: "peer-dm-idle-hint",
+        },
+        MessageCall {
+            chat_id: sibling.clone(),
+            text: "Finished models.js".into(),
+            services: vec![],
+            urgent: false,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert!(
+        idle_peer_res["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("idle") && h.contains("will NOT wake it on its own")),
+        "{idle_peer_res}"
+    );
+
+    // Peer-to-peer message stays framed as ordinary peer coordination.
+    let _ = &child_run;
     handle(
         &mut state,
         &AttemptRef {

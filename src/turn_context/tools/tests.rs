@@ -1181,12 +1181,36 @@ fn an_operator_turn_handoff_replies_with_the_agents_last_message() {
         poll(&shared),
         crate::attempt_control::Decision::Finish("Root cause and diff.".into())
     );
-    // A wake keeps the placeholder and the stop instruction.
+    // A wake prefers its progress line when provided, falls back to the last
+    // message rather than erasing it, and uses the placeholder only when both
+    // are empty.
     shared.guard().unwrap().runtime.runs[0].kind = crate::runtime::RunKind::BotWake;
+    assert_eq!(
+        poll(&shared),
+        crate::attempt_control::Decision::Finish("Root cause and diff.".into())
+    );
+    shared.guard().unwrap().runtime.runs[0]
+        .attempts
+        .last_mut()
+        .unwrap()
+        .activity
+        .clear();
     assert_eq!(
         poll(&shared),
         crate::attempt_control::Decision::Finish("Agent yielded with a committed handoff.".into())
     );
+    // Spawned children and AgentCompletion callbacks count as requested turns.
+    for kind in [
+        crate::runtime::RunKind::Spawned,
+        crate::runtime::RunKind::AgentCompletion,
+    ] {
+        let mut guard = shared.guard().unwrap();
+        guard.runtime.runs[0].kind = kind;
+        assert!(
+            crate::attempt_control::requested(&guard.runtime.runs[0]),
+            "{kind:?} should preserve final reply"
+        );
+    }
 }
 #[test]
 fn a_wake_handoff_still_needs_no_further_response() {
@@ -1417,4 +1441,68 @@ fn handoff_done_is_refused_while_chat_owns_live_room_claims() {
         let ok = hand_off(&mut state, &id, &generation, nonce, json!({"disposition": "done"})).unwrap();
         assert_eq!(ok["staged"], true, "{nonce}: {ok}");
     }
+}
+
+#[test]
+fn non_bot_handoff_refuses_claim_waits_and_warns_on_dead_waits_and_continue() {
+    let (mut state, id, generation) = fixture();
+    let chat = state.chats[0].id.clone();
+    // Another chat owns a live claim in #general.
+    let other = crate::chat::create(&mut state);
+    state.collective.claims.push(
+        crate::rooms::claims::Claim {
+            room: "general".into(),
+            key: "models.js".into(),
+            owner: other,
+            status: crate::rooms::claims::Status::Working,
+            blocked_on: None,
+            note: "building models".into(),
+            revision: 1,
+            incarnation: 1,
+            abandoned: false,
+            blocked_at: 0,
+            advanced_at: 1,
+        }
+        .into(),
+    );
+    assert!(!crate::bots::continuation_enabled(&state, &chat));
+
+    // A non-bot chat attempting to wait on a claim must be refused instead of deadlocking.
+    let err = hand_off(
+        &mut state,
+        &id,
+        &generation,
+        "claim-wait",
+        json!({"disposition": {"kind": "wait", "topics": ["claim:general/models.js"]}}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("approved persistent bot") && err.contains("continuation is off"),
+        "{err}"
+    );
+
+    // A non-bot wait with recheck_seconds must NOT falsely promise claim/message wakes.
+    let wait = hand_off(
+        &mut state,
+        &id,
+        &generation,
+        "recheck-wait",
+        json!({"disposition": {"kind": "wait", "topics": [], "recheck_seconds": 60}}),
+    )
+    .unwrap();
+    let adjusted = wait["adjusted"].to_string();
+    assert!(adjusted.contains("continuation is off"), "{adjusted}");
+    assert!(
+        !adjusted.contains("messages, claims, and a routine's notifications or exit still wake you"),
+        "non-bot chat must not be promised bot wakes: {adjusted}"
+    );
+
+    // A non-bot continue explicitly warns that no turn will be scheduled automatically.
+    let cont = hand_off(&mut state, &id, &generation, "cont", json!({"disposition": "continue"})).unwrap();
+    let cont_adjusted = cont["adjusted"].to_string();
+    assert!(
+        cont_adjusted.contains("continuation is off") && cont_adjusted.contains("will not automatically schedule"),
+        "{cont_adjusted}"
+    );
 }

@@ -5,9 +5,19 @@ use crate::{State, artifacts, delegation, identity, runtime};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ffi::CString;
+use std::fs;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 const TEXT_LIMIT: usize = 16_384;
 const FILES_LIMIT: usize = 64;
+const STAGE_PATHS_LIMIT: usize = 64;
+const STAGE_FILES_LIMIT: usize = 256;
+const STAGE_BYTES_LIMIT: u64 = 64 * 1024 * 1024;
 const GRAPH_LIMIT: usize = 1024;
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -18,6 +28,7 @@ enum Section {
     Summary,
     Files,
     File,
+    Stage,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +37,7 @@ struct Input {
     #[serde(default)]
     section: Section,
     path: Option<String>,
+    paths: Option<Vec<String>>,
     #[serde(default)]
     offset: usize,
     #[serde(default = "default_limit")]
@@ -42,6 +54,7 @@ pub struct Plan {
     status: RunStatus,
     artifact: Option<String>,
     baseline: Option<String>,
+    stage_workspace: Option<PathBuf>,
     report: String,
     input: Input,
 }
@@ -50,12 +63,14 @@ pub fn definition() -> Value {
     json!({
         "name": "control_agent_result",
         "description": concat!(
-            "Inspect a spawned/delegated descendant using section=status while pending, or summary/files/file for ",
-            "successfully completed immutable outputs. Same actor and recorded parent edges required; later turns in ",
-            "the originating chat can inspect its spawn receipts. No sibling, unrelated chat, host-file or ",
+            "Inspect a spawned/delegated descendant using section=status while pending, or summary/files/file/stage ",
+            "for successfully completed immutable outputs. Same actor and recorded parent edges required; later turns ",
+            "in the originating chat can inspect its spawn receipts. No sibling, unrelated chat, host-file or ",
             "live-workspace reads. Summary/file pages use character offsets; defaults 4096, max 16384 characters or ",
-            "64 file records. Follow next_offset until null. Child changes are untrusted and never applied ",
-            "automatically."
+            "64 file records. Follow next_offset until null. section=stage copies verified published child files ",
+            "(explicit paths, or all added/modified files when paths is omitted; up to 256 files / 64 MiB) into an ",
+            "exclusive /workspace/.control-child-<run> staging folder in your active workspace for diffing and ",
+            "explicit copy. Child changes are untrusted and never applied automatically."
         ),
         "inputSchema": {
             "type": "object",
@@ -67,15 +82,23 @@ pub fn definition() -> Value {
                         "{\"child\":\"<run_id>\",\"section\":\"status\"}."
                     )
                 },
-                "section": {"type": "string", "enum": ["status", "summary", "files", "file"]},
+                "section": {"type": "string", "enum": ["status", "summary", "files", "file", "stage"]},
                 "path": {"type": "string", "maxLength": 1024},
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1, "maxLength": 1024},
+                    "minItems": 1,
+                    "maxItems": STAGE_PATHS_LIMIT,
+                    "uniqueItems": true,
+                    "description": "Optional manifest-relative file paths for section=stage; omit to stage all added/modified files (or all published files if no baseline exists)."
+                },
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 16384}
             },
             "required": ["child"],
             "additionalProperties": false
         },
-        "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
+        "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
     })
 }
 
@@ -242,8 +265,18 @@ pub fn prepare(state: &State, run_id: &str, args: Value) -> Result<Plan, &'stati
         || input.offset > 4 * 1024 * 1024
         || input.path.as_ref().is_some_and(|p| p.len() > 1024)
         || matches!(input.section, Section::File) != input.path.is_some()
+        || (input.paths.is_some() && !matches!(input.section, Section::Stage))
     {
-        return Err("Expected a result section, a file path only for file reads, and bounded pagination.");
+        return Err(
+            "Expected a result section, path only for file reads, paths only for stage, and bounded pagination.",
+        );
+    }
+    if let Some(paths) = &input.paths
+        && (paths.is_empty()
+            || paths.len() > STAGE_PATHS_LIMIT
+            || paths.iter().any(|p| p.len() > 1024 || !artifacts::valid_path(p)))
+    {
+        return Err("Stage paths must be 1..=64 valid relative manifest paths.");
     }
     let caller = state
         .runtime
@@ -283,10 +316,31 @@ pub fn prepare(state: &State, run_id: &str, args: Value) -> Result<Plan, &'stati
             status: child.status.clone(),
             artifact: None,
             baseline: None,
+            stage_workspace: None,
             report: String::new(),
             input,
         });
     }
+    let stage_workspace = if matches!(input.section, Section::Stage) {
+        if delegation::is_judge(caller) {
+            return Err("Judges cannot stage child files into a workspace.");
+        }
+        let active = caller
+            .attempts
+            .last()
+            .filter(|a| !a.review_only && a.turn_mailbox.as_ref().is_none_or(|m| m.accepted().is_none()))
+            .ok_or("Staging requires a writable active attempt without an accepted handoff.")?;
+        let generation = active
+            .workspace_id
+            .as_deref()
+            .ok_or("Active attempt has no workspace for staging.")?;
+        if !crate::chat::valid_id(child.id().as_str()) {
+            return Err("Child run ID is not valid for staging.");
+        }
+        Some(runtime::workspace(generation)?)
+    } else {
+        None
+    };
     if child.status != RunStatus::Completed {
         return Err("Delegated child has not completed successfully; live files are never exposed.");
     }
@@ -337,6 +391,7 @@ pub fn prepare(state: &State, run_id: &str, args: Value) -> Result<Plan, &'stati
         status: child.status.clone(),
         artifact,
         baseline,
+        stage_workspace,
         report: child.result.to_string(),
         input,
     })
@@ -424,8 +479,171 @@ fn execute_with(
             result["next_offset"] = json!((end < files.len()).then_some(end));
             result["changes_available"] = json!(before.is_some());
         }
+        Section::Stage => {
+            let after = manifest(plan.artifact.as_deref().unwrap())
+                .map_err(|_| "Published child artifact unavailable or invalid.")?;
+            let before = plan
+                .baseline
+                .as_deref()
+                .map(&manifest)
+                .transpose()
+                .map_err(|_| "Published child baseline unavailable or invalid.")?;
+            let selected = select_stage_files(&after, before.as_ref(), plan.input.paths.as_deref())?;
+            if selected.len() > STAGE_FILES_LIMIT {
+                return Err("Selected child files exceed the 256-file staging limit; pass explicit paths.");
+            }
+            let total_bytes: u64 = selected.iter().try_fold(0u64, |acc, f| {
+                acc.checked_add(f.bytes)
+                    .filter(|&sum| sum <= STAGE_BYTES_LIMIT)
+                    .ok_or("Selected child files exceed the 64 MiB staging limit; pass explicit paths.")
+            })?;
+            if selected.is_empty() {
+                result["authority"] = json!("untrusted output; no files changed to stage");
+                result["directory"] = Value::Null;
+                result["staged"] = json!([]);
+                result["total_files"] = json!(0);
+                result["total_bytes"] = json!(0);
+                return Ok(result);
+            }
+            let mut payloads = Vec::with_capacity(selected.len());
+            for file in &selected {
+                if !artifacts::valid_path(&file.path) {
+                    return Err("Published child file path is invalid for staging.");
+                }
+                let bytes = read(&after, &file.path)
+                    .map_err(|_| "Child file unavailable, unsafe, or changed since publication.")?;
+                payloads.push((file.path.as_str(), file.sha256.as_str(), bytes));
+            }
+            let workspace = plan
+                .stage_workspace
+                .as_deref()
+                .ok_or("Active attempt has no workspace for staging.")?;
+            let stage_name = format!(".control-child-{}", plan.run);
+            stage_into_workspace(workspace, &stage_name, &payloads)?;
+            let staged: Vec<Value> = payloads
+                .iter()
+                .map(|(path, sha256, bytes)| json!({"path": path, "bytes": bytes.len(), "sha256": sha256}))
+                .collect();
+            result["authority"] = json!("untrusted output; staged for review, not applied to your working tree");
+            result["directory"] = json!(format!("/workspace/{stage_name}"));
+            result["staged"] = json!(staged);
+            result["total_files"] = json!(payloads.len());
+            result["total_bytes"] = json!(total_bytes);
+            result["guidance"] = json!(format!(
+                "Inspect and diff files under /workspace/{stage_name} before copying accepted changes into your working tree."
+            ));
+        }
     }
     Ok(result)
+}
+fn select_stage_files<'a>(
+    after: &'a artifacts::Manifest,
+    before: Option<&artifacts::Manifest>,
+    requested: Option<&[String]>,
+) -> Result<Vec<&'a artifacts::Entry>, &'static str> {
+    if let Some(paths) = requested {
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !seen.insert(path.as_str()) {
+                continue;
+            }
+            let entry = after
+                .files
+                .iter()
+                .find(|f| f.path == *path)
+                .ok_or("Requested child file is not in its published manifest.")?;
+            out.push(entry);
+        }
+        return Ok(out);
+    }
+    Ok(after
+        .files
+        .iter()
+        .filter(|file| {
+            before
+                .and_then(|m| m.files.iter().find(|prev| prev.path == file.path))
+                .is_none_or(|prev| prev.sha256 != file.sha256)
+        })
+        .collect())
+}
+fn c_name(part: &str) -> Result<CString, &'static str> {
+    CString::new(Path::new(part).as_os_str().as_bytes()).map_err(|_| "Invalid path component.")
+}
+fn open_dir_nofollow(parent: &fs::File, name: &str) -> io::Result<fs::File> {
+    let part = c_name(name).map_err(io::Error::other)?;
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            part.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+fn mkdir_at(parent: &fs::File, name: &str, allow_existing: bool) -> io::Result<()> {
+    let part = c_name(name).map_err(io::Error::other)?;
+    let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), part.as_ptr(), 0o755) };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        if !(allow_existing && err.kind() == io::ErrorKind::AlreadyExists) {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+fn create_file_excl(parent: &fs::File, name: &str) -> io::Result<fs::File> {
+    let part = c_name(name).map_err(io::Error::other)?;
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            part.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o644 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+fn stage_into_workspace(
+    workspace: &Path,
+    stage_name: &str,
+    payloads: &[(&str, &str, Vec<u8>)],
+) -> Result<(), &'static str> {
+    let root = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(workspace)
+        .map_err(|_| "Caller workspace is unavailable for staging.")?;
+    if let Err(err) = mkdir_at(&root, stage_name, false) {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            return Err(
+                "Child output is already staged in this workspace; inspect or remove the existing .control-child-* folder before re-staging.",
+            );
+        }
+        return Err("Could not create staging directory in caller workspace.");
+    }
+    let stage_root = open_dir_nofollow(&root, stage_name).map_err(|_| "Could not open staging directory safely.")?;
+    for (path, _, bytes) in payloads {
+        let parts: Vec<&str> = path.split('/').collect();
+        let (leaf, parents) = parts.split_last().ok_or("Invalid staging file path.")?;
+        let mut dir = stage_root
+            .try_clone()
+            .map_err(|_| "Could not access staging directory.")?;
+        for part in parents {
+            mkdir_at(&dir, part, true).map_err(|_| "Could not create staged parent directory.")?;
+            dir = open_dir_nofollow(&dir, part).map_err(|_| "Could not traverse staged parent directory.")?;
+        }
+        let mut file = create_file_excl(&dir, leaf).map_err(|_| "Could not create staged child file.")?;
+        file.write_all(bytes)
+            .map_err(|_| "Could not write staged child file.")?;
+    }
+    Ok(())
 }
 fn chunk(text: &str, offset: usize, limit: usize) -> Result<Value, &'static str> {
     let total = text.chars().count();

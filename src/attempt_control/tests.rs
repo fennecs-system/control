@@ -108,12 +108,16 @@ fn requested_handoff_replies_with_the_last_message_and_wakes_keep_progress() {
         said("2", "mcp_tool_call", "control_turn_handoff"),
         said("3", "message", "  "),
     ];
-    // An operator-prompted turn shows what the agent said, not the placeholder or its progress line.
+    // An operator-prompted, completion, or spawned turn shows what the agent said, not the placeholder or its progress line.
     assert_eq!(reply(true, &activity, None), "Report: the fix and its diff.");
     assert_eq!(reply(true, &activity, Some("staged")), "Report: the fix and its diff.");
-    // A wake, delegation or agent message keeps the staged progress or placeholder.
+    // A wake or agent message prefers the staged progress, falls back to the agent's last message, and only uses the placeholder if both are empty.
     assert_eq!(reply(false, &activity, Some("staged")), "staged");
-    assert_eq!(reply(false, &activity, None), "Agent yielded with a committed handoff.");
+    assert_eq!(reply(false, &activity, None), "Report: the fix and its diff.");
+    assert_eq!(
+        reply(false, &activity[1..], None),
+        "Agent yielded with a committed handoff."
+    );
     // A requested turn that said nothing falls back the same way.
     assert_eq!(
         reply(true, &activity[1..], None),
