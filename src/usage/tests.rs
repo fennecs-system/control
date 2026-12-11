@@ -579,3 +579,55 @@ fn chat_stats_page_and_slash_command_summarize_dm_models_and_spawned_children() 
     assert!(reply.contains("Anthropic / Claude · claude-sonnet-4-5: 1/1"), "{reply}");
     assert!(reply.contains("Spawned team chats: 1"), "{reply}");
 }
+
+#[test]
+fn stats_json_scoped_isolates_teams_and_grants_node_view_only_to_node_scope() {
+    let mut state = crate::State::default();
+    let team_a = crate::chat::create(&mut state);
+    let team_a_child = crate::chat::create(&mut state);
+    state
+        .chats
+        .iter_mut()
+        .find(|c| c.id == team_a_child)
+        .unwrap()
+        .parent_chat = Some(team_a.clone());
+    let team_b = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &team_a, "Team A root", "test").unwrap();
+    crate::chat::send(&mut state, &team_a_child, "Team A child", "test").unwrap();
+    crate::chat::send(&mut state, &team_b, "Team B secret", "test").unwrap();
+
+    let now = 1_800_000_000u64;
+    for (idx, input_tokens) in [(0usize, 1_000u64), (1, 500), (2, 9_000)] {
+        let mut a = Attempt::new();
+        a.started_unix = now - 60;
+        a.status = AttemptStatus::Completed;
+        a.accounting = Accounting::Reported;
+        a.tokens = Some(Tokens {
+            input_tokens,
+            cached_input_tokens: 0,
+            output_tokens: 100,
+        });
+        state.runtime.runs[idx].attempts.push(a);
+    }
+
+    let scoped = stats_json_scoped(&state, &serde_json::json!({}), now, UsageScope::Team(&team_a_child)).unwrap();
+    assert_eq!(scoped["totals"]["input_tokens"], 1_500);
+    let chats = scoped["by_chat"].as_array().unwrap();
+    assert_eq!(chats.len(), 2);
+    assert!(chats.iter().all(|c| c["chat_id"] != team_b));
+
+    assert!(
+        stats_json_scoped(
+            &state,
+            &serde_json::json!({"chat": team_b}),
+            now,
+            UsageScope::Team(&team_a)
+        )
+        .is_err(),
+        "ordinary team caller must not query unrelated chat usage"
+    );
+
+    let node = stats_json_scoped(&state, &serde_json::json!({}), now, UsageScope::Node).unwrap();
+    assert_eq!(node["totals"]["input_tokens"], 10_500);
+    assert_eq!(node["by_chat"].as_array().unwrap().len(), 3);
+}

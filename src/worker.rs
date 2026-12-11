@@ -481,29 +481,64 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
             pre_skip = pre.skip_reason;
         }
     }
+    enum DeferOutcome {
+        Deferred,
+        NotDeferred,
+        SaveFailed,
+    }
+    let mut defer_save_failed = false;
     if let Some((secs, reason)) = pre_defer {
         let until = crate::bots::now_ms().saturating_add(secs.saturating_mul(1000));
-        if let Ok(staged) = state.staged(|s, stage| -> std::io::Result<()> {
-            if let Some(run) = s.runtime.runs.get_mut(&task.0)
-                && run.status == RunStatus::Running
-            {
-                if run
-                    .attempts
-                    .last()
-                    .is_some_and(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
-                {
-                    run.attempts.pop();
-                }
-                run.status = RunStatus::Queued;
-                run.hold_until = Some(until);
-                run.hold_reason = reason.clone();
-                stage.save(s)?;
+        match state.staged(|s, stage| {
+            let Some(run) = s.runtime.runs.get_mut(&task.0) else {
+                return DeferOutcome::NotDeferred;
+            };
+            if run.status != RunStatus::Running {
+                return DeferOutcome::NotDeferred;
             }
-            Ok(())
+            let popped = if run
+                .attempts
+                .last()
+                .is_some_and(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
+            {
+                run.attempts.pop()
+            } else {
+                None
+            };
+            let prev_status = std::mem::replace(&mut run.status, RunStatus::Queued);
+            let prev_until = run.hold_until.replace(until);
+            let prev_reason = std::mem::replace(&mut run.hold_reason, reason.clone());
+            if stage.save(s).is_err() {
+                if let Some(run) = s.runtime.runs.get_mut(&task.0) {
+                    run.status = prev_status;
+                    run.hold_until = prev_until;
+                    run.hold_reason = prev_reason;
+                    if let Some(a) = popped {
+                        run.attempts.push(a);
+                    }
+                }
+                return DeferOutcome::SaveFailed;
+            }
+            DeferOutcome::Deferred
         }) {
-            let _ = staged.wait();
+            Ok(staged) => match staged.kept() {
+                (DeferOutcome::Deferred, Ok(())) => return,
+                (DeferOutcome::Deferred, Err(_)) => {
+                    eprintln!("Could not persist pre_turn hold asynchronously; held state remains in memory.");
+                    return;
+                }
+                (DeferOutcome::NotDeferred, _) => {
+                    // Run status changed (e.g. Cancelling) while the hook ran; fall through to commit.
+                }
+                (DeferOutcome::SaveFailed, _) => {
+                    defer_save_failed = true;
+                }
+            },
+            Err(_) => {
+                eprintln!("Worker hold not committed: state unavailable.");
+                return;
+            }
         }
-        return;
     }
     // Clear any expired hold once a run actually starts executing.
     let _ = state.write(|s| {
@@ -512,7 +547,17 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
             run.hold_reason = None;
         }
     });
-    let mut outcome = if let Some(reason) = pre_skip {
+    let mut outcome = if crate::lifecycle::cancelled(Some((&state, &task.0))) {
+        Err((
+            control_agent::Status::Cancelled,
+            "Run cancelled before provider launch.".into(),
+        ))
+    } else if defer_save_failed {
+        Err((
+            control_agent::Status::Interrupted,
+            "Could not persist pre_turn hold; run was not started.".into(),
+        ))
+    } else if let Some(reason) = pre_skip {
         Err((
             control_agent::Status::Blocked,
             format!("Turn skipped by pre_turn hook: {reason}"),

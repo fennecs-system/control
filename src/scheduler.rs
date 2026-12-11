@@ -240,7 +240,7 @@ fn next_where(runtime: &Runtime, permitted: impl Fn(&crate::runtime::Run) -> boo
         .runs
         .iter()
         .enumerate()
-        .filter(|(_, run)| run.status == RunStatus::Queued && permitted(run))
+        .filter(|(_, run)| run.status == RunStatus::Queued)
         .filter_map(|(index, run)| Some((run.chat_id.as_deref()?, (run.queue_order, index))))
         .for_each(|(chat, head)| {
             heads
@@ -250,11 +250,11 @@ fn next_where(runtime: &Runtime, permitted: impl Fn(&crate::runtime::Run) -> boo
         });
     let candidate = |index: usize, run: &crate::runtime::Run| {
         run.status == RunStatus::Queued
-            && permitted(run)
             && run
                 .chat_id
                 .as_deref()
                 .is_none_or(|chat| heads.get(chat).is_some_and(|head| head.1 == index))
+            && permitted(run)
     };
     let mut lanes = Vec::with_capacity(runtime.runs.len());
     runtime.runs.iter().enumerate().for_each(|(index, run)| {

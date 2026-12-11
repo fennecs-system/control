@@ -214,7 +214,17 @@ static AGENT_RESULT: Read<Result<crate::delegated_results::Plan, &'static str>> 
 };
 
 static USAGE_STATS: Read<Result<Value, &'static str>> = Read {
-    view: |state, _, call| crate::operator_tools::usage_stats(state, call.arguments),
+    view: |state, caller, call| {
+        let run = caller.run(state);
+        let standing = crate::personas::of(&state.bots, run);
+        let chat = run.chat_id.as_deref().ok_or("A chat is required")?;
+        let scope = if standing.antibody() && state.bots.antibody(chat) {
+            crate::usage::UsageScope::Node
+        } else {
+            crate::usage::UsageScope::Team(chat)
+        };
+        crate::usage::stats_json_scoped(state, call.arguments, crate::config::unix_seconds(), scope)
+    },
     reply: |result| match result {
         Ok(value) => as_text(&value),
         Err(message) => failure(message),

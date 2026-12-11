@@ -349,13 +349,18 @@ fn held_runs_do_not_start_or_block_other_chats_until_hold_expires() {
     let mut state = crate::State::default();
     let chat_a = crate::chat::create(&mut state);
     let chat_b = crate::chat::create(&mut state);
-    crate::chat::send(&mut state, &chat_a, "Held job", "test").unwrap();
+    crate::chat::send(&mut state, &chat_a, "Held job 1", "test").unwrap();
+    crate::chat::send(&mut state, &chat_a, "Queued job 2 behind held job", "test").unwrap();
     crate::chat::send(&mut state, &chat_b, "Ready job", "test").unwrap();
     state.runtime.runs[0].hold_until = Some(u64::MAX);
     state.runtime.runs[0].hold_reason = Some("outside window".into());
-    assert_eq!(next_in(&state), Some(1), "held chat A must not block chat B");
-    state.runtime.runs[1].status = RunStatus::Completed;
-    assert_eq!(next_in(&state), None, "held chat A must wait until hold_until passes");
+    assert_eq!(next_in(&state), Some(2), "held chat A must not block chat B");
+    state.runtime.runs[2].status = RunStatus::Completed;
+    assert_eq!(
+        next_in(&state),
+        None,
+        "later turn in chat A must not jump ahead of held head turn"
+    );
     state.runtime.runs[0].hold_until = Some(0);
-    assert_eq!(next_in(&state), Some(0), "expired hold becomes runnable");
+    assert_eq!(next_in(&state), Some(0), "expired hold becomes runnable first (FIFO)");
 }

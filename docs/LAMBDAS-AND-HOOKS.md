@@ -135,8 +135,9 @@ control hooks remove-lambda route-hint
 - **Operator MCP:** `control_hooks_list`, `control_hooks_lambda_set`,
   `control_hooks_defaults`, `control_chat_hooks`
 - **Worker MCP (deferred; judges allowed):** `control_usage_stats` (read-only
-  windowed token/cost snapshot so a watcher bot can inspect burn and post JSON
-  routing hints to the configured `signal_room`).
+  windowed token/cost snapshot: scoped to the caller's own team for ordinary
+  workers, or node-wide for an approved `antibody` observer so a quota/price
+  watcher can inspect node burn and post JSON routing hints to `signal_room`).
 
 ### `pre_turn` JSON contract
 
@@ -149,7 +150,13 @@ Input on stdin:
   "attempt_index": 1,
   "objective": "...",
   "current_model": "codex:gpt-6.1-sol",
-  "parent_model": "claude:sonnet",
+  "role": "judge",
+  "persona": "acceptance",
+  "parent_model": "codex:gpt-6.1-sol",
+  "team_models": [
+    {"chat_id": "c-lead", "relation": "parent", "role": "lead", "model": "codex:gpt-6.1-sol", "active": false},
+    {"chat_id": "c-worker", "relation": "sibling", "role": "worker", "model": "codex:gpt-6.1-sol", "active": true}
+  ],
   "lenses": ["engineering"],
   "is_bot": false,
   "retry_count": 0,

@@ -1010,34 +1010,6 @@ fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> 
             }
             Ok(("control_channels_bindings", Value::Object(body)))
         }
-        Some("defaults") => {
-            let mut map = serde_json::Map::new();
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--pre" => {
-                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
-                        map.insert("pre_turn".into(), if v == "none" { Value::Null } else { json!(v) });
-                        i += 2;
-                    }
-                    "--post" => {
-                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
-                        map.insert("post_turn".into(), if v == "none" { Value::Null } else { json!(v) });
-                        i += 2;
-                    }
-                    "--signal-room" => {
-                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
-                        map.insert("signal_room".into(), if v == "none" { Value::Null } else { json!(v) });
-                        i += 2;
-                    }
-                    _ => return Err(io::Error::other(USAGE)),
-                }
-            }
-            if map.is_empty() {
-                return Err(io::Error::other(USAGE));
-            }
-            Ok(("control_hooks_defaults", Value::Object(map)))
-        }
         Some("bind") => {
             let channel_id = args
                 .get(1)

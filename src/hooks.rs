@@ -759,6 +759,22 @@ pub struct SignalPost {
     pub json: Option<Value>,
 }
 
+/// One related chat's model and role within the same task tree, passed to
+/// `pre_turn` hooks for affinity / anti-affinity (e.g. reviewer != producer
+/// provider, or spreading a parallel spawn batch across providers).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerModel {
+    pub chat_id: String,
+    pub relation: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    pub model: String,
+    pub active: bool,
+}
+
+const MAX_TEAM_MODELS: usize = 16;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreTurnInput {
     pub chat_id: String,
@@ -766,8 +782,13 @@ pub struct PreTurnInput {
     pub attempt_index: usize,
     pub objective: String,
     pub current_model: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_models: Vec<PeerModel>,
     pub lenses: Vec<String>,
     pub is_bot: bool,
     pub retry_count: u32,
@@ -837,10 +858,16 @@ pub(crate) struct PostTurnPlan {
     pub lambda: ValidatedLambda,
 }
 
-fn parent_model_for(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
-    let parent_id = chat.parent_chat.as_deref()?;
-    let parent = state.chats.iter().find(|c| c.id == parent_id)?;
-    if let Some(selected) = &parent.model {
+fn format_target_selector(backend: Backend, account: &str, model: &str) -> String {
+    if account == "default" {
+        format!("{}:{model}", backend.id())
+    } else {
+        format!("{}+{account}:{model}", backend.id())
+    }
+}
+
+fn chat_model_selector(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
+    if let Some(selected) = &chat.model {
         return Some(selected.to_string());
     }
     state
@@ -848,15 +875,92 @@ fn parent_model_for(state: &State, chat: &crate::application::conversations::Ses
         .runs
         .iter()
         .rev()
-        .find(|r| r.chat_id.as_deref() == Some(parent_id))
+        .find(|r| r.chat_id.as_deref() == Some(chat.id.as_str()))
         .map(|r| {
-            let account = r.target.account.as_str();
-            if account == "default" {
-                format!("{}:{}", r.target.backend.id(), r.target.model_or_default())
-            } else {
-                format!("{}+{}:{}", r.target.backend.id(), account, r.target.model_or_default())
+            let last_attempt = r.attempts.last();
+            match last_attempt {
+                Some(a) => format_target_selector(a.backend, a.account.as_str(), &a.model),
+                None => format_target_selector(
+                    r.target.backend,
+                    r.target.account.as_str(),
+                    &r.target.model_or_default(),
+                ),
             }
         })
+}
+
+fn role_label(run: &crate::runtime::Run) -> &'static str {
+    match run.persona.as_ref().map(|p| p.role) {
+        Some(crate::delegation::Role::Judge) => "judge",
+        Some(crate::delegation::Role::Worker) => "worker",
+        None => "lead",
+    }
+}
+
+fn parent_model_for(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
+    let parent_id = chat.parent_chat.as_deref()?;
+    let parent = state.chats.iter().find(|c| c.id == parent_id)?;
+    chat_model_selector(state, parent)
+}
+
+fn team_models_for(state: &State, chat: &crate::application::conversations::Session) -> Vec<PeerModel> {
+    let mut root = chat.id.as_str();
+    for _ in 0..64 {
+        match state
+            .chats
+            .iter()
+            .find(|c| c.id == root)
+            .and_then(|c| c.parent_chat.as_deref())
+        {
+            Some(parent) => root = parent,
+            None => break,
+        }
+    }
+    let subtree = crate::chat::Lineage::of(&state.chats).subtree([root]);
+    let mut peers: Vec<(u8, PeerModel)> = Vec::new();
+    for peer in state.chats.iter() {
+        if peer.id == chat.id || !subtree.contains(peer.id.as_str()) {
+            continue;
+        }
+        let Some(model) = chat_model_selector(state, peer) else {
+            continue;
+        };
+        let (priority, relation) = if chat.parent_chat.as_deref() == Some(peer.id.as_str()) {
+            (0u8, "parent")
+        } else if chat.parent_chat.is_some() && peer.parent_chat == chat.parent_chat {
+            (1u8, "sibling")
+        } else if peer.parent_chat.as_deref() == Some(chat.id.as_str()) {
+            (2u8, "child")
+        } else {
+            (3u8, "team")
+        };
+        let latest_run = state
+            .runtime
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.chat_id.as_deref() == Some(peer.id.as_str()));
+        let role = latest_run.map_or("chat", role_label).to_owned();
+        let active = state
+            .runtime
+            .runs
+            .iter()
+            .any(|r| r.chat_id.as_deref() == Some(peer.id.as_str()) && r.status.is_active());
+        peers.push((
+            priority,
+            PeerModel {
+                chat_id: peer.id.clone(),
+                relation: relation.to_owned(),
+                role,
+                persona: peer.persona.clone(),
+                model,
+                active,
+            },
+        ));
+    }
+    // Prioritize parent, then siblings (producers/batch peers), then children, then active team members.
+    peers.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.active.cmp(&a.1.active)));
+    peers.into_iter().take(MAX_TEAM_MODELS).map(|(_, p)| p).collect()
 }
 
 fn available_models_for(state: &State) -> Vec<ModelSlot> {
@@ -990,18 +1094,17 @@ pub(crate) fn build_pre_turn_input(
     let retry_count = u32::try_from(attempt_index.saturating_sub(1)).unwrap_or(u32::MAX);
     let is_bot = state.bots.supervisor().definitions().any(|def| def.chat.0 == chat_id);
     let (local_hour, local_minute) = local_clock(now_unix);
-    let current_model = if attempt.account.as_str() == "default" {
-        format!("{}:{}", attempt.backend.id(), attempt.model)
-    } else {
-        format!("{}+{}:{}", attempt.backend.id(), attempt.account, attempt.model)
-    };
+    let current_model = format_target_selector(attempt.backend, attempt.account.as_str(), &attempt.model);
     Some(PreTurnInput {
         chat_id: chat_id.to_owned(),
         run_id: run_id.to_owned(),
         attempt_index,
         objective: run.objective.chars().take(4_000).collect(),
         current_model,
+        role: role_label(run).to_owned(),
+        persona: chat.persona.clone(),
         parent_model: parent_model_for(state, chat),
+        team_models: team_models_for(state, chat),
         lenses: crate::chat::selected_lenses(chat),
         is_bot,
         retry_count,
@@ -1559,8 +1662,11 @@ mod tests {
     fn defaults_and_rich_pre_turn_input_cover_placement_usage_and_signals() {
         let mut state = State::default();
         let parent = crate::chat::create(&mut state);
+        let producer = crate::chat::create(&mut state);
         let child = crate::chat::create(&mut state);
-        state.chats[1].parent_chat = Some(parent.clone());
+        let unrelated = crate::chat::create(&mut state);
+        state.chats.iter_mut().find(|c| c.id == producer).unwrap().parent_chat = Some(parent.clone());
+        state.chats.iter_mut().find(|c| c.id == child).unwrap().parent_chat = Some(parent.clone());
         crate::chat::send(&mut state, &parent, "Parent task", "test").unwrap();
         let now_unix = 1_800_000_000u64;
         state.runtime.runs[0].attempts.push(Attempt {
@@ -1576,16 +1682,36 @@ mod tests {
         });
         // Add one unrecorded finished attempt so `usage.unknown` is surfaced explicitly.
         state.runtime.runs[0].attempts.push(Attempt {
-            backend: Backend::Claude,
-            model: "sonnet".into(),
+            backend: Backend::Codex,
+            model: "gpt-6.1-sol".into(),
             started_unix: now_unix - 60,
             status: crate::usage::AttemptStatus::Completed,
             accounting: crate::usage::Accounting::Unrecorded,
             tokens: None,
             ..Default::default()
         });
+        crate::chat::send(&mut state, &producer, "Implement feature", "test").unwrap();
+        let producer_run = state.runtime.runs.last_mut().unwrap();
+        producer_run.target.backend = Backend::Claude;
+        producer_run.target.model = Some("sonnet".into());
+        producer_run.persona = Some(crate::delegation::Persona {
+            role: crate::delegation::Role::Worker,
+            root: parent.clone(),
+            depth: 1,
+            parent: Some(parent.clone()),
+            bundle: None,
+        });
+        crate::chat::send(&mut state, &unrelated, "Other task", "test").unwrap();
         crate::chat::send(&mut state, &child, "Review diff", "test").unwrap();
-        let child_run = state.runtime.runs.last().unwrap().id().as_str().to_owned();
+        let child_run_ref = state.runtime.runs.last_mut().unwrap();
+        child_run_ref.persona = Some(crate::delegation::Persona {
+            role: crate::delegation::Role::Judge,
+            root: parent.clone(),
+            depth: 1,
+            parent: Some(parent.clone()),
+            bundle: None,
+        });
+        let child_run = child_run_ref.id().as_str().to_owned();
 
         // Register a routing lambda and bind it as the node default with signal_room = engineering.
         let (_, _) = lambda_set(
@@ -1620,7 +1746,15 @@ mod tests {
             ..Default::default()
         };
         let input = build_pre_turn_input(&state, &child_run, &attempt, 1, now_unix).unwrap();
+        assert_eq!(input.role, "judge");
         assert_eq!(input.parent_model.as_deref(), Some("codex:gpt-6.1-sol"));
+        assert_eq!(input.team_models.len(), 2);
+        assert_eq!(input.team_models[0].relation, "parent");
+        assert_eq!(input.team_models[0].model, "codex:gpt-6.1-sol");
+        assert_eq!(input.team_models[1].relation, "sibling");
+        assert_eq!(input.team_models[1].role, "worker");
+        assert_eq!(input.team_models[1].model, "claude:sonnet");
+        assert!(input.team_models.iter().all(|p| p.chat_id != unrelated));
         assert!(input.usage.unknown);
         assert_eq!(input.usage.window_1h_tokens.get("codex"), Some(&1_250));
         assert_eq!(input.usage.window_24h_tokens.get("codex+default"), Some(&1_250));
