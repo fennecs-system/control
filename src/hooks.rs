@@ -867,34 +867,40 @@ fn format_target_selector(backend: Backend, account: &str, model: &str) -> Strin
 }
 
 fn chat_model_selector(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
-    if let Some(selected) = &chat.model {
-        return Some(selected.to_string());
-    }
-    state
+    if let Some(run_model) = state
         .runtime
         .runs
         .iter()
         .rev()
         .find(|r| r.chat_id.as_deref() == Some(chat.id.as_str()))
-        .map(|r| {
-            let last_attempt = r.attempts.last();
-            match last_attempt {
-                Some(a) => format_target_selector(a.backend, a.account.as_str(), &a.model),
-                None => format_target_selector(
-                    r.target.backend,
-                    r.target.account.as_str(),
-                    &r.target.model_or_default(),
-                ),
-            }
+        .map(|r| match r.attempts.last() {
+            Some(a) => format_target_selector(a.backend, a.account.as_str(), &a.model),
+            None => format_target_selector(
+                r.target.backend,
+                r.target.account.as_str(),
+                &r.target.model_or_default(),
+            ),
         })
+    {
+        return Some(run_model);
+    }
+    chat.model.as_ref().map(ToString::to_string)
 }
 
 fn role_label(run: &crate::runtime::Run) -> &'static str {
-    match run.persona.as_ref().map(|p| p.role) {
-        Some(crate::delegation::Role::Judge) => "judge",
-        Some(crate::delegation::Role::Worker) => "worker",
-        None => "lead",
+    match run.persona.as_ref() {
+        Some(p) if p.role == crate::delegation::Role::Judge => "judge",
+        Some(p) if p.parent.is_some() || p.depth > 0 => "worker",
+        _ => "lead",
     }
+}
+
+fn persona_label(
+    chat: &crate::application::conversations::Session,
+    run: Option<&crate::runtime::Run>,
+) -> Option<String> {
+    run.and_then(|r| r.persona.as_ref()?.bundle.as_ref().map(|b| b.name.clone()))
+        .or_else(|| chat.persona.clone())
 }
 
 fn parent_model_for(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
@@ -904,19 +910,7 @@ fn parent_model_for(state: &State, chat: &crate::application::conversations::Ses
 }
 
 fn team_models_for(state: &State, chat: &crate::application::conversations::Session) -> Vec<PeerModel> {
-    let mut root = chat.id.as_str();
-    for _ in 0..64 {
-        match state
-            .chats
-            .iter()
-            .find(|c| c.id == root)
-            .and_then(|c| c.parent_chat.as_deref())
-        {
-            Some(parent) => root = parent,
-            None => break,
-        }
-    }
-    let subtree = crate::chat::Lineage::of(&state.chats).subtree([root]);
+    let subtree = crate::chat::Lineage::of(&state.chats).team(&chat.id);
     let mut peers: Vec<(u8, PeerModel)> = Vec::new();
     for peer in state.chats.iter() {
         if peer.id == chat.id || !subtree.contains(peer.id.as_str()) {
@@ -952,7 +946,7 @@ fn team_models_for(state: &State, chat: &crate::application::conversations::Sess
                 chat_id: peer.id.clone(),
                 relation: relation.to_owned(),
                 role,
-                persona: peer.persona.clone(),
+                persona: persona_label(peer, latest_run),
                 model,
                 active,
             },
@@ -1102,7 +1096,7 @@ pub(crate) fn build_pre_turn_input(
         objective: run.objective.chars().take(4_000).collect(),
         current_model,
         role: role_label(run).to_owned(),
-        persona: chat.persona.clone(),
+        persona: persona_label(chat, Some(run)),
         parent_model: parent_model_for(state, chat),
         team_models: team_models_for(state, chat),
         lenses: crate::chat::selected_lenses(chat),

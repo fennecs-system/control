@@ -143,7 +143,11 @@ pub(super) fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effe
         && state.bots.teams.values().all(|team| team.conditions().is_empty());
     let outside_window = task
         .filter(|t| {
-            !reasons.is_empty() && reasons.iter().all(|reason| *reason == Reason::Timer) && !t.in_window(tx.unix_ms())
+            note.is_none()
+                && recovery.is_none()
+                && !reasons.is_empty()
+                && reasons.iter().all(|reason| *reason == Reason::Timer)
+                && !t.in_window(tx.unix_ms())
         })
         .and_then(|t| t.window());
     let source = if task.is_some() { scheduled::SOURCE } else { "bot" };

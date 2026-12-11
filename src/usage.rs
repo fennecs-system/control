@@ -462,22 +462,7 @@ pub(crate) fn stats_json_scoped(
     };
     let team_chats: Option<std::collections::HashSet<&str>> = match scope {
         UsageScope::Node => None,
-        UsageScope::Team(chat_id) => {
-            let mut root = chat_id;
-            for _ in 0..64 {
-                match state
-                    .chats
-                    .iter()
-                    .find(|c| c.id == root)
-                    .and_then(|c| c.parent_chat.as_deref())
-                {
-                    Some(parent) => root = parent,
-                    None => break,
-                }
-            }
-            let lineage = crate::chat::Lineage::of(&state.chats);
-            Some(lineage.subtree([root]))
-        }
+        UsageScope::Team(chat_id) => Some(crate::chat::Lineage::of(&state.chats).team(chat_id)),
     };
     let chat_filter = match arguments["chat"].as_str().filter(|s| !s.is_empty()) {
         Some(id) if crate::chat::valid_id(id) => {
