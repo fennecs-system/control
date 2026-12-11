@@ -359,7 +359,7 @@ fn session_definitions() -> Vec<Value> {
                 "name": "control_requests_list",
                 "description": concat!(
                     "List pending operator decisions across all chats: design questions, bot requests and port ",
-                    "approvals, grouped by top-level chat in the same shape as control.chat.read. Decide them in that ",
+                    "approvals, grouped by top-level chat in the same shape as control_chat_read. Decide them in that ",
                     "chat."
                 ),
                 "inputSchema": {"type": "object", "properties": {}}

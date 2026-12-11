@@ -791,7 +791,7 @@ pub(crate) fn channels_bindings_with(
 ) -> Result<Value, &'static str> {
     let map = arguments.as_object().ok_or("Expected a JSON object.")?;
     if !map.keys().all(|k| k == "adapter") {
-        return Err("Unexpected parameter for control.channels.bindings; only adapter is accepted.");
+        return Err("Unexpected parameter for control_channels_bindings; only adapter is accepted.");
     }
     let filter = match map.get("adapter") {
         None | Some(Value::Null) => None,
@@ -1310,7 +1310,7 @@ pub(crate) fn chat_model(
         .as_object()
         .ok_or("Expected an object with id and model (string or null).")?;
     if !map.keys().all(|k| matches!(k.as_str(), "id" | "model")) {
-        return Err("Unexpected parameter for control.chat.model; only id and model are accepted.".into());
+        return Err("Unexpected parameter for control_chat_model; only id and model are accepted.".into());
     }
     let id = map
         .get("id")
@@ -1378,7 +1378,7 @@ pub(crate) fn channel_bind_with(
             "adapter" | "channel_id" | "mode" | "chat_id" | "label" | "allowed_senders"
         )
     }) {
-        return Err("Unexpected parameter for control.channel.bind.");
+        return Err("Unexpected parameter for control_channel_bind.");
     }
     let adapter = match map.get("adapter") {
         None | Some(Value::Null) => "discord",
@@ -1474,7 +1474,7 @@ pub(crate) fn channel_unbind_with(
 ) -> Result<Value, &'static str> {
     let map = arguments.as_object().ok_or("Expected a JSON object.")?;
     if !map.keys().all(|k| matches!(k.as_str(), "adapter" | "channel_id")) {
-        return Err("Unexpected parameter for control.channel.unbind.");
+        return Err("Unexpected parameter for control_channel_unbind.");
     }
     let adapter = match map.get("adapter") {
         None | Some(Value::Null) => "discord",

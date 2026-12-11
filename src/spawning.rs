@@ -214,7 +214,7 @@ fn inherited_definition() -> Value {
                     "type": "string",
                     "maxLength": 64,
                     "description": concat!(
-                        "A persona from the library (control.personas.list; built-ins lead, worker, advisor, ",
+                        "A persona from the library (control_personas_list; built-ins lead, worker, advisor, ",
                         "acceptance, antibody, judge): children capture its purpose, DNA, standing, default model and ",
                         "behaviours. Read-only personas are judges and need their opt-in gene. Omit to inherit your ",
                         "context as before."
@@ -315,7 +315,7 @@ pub fn request_with(
     let bundle = match input.persona.as_deref() {
         Some(persona) => Some(
             crate::personas::capture(&state.personas, &state.documents, persona)
-                .map_err(|_| "Unknown persona, or its SOUL.md cannot be captured; control.personas.list names them.")?,
+                .map_err(|_| "Unknown persona, or its SOUL.md cannot be captured; control_personas_list names them.")?,
         ),
         None => None,
     };

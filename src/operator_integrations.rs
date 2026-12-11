@@ -7,7 +7,7 @@ use std::io;
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut definitions = vec![
-        json!({"name":"control_google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
+        json!({"name":"control_google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control_secrets with a private source file. Never put secret values in chat.",
             "inputSchema":{"type":"object","properties":{"action":{"enum":["status","client","connect","unlock","disconnect"]},"client_id":{"type":"string"}},"required":["action"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
         json!({"name":"control_secrets", "description":"Manage the same node vault as control secrets and /secrets. list returns metadata only. add reads a private, owner-only local source file; never send its contents as arguments. init/recover/rekey use local paths. With no args, returns the private entry page. google-refresh-token is written only by Google sign-in.",
@@ -192,7 +192,7 @@ fn document(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::
         .map_err(io::Error::other)?;
     if !shared.integrations().google().connected() {
         return Err(io::Error::other(
-            "Google is not connected. Use control.google status or open Integrations → Google to finish setup.",
+            "Google is not connected. Use control_google status or open Integrations → Google to finish setup.",
         ));
     }
     let answer = crate::google_tools::execute_plan(shared, plan);

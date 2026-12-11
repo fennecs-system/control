@@ -144,7 +144,7 @@ pub(crate) fn capture(
 ) -> Result<Captured, String> {
     let definition = personas
         .get(id.trim())
-        .ok_or_else(|| format!("Unknown persona: {id}. control.personas.list names them."))?;
+        .ok_or_else(|| format!("Unknown persona: {id}. control_personas_list names them."))?;
     Captured::of(definition, &crate::lens_library::inputs(documents))
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn select(state: &mut State, chat: &str, persona: Option<&str>) -> Re
     let captured = match persona {
         Some(id) => Some(
             capture(&state.personas, &state.documents, id)
-                .map_err(|_| "Unknown persona or its SOUL.md cannot be captured; control.personas.list names them.")?,
+                .map_err(|_| "Unknown persona or its SOUL.md cannot be captured; control_personas_list names them.")?,
         ),
         None => None,
     };
