@@ -494,9 +494,12 @@ fn request_tools_match_their_pinned_bytes() {
         format!("{text:?}\n")
     };
     changed.extend(
-        [("chat_requests", "chat_mcp_requests"), ("chat_team", "chat_mcp_team")]
-            .into_iter()
-            .filter_map(|(tool, name)| unpinned(name, &bridge(tool)).map(|refresh| format!("{tool}: {refresh}"))),
+        [
+            ("control_chat_requests", "chat_mcp_requests"),
+            ("control_chat_team", "chat_mcp_team"),
+        ]
+        .into_iter()
+        .filter_map(|(tool, name)| unpinned(name, &bridge(tool)).map(|refresh| format!("{tool}: {refresh}"))),
     );
     assert_pinned(changed);
 }

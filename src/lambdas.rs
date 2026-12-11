@@ -29,7 +29,7 @@ use std::{
 
 pub const TOOL_NAME: &str = "control_lambda_run";
 pub const MAX_CONCURRENT_LAMBDAS: usize = 8;
-pub const DEFAULT_LAMBDA_POOL_MEMORY_GIB: u64 = 8;
+pub const DEFAULT_LAMBDA_POOL_MEMORY_GIB: u64 = 16;
 pub const MAX_CODE_BYTES: usize = 32 * 1024;
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
 pub const MIN_TIMEOUT_SECONDS: u64 = MIN_LAMBDA_TIMEOUT_SECONDS as u64;
@@ -44,8 +44,8 @@ const STDERR_LIMIT_BYTES: usize = 16 * 1024;
 /// Configurable node-wide admission budget for in-flight ephemeral lambdas.
 ///
 /// Defaults keep lambdas lightweight (128 MiB script / 512 MiB rust) while
-/// still allowing occasional larger one-off calculations (up to 4 GiB per call
-/// within an 8 GiB aggregate in-flight pool). Operators on high-RAM hosts can
+/// still allowing occasional larger one-off calculations (up to 12 GiB per call
+/// within a 16 GiB aggregate in-flight pool). Operators on high-RAM hosts can
 /// raise these via `lambda-memory-gib`, `lambda-max-memory-mib`, and
 /// `lambda-max-concurrent` files in the node configuration directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,7 +303,7 @@ pub fn definition() -> Value {
                     "type": "integer",
                     "minimum": MIN_SCRIPT_MEMORY_MB,
                     "maximum": MAX_MEMORY_MB,
-                    "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 4096 MiB within an 8 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib)."
+                    "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib)."
                 }
             },
             "required": ["runtime", "code"],
@@ -521,7 +521,7 @@ mod tests {
             );
         }
 
-        // Memory bounds enforced per runtime and default node cap (4096 MiB).
+        // Memory bounds enforced per runtime and default node cap (12288 MiB).
         for (rt, bad_mem) in [
             (Runtime::Sh, 16),
             (Runtime::Sh, DEFAULT_MAX_MEMORY_MB + 1),

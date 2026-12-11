@@ -20,7 +20,7 @@ fn agents_drive_only_dms_below_their_own_chat() {
     };
     let created = call(
         &mut scoped,
-        "chat_create",
+        "control_chat_create",
         &json!({"title":"Test DM"}),
         Approvals::default(),
     )
@@ -45,17 +45,22 @@ fn agents_drive_only_dms_below_their_own_chat() {
 
     call(
         &mut scoped,
-        "chat_send",
+        "control_chat_send",
         &json!({"id":child,"message":"Try the new tool"}),
         Approvals::default(),
     )
     .unwrap();
     assert!(
-        call(&mut scoped, "chat_read", &json!({"id":child}), Approvals::default())
-            .unwrap()
-            .contains("> Try the new tool")
+        call(
+            &mut scoped,
+            "control_chat_read",
+            &json!({"id":child}),
+            Approvals::default()
+        )
+        .unwrap()
+        .contains("> Try the new tool")
     );
-    let listed = call(&mut scoped, "chats_list", &json!({}), Approvals::default()).unwrap();
+    let listed = call(&mut scoped, "control_chats_list", &json!({}), Approvals::default()).unwrap();
     assert!(
         listed.contains(&child)
             && listed.contains(&own)
@@ -64,18 +69,28 @@ fn agents_drive_only_dms_below_their_own_chat() {
         "{listed}"
     );
     assert!(
-        call(&mut scoped, "chat_team", &json!({"id":own}), Approvals::default())
-            .unwrap()
-            .contains(&child)
+        call(
+            &mut scoped,
+            "control_chat_team",
+            &json!({"id":own}),
+            Approvals::default()
+        )
+        .unwrap()
+        .contains(&child)
     );
     assert!(
-        call(&mut scoped, "chat_requests", &json!({"id":child}), Approvals::default())
-            .unwrap()
-            .starts_with("Nothing in task")
+        call(
+            &mut scoped,
+            "control_chat_requests",
+            &json!({"id":child}),
+            Approvals::default()
+        )
+        .unwrap()
+        .starts_with("Nothing in task")
     );
     call(
         &mut scoped,
-        "chat_cancel",
+        "control_chat_cancel",
         &json!({"id":child,"all":true}),
         Approvals::default(),
     )
@@ -83,11 +98,19 @@ fn agents_drive_only_dms_below_their_own_chat() {
 
     // Never its parents, unrelated DMs or its own chat.
     for id in [&root, &other] {
-        assert!(call(&mut scoped, "chat_read", &json!({"id":id}), Approvals::default()).is_err());
         assert!(
             call(
                 &mut scoped,
-                "chat_send",
+                "control_chat_read",
+                &json!({"id":id}),
+                Approvals::default()
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                &mut scoped,
+                "control_chat_send",
                 &json!({"id":id,"message":"hi"}),
                 Approvals::default()
             )
@@ -97,7 +120,7 @@ fn agents_drive_only_dms_below_their_own_chat() {
     assert!(
         call(
             &mut scoped,
-            "chat_send",
+            "control_chat_send",
             &json!({"id":own,"message":"hi"}),
             Approvals::default()
         )
@@ -106,7 +129,7 @@ fn agents_drive_only_dms_below_their_own_chat() {
     assert!(
         call(
             &mut scoped,
-            "chat_cancel",
+            "control_chat_cancel",
             &json!({"id":own,"all":true}),
             Approvals::default()
         )
@@ -120,11 +143,19 @@ fn agents_drive_only_dms_below_their_own_chat() {
         question: true,
         knowledge: true,
     };
-    assert!(call(&mut scoped, "chat_open", &json!({"id":child,"paths":["/srv"]}), all).is_err());
     assert!(
         call(
             &mut scoped,
-            "chat_decide",
+            "control_chat_open",
+            &json!({"id":child,"paths":["/srv"]}),
+            all
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut scoped,
+            "control_chat_decide",
             &json!({"id":child,"kind":"bot","request":"b-1","decision":"allow"}),
             all
         )
@@ -133,7 +164,7 @@ fn agents_drive_only_dms_below_their_own_chat() {
     assert!(
         call(
             &mut scoped,
-            "chat_decide",
+            "control_chat_decide",
             &json!({"id":child,"kind":"knowledge","request":"claim:0","decision":"allow"}),
             all
         )
@@ -159,7 +190,7 @@ fn the_worker_tool_is_hidden_and_refused_unless_the_operator_enables_it() {
         now: crate::design::UnixSeconds::now(),
     };
     let refused = Tools
-        .call(&cx, "control_chat", &json!({"tool":"chats_list"}))
+        .call(&cx, "control_chat", &json!({"tool":"control_chats_list"}))
         .result
         .unwrap_err();
     assert!(refused.to_string().contains("Permissions"), "{refused}");
@@ -177,30 +208,30 @@ fn agents_are_told_the_number_status_and_reply_of_their_sends() {
         own: own.clone(),
     };
     let mut tool = |name: &str, arguments: Value| call(&mut scoped, name, &arguments, Approvals::default());
-    let created = tool("chat_create", json!({"title":"Sender"})).unwrap();
+    let created = tool("control_chat_create", json!({"title":"Sender"})).unwrap();
     let child = created
         .strip_prefix("Created chat ")
         .unwrap()
         .trim_end_matches('.')
         .to_owned();
     let told = [
-        tool("chat_send", json!({"id":child,"message":"First"})),
-        tool("chat_send", json!({"id":child,"message":"Second"})),
-        tool("chat_cancel", json!({"id":child})),
-        tool("chat_cancel", json!({"id":child,"all":true})),
-        tool("chat_send", json!({"id":child,"message":"After the cancel"})),
-        tool("chat_send", json!({"id":own,"message":"Own chat"})),
-        tool("chat_send", json!({"id":"c-1-1","message":"Nobody"})),
+        tool("control_chat_send", json!({"id":child,"message":"First"})),
+        tool("control_chat_send", json!({"id":child,"message":"Second"})),
+        tool("control_chat_cancel", json!({"id":child})),
+        tool("control_chat_cancel", json!({"id":child,"all":true})),
+        tool("control_chat_send", json!({"id":child,"message":"After the cancel"})),
+        tool("control_chat_send", json!({"id":own,"message":"Own chat"})),
+        tool("control_chat_send", json!({"id":"c-1-1","message":"Nobody"})),
     ]
     .map(|told| told.map_or_else(|error| format!("error: {error}"), |told| told.replace(&child, "CHILD")));
     assert_eq!(
         told,
         [
-            "Sent to CHILD as message #0 [queued]. Follow it with chat_read.",
-            "Sent to CHILD as message #1 [queued]. Follow it with chat_read.",
+            "Sent to CHILD as message #0 [queued]. Follow it with control_chat_read.",
+            "Sent to CHILD as message #1 [queued]. Follow it with control_chat_read.",
             "Pending run cancelled.",
             "Cancelled 1 run(s) and stopped 0 bot(s) across 1 chat(s). Services keep running; /services lists them and /services stop all stops them.",
-            "Sent to CHILD as message #4 [queued]. Follow it with chat_read.",
+            "Sent to CHILD as message #4 [queued]. Follow it with control_chat_read.",
             "error: Agents change the DMs they spawned, not their own chat.",
             "error: Chat not found.",
         ]
@@ -218,7 +249,7 @@ fn agents_sends_without_task_authority_are_refused_as_before() {
     };
     let created = call(
         &mut scoped,
-        "chat_create",
+        "control_chat_create",
         &json!({"title":"Refused"}),
         Approvals::default(),
     )
@@ -243,11 +274,11 @@ fn agents_sends_without_task_authority_are_refused_as_before() {
             .unwrap();
         let before = shared.read(|state| serde_json::to_vec(state).unwrap()).unwrap();
         for (name, arguments) in [
-            ("chat_send", json!({"id":child,"message":"Not allowed"})),
-            ("chat_model", json!({"id":child})),
-            ("chat_model", json!({"id":child,"model":"codex"})),
-            ("chat_cancel", json!({"id":child})),
-            ("chat_cancel", json!({"id":child,"all":true})),
+            ("control_chat_send", json!({"id":child,"message":"Not allowed"})),
+            ("control_chat_model", json!({"id":child})),
+            ("control_chat_model", json!({"id":child,"model":"codex"})),
+            ("control_chat_cancel", json!({"id":child})),
+            ("control_chat_cancel", json!({"id":child,"all":true})),
         ] {
             told.push(
                 call(&mut scoped, name, &arguments, Approvals::default())
@@ -256,7 +287,7 @@ fn agents_sends_without_task_authority_are_refused_as_before() {
         }
         assert!(shared.read(|state| serde_json::to_vec(state).unwrap()).unwrap() == before);
     }
-    for name in ["chat_model", "chat_cancel"] {
+    for name in ["control_chat_model", "control_chat_cancel"] {
         told.push(
             call(&mut scoped, name, &json!({"id":"c-1-1"}), Approvals::default())
                 .unwrap_or_else(|error| format!("error: {error}")),

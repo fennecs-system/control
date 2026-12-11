@@ -36,48 +36,48 @@ Read tools have `readOnlyHint: true`.
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
-| `chats_list` | read | Lists chats, most recent first. Shows each chat's status, mode, parent and any pending folder request. Takes `limit` and `roots_only`. |
-| `chat_read` | read | Shows recent messages, replies and the latest activity events of each turn, as plain text. Page back with `before`. Set the page size with `limit` (at most 20), the events per turn with `activity` and the clipping with `max_chars`. A result is capped at 48 KiB. |
-| `chat_team` | read | Lists the chat and every agent chat spawned from it, with status, plus the live services they own. |
-| `chat_requests` | read | Lists everything the task waits on the operator for: design questions, bot and port requests, notices, folder requests and knowledge proposals. Each line has its ID and the chat to decide it in. |
-| `chat_create` | write | Creates a DM. Takes an optional `title`, `model` (as `/model` accepts), `genes` (lens IDs) and `persona`. Returns the chat ID. |
-| `chat_schedule` | write, opt-in | Creates a dedicated DM for a recurring task. Takes a stable `key`, `title`, `objective`, `every_minutes` (1–1440), optional `context` and optional `genes`. Returns the chat ID. |
-| `chat_schedule_manage` | write | Takes a scheduled chat `id` and `action` (`status`, `pause`, `resume` or `stop`). Resuming requires the same opt-in as creating. |
-| `chat_send` | write | Sends a plain-text prompt as the local operator. |
-| `chat_model` | write | Selects the model for future turns (`/model`). With no model, it lists the choices. |
-| `chat_genes` | write | Sets the genes for future messages. An empty list clears them. |
-| `chat_open` | write | Requests host folders, as an agent's folder request does. The request waits for the operator. |
-| `chat_cancel` | write | Cancels the current turn, or `run_id`. With `all: true` it cancels the whole task tree and its bots (`/cancel all`). |
-| `chat_stop_services` | write | Stops the chat's live services. `team: true` includes its spawned chats; `service_id` stops one. |
+| `control_chats_list` | read | Lists chats, most recent first. Shows each chat's status, mode, parent and any pending folder request. Takes `limit` and `roots_only`. |
+| `control_chat_read` | read | Shows recent messages, replies and the latest activity events of each turn, as plain text. Page back with `before`. Set the page size with `limit` (at most 20), the events per turn with `activity` and the clipping with `max_chars`. A result is capped at 48 KiB. |
+| `control_chat_team` | read | Lists the chat and every agent chat spawned from it, with status, plus the live services they own. |
+| `control_chat_requests` | read | Lists everything the task waits on the operator for: design questions, bot and port requests, notices, folder requests and knowledge proposals. Each line has its ID and the chat to decide it in. |
+| `control_chat_create` | write | Creates a DM. Takes an optional `title`, `model` (as `/model` accepts), `genes` (lens IDs) and `persona`. Returns the chat ID. |
+| `control_chat_schedule` | write, opt-in | Creates a dedicated DM for a recurring task. Takes a stable `key`, `title`, `objective`, `every_minutes` (1–1440), optional `context` and optional `genes`. Returns the chat ID. |
+| `control_chat_schedule_manage` | write | Takes a scheduled chat `id` and `action` (`status`, `pause`, `resume` or `stop`). Resuming requires the same opt-in as creating. |
+| `control_chat_send` | write | Sends a plain-text prompt as the local operator. |
+| `control_chat_model` | write | Selects the model for future turns (`/model`). With no model, it lists the choices. |
+| `control_chat_genes` | write | Sets the genes for future messages. An empty list clears them. |
+| `control_chat_open` | write | Requests host folders, as an agent's folder request does. The request waits for the operator. |
+| `control_chat_cancel` | write | Cancels the current turn, or `run_id`. With `all: true` it cancels the whole task tree and its bots (`/cancel all`). |
+| `control_chat_stop_services` | write | Stops the chat's live services. `team: true` includes its spawned chats; `service_id` stops one. |
 | `control_design_ask` | write | The same decision tool Control's agents use: `question`, 2–4 `options`, optional zero-based `recommended`, plus an optional chat `id`. Returns the question ID. See [Asking the operator](#asking-the-operator). |
 | `control_design_withdraw` | write | Withdraws a pending question this caller asked: `question_id`, optional `reason` (up to 200 characters). See [Asking the operator](#asking-the-operator). |
-| `chat_decide` | write, opt-in | Decides a listed request, for the kinds enabled in Manage → Permissions. Only listed when at least one kind is enabled. |
-| `knowledge_list` | read | Lists notes as `folder/name` paths, defaulting to `type/name`, with title, description, revision, last save and link counts. Pages use `offset`/`limit` (up to 200); `type` filters metadata and `folder` includes descendants. |
-| `knowledge_folders` | read | Lists virtual folders, including empty folders and parents. |
-| `knowledge_folder_create` | write | Creates a virtual folder from `path`, such as `Projects/Control`. |
-| `knowledge_move` | write | Moves a saved note using the `id` returned by `knowledge_list`, its current `revision`, and `folder`. An empty folder restores type grouping. |
-| `knowledge_read` | read | Reads a note by `name` or `id`, or an admitted claim: properties and Markdown body, 4,000 characters per call (`offset` continues). |
-| `knowledge_search` | read | Ranked full-text search over note titles, descriptions, bodies and admitted claims; every word must appear. At most 10 results with snippets. |
-| `knowledge_lookup` | read | A note by exact name (`name`, `name.md`, `type/name`) with its `[[links]]` (unresolved ones marked), backlinks and pending proposals. |
-| `knowledge_proposals` | read | This caller's proposals, newest first, with the operator's decision. |
-| `knowledge_propose` | write | Proposes a note or a revision-checked update: `name`, `body`, optional `description`, `type` and `folder`, `reason`, optional operator `chat`. Omit `folder` on updates to keep its current group. See [Knowledge](#knowledge). |
+| `control_chat_decide` | write, opt-in | Decides a listed request, for the kinds enabled in Manage → Permissions. Only listed when at least one kind is enabled. |
+| `control_knowledge_list` | read | Lists notes as `folder/name` paths, defaulting to `type/name`, with title, description, revision, last save and link counts. Pages use `offset`/`limit` (up to 200); `type` filters metadata and `folder` includes descendants. |
+| `control_knowledge_folders` | read | Lists virtual folders, including empty folders and parents. |
+| `control_knowledge_folder_create` | write | Creates a virtual folder from `path`, such as `Projects/Control`. |
+| `control_knowledge_move` | write | Moves a saved note using the `id` returned by `control_knowledge_list`, its current `revision`, and `folder`. An empty folder restores type grouping. |
+| `control_knowledge_read` | read | Reads a note by `name` or `id`, or an admitted claim: properties and Markdown body, 4,000 characters per call (`offset` continues). |
+| `control_knowledge_search` | read | Ranked full-text search over note titles, descriptions, bodies and admitted claims; every word must appear. At most 10 results with snippets. |
+| `control_knowledge_lookup` | read | A note by exact name (`name`, `name.md`, `type/name`) with its `[[links]]` (unresolved ones marked), backlinks and pending proposals. |
+| `control_knowledge_proposals` | read | This caller's proposals, newest first, with the operator's decision. |
+| `control_knowledge_propose` | write | Proposes a note or a revision-checked update: `name`, `body`, optional `description`, `type` and `folder`, `reason`, optional operator `chat`. Omit `folder` on updates to keep its current group. See [Knowledge](#knowledge). |
 
 A typical run:
 
-1. `chat_create {title, model, genes}`
-2. `chat_open {id, paths}`
-3. `chat_send {id, message}`
-4. Call `chat_read` / `chat_team` until the run is done, and `chat_requests` when it waits.
-5. `chat_cancel {id, all: true}` and `chat_stop_services {id, team: true}`
+1. `control_chat_create {title, model, genes}`
+2. `control_chat_open {id, paths}`
+3. `control_chat_send {id, message}`
+4. Call `control_chat_read` / `control_chat_team` until the run is done, and `control_chat_requests` when it waits.
+5. `control_chat_cancel {id, all: true}` and `control_chat_stop_services {id, team: true}`
 
 A chat holds one pending folder request at a time. Without folder approvals,
-`chat_open` takes one path, and the operator approves it before the next. With
-folder approvals enabled, `chat_open` requests and approves each path in turn.
+`control_chat_open` takes one path, and the operator approves it before the next. With
+folder approvals enabled, `control_chat_open` requests and approves each path in turn.
 
 ## Recurring tasks
 
 Enable **Persistent bots** in Manage → Permissions for
-the chat MCP bridge to start recurring work. Use `chat_schedule` with a stable
+the chat MCP bridge to start recurring work. Use `control_chat_schedule` with a stable
 key such as `daily-report`, an objective describing one occurrence, and any
 standing context such as a destination document link or report format.
 `every_minutes: 1440` gives a 24-hour interval. The first run queues as
@@ -116,13 +116,13 @@ move accepted notes.
 The knowledge tools read and propose Control's notes (Knowledge in the web UI)
 through the operator endpoint's `control.knowledge.*` tools, the same functions
 workers reach as `control_knowledge_*`. A note's `description` and `type` are
-its front matter; `[[name]]` links connect notes. `knowledge_propose` only
+its front matter; `[[name]]` links connect notes. `control_knowledge_propose` only
 records a pending proposal: it appears in Knowledge → Review and as a request in
 the chosen DM (the Decisions DM by default), so the TUI, Discord and
-`chat_requests` show it like a question. Nothing is written until the operator
-accepts it there, or through `chat_decide` when Manage → Permissions enables
+`control_chat_requests` show it like a question. Nothing is written until the operator
+accepts it there, or through `control_chat_decide` when Manage → Permissions enables
 knowledge decisions. Accepting an update whose note changed since the proposal is
-refused. `knowledge_proposals` shows each decision.
+refused. `control_knowledge_proposals` shows each decision.
 
 ## How it works
 
@@ -155,12 +155,12 @@ TUI and Discord.
 
 ## Requests and notifications
 
-An MCP caller may *raise* folder requests (`chat_open`). Its runs' agents raise
+An MCP caller may *raise* folder requests (`control_chat_open`). Its runs' agents raise
 port, bot and folder requests, design questions and knowledge proposals
 (`control_knowledge_propose`) as usual. Every kind appears
 in `control.requests.list`, and so in the same places:
 
-- `chat_requests`;
+- `control_chat_requests`;
 - Manage → Permissions;
 - the DM's Requests drawer and the TUI;
 - the Discord adapter's notifications.
@@ -181,7 +181,7 @@ with ports, and knowledge proposals along with questions.
 `control_design_ask` is the decision tool Control's agents already use; the
 chat MCP offers it under the same name and arguments, so there is one way to ask.
 Asked from outside a run, it is an ordinary design question (`control.chat.ask` on the server), so it shows up in the same
-places as an agent's question: `chat_requests`, the DM's Requests drawer,
+places as an agent's question: `control_chat_requests`, the DM's Requests drawer,
 Manage → Permissions, the TUI and the Discord notifications.
 
 - **Where it lives.** Without `id`, the question goes to your **Decisions** DM.
@@ -195,9 +195,9 @@ Manage → Permissions, the TUI and the Discord notifications.
   type plain text in that DM, which answers its oldest question. No agent run
   waits on the question, so answering only records the answer. Nothing resumes,
   and a cancelled question can't be retried as a turn.
-- **Reading the answer.** While it waits, `chat_requests` lists it. The answer is
+- **Reading the answer.** While it waits, `control_chat_requests` lists it. The answer is
   appended to the DM it was asked in, as "Decision recorded for QUESTION_ID", so
-  `chat_read` on that DM shows it.
+  `control_chat_read` on that DM shows it.
 - **Limits.** At most 8 operator-side questions can wait at once. Each also counts
   toward the 32 pending tasks.
 - **Withdrawing.** When a question becomes moot or is settled elsewhere,
@@ -212,7 +212,7 @@ Manage → Permissions, the TUI and the Discord notifications.
   line instead of announcing them again.
 
 Asking never approves anything. It's only a question to you, and
-`chat_send` still refuses plain text to a DM that's waiting on a question.
+`control_chat_send` still refuses plain text to a DM that's waiting on a question.
 
 ## Safety model
 
@@ -233,7 +233,7 @@ anything:
 - design questions;
 - knowledge proposals.
 
-`chat_send` refuses these before contacting the server:
+`control_chat_send` refuses these before contacting the server:
 
 - any message that starts with `/` (so no `/open`, `/bot`, `/answer`,
   `/improve`, `/spawn`, room or memory commands);
@@ -275,9 +275,9 @@ own task:
 
 - It reads only its own chat and the chats spawned below it.
 - It writes only to those descendants, never to its own chat or its parents.
-  `chat_create` makes a child of its chat, up to 32 chats per task.
+  `control_chat_create` makes a child of its chat, up to 32 chats per task.
 - It sends only plain text, `/model` and `/cancel`.
-- It never gets `chat_open` or `chat_decide`, whatever the bridge's settings.
+- It never gets `control_chat_open` or `control_chat_decide`, whatever the bridge's settings.
   Agents keep `control_project_request` for folders.
 - Judges can't use it.
 

@@ -109,7 +109,7 @@ pub const MIN_SCRIPT_LAMBDA_MEMORY_MB: u32 = 32;
 pub const DEFAULT_SCRIPT_LAMBDA_MEMORY_MB: u32 = 128;
 pub const MIN_RUST_LAMBDA_MEMORY_MB: u32 = 256;
 pub const DEFAULT_RUST_LAMBDA_MEMORY_MB: u32 = 512;
-pub const DEFAULT_MAX_LAMBDA_MEMORY_MB: u32 = 4_096;
+pub const DEFAULT_MAX_LAMBDA_MEMORY_MB: u32 = 12_288;
 pub const MAX_LAMBDA_MEMORY_MB: u32 = 65_536;
 
 /// Supported deterministic sandbox runtimes for [`NodeKind::Lambda`].

@@ -58,12 +58,12 @@ cannot propose.
 ## Review
 
 Pending proposals appear under **Knowledge → Review** and, like a design
-question, as an operator request: in `chat_requests`, the DM's Requests drawer,
+question, as an operator request: in `control_chat_requests`, the DM's Requests drawer,
 Manage → Permissions, the TUI and Discord notifications. The proposing agent
 never waits: proposing returns at once and its turn carries on. Only an
 authenticated local operator can accept or reject a proposal: on the Review page,
 with `/knowledge accept|reject claim:N` in the TUI, by replying accept or reject on
-Discord, or with the chat MCP's `chat_decide` when Manage → Permissions enables
+Discord, or with the chat MCP's `control_chat_decide` when Manage → Permissions enables
 knowledge decisions (off by default). Every surface posts the same Review form,
 so they share one state, and a decision on a proposal that is no longer pending
 is refused. Admitting a claim does not touch documents. Accepting a note

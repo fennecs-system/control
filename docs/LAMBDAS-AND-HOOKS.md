@@ -43,15 +43,15 @@ and also parsed into `json` when valid JSON.
 
 Bounds: code up to 32 KiB, JSON input up to 256 KiB, timeout 1–60 s (default
 15 s), stdout 64 KiB, stderr 16 KiB. Defaults keep throwaway tasks small, while
-per-call `memory_mb` may request up to the node cap (default 4,096 MiB) within
-an aggregate in-flight RAM pool (default 8 GiB, max 8 concurrent lambdas) that
+per-call `memory_mb` may request up to the node cap (default 12,288 MiB) within
+an aggregate in-flight RAM pool (default 16 GiB, max 8 concurrent lambdas) that
 releases immediately on exit. Node settings in `~/.config/control/` override
 these ceilings:
 
 | Node setting | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `lambda-memory-gib` | 8 | 1–4096 | Aggregate in-flight RAM pool across concurrent lambdas. |
-| `lambda-max-memory-mib` | 4096 | 256–65536 | Per-lambda hard memory cap (clamped to `lambda-memory-gib`). |
+| `lambda-memory-gib` | 16 | 1–4096 | Aggregate in-flight RAM pool across concurrent lambdas. |
+| `lambda-max-memory-mib` | 12288 | 256–65536 | Per-lambda hard memory cap (clamped to `lambda-memory-gib`). |
 | `lambda-max-concurrent` | 8 | 1–64 | Concurrent lambda execution ceiling. |
 
 - **Operator & Worker MCP (deferred for workers; judges allowed):** `control_lambda_run`

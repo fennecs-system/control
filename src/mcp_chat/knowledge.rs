@@ -1,8 +1,8 @@
 //! The knowledge tools of the chat bridge: each checks its arguments, calls
-//! the operator endpoint's `control.knowledge.*` tool of the same purpose and
+//! the operator endpoint's `control_knowledge_*` tool of the same purpose and
 //! formats its answer as bounded text. Proposing writes only a pending
 //! proposal; nothing here reviews one (that stays with the operator, or
-//! `chat_decide` when Manage → Permissions enables knowledge decisions).
+//! `control_chat_decide` when Manage → Permissions enables knowledge decisions).
 use super::{Remote, clip, number, text};
 use serde_json::{Value, json};
 use std::io;
@@ -178,7 +178,7 @@ pub(super) fn propose(remote: &mut impl Remote, args: &Value) -> io::Result<Stri
     arguments["note"] = pass(args, &["name", "body", "description", "type", "folder"]);
     let proposed = remote.tool("control_knowledge_propose", arguments)?;
     Ok(format!(
-        "Proposed {} [{}] in chat {}. Nothing is written until the operator accepts it in Control (Knowledge → Review, that DM's requests, the TUI or Discord). Follow it with knowledge_proposals.",
+        "Proposed {} [{}] in chat {}. Nothing is written until the operator accepts it in Control (Knowledge → Review, that DM's requests, the TUI or Discord). Follow it with control_knowledge_proposals.",
         text(&proposed, "id"),
         text(&proposed, "status"),
         text(&proposed, "chat")

@@ -159,7 +159,7 @@ fn mcp_tool(state: State, chat: &str, scope: &Scope) -> Option<State> {
         Scope::All => json!({"id":chat,"all":true}),
     };
     let mut remote = Operator(state);
-    crate::mcp_chat::call(&mut remote, "chat_cancel", &arguments, Default::default()).unwrap();
+    crate::mcp_chat::call(&mut remote, "control_chat_cancel", &arguments, Default::default()).unwrap();
     Some(remote.0)
 }
 /// The operator endpoint in process, as `Hive` reaches it over loopback.
@@ -297,7 +297,7 @@ fn the_mcp_tool_maps_its_options_to_scopes() {
     let queued = state.runtime.runs[1].id().clone();
     let mut remote = Operator(state);
     let mut cancel =
-        |arguments: Value| crate::mcp_chat::call(&mut remote, "chat_cancel", &arguments, Default::default());
+        |arguments: Value| crate::mcp_chat::call(&mut remote, "control_chat_cancel", &arguments, Default::default());
     assert!(cancel(json!({"id":chat,"all":true,"run_id":queued.as_str()})).is_err());
     assert!(
         cancel(json!({"id":chat,"run_id":"r 1"})).is_err(),

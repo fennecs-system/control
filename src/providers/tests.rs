@@ -779,7 +779,13 @@ fn accounts_are_managed_by_command_and_listed_on_the_page() {
     use super::accounts::Command;
     let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
     let second = crate::accounts::AccountName::try_from("second").unwrap();
-    assert_eq!(Command::try_from(&[][..]), Ok(Command::List));
+    assert_eq!(Command::try_from(&[][..]), Ok(Command::List { json: false }));
+    assert_eq!(Command::try_from(&args("list")[..]), Ok(Command::List { json: false }));
+    assert_eq!(Command::try_from(&args("--json")[..]), Ok(Command::List { json: true }));
+    assert_eq!(
+        Command::try_from(&args("list --json")[..]),
+        Ok(Command::List { json: true })
+    );
     assert_eq!(
         Command::try_from(&args("default codex second")[..]),
         Ok(Command::Default(crate::backend::Backend::Codex, second.clone()))

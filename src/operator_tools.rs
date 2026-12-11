@@ -1234,7 +1234,10 @@ pub(crate) fn knowledge_save(state: &mut State, arguments: &Value) -> Result<(Va
     Ok((out, Effects::none()))
 }
 
-pub(crate) fn run_cancel(state: &mut State, arguments: &Value) -> Result<(Value, Effects), &'static str> {
+pub(crate) fn run_cancel(
+    state: &mut State,
+    arguments: &Value,
+) -> Result<(Value, Effects), std::borrow::Cow<'static, str>> {
     let id = arguments["id"]
         .as_str()
         .filter(|id| crate::chat::valid_id(id))
@@ -1242,8 +1245,7 @@ pub(crate) fn run_cancel(state: &mut State, arguments: &Value) -> Result<(Value,
     let scope = arguments["scope"].as_str().unwrap_or("");
     let command = crate::application::cancel::Scope::parse(scope).command();
     let tx = crate::store::legacy_tx();
-    let effects = crate::chat::send_applied(state, &json!({"id": id, "message": command}), tx)
-        .map_err(|_| "Could not cancel run.")?;
+    let effects = crate::chat::send_applied(state, &json!({"id": id, "message": command}), tx)?;
     let detail = crate::chat::detail(state, id)?;
     Ok((
         json!({
