@@ -135,7 +135,7 @@ impl IssueState {
             Self::All => "all",
         }
     }
-    fn parse(word: &str) -> Option<Self> {
+    pub fn parse(word: &str) -> Option<Self> {
         match word {
             "open" => Some(Self::Open),
             "closed" => Some(Self::Closed),

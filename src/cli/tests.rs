@@ -590,7 +590,10 @@ fn lambda_and_hooks_networking_cli_parsers_validate_origins_and_secret_headers()
 fn github_issues_cli_parsers_map_to_control_github_read() {
     assert_eq!(
         parse_github_issues_command(&words(&[])).unwrap(),
-        ("control_github_read", json!({"query": {"section": "issues"}}))
+        (
+            "control_github_read",
+            json!({"query": {"section": "issues", "page": 1}})
+        )
     );
     assert_eq!(
         parse_github_issues_command(&words(&["--state", "closed", "--page", "2"])).unwrap(),
@@ -603,7 +606,7 @@ fn github_issues_cli_parsers_map_to_control_github_read() {
         parse_github_issue_command(&words(&["503"])).unwrap(),
         (
             "control_github_read",
-            json!({"query": {"section": "issue", "issue": 503}})
+            json!({"query": {"section": "issue", "issue": 503, "page": 1}})
         )
     );
     assert_eq!(

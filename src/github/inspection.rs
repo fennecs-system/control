@@ -210,16 +210,14 @@ pub(super) fn project(value: &Value, fields: &[&str], body_bytes: usize) -> Valu
         .chain(std::iter::once(("author", &value["user"]["login"])))
     {
         let value = if let Some(text) = value.as_str() {
-            let mut end = text.len().min(if matches!(name, "body" | "patch" | "diff_hunk") {
+            let max_bytes = if matches!(name, "body" | "patch" | "diff_hunk") {
                 body_bytes
             } else {
                 256
-            });
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            truncated |= end < text.len();
-            json!(&text[..end])
+            };
+            let (slice, cut) = bounded_str(text, max_bytes);
+            truncated |= cut;
+            json!(slice)
         } else if value.is_number() || value.is_boolean() {
             value.clone()
         } else {
