@@ -91,16 +91,125 @@ impl ActiveWindow {
     }
 }
 
-pub(crate) fn validate_schedule_parts(
+pub(crate) fn parse_schedule_parts(
     every_minutes: Option<u64>,
     daily_at: Option<&str>,
     utc_offset_minutes: Option<i16>,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    default_utc_offset_minutes: i16,
+) -> Result<(Schedule, Option<ActiveWindow>, bool), &'static str> {
+    let has_window = window_start.is_some() || window_end.is_some();
+    if every_minutes.is_some() && !has_window && utc_offset_minutes.is_some() {
+        return Err("utc_offset_minutes can only be used with daily_at or window_start/window_end.");
+    }
+    let schedule = Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, default_utc_offset_minutes)?;
+    let window = ActiveWindow::parse(
+        window_start,
+        window_end,
+        utc_offset_minutes.unwrap_or(default_utc_offset_minutes),
+    )?;
+    Ok((schedule, window, utc_offset_minutes.is_some()))
+}
+
+pub(crate) fn schedule_matches(
+    task: &Task,
+    every_minutes: Option<u64>,
+    daily_at: Option<&str>,
+    utc_offset_minutes: Option<i16>,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+) -> bool {
+    let Ok((schedule, window, explicit_offset)) =
+        parse_schedule_parts(every_minutes, daily_at, utc_offset_minutes, window_start, window_end, 0)
+    else {
+        return false;
+    };
+    let same_schedule = match (task.schedule, schedule) {
+        (
+            Schedule::DailyAt {
+                hour: h1,
+                minute: m1,
+                utc_offset_minutes: o1,
+            },
+            Schedule::DailyAt {
+                hour: h2,
+                minute: m2,
+                utc_offset_minutes: o2,
+            },
+        ) => h1 == h2 && m1 == m2 && (!explicit_offset || o1 == o2),
+        (left, right) => left == right,
+    };
+    let same_window = match (task.window, window) {
+        (Some(a), Some(b)) => {
+            a.start_minute == b.start_minute
+                && a.end_minute == b.end_minute
+                && (!explicit_offset || a.utc_offset_minutes == b.utc_offset_minutes)
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    same_schedule && same_window
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update_schedule_at(
+    state: &mut State,
+    chat_id: &str,
+    every_minutes: Option<u64>,
+    daily_at: Option<&str>,
+    utc_offset_minutes: Option<i16>,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    now: Now,
 ) -> Result<(), &'static str> {
-    Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, 0).map(|_| ())
+    let existing_offset = state
+        .chats
+        .iter()
+        .find(|c| c.id == chat_id)
+        .and_then(|c| c.scheduled_task.as_deref())
+        .and_then(|t| match t.schedule {
+            Schedule::DailyAt { utc_offset_minutes, .. } => Some(utc_offset_minutes),
+            Schedule::EveryMinutes(_) => t.window.map(|w| w.utc_offset_minutes),
+        })
+        .unwrap_or(0);
+    let (schedule, window, _) = parse_schedule_parts(
+        every_minutes,
+        daily_at,
+        utc_offset_minutes,
+        window_start,
+        window_end,
+        existing_offset,
+    )?;
+    let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) else {
+        return Err("Scheduled bot chat not found.");
+    };
+    let Some(existing) = session.scheduled_task.as_deref().cloned() else {
+        return Err("Chat does not have a scheduled task.");
+    };
+    session.scheduled_task = Some(Arc::new(Task {
+        schedule,
+        window,
+        ..existing
+    }));
+    let existing_def = state
+        .bots
+        .supervisor
+        .definitions()
+        .find(|d| d.chat.0 == chat_id)
+        .cloned();
+    if let Some(mut def) = existing_def {
+        def.sources
+            .retain(|s| !matches!(s, Source::Timer { .. } | Source::DailyAt { .. }));
+        def.sources.push(schedule.source());
+        let effects = state.bots.supervisor.step(Event::Define(def), now);
+        record(state, effects);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Schedule {
+pub(crate) enum Schedule {
     EveryMinutes(u64),
     DailyAt {
         hour: u8,
@@ -456,17 +565,14 @@ fn parse_schedule(
                 .ok_or("window_end must be a 24-hour HH:MM time (00:00 to 23:59).")?,
         ),
     };
-    let has_window = window_start.is_some() || window_end.is_some();
-    if every_minutes.is_some() && !has_window && utc_offset_minutes.is_some() {
-        return Err("utc_offset_minutes can only be used with daily_at or window_start/window_end.");
-    }
-    let schedule = Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, default_utc_offset_minutes)?;
-    let window = ActiveWindow::parse(
+    parse_schedule_parts(
+        every_minutes,
+        daily_at,
+        utc_offset_minutes,
         window_start,
         window_end,
-        utc_offset_minutes.unwrap_or(default_utc_offset_minutes),
-    )?;
-    Ok((schedule, window, utc_offset_minutes.is_some()))
+        default_utc_offset_minutes,
+    )
 }
 
 pub(crate) fn create_with_offset(

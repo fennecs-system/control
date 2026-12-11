@@ -784,16 +784,13 @@ fn validate_blueprint_for(
         if bot.context.trim().chars().take(4001).count() > 4000 {
             return Err(Cow::Borrowed("Blueprint bot context exceeds 4000 characters."));
         }
-        crate::bots::scheduled::validate_schedule_parts(
+        crate::bots::scheduled::parse_schedule_parts(
             bot.every_minutes,
             bot.daily_at.as_deref(),
             bot.utc_offset_minutes,
-        )
-        .map_err(Cow::Borrowed)?;
-        crate::bots::scheduled::ActiveWindow::parse(
             bot.window_start.as_deref(),
             bot.window_end.as_deref(),
-            bot.utc_offset_minutes.unwrap_or(0),
+            0,
         )
         .map_err(Cow::Borrowed)?;
         if let Some(selector) = bot.model.as_deref() {
@@ -945,6 +942,16 @@ pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan 
             }
             Some(chat) => {
                 let def = state.bots.supervisor().definitions().find(|d| d.chat.0 == chat.id);
+                let schedule_diff = chat.scheduled_task.as_deref().is_some_and(|t| {
+                    !crate::bots::scheduled::schedule_matches(
+                        t,
+                        bot.every_minutes,
+                        bot.daily_at.as_deref(),
+                        bot.utc_offset_minutes,
+                        bot.window_start.as_deref(),
+                        bot.window_end.as_deref(),
+                    )
+                });
                 let priority_diff = def.is_some_and(|d| d.priority != bot.priority);
                 let threshold_diff = def.is_some_and(|d| d.surface_threshold != bot.surface_threshold);
                 let room_diff = bot.room.as_deref().is_some_and(|r| chat.room.as_deref() != Some(r));
@@ -966,7 +973,7 @@ pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan 
                         .post_turn
                         .as_deref()
                         .is_some_and(|h| chat.hooks.as_ref().and_then(|c| c.post_turn.as_deref()) != Some(h));
-                if priority_diff || threshold_diff || room_diff || model_diff || hooks_diff {
+                if schedule_diff || priority_diff || threshold_diff || room_diff || model_diff || hooks_diff {
                     actions.push(PlanAction {
                         resource: "bot".into(),
                         key: bot.key.clone(),
@@ -1165,7 +1172,7 @@ fn apply_inner(
             let mut body = json!({
                 "policy": serde_json::to_value(bundle).map_err(|e| Cow::Owned(e.to_string()))?,
             });
-            if let Some(bounds) = &blueprint.policy_bounds {
+            if let Some(bounds) = blueprint.policy_bounds.as_ref().or(state.hooks.policy_bounds.as_ref()) {
                 body["bounds"] = serde_json::to_value(bounds).map_err(|e| Cow::Owned(e.to_string()))?;
             }
             let (_, e) = crate::hooks::policy_set(state, &body)?;
@@ -1207,7 +1214,36 @@ fn apply_inner(
                 .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key))
                 .map(|c| c.id.clone());
             let chat_id = match existing_id {
-                Some(id) => id,
+                Some(id) => {
+                    let needs_schedule_update = state
+                        .chats
+                        .iter()
+                        .find(|c| c.id == id)
+                        .and_then(|c| c.scheduled_task.as_deref())
+                        .is_some_and(|t| {
+                            !crate::bots::scheduled::schedule_matches(
+                                t,
+                                bot.every_minutes,
+                                bot.daily_at.as_deref(),
+                                bot.utc_offset_minutes,
+                                bot.window_start.as_deref(),
+                                bot.window_end.as_deref(),
+                            )
+                        });
+                    if needs_schedule_update {
+                        crate::bots::scheduled::update_schedule_at(
+                            state,
+                            &id,
+                            bot.every_minutes,
+                            bot.daily_at.as_deref(),
+                            bot.utc_offset_minutes,
+                            bot.window_start.as_deref(),
+                            bot.window_end.as_deref(),
+                            now,
+                        )?;
+                    }
+                    id
+                }
                 None => {
                     let mut spec = json!({
                         "key": bot.key,

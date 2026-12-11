@@ -257,6 +257,84 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
         actions.iter().all(|a| a["action"] == "unchanged"),
         "expected all unchanged: {actions:?}"
     );
+
+    // Updating an existing bot's schedule & active window plans "update" and mutates both task and supervisor timer.
+    let mut updated = blueprint.clone();
+    updated["blueprint"]["bots"][0]["daily_at"] = json!("09:15");
+    updated["blueprint"]["bots"][0]["window_start"] = json!("09:00");
+    updated["blueprint"]["bots"][0]["window_end"] = json!("18:00");
+    let mut updated_dry = updated.clone();
+    updated_dry["dry_run"] = json!(true);
+    let (plan_upd, _) = apply(&mut state, &updated_dry, legacy_tx()).expect("plan schedule update");
+    assert!(
+        plan_upd["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["resource"] == "bot" && a["action"] == "update")
+    );
+    let (_, _) = apply(&mut state, &updated, legacy_tx()).expect("apply schedule update");
+    let sched2 = serde_json::to_value(state.chats[0].scheduled_task.as_ref().unwrap()).unwrap();
+    assert_eq!(sched2["daily_at"], "09:15");
+    assert_eq!(sched2["window_start"], "09:00");
+    assert_eq!(sched2["window_end"], "18:00");
+
+    // Omitting policy_bounds in a blueprint preserves existing custom operator bounds instead of resetting them.
+    let custom_bounds = control_policy::SafetyBounds {
+        hard_overflow_pct: 92,
+        ..control_policy::SafetyBounds::default()
+    };
+    state.hooks.policy_bounds = Some(custom_bounds);
+    let policy_bundle = control_policy::PolicyBundle {
+        should_compact: control_policy::HookPolicy::new(
+            vec![control_policy::Rule::new(
+                control_policy::Expr::cmp("context_used_pct", control_policy::CmpOp::Ge, 92),
+                true,
+            )],
+            false,
+        ),
+        compact_action: control_policy::HookPolicy::new(
+            vec![],
+            control_policy::CompactAction::SummarizeOlder { keep_recent: 4 },
+        ),
+        choose_effort: control_policy::HookPolicy::new(
+            vec![control_policy::Rule::new(
+                control_policy::Expr::cmp("budget_remaining_pct", control_policy::CmpOp::Lt, 10),
+                control_policy::EffortLevel::Low,
+            )],
+            control_policy::EffortLevel::Medium,
+        ),
+        choose_provider: control_policy::HookPolicy::new(vec![], control_policy::ProviderChoice::Fallback),
+        stop_check: control_policy::HookPolicy::new(vec![], control_policy::StopDecision::AllowStop),
+    };
+    let (_, _) = apply(
+        &mut state,
+        &json!({"dry_run": false, "blueprint": {"policy": policy_bundle}}),
+        legacy_tx(),
+    )
+    .expect("apply policy preserving bounds");
+    assert_eq!(state.hooks.policy_bounds.as_ref(), Some(&custom_bounds));
+
+    // Dry-run rejects every_minutes + utc_offset_minutes without an active window (matching live creation).
+    assert!(
+        apply(
+            &mut state,
+            &json!({
+                "dry_run": true,
+                "blueprint": {
+                    "bots": [{
+                        "key": "bad-offset",
+                        "title": "Bad Offset",
+                        "objective": "Invalid schedule.",
+                        "every_minutes": 15,
+                        "utc_offset_minutes": 600
+                    }]
+                }
+            }),
+            legacy_tx(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
