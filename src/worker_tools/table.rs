@@ -100,6 +100,10 @@ fn table() -> HashMap<&'static str, Entry> {
             entry(Fence::Design, Handler::Write(project_request)),
         ),
         (
+            crate::factory::PROPOSE_TOOL,
+            entry(Fence::Design, Handler::Write(factory_propose)),
+        ),
+        (
             "control_agent_result",
             entry(Fence::Design, Handler::Read(&AGENT_RESULT)),
         ),
@@ -372,6 +376,17 @@ fn project_request(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save
             failure("Could not save project request")
         }
         Err(message) => failure(message),
+    }
+}
+
+fn factory_propose(state: &mut State, caller: &Caller<'_>, call: &Call<'_>, save: Save<'_, '_>) -> Value {
+    let chat = caller.chat(state).unwrap_or_default().to_owned();
+    if !state.chats.iter().any(|c| c.id == chat) {
+        return failure("Chat not found");
+    }
+    match crate::factory::propose_worker(state, &chat, call.arguments, |state| save.save(state)) {
+        Ok(value) => data(&value),
+        Err(message) => failure(&message),
     }
 }
 

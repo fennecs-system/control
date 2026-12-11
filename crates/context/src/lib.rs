@@ -315,7 +315,7 @@ pub const TOOLS: [Tool; 40] = [
         href: None,
         aliases: "persona review judge subagent spawn delegation",
         mcp_names: &[
-            w("control_agent_spawn_blocking", "await a child or judge review"),
+            w("control_agent_spawn_blocking", "await child or judge"),
             w("control_agent_spawn", "start background agents; returns immediately")
                 .core(WORKERS)
                 .brief(concat!(
@@ -415,7 +415,7 @@ pub const TOOLS: [Tool; 40] = [
         href: None,
         aliases: "intel brief daily report summary progress cost tokens pathology",
         mcp_names: &[
-            w("control_intel_brief", "team or node progress, cost, pathologies")
+            w("control_intel_brief", "team/node progress, cost")
                 .judge()
                 .brief(concat!(
                     "Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, ",
@@ -433,7 +433,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "Rate-limited notice to the operator's channels; no decision requested",
         href: None,
         aliases: "notify alert operator discord escalate notice",
-        mcp_names: &[w("control_operator_notify", "notify the operator (rate-limited)").advisor()],
+        mcp_names: &[w("control_operator_notify", "notify operator (rate-limited)").advisor()],
         execution: "local Rust / channel adapters",
         surface: "worker MCP / channels",
         available: true,
@@ -475,7 +475,7 @@ pub const TOOLS: [Tool; 40] = [
         description: "Open a folder or Git repository · isolated worktree",
         href: None,
         aliases: "open directory code workspace trust mount github git clone checkout repository",
-        mcp_names: &[w("control_project_request", "request a folder or Git repository")],
+        mcp_names: &[w("control_project_request", "request folder or Git repo")],
         execution: "local Rust / explicit operator approval",
         surface: "chat / TUI / MCP",
         available: true,
@@ -537,8 +537,8 @@ pub const TOOLS: [Tool; 40] = [
             op("control_knowledge_save"),
             w("control_knowledge_search", "search documents").judge(),
             w("control_knowledge_read", "read a document").judge(),
-            w("control_knowledge_lookup", "find a note and its backlinks").judge(),
-            w("control_knowledge_propose", "propose for review"),
+            w("control_knowledge_lookup", "note and backlinks").judge(),
+            w("control_knowledge_propose", "propose note"),
         ],
         execution: "local Rust server",
         surface: "MCP / operator review",
@@ -807,13 +807,14 @@ pub const TOOLS: [Tool; 40] = [
             op("control_history_search"),
             op("control_factory_graph"),
             op("control_factory_apply"),
+            w("control_factory_propose", "propose factory"),
             op("control_runs_list"),
             op("control_run_cancel"),
             op("control_run_retry"),
             op("control_limits_read"),
             op("control_limits_set"),
             op("control_chat_model"),
-            w("control_chat", "drive DMs in its own task (operator opt-in)"),
+            w("control_chat", "drive DMs (operator opt-in)"),
         ],
         execution: "local Rust / chat service",
         surface: "chat / operator MCP",

@@ -62,6 +62,7 @@ fn legacy(name: &str) -> Option<Fence> {
                 | "control_preview_start"
                 | "control_preview_stop"
                 | "control_project_request"
+                | "control_factory_propose"
                 | "control_agent_result"
                 | "control_workspace_run"
         )

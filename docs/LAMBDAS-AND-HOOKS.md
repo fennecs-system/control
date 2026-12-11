@@ -272,3 +272,20 @@ Optional JSON decision on stdout:
 ```
 
 `metrics` accepts up to 32 finite numeric entries per turn.
+
+## Declarative factory blueprints (`control apply` / `control_factory_propose`)
+
+Operators can apply a full factory — named lambdas (including `allowed_origins` and
+operator-only `secret_headers`), Tier A `policy` / `policy_bounds`, node `defaults`,
+rooms, and scheduled bots (`every_minutes` or `daily_at`, `window_start`/`window_end`,
+`model`, `pre_turn`/`post_turn`) — idempotently in one atomic operation:
+
+```sh
+control apply factory.json --dry-run
+control apply factory.json
+```
+
+Workers can validate a blueprint (`dry_run: true`) or submit one for explicit operator
+approval via `control_factory_propose` (refusing `secret_headers` outright). Pending
+proposals appear in `control_gates_list` (`kind: "factory"`) and apply atomically only
+when approved via `control gate decide factory ID allow` (`control_gate_decide`).

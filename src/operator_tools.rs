@@ -29,7 +29,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["port", "folder", "knowledge", "bot", "grant", "question"]},
+                    "kind": {"type": "string", "enum": ["port", "folder", "knowledge", "bot", "grant", "question", "factory"]},
                     "decision": {"type": "string", "enum": ["allow", "deny", "approve", "dismiss", "accept", "reject"]},
                     "chat": {"type": "string", "maxLength": 128},
                     "request": {"type": "string", "maxLength": 160},
@@ -1162,6 +1162,43 @@ fn gate_decide_with_save(
                 "request": request,
                 "detail": detail,
             }))
+        }
+        "factory" => {
+            let request = arguments["request"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing factory proposal ID.")?;
+            let allow = match arguments["decision"].as_str().unwrap_or("") {
+                "allow" | "approve" | "accept" => true,
+                "deny" | "reject" | "dismiss" => false,
+                _ => return Err("Decision must be allow or deny.".into()),
+            };
+            let reply = shared
+                .staged_with(
+                    |state, mut stage| {
+                        let tx = crate::store::legacy_tx();
+                        let before = state.clone();
+                        match crate::factory::decide_operator(state, request, allow, tx) {
+                            Ok((value, wake)) => {
+                                if stage.save_then(state, wake).is_err() {
+                                    *state = before;
+                                    return Err(io::Error::other("Could not save factory decision."));
+                                }
+                                Ok(value)
+                            }
+                            Err(err) => {
+                                *state = before;
+                                Err(io::Error::other(err.into_owned()))
+                            }
+                        }
+                    },
+                    save,
+                )
+                .map_err(|_| "Control state is unavailable.".to_owned())?
+                .wait()
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(reply)
         }
         _ => Err("Unknown gate kind.".into()),
     }

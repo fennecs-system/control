@@ -513,7 +513,7 @@ fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                 .get(1)
                 .ok_or_else(|| {
                     io::Error::other(
-                        "Usage: control gate decide <port|folder|knowledge|bot|grant|question> <request> [decision] [--chat ID] [--loopback] [--answer TEXT]",
+                        "Usage: control gate decide <port|folder|knowledge|bot|grant|question|factory> <request> [decision] [--chat ID] [--loopback] [--answer TEXT]",
                     )
                 })?;
             let request = args

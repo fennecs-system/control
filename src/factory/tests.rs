@@ -185,3 +185,259 @@ fn factory_http_and_mcp_routes_answer_graph_and_search() {
     .expect("json result");
     assert_eq!(payload["count"], 1);
 }
+
+#[test]
+fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempotently() {
+    let mut state = State::default();
+    let blueprint = json!({
+        "dry_run": false,
+        "blueprint": {
+            "lambdas": [
+                {
+                    "name": "quota-router",
+                    "runtime": "sh",
+                    "code": "echo '{\"model\":\"codex:gpt-6.1-sol\"}'",
+                    "description": "Route turns by quota"
+                },
+                {
+                    "name": "ocr-fetch",
+                    "runtime": "python",
+                    "code": "print('{}')",
+                    "allowed_origins": ["https://api.example.com"],
+                    "secret_headers": [{
+                        "origin": "https://api.example.com",
+                        "header": "Authorization",
+                        "secret": "ocr-key",
+                        "prefix": "Bearer "
+                    }]
+                }
+            ],
+            "defaults": {
+                "pre_turn": "quota-router",
+                "signal_room": "engineering"
+            },
+            "rooms": [{"name": "engineering/desk", "notice": "Desk online"}],
+            "bots": [{
+                "key": "morning-news",
+                "title": "Morning News",
+                "objective": "Summarize daily feeds.",
+                "daily_at": "08:30",
+                "utc_offset_minutes": 600,
+                "window_start": "08:00",
+                "window_end": "22:00",
+                "room": "engineering/desk",
+                "model": "codex:gpt-6.1-sol",
+                "pre_turn": "quota-router"
+            }]
+        }
+    });
+
+    let (applied, effects) = apply(&mut state, &blueprint, legacy_tx()).expect("apply expanded");
+    assert_eq!(applied["applied"], true);
+    assert_eq!(effects, Effects::wake());
+    assert!(state.hooks.lambdas.contains_key("quota-router"));
+    assert_eq!(state.hooks.lambdas["ocr-fetch"].secret_headers.len(), 1);
+    assert_eq!(state.hooks.default_pre_turn.as_deref(), Some("quota-router"));
+    assert_eq!(state.hooks.signal_room.as_deref(), Some("engineering"));
+    assert_eq!(state.chats.len(), 1);
+    assert_eq!(
+        state.chats[0].hooks.as_ref().and_then(|h| h.pre_turn.as_deref()),
+        Some("quota-router")
+    );
+    let sched = serde_json::to_value(state.chats[0].scheduled_task.as_ref().expect("scheduled")).unwrap();
+    assert_eq!(sched["window_start"], "08:00");
+    assert_eq!(sched["window_end"], "22:00");
+
+    // Re-planning identical blueprint reports unchanged across every resource.
+    let mut dry = blueprint.clone();
+    dry["dry_run"] = json!(true);
+    let (recheck, _) = apply(&mut state, &dry, legacy_tx()).expect("recheck");
+    let actions = recheck["actions"].as_array().unwrap();
+    assert!(
+        actions.iter().all(|a| a["action"] == "unchanged"),
+        "expected all unchanged: {actions:?}"
+    );
+
+    // Updating an existing bot's schedule & active window plans "update" and mutates both task and supervisor timer.
+    let mut updated = blueprint.clone();
+    updated["blueprint"]["bots"][0]["daily_at"] = json!("09:15");
+    updated["blueprint"]["bots"][0]["window_start"] = json!("09:00");
+    updated["blueprint"]["bots"][0]["window_end"] = json!("18:00");
+    let mut updated_dry = updated.clone();
+    updated_dry["dry_run"] = json!(true);
+    let (plan_upd, _) = apply(&mut state, &updated_dry, legacy_tx()).expect("plan schedule update");
+    assert!(
+        plan_upd["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["resource"] == "bot" && a["action"] == "update")
+    );
+    let (_, _) = apply(&mut state, &updated, legacy_tx()).expect("apply schedule update");
+    let sched2 = serde_json::to_value(state.chats[0].scheduled_task.as_ref().unwrap()).unwrap();
+    assert_eq!(sched2["daily_at"], "09:15");
+    assert_eq!(sched2["window_start"], "09:00");
+    assert_eq!(sched2["window_end"], "18:00");
+
+    // Omitting policy_bounds in a blueprint preserves existing custom operator bounds instead of resetting them.
+    let custom_bounds = control_policy::SafetyBounds {
+        hard_overflow_pct: 92,
+        ..control_policy::SafetyBounds::default()
+    };
+    state.hooks.policy_bounds = Some(custom_bounds);
+    let policy_bundle = control_policy::PolicyBundle {
+        should_compact: control_policy::HookPolicy::new(
+            vec![control_policy::Rule::new(
+                control_policy::Expr::cmp("context_used_pct", control_policy::CmpOp::Ge, 92),
+                true,
+            )],
+            false,
+        ),
+        compact_action: control_policy::HookPolicy::new(
+            vec![],
+            control_policy::CompactAction::SummarizeOlder { keep_recent: 4 },
+        ),
+        choose_effort: control_policy::HookPolicy::new(
+            vec![control_policy::Rule::new(
+                control_policy::Expr::cmp("budget_remaining_pct", control_policy::CmpOp::Lt, 10),
+                control_policy::EffortLevel::Low,
+            )],
+            control_policy::EffortLevel::Medium,
+        ),
+        choose_provider: control_policy::HookPolicy::new(vec![], control_policy::ProviderChoice::Fallback),
+        stop_check: control_policy::HookPolicy::new(vec![], control_policy::StopDecision::AllowStop),
+    };
+    let (_, _) = apply(
+        &mut state,
+        &json!({"dry_run": false, "blueprint": {"policy": policy_bundle}}),
+        legacy_tx(),
+    )
+    .expect("apply policy preserving bounds");
+    assert_eq!(state.hooks.policy_bounds.as_ref(), Some(&custom_bounds));
+
+    // Dry-run rejects every_minutes + utc_offset_minutes without an active window (matching live creation).
+    assert!(
+        apply(
+            &mut state,
+            &json!({
+                "dry_run": true,
+                "blueprint": {
+                    "bots": [{
+                        "key": "bad-offset",
+                        "title": "Bad Offset",
+                        "objective": "Invalid schedule.",
+                        "every_minutes": 15,
+                        "utc_offset_minutes": 600
+                    }]
+                }
+            }),
+            legacy_tx(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+
+    // Worker cannot propose secret_headers.
+    let bad = propose_worker(
+        &mut state,
+        &chat,
+        &json!({
+            "blueprint": {
+                "lambdas": [{
+                    "name": "bad-net",
+                    "runtime": "sh",
+                    "code": "true",
+                    "allowed_origins": ["https://api.example.com"],
+                    "secret_headers": [{
+                        "origin": "https://api.example.com",
+                        "header": "Authorization",
+                        "secret": "vault-secret"
+                    }]
+                }]
+            }
+        }),
+        |_| Ok(()),
+    );
+    assert!(bad.is_err());
+    assert!(state.factory_proposals.is_empty());
+
+    let blueprint = json!({
+        "lambdas": [{
+            "name": "router-proposal",
+            "runtime": "sh",
+            "code": "echo '{}'"
+        }],
+        "bots": [{
+            "key": "proposed-bot",
+            "title": "Proposed Bot",
+            "objective": "Run periodic checks.",
+            "every_minutes": 30,
+            "window_start": "09:00",
+            "window_end": "17:00",
+            "pre_turn": "router-proposal"
+        }]
+    });
+
+    // dry_run validates and returns actions without queueing a gate.
+    let dry = propose_worker(
+        &mut state,
+        &chat,
+        &json!({"dry_run": true, "blueprint": blueprint}),
+        |_| Ok(()),
+    )
+    .expect("dry run");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["valid"], true);
+    assert!(state.factory_proposals.is_empty());
+
+    // Live proposal queues an operator gate without mutating live bots/lambdas yet.
+    let queued = propose_worker(
+        &mut state,
+        &chat,
+        &json!({"summary": "Deploy router and bot", "blueprint": blueprint}),
+        |_| Ok(()),
+    )
+    .expect("queued");
+    assert_eq!(queued["approval_required"], true);
+    let proposal_id = queued["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(state.factory_proposals.len(), 1);
+    assert!(!state.hooks.lambdas.contains_key("router-proposal"));
+    assert_eq!(state.chats.len(), 1);
+
+    // Pending proposal shows up in operator Gates::of under kind="factory".
+    let gates = crate::inference::Gates::of(&state, crate::design::UnixSeconds::now()).authorized();
+    assert!(
+        gates["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "factory" && g["request"] == proposal_id)
+    );
+
+    // Operator denies -> removed cleanly, nothing applied.
+    let (denied, _) = decide_operator(&mut state, &proposal_id, false, legacy_tx()).expect("deny");
+    assert_eq!(denied["decision"], "deny");
+    assert!(state.factory_proposals.is_empty());
+    assert!(!state.hooks.lambdas.contains_key("router-proposal"));
+
+    // Queue again and approve -> atomically creates lambda + bot.
+    let queued2 = propose_worker(
+        &mut state,
+        &chat,
+        &json!({"summary": "Deploy router and bot", "blueprint": blueprint}),
+        |_| Ok(()),
+    )
+    .expect("queued2");
+    let proposal_id2 = queued2["proposal_id"].as_str().unwrap().to_owned();
+    let (approved, effects) = decide_operator(&mut state, &proposal_id2, true, legacy_tx()).expect("allow");
+    assert_eq!(approved["decision"], "allow");
+    assert_eq!(effects, Effects::wake());
+    assert!(state.factory_proposals.is_empty());
+    assert!(state.hooks.lambdas.contains_key("router-proposal"));
+    assert_eq!(state.chats.len(), 2);
+}
