@@ -889,7 +889,7 @@ pub struct PostTurnDecision {
 
 pub(crate) struct PreTurnPlan {
     pub policy: Option<PolicyPreTurn>,
-    pub lambda: Option<(String, ValidatedLambda)>,
+    pub lambda: Option<(String, ValidatedLambda, crate::lambdas::NetworkPolicy)>,
 }
 
 pub(crate) struct PreTurnOutcome {
@@ -906,6 +906,7 @@ pub(crate) struct PreTurnOutcome {
 pub(crate) struct PostTurnPlan {
     pub name: String,
     pub lambda: ValidatedLambda,
+    pub network: crate::lambdas::NetworkPolicy,
 }
 
 fn format_target_selector(backend: Backend, account: &str, model: &str) -> String {
@@ -1185,7 +1186,12 @@ pub(crate) fn plan_pre_turn(
                 build_pre_turn_input(state, run_id, attempt, attempt_index, crate::config::unix_seconds())?;
             let input = serde_json::to_value(input_struct).ok()?;
             let validated = named.to_request(input).validate().ok()?;
-            Some((named.name.clone(), validated))
+            let network = crate::lambdas::NetworkPolicy {
+                allowed_origins: named.allowed_origins.clone(),
+                secret_headers: named.secret_headers.clone(),
+                grant_scope: None,
+            };
+            Some((named.name.clone(), validated, network))
         });
     if policy.is_none() && lambda.is_none() {
         return None;
@@ -1193,7 +1199,12 @@ pub(crate) fn plan_pre_turn(
     Some(PreTurnPlan { policy, lambda })
 }
 
-pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PreTurnPlan) -> PreTurnOutcome {
+pub(crate) fn run_pre_turn(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    shared: &crate::store::Store,
+    plan: PreTurnPlan,
+) -> PreTurnOutcome {
     let policy_target = plan.policy.as_ref().and_then(|p| p.target.clone());
     let effort = plan.policy.as_ref().map(|p| p.effort);
     let mut model_selector = None;
@@ -1217,9 +1228,11 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
         ));
     }
 
-    if let Some((name, validated)) = plan.lambda {
+    if let Some((name, validated, network)) = plan.lambda {
+        let net = (!network.is_empty()).then(|| (Some(shared.clone()), network));
         match crate::runtime::worker_image() {
-            Some(image) => match crate::lambdas::run_with_isolation(spawner, isolation, &image, validated) {
+            Some(image) => match crate::lambdas::run_with_isolation_network(spawner, isolation, &image, validated, net)
+            {
                 Ok(res) if res.ok => {
                     if let Some(json_val) = res.json {
                         match serde_json::from_value::<PreTurnDecision>(json_val) {
@@ -1336,13 +1349,24 @@ pub(crate) fn plan_post_turn(
     })
     .ok()?;
     let validated = named.to_request(input).validate().ok()?;
+    let network = crate::lambdas::NetworkPolicy {
+        allowed_origins: named.allowed_origins.clone(),
+        secret_headers: named.secret_headers.clone(),
+        grant_scope: None,
+    };
     Some(PostTurnPlan {
         name: named.name.clone(),
         lambda: validated,
+        network,
     })
 }
 
-pub(crate) fn run_post_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: PostTurnPlan) -> Activity {
+pub(crate) fn run_post_turn(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    shared: &crate::store::Store,
+    plan: PostTurnPlan,
+) -> Activity {
     let name = plan.name;
     let Some(image) = crate::runtime::worker_image() else {
         return Activity {
@@ -1353,7 +1377,8 @@ pub(crate) fn run_post_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: 
             status: "failed".into(),
         };
     };
-    match crate::lambdas::run_with_isolation(spawner, isolation, &image, plan.lambda) {
+    let net = (!plan.network.is_empty()).then(|| (Some(shared.clone()), plan.network));
+    match crate::lambdas::run_with_isolation_network(spawner, isolation, &image, plan.lambda, net) {
         Ok(res) if res.ok => {
             if let Some(json_val) = res.json {
                 match serde_json::from_value::<PostTurnDecision>(json_val) {
@@ -1810,7 +1835,7 @@ mod tests {
 
         // Node default pre_turn resolves automatically for chats without a per-chat binding.
         let planned = plan_pre_turn(&state, &child_run, &attempt, 1).unwrap();
-        assert_eq!(planned.lambda.as_ref().map(|(n, _)| n.as_str()), Some("router"));
+        assert_eq!(planned.lambda.as_ref().map(|(n, _, _)| n.as_str()), Some("router"));
 
         // Clear defaults and verify cleanup succeeds.
         let (_, _) = defaults_set(&mut state, &json!({"pre_turn": null, "signal_room": null})).unwrap();

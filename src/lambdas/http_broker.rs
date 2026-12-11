@@ -12,6 +12,7 @@
 //!   or containers.
 
 use crate::{
+    identity::Actor,
     store::Store,
     web_access::{Origin, addresses, checked_public_origin, checked_url, resolve},
 };
@@ -28,9 +29,9 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -41,12 +42,16 @@ use std::{
 };
 
 pub const CONTAINER_HTTP_DIR: &str = "/run/control-http";
+pub const CONTAINER_HTTP_REQ_DIR: &str = "/run/control-http/req";
+pub const CONTAINER_HTTP_RES_DIR: &str = "/run/control-http/res";
 pub const MAX_ALLOWED_ORIGINS: usize = 16;
 pub const MAX_SECRET_HEADERS: usize = 8;
 pub const MAX_REQUESTS_PER_RUN: usize = 16;
 pub const MAX_REQUEST_FILE_BYTES: usize = 1_536 * 1024;
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MAILBOX_ENTRIES: usize = 32;
+const MAX_MAILBOX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 3;
 const MAX_HEADER_NAME_BYTES: usize = 64;
 const MAX_PREFIX_BYTES: usize = 64;
@@ -104,6 +109,10 @@ impl SecretHeader {
 pub struct NetworkPolicy {
     pub allowed_origins: Vec<Origin>,
     pub secret_headers: Vec<SecretHeader>,
+    /// When set (inline worker lambdas), every outbound HTTP hop re-verifies
+    /// an active WebOrigin grant for `(chat_id, actor)` before sending and
+    /// before returning the response.
+    pub grant_scope: Option<(String, Actor)>,
 }
 
 impl NetworkPolicy {
@@ -117,6 +126,7 @@ impl NetworkPolicy {
         Ok(Self {
             allowed_origins,
             secret_headers,
+            grant_scope: None,
         })
     }
 
@@ -293,6 +303,7 @@ impl HttpTransport for LiveTransport<'_> {
             .trim_start_matches('[')
             .trim_end_matches(']');
         let client = Client::builder()
+            .no_proxy()
             .redirect(Policy::none())
             .timeout(timeout)
             .resolve_to_addrs(host, resolved)
@@ -386,10 +397,11 @@ fn execute_wire_request(
     policy: &NetworkPolicy,
     transport: &impl HttpTransport,
     secret_lookup: &impl Fn(&str) -> io::Result<String>,
+    origin_authorized: &impl Fn(&Origin) -> io::Result<()>,
     request: WireRequest,
     deadline: Instant,
 ) -> WireResponse {
-    match execute_wire_request_inner(policy, transport, secret_lookup, request, deadline) {
+    match execute_wire_request_inner(policy, transport, secret_lookup, origin_authorized, request, deadline) {
         Ok(reply) => reply,
         Err(err) => WireResponse::error(err.to_string()),
     }
@@ -399,6 +411,7 @@ fn execute_wire_request_inner(
     policy: &NetworkPolicy,
     transport: &impl HttpTransport,
     secret_lookup: &impl Fn(&str) -> io::Result<String>,
+    origin_authorized: &impl Fn(&Origin) -> io::Result<()>,
     request: WireRequest,
     deadline: Instant,
 ) -> io::Result<WireResponse> {
@@ -439,7 +452,9 @@ fn execute_wire_request_inner(
                 origin.as_str()
             )));
         }
+        origin_authorized(&origin)?;
         let resolved = addresses(&url, transport.resolve(&url)?)?;
+        origin_authorized(&origin)?;
 
         // Build per-hop headers: container headers first (filtered), then exact-origin host vault headers.
         // Never forward container-supplied Authorization or any policy-bound secret header name across hops.
@@ -480,6 +495,7 @@ fn execute_wire_request_inner(
             .ok_or_else(|| io::Error::other("Lambda HTTP request timed out."))?
             .min(PER_REQUEST_TIMEOUT);
         let reply = transport.send(&method, &url, &resolved, &header_map, body.clone(), remaining)?;
+        origin_authorized(&origin)?;
 
         if matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECT_HOPS {
@@ -526,38 +542,119 @@ fn valid_request_id(id: &str) -> bool {
 }
 
 fn read_regular_bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
-    let meta = fs::symlink_metadata(path)?;
+    // Open non-blocking and no-follow first, then validate via fstat on the open
+    // descriptor so symlink swaps and FIFOs can never redirect or block the host.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::other("HTTP mailbox entry must be a regular file."));
     }
     if meta.len() > limit as u64 {
         return Err(io::Error::other("HTTP request file exceeds size limit."));
     }
-    let mut file = fs::File::open(path)?;
     let mut buf = Vec::new();
-    file.by_ref().take(limit as u64 + 1).read_to_end(&mut buf)?;
+    file.take(limit as u64 + 1).read_to_end(&mut buf)?;
     if buf.len() > limit {
         return Err(io::Error::other("HTTP request file exceeds size limit."));
     }
     Ok(buf)
 }
 
-fn write_response_atomic(mailbox: &Path, id: &str, response: &WireResponse) -> io::Result<()> {
-    let tmp = mailbox.join(format!(".res-{id}.tmp"));
-    let final_path = mailbox.join(format!("res-{id}.json"));
+fn write_response_atomic(res_dir: &Path, id: &str, seq: u64, response: &WireResponse) -> io::Result<()> {
+    // `res_dir` is mounted read-only inside the container, and the host still
+    // creates temporary files exclusively without following symlinks or blocking.
+    let tmp = res_dir.join(format!(".res-{id}-{seq}.tmp"));
+    let final_path = res_dir.join(format!("res-{id}.json"));
     let payload = serde_json::to_vec(response).map_err(io::Error::other)?;
-    fs::write(&tmp, payload)?;
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
-    fs::rename(&tmp, &final_path)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&tmp)?;
+    if let Err(err) = file.write_all(&payload) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&tmp, &final_path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Checks the container-writable request directory against entry-count and
+/// total-byte caps without following symlinks. Returns `true` when exceeded.
+fn req_quota_exceeded(req_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(req_dir) else {
+        return false;
+    };
+    let mut count = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in entries.flatten() {
+        count += 1;
+        if count > MAX_MAILBOX_ENTRIES {
+            return true;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            return true;
+        }
+        total_bytes = total_bytes.saturating_add(meta.len());
+        if total_bytes > MAX_MAILBOX_BYTES {
+            return true;
+        }
+    }
+    false
+}
+
+fn purge_dir_contents(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir()) {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn check_grant_scope(shared: Option<&Store>, scope: Option<&(String, Actor)>, origin: &Origin) -> io::Result<()> {
+    let Some((chat, actor)) = scope else {
+        return Ok(());
+    };
+    let shared = shared.ok_or_else(|| io::Error::other("Control state unavailable for WebOrigin check."))?;
+    let now = crate::config::unix_seconds();
+    let permitted = shared
+        .read(|state| crate::web_access::permits_origin(state, chat, actor, origin, now))
+        .map_err(|_| io::Error::other("Control state unavailable for WebOrigin check."))?;
+    if !permitted {
+        return Err(io::Error::other(format!(
+            "WebOrigin grant for {} has expired or been revoked.",
+            origin.as_str()
+        )));
+    }
     Ok(())
 }
 
 /// Active host-side HTTP mailbox broker bound to one lambda invocation.
-/// Stops the worker thread and deletes its temporary directory on [`Drop`].
+/// Mounts `req/` read-write (bounded by host quota + abort) and `res/` read-only
+/// inside the container. Stops the worker thread and deletes its temporary
+/// directory on [`Drop`].
 pub(crate) struct HttpBroker {
     root: PathBuf,
-    mailbox: PathBuf,
+    req_dir: PathBuf,
+    res_dir: PathBuf,
     stop: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
     handle: Option<Task<()>>,
 }
 
@@ -570,15 +667,21 @@ impl HttpBroker {
         tag: &str,
     ) -> io::Result<Self> {
         let root = std::env::temp_dir().join(format!("control-lambda-http-{tag}"));
-        let mailbox = root.join("mailbox");
-        fs::create_dir_all(&mailbox)?;
+        let req_dir = root.join("req");
+        let res_dir = root.join("res");
+        fs::create_dir_all(&req_dir)?;
+        fs::create_dir_all(&res_dir)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        // Container runs as uid 65532 inside `--network none` with this single mount.
-        fs::set_permissions(&mailbox, fs::Permissions::from_mode(0o777))?;
+        // Container runs as uid 65532 inside `--network none`: writes to req/, reads res/ (read-only mount).
+        fs::set_permissions(&req_dir, fs::Permissions::from_mode(0o777))?;
+        fs::set_permissions(&res_dir, fs::Permissions::from_mode(0o755))?;
 
         let stop = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
-        let mailbox_thread = mailbox.clone();
+        let abort_thread = Arc::clone(&abort);
+        let req_thread = req_dir.clone();
+        let res_thread = res_dir.clone();
         let spawner_thread = spawner.clone();
 
         let handle = spawner
@@ -587,9 +690,17 @@ impl HttpBroker {
                     spawner: &spawner_thread,
                 };
                 let lookup = |name: &str| read_vault_secret(shared.as_ref(), name);
+                let origin_auth =
+                    |origin: &Origin| check_grant_scope(shared.as_ref(), policy.grant_scope.as_ref(), origin);
                 let mut processed = 0usize;
+                let mut response_seq = 0u64;
                 while !stop_thread.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    if let Ok(entries) = fs::read_dir(&mailbox_thread) {
+                    if req_quota_exceeded(&req_thread) {
+                        purge_dir_contents(&req_thread);
+                        abort_thread.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if let Ok(entries) = fs::read_dir(&req_thread) {
                         for entry in entries.flatten() {
                             if stop_thread.load(Ordering::Relaxed) {
                                 break;
@@ -616,13 +727,21 @@ impl HttpBroker {
                                 processed += 1;
                                 match read_regular_bounded(&entry.path(), MAX_REQUEST_FILE_BYTES) {
                                     Ok(bytes) => match serde_json::from_slice::<WireRequest>(&bytes) {
-                                        Ok(req) => execute_wire_request(&policy, &transport, &lookup, req, deadline),
+                                        Ok(req) => execute_wire_request(
+                                            &policy,
+                                            &transport,
+                                            &lookup,
+                                            &origin_auth,
+                                            req,
+                                            deadline,
+                                        ),
                                         Err(err) => WireResponse::error(format!("Invalid HTTP request JSON: {err}")),
                                     },
                                     Err(err) => WireResponse::error(err.to_string()),
                                 }
                             };
-                            let _ = write_response_atomic(&mailbox_thread, id, &response);
+                            response_seq = response_seq.wrapping_add(1);
+                            let _ = write_response_atomic(&res_thread, id, response_seq, &response);
                             let _ = fs::remove_file(entry.path());
                         }
                     }
@@ -633,14 +752,24 @@ impl HttpBroker {
 
         Ok(Self {
             root,
-            mailbox,
+            req_dir,
+            res_dir,
             stop,
+            abort,
             handle: Some(handle),
         })
     }
 
-    pub(crate) fn host_mailbox(&self) -> &Path {
-        &self.mailbox
+    pub(crate) fn host_req_dir(&self) -> &Path {
+        &self.req_dir
+    }
+
+    pub(crate) fn host_res_dir(&self) -> &Path {
+        &self.res_dir
+    }
+
+    pub(crate) fn abort_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.abort)
     }
 }
 
@@ -783,6 +912,7 @@ mod tests {
                 assert_eq!(name, "ocr-key");
                 Ok("super-secret-token".into())
             },
+            &|_| Ok(()),
             WireRequest {
                 method: "POST".into(),
                 url: "https://api.example.com/v1/ocr".into(),
@@ -814,6 +944,7 @@ mod tests {
             &policy,
             &transport,
             &|_| Ok(String::new()),
+            &|_| Ok(()),
             WireRequest {
                 method: "GET".into(),
                 url: "https://evil.example.net/steal".into(),
@@ -837,6 +968,7 @@ mod tests {
             &policy,
             &private_dns,
             &|_| Ok(String::new()),
+            &|_| Ok(()),
             WireRequest {
                 method: "GET".into(),
                 url: "https://api.example.com/latest".into(),
@@ -848,5 +980,60 @@ mod tests {
         );
         assert!(!resp.ok);
         assert!(resp.error.as_deref().unwrap().contains("public unicast"));
+    }
+
+    #[test]
+    fn revalidates_origin_grant_before_and_after_request_and_enforces_mailbox_safety() {
+        let policy = NetworkPolicy::validate(&["https://api.example.com".into()], vec![]).unwrap();
+        let transport = FakeTransport::new(vec![]);
+
+        // Revoked WebOrigin grant fails closed before hitting the transport.
+        let revoked = execute_wire_request(
+            &policy,
+            &transport,
+            &|_| Ok(String::new()),
+            &|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Origin access for https://api.example.com is no longer active.",
+                ))
+            },
+            WireRequest {
+                method: "GET".into(),
+                url: "https://api.example.com/v1/feed".into(),
+                headers: BTreeMap::new(),
+                body: None,
+                body_base64: None,
+            },
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert!(!revoked.ok);
+        assert!(revoked.error.as_deref().unwrap().contains("no longer active"));
+        assert!(transport.seen_headers.borrow().is_empty());
+
+        // Symlink refusal in read_regular_bounded and quota enforcement in req_quota_exceeded.
+        let dir = std::env::temp_dir().join(format!("control-http-broker-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.json");
+        fs::write(&real, br#"{"method":"GET","url":"https://api.example.com"}"#).unwrap();
+        let link = dir.join("req-sym.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_regular_bounded(&link, MAX_REQUEST_FILE_BYTES).is_err());
+        assert!(read_regular_bounded(&real, MAX_REQUEST_FILE_BYTES).is_ok());
+
+        // Non-regular entries (symlinks, subdirs, FIFOs) trip the mailbox guard immediately.
+        assert!(req_quota_exceeded(&dir));
+        fs::remove_file(&link).unwrap();
+        assert!(!req_quota_exceeded(&dir));
+
+        // Quota exceeded when entries > MAX_MAILBOX_ENTRIES.
+        for i in 0..=MAX_MAILBOX_ENTRIES {
+            fs::write(dir.join(format!("junk-{i}.txt")), b"x").unwrap();
+        }
+        assert!(req_quota_exceeded(&dir));
+        purge_dir_contents(&dir);
+        assert!(!req_quota_exceeded(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

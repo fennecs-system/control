@@ -431,7 +431,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
     let mut pre_skip: Option<String> = None;
     let mut pre_defer: Option<(u64, Option<String>)> = None;
     if let Some(plan) = pre_plan {
-        let pre = crate::hooks::run_pre_turn(spawner, isolation, plan);
+        let pre = crate::hooks::run_pre_turn(spawner, isolation, &state, plan);
         if let Some(activity) = pre.activity {
             attempt.activity.push(activity);
         }
@@ -632,7 +632,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         if let Ok(Some(post_plan)) =
             state.read(|s| crate::hooks::plan_post_turn(s, &task.0, &attempt, outcome.is_ok(), reply_preview))
         {
-            let activity = crate::hooks::run_post_turn(spawner, isolation, post_plan);
+            let activity = crate::hooks::run_post_turn(spawner, isolation, &state, post_plan);
             attempt.activity.push(activity);
         }
     }

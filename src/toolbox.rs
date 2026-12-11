@@ -134,6 +134,7 @@ pub(crate) fn playground_mode(
             stdout_bytes: 65536,
             stderr_bytes: None,
             unavailable: "Could not start the Nix playground",
+            abort: None,
         },
     )?;
     let (bytes, truncated, status) = (finished.stdout, finished.stdout_truncated, finished.status);

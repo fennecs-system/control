@@ -87,12 +87,14 @@ control hooks set-lambda ocr-ingest \
    (`control_lambda_run {"named": "ocr-ingest", "input": {...}}`). Inline worker
    lambdas may also pass `origins` limited strictly to public origins already
    approved for that chat via `WebOrigin` grants (with zero secret headers).
-3. Inside the container, `$CONTROL_HTTP_DIR` (`/run/control-http`) is mounted
-   when origins are configured, and `$CONTROL_HTTP_ORIGINS` lists the allowed
-   origins. The lambda writes `req-<id>.json` (atomically via rename from
-   `.tmp`):
+3. Inside the container, `$CONTROL_HTTP_REQ_DIR` (`/run/control-http/req`,
+   writable and quota-bounded) and `$CONTROL_HTTP_RES_DIR`
+   (`/run/control-http/res`, read-only) are mounted when origins are configured,
+   and `$CONTROL_HTTP_ORIGINS` lists the allowed origins. The lambda writes
+   `$CONTROL_HTTP_REQ_DIR/req-<id>.json` (atomically via rename from `.tmp`):
    `{"method":"POST","url":"https://api.mistral.ai/v1/ocr","headers":{...},"body":"..."}`
-   (or `"body_base64"` for binary uploads) and reads `res-<id>.json`:
+   (or `"body_base64"` for binary uploads) and reads
+   `$CONTROL_HTTP_RES_DIR/res-<id>.json`:
    `{"ok":true,"status":200,"headers":{...},"body":"...","body_base64":null,"truncated":false}`.
 4. The host broker enforces public unicast DNS resolution (blocking loopback,
    RFC1918 LAN, link-local metadata, and private IPv6), validates every redirect

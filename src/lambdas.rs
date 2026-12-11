@@ -30,7 +30,8 @@ use std::{
 
 pub(crate) mod http_broker;
 pub use http_broker::{
-    CONTAINER_HTTP_DIR, MAX_ALLOWED_ORIGINS, MAX_SECRET_HEADERS, NetworkPolicy, SecretHeader, validate_origins,
+    CONTAINER_HTTP_DIR, CONTAINER_HTTP_REQ_DIR, CONTAINER_HTTP_RES_DIR, MAX_ALLOWED_ORIGINS, MAX_SECRET_HEADERS,
+    NetworkPolicy, SecretHeader, validate_origins,
 };
 
 pub const TOOL_NAME: &str = "control_lambda_run";
@@ -397,7 +398,7 @@ pub(crate) fn container_spec_with_http(
     name: &str,
     image: &str,
     lambda: &ValidatedLambda,
-    http: Option<(&Path, &NetworkPolicy)>,
+    http: Option<(&Path, &Path, &NetworkPolicy)>,
 ) -> RunSpec {
     let tmpfs_exec = match lambda.runtime {
         Runtime::Rust => Exec::Allow,
@@ -428,14 +429,21 @@ pub(crate) fn container_spec_with_http(
     })
     .env("HOME", "/tmp");
 
-    if let Some((mailbox, policy)) = http {
+    if let Some((req_dir, res_dir, policy)) = http {
         spec.mounts.push(Mount {
-            source: Source::Bind(mailbox.to_path_buf()),
-            target: CONTAINER_HTTP_DIR.into(),
+            source: Source::Bind(req_dir.to_path_buf()),
+            target: CONTAINER_HTTP_REQ_DIR.into(),
             access: Access::ReadWrite,
+        });
+        spec.mounts.push(Mount {
+            source: Source::Bind(res_dir.to_path_buf()),
+            target: CONTAINER_HTTP_RES_DIR.into(),
+            access: Access::ReadOnly,
         });
         spec = spec
             .env("CONTROL_HTTP_DIR", CONTAINER_HTTP_DIR)
+            .env("CONTROL_HTTP_REQ_DIR", CONTAINER_HTTP_REQ_DIR)
+            .env("CONTROL_HTTP_RES_DIR", CONTAINER_HTTP_RES_DIR)
             .env("CONTROL_HTTP_ORIGINS", &policy.origins_csv());
     }
 
@@ -543,6 +551,7 @@ pub(crate) fn prepare_worker(state: &State, run: &Run, args: &Value) -> Result<P
         let policy = NetworkPolicy {
             allowed_origins: stored.allowed_origins.clone(),
             secret_headers: stored.secret_headers.clone(),
+            grant_scope: None,
         };
         return Ok(PreparedLambda::Run {
             lambda: validated,
@@ -553,7 +562,9 @@ pub(crate) fn prepare_worker(state: &State, run: &Run, args: &Value) -> Result<P
         return Err("Specify list_named=true, named, or both runtime and code.".into());
     };
     let origins = validate_origins(&call.origins).map_err(|e| e.to_string())?;
-    if !origins.is_empty() {
+    let grant_scope = if origins.is_empty() {
+        None
+    } else {
         let chat = run
             .chat_id
             .as_deref()
@@ -567,7 +578,8 @@ pub(crate) fn prepare_worker(state: &State, run: &Run, args: &Value) -> Result<P
                 ));
             }
         }
-    }
+        Some((chat.to_owned(), run.actor.clone()))
+    };
     let validated = LambdaRequest {
         runtime,
         code,
@@ -582,6 +594,7 @@ pub(crate) fn prepare_worker(state: &State, run: &Run, args: &Value) -> Result<P
         policy: NetworkPolicy {
             allowed_origins: origins,
             secret_headers: Vec::new(),
+            grant_scope,
         },
     })
 }
@@ -655,6 +668,7 @@ pub(crate) fn call_operator(shared: &Store, spawner: &Spawner, args: &Value) -> 
             policy: NetworkPolicy {
                 allowed_origins: stored.allowed_origins,
                 secret_headers: stored.secret_headers,
+                grant_scope: None,
             },
         }
     } else {
@@ -740,11 +754,12 @@ pub(crate) fn run_with_isolation_network(
         }
         _ => None,
     };
+    let abort = broker.as_ref().map(|(b, _)| b.abort_flag());
     let run = container_spec_with_http(
         &name,
         image,
         &lambda,
-        broker.as_ref().map(|(b, p)| (b.host_mailbox(), p)),
+        broker.as_ref().map(|(b, p)| (b.host_req_dir(), b.host_res_dir(), p)),
     );
     let finished = crate::engine::ephemeral::run(
         spawner,
@@ -756,6 +771,7 @@ pub(crate) fn run_with_isolation_network(
             stdout_bytes: STDOUT_LIMIT_BYTES,
             stderr_bytes: Some(STDERR_LIMIT_BYTES),
             unavailable: "Could not start the ephemeral lambda container",
+            abort,
         },
     )?;
     drop(broker);
@@ -1186,19 +1202,39 @@ mod tests {
         assert_eq!(policy.allowed_origins.len(), 1);
         assert_eq!(policy.secret_headers.len(), 1);
 
-        // Container spec with HTTP broker still strictly enforces Network::None.
+        // Container spec with HTTP broker still strictly enforces Network::None,
+        // mounts req/ read-write and res/ read-only.
         let spec = container_spec_with_http(
             "test-net-lambda",
             "sha256:0000000000000000000000000000000000000000000000000000000000000000",
             &lambda,
-            Some((Path::new("/tmp/fake-mailbox"), &policy)),
+            Some((Path::new("/tmp/fake-req"), Path::new("/tmp/fake-res"), &policy)),
         );
         assert_eq!(spec.network, Network::None);
-        assert!(spec.mounts.iter().any(|m| m.target == CONTAINER_HTTP_DIR));
+        assert!(
+            spec.mounts
+                .iter()
+                .any(|m| m.target == CONTAINER_HTTP_REQ_DIR && m.access == Access::ReadWrite)
+        );
+        assert!(
+            spec.mounts
+                .iter()
+                .any(|m| m.target == CONTAINER_HTTP_RES_DIR && m.access == Access::ReadOnly)
+        );
         assert!(
             spec.env
                 .iter()
                 .any(|(k, v)| k == "CONTROL_HTTP_DIR" && v == CONTAINER_HTTP_DIR)
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "CONTROL_HTTP_REQ_DIR" && v == CONTAINER_HTTP_REQ_DIR)
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "CONTROL_HTTP_RES_DIR" && v == CONTAINER_HTTP_RES_DIR)
         );
         assert!(
             spec.env
