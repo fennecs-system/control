@@ -414,12 +414,15 @@ pub const TOOLS: [Tool; 40] = [
         description: "Read-only team and node summary: goals, progress, cost, pathologies, open requests",
         href: None,
         aliases: "intel brief daily report summary progress cost tokens pathology",
-        mcp_names: &[w("control_intel_brief", "team or node progress, cost, pathologies")
-            .judge()
-            .brief(concat!(
-                "Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, ",
-                "tokens, pathologies, open operator requests."
-            ))],
+        mcp_names: &[
+            w("control_intel_brief", "team or node progress, cost, pathologies")
+                .judge()
+                .brief(concat!(
+                    "Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, ",
+                    "tokens, pathologies, open operator requests."
+                )),
+            w("control_usage_stats", "node token usage").judge(),
+        ],
         execution: "pure Rust over node state",
         surface: "operator MCP / worker MCP / channels",
         available: true,
@@ -634,6 +637,7 @@ pub const TOOLS: [Tool; 40] = [
             op("control_policy_set"),
             op("control_hooks_list"),
             op("control_hooks_lambda_set"),
+            op("control_hooks_defaults"),
             op("control_chat_hooks"),
             w("control_lambda_run", "ephemeral snippet").judge(),
         ],
@@ -808,7 +812,6 @@ pub const TOOLS: [Tool; 40] = [
             op("control_run_retry"),
             op("control_limits_read"),
             op("control_limits_set"),
-            op("control_usage_stats"),
             op("control_chat_model"),
             w("control_chat", "drive DMs in its own task (operator opt-in)"),
         ],

@@ -429,53 +429,89 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         .ok()
         .flatten();
     let mut pre_skip: Option<String> = None;
+    let mut pre_defer: Option<(u64, Option<String>)> = None;
     if let Some(plan) = pre_plan {
         let pre = crate::hooks::run_pre_turn(spawner, isolation, plan);
         if let Some(activity) = pre.activity {
             attempt.activity.push(activity);
         }
-        attempt.policy_effort = pre.effort;
-        attempt.pre_turn_note = pre.note;
-        // Tier B `pre_turn` lambda model override takes precedence over Tier A policy target.
-        let resolved_target = pre
-            .model_selector
-            .as_deref()
-            .and_then(|selector| {
-                state
-                    .read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
-                    .ok()
-                    .flatten()
-            })
-            .or(pre.policy_target);
-        let target_changed = resolved_target.is_some();
-        if let Some(target) = resolved_target {
-            attempt.backend = target.backend;
-            attempt.account = target.account.clone();
-            attempt.provider = target.backend.label().into();
-            attempt.image = target.backend.image();
-            attempt.model = target.model_or_default();
+        if let Some(secs) = pre.defer_seconds {
+            pre_defer = Some((secs, pre.defer_reason.or(pre.note)));
+        } else {
+            attempt.policy_effort = pre.effort;
+            attempt.pre_turn_note = pre.note;
+            // Tier B `pre_turn` lambda model override takes precedence over Tier A policy target.
+            let resolved_target = pre
+                .model_selector
+                .as_deref()
+                .and_then(|selector| {
+                    state
+                        .read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
+                        .ok()
+                        .flatten()
+                })
+                .or(pre.policy_target);
+            let target_changed = resolved_target.is_some();
+            if let Some(target) = resolved_target {
+                attempt.backend = target.backend;
+                attempt.account = target.account.clone();
+                attempt.provider = target.backend.label().into();
+                attempt.image = target.backend.image();
+                attempt.model = target.model_or_default();
+            }
+            if attempt.policy_effort.is_some() || target_changed {
+                // Keep the live in-state attempt snapshot aligned for worker tools, local_agent, and UI.
+                let _ = state.write(|s| {
+                    if let Some(live) = s
+                        .runtime
+                        .runs
+                        .get_mut(&task.0)
+                        .and_then(|r| r.attempts.last_mut())
+                        .filter(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
+                    {
+                        live.backend = attempt.backend;
+                        live.account = attempt.account.clone();
+                        live.provider.clone_from(&attempt.provider);
+                        live.image.clone_from(&attempt.image);
+                        live.model.clone_from(&attempt.model);
+                        live.policy_effort = attempt.policy_effort;
+                    }
+                });
+            }
+            pre_skip = pre.skip_reason;
         }
-        if attempt.policy_effort.is_some() || target_changed {
-            // Keep the live in-state attempt snapshot aligned for worker tools, local_agent, and UI.
-            let _ = state.write(|s| {
-                if let Some(live) = s
-                    .runtime
-                    .runs
-                    .get_mut(&task.0)
-                    .and_then(|r| r.attempts.last_mut())
-                    .filter(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
-                {
-                    live.backend = attempt.backend;
-                    live.account = attempt.account.clone();
-                    live.provider.clone_from(&attempt.provider);
-                    live.image.clone_from(&attempt.image);
-                    live.model.clone_from(&attempt.model);
-                    live.policy_effort = attempt.policy_effort;
-                }
-            });
-        }
-        pre_skip = pre.skip_reason;
     }
+    if let Some((secs, reason)) = pre_defer {
+        let until = crate::bots::now_ms().saturating_add(secs.saturating_mul(1000));
+        if let Ok(staged) = state.staged(|s, stage| -> std::io::Result<()> {
+            if let Some(run) = s.runtime.runs.get_mut(&task.0)
+                && run.status == RunStatus::Running
+            {
+                if run
+                    .attempts
+                    .last()
+                    .is_some_and(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
+                {
+                    run.attempts.pop();
+                }
+                run.status = RunStatus::Queued;
+                run.hold_until = Some(until);
+                run.hold_reason = reason.clone();
+                stage.save(s)?;
+            }
+            Ok(())
+        }) {
+            let _ = staged.wait();
+        }
+        return;
+    }
+    // Clear any expired hold once a run actually starts executing.
+    let _ = state.write(|s| {
+        if let Some(run) = s.runtime.runs.get_mut(&task.0) {
+            run.hold_until = None;
+            run.hold_reason = None;
+        }
+    });
     let mut outcome = if let Some(reason) = pre_skip {
         Err((
             control_agent::Status::Blocked,

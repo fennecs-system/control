@@ -253,20 +253,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
-        json!({
-            "name": "control_usage_stats",
-            "description": "Aggregate token usage, attempt outcomes, and elapsed time by provider, model, account, and chat over a time window (1h, 24h, 7d, 30d, or all).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "window": {"type": "string", "enum": ["1h", "24h", "7d", "30d", "all"], "default": "all"},
-                    "chat": {"type": "string", "maxLength": 128},
-                    "provider": {"type": "string", "maxLength": 64}
-                },
-                "additionalProperties": false
-            },
-            "annotations": {"readOnlyHint": true, "openWorldHint": false}
-        }),
+        usage_stats_definition(),
         json!({
             "name": "control_chat_model",
             "description": "Select the model (e.g. claude:sonnet or codex:gpt-6.1-sol) for a chat's future turns, or null to reset to the node default. Active attempts keep their captured model.",
@@ -388,7 +375,38 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
+        json!({
+            "name": "control_hooks_defaults",
+            "description": "Set or clear node-wide default pre_turn/post_turn hook lambdas and optional signal_room (whose latest posts are passed into PreTurnInput.signals).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pre_turn": {"type": ["string", "null"], "maxLength": 64},
+                    "post_turn": {"type": ["string", "null"], "maxLength": 64},
+                    "signal_room": {"type": ["string", "null"], "maxLength": 128}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        }),
     ]
+}
+
+pub(crate) fn usage_stats_definition() -> Value {
+    json!({
+        "name": "control_usage_stats",
+        "description": "Aggregate token usage, attempt outcomes, and elapsed time by provider, model, account, and chat over a time window (1h, 24h, 7d, 30d, or all).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "window": {"type": "string", "enum": ["1h", "24h", "7d", "30d", "all"], "default": "all"},
+                "chat": {"type": "string", "maxLength": 128},
+                "provider": {"type": "string", "maxLength": 64}
+            },
+            "additionalProperties": false
+        },
+        "annotations": {"readOnlyHint": true, "openWorldHint": false}
+    })
 }
 
 // ---------------------------------------------------------------------------

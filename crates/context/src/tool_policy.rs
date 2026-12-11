@@ -32,6 +32,7 @@ pub fn after_handoff(name: &str) -> bool {
             | "control_agent_spawn_status"
             | "control_github_read"
             | "control_models_list"
+            | "control_usage_stats"
             | "control_channels_list"
     )
 }
@@ -164,6 +165,7 @@ policies! {
     "control_policy_set" => (Chat,true,Hidden,true),
     "control_hooks_list" => (Chat,false,Read,true),
     "control_hooks_lambda_set" => (Chat,true,Hidden,true),
+    "control_hooks_defaults" => (Chat,true,Hidden,true),
     "control_chat_hooks" => (Chat,true,Hidden,true),
 }
 pub fn lookup(name: &str) -> Option<&'static Policy> {

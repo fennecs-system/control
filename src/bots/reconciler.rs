@@ -26,10 +26,19 @@ pub(super) fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effe
         if session.improve_mode || crate::design::waiting(state, chat).is_some() {
             return Err("The original scheduled task is waiting for this chat to return to task mode.");
         }
+        let outside_window = (!request.reasons.is_empty()
+            && request.reasons.iter().all(|reason| *reason == Reason::Timer)
+            && !task.in_window(tx.unix_ms()))
+        .then(|| task.window())
+        .flatten();
         let effects =
             crate::chat::send_queued(state, chat, &task.prompt(), scheduled::SOURCE, tx).map_err(crate::chat::fixed)?;
         let run = state.runtime.runs.last_mut().expect("the initial scheduled run");
         run.bot_turn = Some(Box::new(request.turn(None)));
+        if let Some(window) = outside_window {
+            run.status = RunStatus::Completed;
+            *run.result = format!("Scheduled tick skipped: outside active window {}.", window.describe());
+        }
         return Ok(effects);
     };
     let latest = &state.runtime.runs[from];
@@ -132,12 +141,20 @@ pub(super) fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effe
         && reasons.iter().all(|reason| *reason == Reason::Timer)
         && !active_since(state, chat, latest.created_ms().unwrap_or(0))
         && state.bots.teams.values().all(|team| team.conditions().is_empty());
+    let outside_window = task
+        .filter(|t| {
+            !reasons.is_empty() && reasons.iter().all(|reason| *reason == Reason::Timer) && !t.in_window(tx.unix_ms())
+        })
+        .and_then(|t| t.window());
     let source = if task.is_some() { scheduled::SOURCE } else { "bot" };
     let (run, effects) = follow_up.enqueue(state, chat, objective, RunKind::BotWake, source, tx)?;
     run.bot_turn = Some(Box::new(request.turn(recovery)));
     if quiet {
         run.status = RunStatus::Completed;
         *run.result = "Patrol skipped: no team activity since the last patrol.".into();
+    } else if let Some(window) = outside_window {
+        run.status = RunStatus::Completed;
+        *run.result = format!("Scheduled tick skipped: outside active window {}.", window.describe());
     }
     let id = run.id().as_str().to_owned();
     let session = state.chats.iter_mut().find(|session| session.id == chat).unwrap();

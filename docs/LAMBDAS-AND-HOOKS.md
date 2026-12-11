@@ -115,23 +115,28 @@ control policy clear
 
 - **Operator MCP:** `control_policy_get`, `control_policy_set`
 
-## Tier B: named lambdas and per-chat turn hooks
+## Tier B: named lambdas and per-chat / node-default turn hooks
 
 Named lambdas (up to 64 per node) are stored in node state and can be bound to
-any chat's `pre_turn` and/or `post_turn` hook. Hooks run strictly outside the
-state lock via the offline lambda runner and record their outcome in turn
-activity.
+any chat's `pre_turn` and/or `post_turn` hook, or configured as node-wide
+defaults that apply whenever a chat does not set its own hook. Hooks run
+strictly outside the state lock via the offline lambda runner and record their
+outcome in turn activity.
 
 ```sh
 control hooks list
 control hooks set-lambda route-hint --runtime sh --code @pre.sh --description "Attach routing note"
+control hooks defaults --pre route-hint --signal-room engineering
 control hooks bind CHAT_ID --pre route-hint --post score-turn
 control hooks bind CHAT_ID --pre none
 control hooks remove-lambda route-hint
 ```
 
 - **Operator MCP:** `control_hooks_list`, `control_hooks_lambda_set`,
-  `control_chat_hooks`
+  `control_hooks_defaults`, `control_chat_hooks`
+- **Worker MCP (deferred; judges allowed):** `control_usage_stats` (read-only
+  windowed token/cost snapshot so a watcher bot can inspect burn and post JSON
+  routing hints to the configured `signal_room`).
 
 ### `pre_turn` JSON contract
 
@@ -144,9 +149,24 @@ Input on stdin:
   "attempt_index": 1,
   "objective": "...",
   "current_model": "codex:gpt-6.1-sol",
+  "parent_model": "claude:sonnet",
   "lenses": ["engineering"],
   "is_bot": false,
-  "retry_count": 0
+  "retry_count": 0,
+  "unix_seconds": 1760000000,
+  "local_hour": 14,
+  "local_minute": 30,
+  "available_models": [
+    {"backend": "codex", "account": "default", "model": "gpt-6.1-sol", "cooling": false, "default": true, "agent_usable": true}
+  ],
+  "usage": {
+    "unknown": false,
+    "window_1h_tokens": {"codex": 12000, "codex+default": 12000},
+    "window_24h_tokens": {"codex": 48000, "codex+default": 48000}
+  },
+  "signals": [
+    {"room": "engineering", "author": "quota-watcher", "text": "{\"prefer\":\"claude:sonnet\"}", "json": {"prefer": "claude:sonnet"}}
+  ]
 }
 ```
 
@@ -156,12 +176,21 @@ Optional JSON decision on stdout:
 {
   "model": "claude:sonnet",
   "note": "Short context note prepended to this turn (max 4,000 chars).",
-  "skip_reason": null
+  "skip_reason": null,
+  "defer_seconds": null,
+  "defer_reason": null
 }
 ```
 
-Setting `skip_reason` cancels the turn before calling a model. Setting `model`
-overrides the attempt target through normal provider admission checks.
+- Setting `model` overrides the attempt target through normal provider admission
+  checks (supporting `backend:model` or `backend+account:model`).
+- Setting `defer_seconds` (1–86,400 s, optional `defer_reason`) holds the run
+  back in `Queued` until the hold expires without consuming a run slot or
+  blocking other chats.
+- Setting `skip_reason` cancels the turn before calling a model.
+- Scheduled bots (`control_chat_schedule`) also accept optional `window_start`
+  and `window_end` (`HH:MM`, daytime or overnight) so timer-only wakes outside
+  the active window settle without spending a model slot.
 
 ### `post_turn` JSON contract
 

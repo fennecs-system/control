@@ -343,3 +343,19 @@ fn automatic_bot_turns_of_root_chats_leave_a_slot_for_people() {
     runtime.runs.last_mut().unwrap().chat_id = Some("main".into());
     assert_eq!(next(&runtime), Some(2));
 }
+
+#[test]
+fn held_runs_do_not_start_or_block_other_chats_until_hold_expires() {
+    let mut state = crate::State::default();
+    let chat_a = crate::chat::create(&mut state);
+    let chat_b = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &chat_a, "Held job", "test").unwrap();
+    crate::chat::send(&mut state, &chat_b, "Ready job", "test").unwrap();
+    state.runtime.runs[0].hold_until = Some(u64::MAX);
+    state.runtime.runs[0].hold_reason = Some("outside window".into());
+    assert_eq!(next_in(&state), Some(1), "held chat A must not block chat B");
+    state.runtime.runs[1].status = RunStatus::Completed;
+    assert_eq!(next_in(&state), None, "held chat A must wait until hold_until passes");
+    state.runtime.runs[0].hold_until = Some(0);
+    assert_eq!(next_in(&state), Some(0), "expired hold becomes runnable");
+}

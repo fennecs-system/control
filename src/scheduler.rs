@@ -220,9 +220,11 @@ pub fn next(runtime: &Runtime) -> Option<usize> {
 /// other conversations.
 pub(crate) fn next_in(state: &crate::State) -> Option<usize> {
     let holds = crate::providers::accounts::Holds::of(&state.runtime);
+    let now_ms = crate::bots::now_ms();
     next_where(&state.runtime, |run| {
         crate::bots::may_start(state, run)
             && holds.hold(run).is_none()
+            && run.hold_until.is_none_or(|until| now_ms >= until)
             && !crate::projects::holds_queued_turn(state, run)
     })
 }

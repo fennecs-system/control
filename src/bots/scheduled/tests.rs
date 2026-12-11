@@ -264,3 +264,42 @@ fn omitted_utc_offset_retry_stays_idempotent_across_local_offset_changes() {
     different_time["daily_at"] = json!("09:00");
     assert!(create_with_offset(&mut state, &different_time, tx, 600).is_err());
 }
+
+#[test]
+fn active_window_supports_daytime_and_overnight_ranges_and_validates_pairs() {
+    let day = ActiveWindow::parse(Some("09:00"), Some("17:30"), 0).unwrap().unwrap();
+    let day_0 = 1_700_000_000_000 / DAY_MS * DAY_MS;
+    assert!(!day.contains(day_0 + 8 * 3_600_000 + 59 * 60_000));
+    assert!(day.contains(day_0 + 9 * 3_600_000));
+    assert!(day.contains(day_0 + 17 * 3_600_000 + 29 * 60_000));
+    assert!(!day.contains(day_0 + 17 * 3_600_000 + 30 * 60_000));
+
+    let night = ActiveWindow::parse(Some("22:00"), Some("06:00"), 0).unwrap().unwrap();
+    assert!(night.contains(day_0 + 23 * 3_600_000));
+    assert!(night.contains(day_0 + 2 * 3_600_000));
+    assert!(!night.contains(day_0 + 12 * 3_600_000));
+
+    assert!(ActiveWindow::parse(Some("09:00"), None, 0).is_err());
+    assert!(ActiveWindow::parse(Some("09:00"), Some("09:00"), 0).is_err());
+
+    let mut state = State::default();
+    let (created, _) = create_with_offset(
+        &mut state,
+        &json!({
+            "key": "windowed-job",
+            "title": "Windowed job",
+            "objective": "Run during business hours",
+            "every_minutes": 60,
+            "window_start": "09:00",
+            "window_end": "17:00",
+            "utc_offset_minutes": 660,
+            "run_now": false
+        }),
+        Tx::at(day_0 * 1_000_000),
+        0,
+    )
+    .unwrap();
+    assert_eq!(created["window_start"], "09:00");
+    assert_eq!(created["window_end"], "17:00");
+    assert_eq!(created["utc_offset_minutes"], 660);
+}

@@ -577,6 +577,7 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
             }),
     );
     tools.push(crate::delegated_results::definition());
+    tools.push(crate::operator_tools::usage_stats_definition());
     tools
 }
 fn browser_definition() -> Value {
