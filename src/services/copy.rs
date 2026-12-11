@@ -9,14 +9,14 @@
 //! A copy takes the service exclusively (no command runs beside it) and shares
 //! durable receipts and recovery with `control_service_exec`.
 use super::*;
-use crate::artifacts::{diff_open_child, directory_names, excluded, valid_path};
+use crate::artifacts::{diff_open_child, directory_names, excluded, open_directory, valid_path};
 use crate::store::Store;
 use std::{
     ffi::{CString, OsStr},
     fs,
     io::Write,
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
@@ -269,21 +269,7 @@ fn kind_at(directory: &fs::File, part: &OsStr) -> io::Result<Kind> {
         _ => Kind::Other,
     })
 }
-/// One component under a pinned parent; a symlink fails instead of resolving.
-fn open_directory(directory: &fs::File, part: &OsStr) -> io::Result<fs::File> {
-    let part = name(part)?;
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            part.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { fs::File::from_raw_fd(fd) })
-}
+/// Opens a child file without following symlinks and verifies it is a regular file.
 fn open_file(directory: &fs::File, part: &OsStr) -> io::Result<(fs::File, fs::Metadata)> {
     let file = diff_open_child(directory, part)?;
     let metadata = file.metadata()?;

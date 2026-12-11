@@ -430,4 +430,37 @@ fn stage_copies_verified_child_files_into_exclusive_workspace_folder_and_fails_c
     s.runtime.runs[2].attempts[0].review_only = false;
     s.runtime.runs[2].persona.as_mut().unwrap().role = Role::Judge;
     assert!(prepare(&s, "resumed", json!({"child":"child","section":"stage"})).is_err());
+
+    // Fault injection: a write failure after the first file cleans up the
+    // temporary staging directory, leaves no partial final directory behind,
+    // and allows a subsequent retry to succeed cleanly.
+    let retry_ws = store.0.join("retry-workspace");
+    fs::create_dir(&retry_ws).unwrap();
+    let payloads = vec![
+        ("a/first.txt", "sha1", b"one".to_vec()),
+        ("b/second.txt", "sha2", b"two".to_vec()),
+    ];
+    let mut calls = 0usize;
+    let err = stage_into_workspace_with(&retry_ws, ".control-child-child", &payloads, |file, bytes| {
+        calls += 1;
+        if calls == 2 {
+            return Err(io::Error::other("injected disk full"));
+        }
+        file.write_all(bytes)
+    })
+    .unwrap_err();
+    assert!(err.contains("write staged child file"), "{err}");
+    assert!(
+        fs::read_dir(&retry_ws).unwrap().next().is_none(),
+        "failed staging must leave neither partial final dir nor temp dir behind"
+    );
+    stage_into_workspace(&retry_ws, ".control-child-child", &payloads).unwrap();
+    assert_eq!(
+        fs::read_to_string(retry_ws.join(".control-child-child/a/first.txt")).unwrap(),
+        "one"
+    );
+    assert_eq!(
+        fs::read_to_string(retry_ws.join(".control-child-child/b/second.txt")).unwrap(),
+        "two"
+    );
 }

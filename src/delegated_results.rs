@@ -5,13 +5,14 @@ use crate::{State, artifacts, delegation, identity, runtime};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const TEXT_LIMIT: usize = 16_384;
 const FILES_LIMIT: usize = 64;
@@ -570,20 +571,6 @@ fn select_stage_files<'a>(
 fn c_name(part: &str) -> Result<CString, &'static str> {
     CString::new(Path::new(part).as_os_str().as_bytes()).map_err(|_| "Invalid path component.")
 }
-fn open_dir_nofollow(parent: &fs::File, name: &str) -> io::Result<fs::File> {
-    let part = c_name(name).map_err(io::Error::other)?;
-    let fd = unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            part.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { fs::File::from_raw_fd(fd) })
-}
 fn mkdir_at(parent: &fs::File, name: &str, allow_existing: bool) -> io::Result<()> {
     let part = c_name(name).map_err(io::Error::other)?;
     let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), part.as_ptr(), 0o755) };
@@ -594,6 +581,59 @@ fn mkdir_at(parent: &fs::File, name: &str, allow_existing: bool) -> io::Result<(
         }
     }
     Ok(())
+}
+fn entry_exists_at(parent: &fs::File, name: &str) -> io::Result<bool> {
+    let part = c_name(name).map_err(io::Error::other)?;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let rc = unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            part.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::NotFound {
+        Ok(false)
+    } else {
+        Err(err)
+    }
+}
+fn rename_exclusive_at(parent: &fs::File, from: &str, to: &str) -> io::Result<()> {
+    let from = c_name(from).map_err(io::Error::other)?;
+    let to = c_name(to).map_err(io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    let rc = unsafe {
+        libc::renameatx_np(
+            parent.as_raw_fd(),
+            from.as_ptr(),
+            parent.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            parent.as_raw_fd(),
+            from.as_ptr(),
+            parent.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        ) as libc::c_int
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let rc = unsafe { libc::renameat(parent.as_raw_fd(), from.as_ptr(), parent.as_raw_fd(), to.as_ptr()) };
+    if rc != 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 fn create_file_excl(parent: &fs::File, name: &str) -> io::Result<fs::File> {
     let part = c_name(name).map_err(io::Error::other)?;
@@ -610,25 +650,49 @@ fn create_file_excl(parent: &fs::File, name: &str) -> io::Result<fs::File> {
     }
     Ok(unsafe { fs::File::from_raw_fd(fd) })
 }
+struct PendingCleanup(Option<PathBuf>);
+impl PendingCleanup {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for PendingCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
 fn stage_into_workspace(
     workspace: &Path,
     stage_name: &str,
     payloads: &[(&str, &str, Vec<u8>)],
 ) -> Result<(), &'static str> {
+    stage_into_workspace_with(workspace, stage_name, payloads, |file, bytes| file.write_all(bytes))
+}
+fn stage_into_workspace_with(
+    workspace: &Path,
+    stage_name: &str,
+    payloads: &[(&str, &str, Vec<u8>)],
+    mut write_file: impl FnMut(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> Result<(), &'static str> {
+    static NEXT_PENDING: AtomicU64 = AtomicU64::new(0);
     let root = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
         .open(workspace)
         .map_err(|_| "Caller workspace is unavailable for staging.")?;
-    if let Err(err) = mkdir_at(&root, stage_name, false) {
-        if err.kind() == io::ErrorKind::AlreadyExists {
-            return Err(
-                "Child output is already staged in this workspace; inspect or remove the existing .control-child-* folder before re-staging.",
-            );
-        }
-        return Err("Could not create staging directory in caller workspace.");
+    if entry_exists_at(&root, stage_name).map_err(|_| "Could not inspect caller workspace for staging.")? {
+        return Err(
+            "Child output is already staged in this workspace; inspect or remove the existing .control-child-* folder before re-staging.",
+        );
     }
-    let stage_root = open_dir_nofollow(&root, stage_name).map_err(|_| "Could not open staging directory safely.")?;
+    let nonce = NEXT_PENDING.fetch_add(1, Ordering::Relaxed);
+    let pending_name = format!(".control-child-pending-{}-{nonce}", std::process::id());
+    mkdir_at(&root, &pending_name, false).map_err(|_| "Could not create temporary staging directory.")?;
+    let mut cleanup = PendingCleanup(Some(workspace.join(&pending_name)));
+    let stage_root = artifacts::open_directory(&root, OsStr::new(&pending_name))
+        .map_err(|_| "Could not open temporary staging directory safely.")?;
     for (path, _, bytes) in payloads {
         let parts: Vec<&str> = path.split('/').collect();
         let (leaf, parents) = parts.split_last().ok_or("Invalid staging file path.")?;
@@ -637,13 +701,22 @@ fn stage_into_workspace(
             .map_err(|_| "Could not access staging directory.")?;
         for part in parents {
             mkdir_at(&dir, part, true).map_err(|_| "Could not create staged parent directory.")?;
-            dir = open_dir_nofollow(&dir, part).map_err(|_| "Could not traverse staged parent directory.")?;
+            dir = artifacts::open_directory(&dir, OsStr::new(part))
+                .map_err(|_| "Could not traverse staged parent directory.")?;
         }
         let mut file = create_file_excl(&dir, leaf).map_err(|_| "Could not create staged child file.")?;
-        file.write_all(bytes)
-            .map_err(|_| "Could not write staged child file.")?;
+        write_file(&mut file, bytes).map_err(|_| "Could not write staged child file.")?;
     }
-    Ok(())
+    match rename_exclusive_at(&root, &pending_name, stage_name) {
+        Ok(()) => {
+            cleanup.disarm();
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(
+            "Child output is already staged in this workspace; inspect or remove the existing .control-child-* folder before re-staging.",
+        ),
+        Err(_) => Err("Could not publish staged child directory."),
+    }
 }
 fn chunk(text: &str, offset: usize, limit: usize) -> Result<Value, &'static str> {
     let total = text.chars().count();
