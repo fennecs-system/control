@@ -29,6 +29,9 @@ pub const MAX_NAMED_LAMBDAS: usize = 64;
 pub const MAX_HOOK_NOTE_CHARS: usize = 4_000;
 pub const MAX_HOOK_METRICS: usize = 32;
 pub const MAX_DESCRIPTION_CHARS: usize = 240;
+pub const MAX_SIGNAL_POSTS: usize = 8;
+pub const MAX_SIGNAL_TEXT_CHARS: usize = 2_000;
+pub const MAX_DEFER_SECONDS: u64 = 86_400;
 
 pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -87,15 +90,30 @@ pub struct Registry {
     pub policy_bounds: Option<SafetyBounds>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lambdas: BTreeMap<String, NamedLambda>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pre_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_post_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_room: Option<String>,
 }
 
 impl Registry {
     pub fn is_empty(&self) -> bool {
-        self.policy.is_none() && self.policy_bounds.is_none() && self.lambdas.is_empty()
+        self.policy.is_none()
+            && self.policy_bounds.is_none()
+            && self.lambdas.is_empty()
+            && self.default_pre_turn.is_none()
+            && self.default_post_turn.is_none()
+            && self.signal_room.is_none()
     }
 
     pub fn effective_bounds(&self) -> SafetyBounds {
         self.policy_bounds.unwrap_or_default()
+    }
+
+    pub fn references_default(&self, lambda: &str) -> bool {
+        self.default_pre_turn.as_deref() == Some(lambda) || self.default_post_turn.as_deref() == Some(lambda)
     }
 }
 
@@ -214,6 +232,11 @@ pub(crate) fn hooks_list(state: &State) -> Value {
         "lambda_count": state.hooks.lambdas.len(),
         "lambda_limit": MAX_NAMED_LAMBDAS,
         "bindings": bindings,
+        "defaults": {
+            "pre_turn": state.hooks.default_pre_turn,
+            "post_turn": state.hooks.default_post_turn,
+            "signal_room": state.hooks.signal_room,
+        },
         "policy_active": state.hooks.policy.is_some(),
     })
 }
@@ -253,6 +276,12 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
             return Err(Cow::Borrowed(
                 "Removing a named lambda accepts only `name` (with `code: null`).",
             ));
+        }
+        if state.hooks.references_default(&input.name) {
+            return Err(Cow::Owned(format!(
+                "Cannot remove lambda '{}': bound as a node default hook. Clear it with control_hooks_defaults first.",
+                input.name
+            )));
         }
         let bound_chats: Vec<&str> = state
             .chats
@@ -310,6 +339,67 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
     state.hooks.lambdas.insert(input.name, stored);
     Ok((
         json!({"ok": true, "lambda": summary, "lambda_count": state.hooks.lambdas.len()}),
+        Effects::none(),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultsArgs {
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pre_turn: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    post_turn: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    signal_room: Option<Option<String>>,
+}
+
+pub(crate) fn defaults_set(state: &mut State, args: &Value) -> Result<(Value, Effects), Cow<'static, str>> {
+    let input: DefaultsArgs = serde_json::from_value(args.clone())
+        .map_err(|err| Cow::Owned(format!("Invalid hook defaults request: {err}")))?;
+    if input.pre_turn.is_none() && input.post_turn.is_none() && input.signal_room.is_none() {
+        return Err(Cow::Borrowed(
+            "Specify at least one of `pre_turn`, `post_turn`, or `signal_room`.",
+        ));
+    }
+    for requested in [
+        input.pre_turn.as_ref().and_then(|v| v.as_deref()),
+        input.post_turn.as_ref().and_then(|v| v.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !state.hooks.lambdas.contains_key(requested) {
+            return Err(Cow::Owned(format!(
+                "Unknown named lambda '{requested}'; register it with control_hooks_lambda_set first."
+            )));
+        }
+    }
+    if let Some(Some(room)) = &input.signal_room
+        && !crate::rooms::valid(room)
+    {
+        return Err(Cow::Borrowed(
+            "Invalid signal_room name; use 'general', 'engineering', 'research', or '<channel>/<chat_id>'.",
+        ));
+    }
+    if let Some(pre) = input.pre_turn {
+        state.hooks.default_pre_turn = pre;
+    }
+    if let Some(post) = input.post_turn {
+        state.hooks.default_post_turn = post;
+    }
+    if let Some(room) = input.signal_room {
+        state.hooks.signal_room = room;
+    }
+    Ok((
+        json!({
+            "ok": true,
+            "defaults": {
+                "pre_turn": state.hooks.default_pre_turn,
+                "post_turn": state.hooks.default_post_turn,
+                "signal_room": state.hooks.signal_room,
+            }
+        }),
         Effects::none(),
     ))
 }
@@ -637,6 +727,54 @@ fn admit_ranked<K: Ord>(
 // Tier B lifted pre_turn / post_turn execution (runs strictly outside Store lock)
 // ---------------------------------------------------------------------------
 
+/// One configured provider/account/model slot visible to a `pre_turn` hook
+/// (metadata only; never includes credentials or secrets).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSlot {
+    pub backend: String,
+    pub account: String,
+    pub model: String,
+    pub cooling: bool,
+    pub default: bool,
+    pub agent_usable: bool,
+}
+
+/// Compact token usage snapshot passed to `pre_turn` hooks. `unknown` is true
+/// when any recent attempt had unrecorded or partial token accounting so
+/// fail-closed plugins can distinguish unknown usage from zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSnapshot {
+    pub unknown: bool,
+    pub window_1h_tokens: BTreeMap<String, u64>,
+    pub window_24h_tokens: BTreeMap<String, u64>,
+}
+
+/// One recent post from the configured `signal_room` passed to `pre_turn` hooks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignalPost {
+    pub room: String,
+    pub author: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<Value>,
+}
+
+/// One related chat's model and role within the same task tree, passed to
+/// `pre_turn` hooks for affinity / anti-affinity (e.g. reviewer != producer
+/// provider, or spreading a parallel spawn batch across providers).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerModel {
+    pub chat_id: String,
+    pub relation: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    pub model: String,
+    pub active: bool,
+}
+
+const MAX_TEAM_MODELS: usize = 16;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreTurnInput {
     pub chat_id: String,
@@ -644,9 +782,23 @@ pub struct PreTurnInput {
     pub attempt_index: usize,
     pub objective: String,
     pub current_model: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_models: Vec<PeerModel>,
     pub lenses: Vec<String>,
     pub is_bot: bool,
     pub retry_count: u32,
+    pub unix_seconds: u64,
+    pub local_hour: u8,
+    pub local_minute: u8,
+    pub available_models: Vec<ModelSlot>,
+    pub usage: UsageSnapshot,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<SignalPost>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -657,6 +809,10 @@ pub struct PreTurnDecision {
     pub note: Option<String>,
     #[serde(default)]
     pub skip_reason: Option<String>,
+    #[serde(default)]
+    pub defer_seconds: Option<u64>,
+    #[serde(default)]
+    pub defer_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -692,12 +848,267 @@ pub(crate) struct PreTurnOutcome {
     pub model_selector: Option<String>,
     pub note: Option<String>,
     pub skip_reason: Option<String>,
+    pub defer_seconds: Option<u64>,
+    pub defer_reason: Option<String>,
     pub activity: Option<Activity>,
 }
 
 pub(crate) struct PostTurnPlan {
     pub name: String,
     pub lambda: ValidatedLambda,
+}
+
+fn format_target_selector(backend: Backend, account: &str, model: &str) -> String {
+    if account == "default" {
+        format!("{}:{model}", backend.id())
+    } else {
+        format!("{}+{account}:{model}", backend.id())
+    }
+}
+
+fn chat_model_selector(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
+    if let Some(run_model) = state
+        .runtime
+        .runs
+        .iter()
+        .rev()
+        .find(|r| r.chat_id.as_deref() == Some(chat.id.as_str()))
+        .map(|r| match r.attempts.last() {
+            Some(a) => format_target_selector(a.backend, a.account.as_str(), &a.model),
+            None => format_target_selector(
+                r.target.backend,
+                r.target.account.as_str(),
+                &r.target.model_or_default(),
+            ),
+        })
+    {
+        return Some(run_model);
+    }
+    chat.model.as_ref().map(ToString::to_string)
+}
+
+fn role_label(run: &crate::runtime::Run) -> &'static str {
+    match run.persona.as_ref() {
+        Some(p) if p.role == crate::delegation::Role::Judge => "judge",
+        Some(p) if p.parent.is_some() || p.depth > 0 => "worker",
+        _ => "lead",
+    }
+}
+
+fn persona_label(
+    chat: &crate::application::conversations::Session,
+    run: Option<&crate::runtime::Run>,
+) -> Option<String> {
+    run.and_then(|r| r.persona.as_ref()?.bundle.as_ref().map(|b| b.name.clone()))
+        .or_else(|| chat.persona.clone())
+}
+
+fn parent_model_for(state: &State, chat: &crate::application::conversations::Session) -> Option<String> {
+    let parent_id = chat.parent_chat.as_deref()?;
+    let parent = state.chats.iter().find(|c| c.id == parent_id)?;
+    chat_model_selector(state, parent)
+}
+
+fn team_models_for(state: &State, chat: &crate::application::conversations::Session) -> Vec<PeerModel> {
+    let subtree = crate::chat::Lineage::of(&state.chats).team(&chat.id);
+    let mut peers: Vec<(u8, PeerModel)> = Vec::new();
+    for peer in state.chats.iter() {
+        if peer.id == chat.id || !subtree.contains(peer.id.as_str()) {
+            continue;
+        }
+        let Some(model) = chat_model_selector(state, peer) else {
+            continue;
+        };
+        let (priority, relation) = if chat.parent_chat.as_deref() == Some(peer.id.as_str()) {
+            (0u8, "parent")
+        } else if chat.parent_chat.is_some() && peer.parent_chat == chat.parent_chat {
+            (1u8, "sibling")
+        } else if peer.parent_chat.as_deref() == Some(chat.id.as_str()) {
+            (2u8, "child")
+        } else {
+            (3u8, "team")
+        };
+        let latest_run = state
+            .runtime
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.chat_id.as_deref() == Some(peer.id.as_str()));
+        let role = latest_run.map_or("chat", role_label).to_owned();
+        let active = state
+            .runtime
+            .runs
+            .iter()
+            .any(|r| r.chat_id.as_deref() == Some(peer.id.as_str()) && r.status.is_active());
+        peers.push((
+            priority,
+            PeerModel {
+                chat_id: peer.id.clone(),
+                relation: relation.to_owned(),
+                role,
+                persona: persona_label(peer, latest_run),
+                model,
+                active,
+            },
+        ));
+    }
+    // Prioritize parent, then siblings (producers/batch peers), then children, then active team members.
+    peers.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.active.cmp(&a.1.active)));
+    peers.into_iter().take(MAX_TEAM_MODELS).map(|(_, p)| p).collect()
+}
+
+fn available_models_for(state: &State) -> Vec<ModelSlot> {
+    let mut slots = Vec::new();
+    for backend in Backend::hosted() {
+        if backend.image().is_none() && backend != state.runtime.backend {
+            continue;
+        }
+        let cooling = crate::providers::accounts::cooling(&state.runtime, backend);
+        let default_name = state.runtime.accounts.default_name(backend);
+        let model = if backend == state.runtime.backend {
+            state.runtime.configured_model()
+        } else {
+            backend.default_model()
+        };
+        for account in state.runtime.accounts.of(backend) {
+            if !account.enabled {
+                continue;
+            }
+            let agent_usable = account.kind != crate::accounts::AccountKind::ApiKey
+                || account.agents == crate::accounts::AgentUse::Agents;
+            slots.push(ModelSlot {
+                backend: backend.id().to_owned(),
+                account: account.id.name.as_str().to_owned(),
+                model: model.clone(),
+                cooling: cooling(&account.id.name),
+                default: backend == state.runtime.backend && account.id.name == default_name,
+                agent_usable,
+            });
+        }
+    }
+    for entry in &state.runtime.compaction.models {
+        if entry.cli.is_none() {
+            slots.push(ModelSlot {
+                backend: Backend::Local.id().to_owned(),
+                account: "default".to_owned(),
+                model: entry.model.clone(),
+                cooling: false,
+                default: state.runtime.backend == Backend::Local && state.runtime.configured_model() == entry.model,
+                agent_usable: entry.tools,
+            });
+        }
+    }
+    slots
+}
+
+fn usage_snapshot_for(state: &State, now_unix: u64) -> UsageSnapshot {
+    let cutoff_1h = now_unix.saturating_sub(3_600);
+    let cutoff_24h = now_unix.saturating_sub(86_400);
+    let mut snap = UsageSnapshot::default();
+    for run in state.runtime.runs.iter() {
+        for attempt in &run.attempts {
+            if attempt.started_unix < cutoff_24h {
+                continue;
+            }
+            let total = match attempt.tokens {
+                Some(tokens) => tokens.input_tokens.saturating_add(tokens.output_tokens),
+                None => {
+                    if attempt.accounting != crate::usage::Accounting::NotLaunched && !attempt.running() {
+                        snap.unknown = true;
+                    }
+                    continue;
+                }
+            };
+            if attempt.accounting == crate::usage::Accounting::Partial && !attempt.running() {
+                snap.unknown = true;
+            }
+            let backend = attempt.backend.id();
+            let account = attempt.account.as_str();
+            let scoped = format!("{backend}+{account}");
+            *snap.window_24h_tokens.entry(backend.to_owned()).or_default() += total;
+            *snap.window_24h_tokens.entry(scoped.clone()).or_default() += total;
+            if attempt.started_unix >= cutoff_1h {
+                *snap.window_1h_tokens.entry(backend.to_owned()).or_default() += total;
+                *snap.window_1h_tokens.entry(scoped).or_default() += total;
+            }
+        }
+    }
+    snap
+}
+
+fn signals_for(state: &State) -> Vec<SignalPost> {
+    let Some(room) = state.hooks.signal_room.as_deref() else {
+        return Vec::new();
+    };
+    let mut posts: Vec<SignalPost> = state
+        .collective
+        .posts
+        .iter()
+        .rev()
+        .filter(|post| post.room == room)
+        .take(MAX_SIGNAL_POSTS)
+        .map(|post| {
+            let trimmed = post.text.trim();
+            let json = serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .filter(|v| v.is_object() || v.is_array());
+            let author = post
+                .chat
+                .as_deref()
+                .map(|id| crate::callsigns::name_or_id(&state.chats, id).into_owned())
+                .unwrap_or_else(|| "operator".to_owned());
+            SignalPost {
+                room: post.room.clone(),
+                author,
+                text: post.text.chars().take(MAX_SIGNAL_TEXT_CHARS).collect(),
+                json,
+            }
+        })
+        .collect();
+    posts.reverse();
+    posts
+}
+
+fn local_clock(now_unix: u64) -> (u8, u8) {
+    let offset_minutes = i64::from(crate::config::local_utc_offset_minutes(now_unix));
+    let local_minutes = ((now_unix / 60) as i64 + offset_minutes).rem_euclid(1440) as u16;
+    ((local_minutes / 60) as u8, (local_minutes % 60) as u8)
+}
+
+pub(crate) fn build_pre_turn_input(
+    state: &State,
+    run_id: &str,
+    attempt: &Attempt,
+    attempt_index: usize,
+    now_unix: u64,
+) -> Option<PreTurnInput> {
+    let run = state.runtime.runs.get(run_id)?;
+    let chat_id = run.chat_id.as_deref()?;
+    let chat = state.chats.iter().find(|c| c.id == chat_id)?;
+    let retry_count = u32::try_from(attempt_index.saturating_sub(1)).unwrap_or(u32::MAX);
+    let is_bot = state.bots.supervisor().definitions().any(|def| def.chat.0 == chat_id);
+    let (local_hour, local_minute) = local_clock(now_unix);
+    let current_model = format_target_selector(attempt.backend, attempt.account.as_str(), &attempt.model);
+    Some(PreTurnInput {
+        chat_id: chat_id.to_owned(),
+        run_id: run_id.to_owned(),
+        attempt_index,
+        objective: run.objective.chars().take(4_000).collect(),
+        current_model,
+        role: role_label(run).to_owned(),
+        persona: persona_label(chat, Some(run)),
+        parent_model: parent_model_for(state, chat),
+        team_models: team_models_for(state, chat),
+        lenses: crate::chat::selected_lenses(chat),
+        is_bot,
+        retry_count,
+        unix_seconds: now_unix,
+        local_hour,
+        local_minute,
+        available_models: available_models_for(state),
+        usage: usage_snapshot_for(state, now_unix),
+        signals: signals_for(state),
+    })
 }
 
 pub(crate) fn plan_pre_turn(
@@ -712,23 +1123,17 @@ pub(crate) fn plan_pre_turn(
     let retry_count = u32::try_from(attempt_index.saturating_sub(1)).unwrap_or(u32::MAX);
     let is_bot = state.bots.supervisor().definitions().any(|def| def.chat.0 == chat_id);
     let policy = evaluate_policy_pre_turn(state, attempt.backend, &attempt.account, retry_count, !is_bot);
-    let lambda = chat
+    let lambda_name = chat
         .hooks
         .as_ref()
         .and_then(|h| h.pre_turn.as_deref())
+        .or(state.hooks.default_pre_turn.as_deref());
+    let lambda = lambda_name
         .and_then(|name| state.hooks.lambdas.get(name))
         .and_then(|named| {
-            let input = serde_json::to_value(PreTurnInput {
-                chat_id: chat_id.to_owned(),
-                run_id: run_id.to_owned(),
-                attempt_index,
-                objective: run.objective.chars().take(4_000).collect(),
-                current_model: format!("{}:{}", attempt.backend.id(), attempt.model),
-                lenses: crate::chat::selected_lenses(chat),
-                is_bot,
-                retry_count,
-            })
-            .ok()?;
+            let input_struct =
+                build_pre_turn_input(state, run_id, attempt, attempt_index, crate::config::unix_seconds())?;
+            let input = serde_json::to_value(input_struct).ok()?;
             let validated = named.to_request(input).validate().ok()?;
             Some((named.name.clone(), validated))
         });
@@ -744,6 +1149,8 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
     let mut model_selector = None;
     let mut note = None;
     let mut skip_reason = None;
+    let mut defer_seconds = None;
+    let mut defer_reason = None;
     let mut summary_parts = Vec::new();
     let mut status = "completed";
 
@@ -775,6 +1182,14 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
                                 }
                                 if let Some(s) = decision.skip_reason.filter(|s| !s.trim().is_empty()) {
                                     skip_reason = Some(s.trim().chars().take(500).collect());
+                                }
+                                if let Some(secs) = decision.defer_seconds.filter(|&s| s > 0) {
+                                    defer_seconds = Some(secs.min(MAX_DEFER_SECONDS));
+                                    defer_reason = decision
+                                        .defer_reason
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(|s| s.trim().chars().take(500).collect());
+                                    status = "held";
                                 }
                                 summary_parts.push(format!("pre_turn:{name} ok ({}ms)", res.elapsed_ms));
                             }
@@ -821,6 +1236,8 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
             "model": effective_model,
             "effort": effort,
             "skip_reason": skip_reason,
+            "defer_seconds": defer_seconds,
+            "defer_reason": defer_reason,
             "has_note": note.is_some(),
         })
         .to_string(),
@@ -833,6 +1250,8 @@ pub(crate) fn run_pre_turn(spawner: &Spawner, isolation: &dyn Isolation, plan: P
         model_selector,
         note,
         skip_reason,
+        defer_seconds,
+        defer_reason,
         activity,
     }
 }
@@ -847,7 +1266,11 @@ pub(crate) fn plan_post_turn(
     let run = state.runtime.runs.get(run_id)?;
     let chat_id = run.chat_id.as_deref()?;
     let chat = state.chats.iter().find(|c| c.id == chat_id)?;
-    let name = chat.hooks.as_ref()?.post_turn.as_deref()?;
+    let name = chat
+        .hooks
+        .as_ref()
+        .and_then(|h| h.post_turn.as_deref())
+        .or(state.hooks.default_post_turn.as_deref())?;
     let named = state.hooks.lambdas.get(name)?;
     let input = serde_json::to_value(PostTurnInput {
         chat_id: chat_id.to_owned(),
@@ -1226,6 +1649,122 @@ mod tests {
         .unwrap();
         assert!(!state.hooks.is_empty());
         checkpoint.restore(&mut state);
+        assert!(state.hooks.is_empty());
+    }
+
+    #[test]
+    fn defaults_and_rich_pre_turn_input_cover_placement_usage_and_signals() {
+        let mut state = State::default();
+        let parent = crate::chat::create(&mut state);
+        let producer = crate::chat::create(&mut state);
+        let child = crate::chat::create(&mut state);
+        let unrelated = crate::chat::create(&mut state);
+        state.chats.iter_mut().find(|c| c.id == producer).unwrap().parent_chat = Some(parent.clone());
+        state.chats.iter_mut().find(|c| c.id == child).unwrap().parent_chat = Some(parent.clone());
+        crate::chat::send(&mut state, &parent, "Parent task", "test").unwrap();
+        let now_unix = 1_800_000_000u64;
+        state.runtime.runs[0].attempts.push(Attempt {
+            backend: Backend::Codex,
+            model: "gpt-6.1-sol".into(),
+            started_unix: now_unix - 120,
+            tokens: Some(crate::usage::Tokens {
+                input_tokens: 1_000,
+                cached_input_tokens: 0,
+                output_tokens: 250,
+            }),
+            ..Default::default()
+        });
+        // Add one unrecorded finished attempt so `usage.unknown` is surfaced explicitly.
+        state.runtime.runs[0].attempts.push(Attempt {
+            backend: Backend::Codex,
+            model: "gpt-6.1-sol".into(),
+            started_unix: now_unix - 60,
+            status: crate::usage::AttemptStatus::Completed,
+            accounting: crate::usage::Accounting::Unrecorded,
+            tokens: None,
+            ..Default::default()
+        });
+        crate::chat::send(&mut state, &producer, "Implement feature", "test").unwrap();
+        let producer_run = state.runtime.runs.last_mut().unwrap();
+        producer_run.target.backend = Backend::Claude;
+        producer_run.target.model = Some("sonnet".into());
+        producer_run.persona = Some(crate::delegation::Persona {
+            role: crate::delegation::Role::Worker,
+            root: parent.clone(),
+            depth: 1,
+            parent: Some(parent.clone()),
+            bundle: None,
+        });
+        crate::chat::send(&mut state, &unrelated, "Other task", "test").unwrap();
+        crate::chat::send(&mut state, &child, "Review diff", "test").unwrap();
+        let child_run_ref = state.runtime.runs.last_mut().unwrap();
+        child_run_ref.persona = Some(crate::delegation::Persona {
+            role: crate::delegation::Role::Judge,
+            root: parent.clone(),
+            depth: 1,
+            parent: Some(parent.clone()),
+            bundle: None,
+        });
+        let child_run = child_run_ref.id().as_str().to_owned();
+
+        // Register a routing lambda and bind it as the node default with signal_room = engineering.
+        let (_, _) = lambda_set(
+            &mut state,
+            &json!({"name": "router", "runtime": "sh", "code": "echo '{\"defer_seconds\":30,\"defer_reason\":\"quota\"}'"}),
+        )
+        .unwrap();
+        let (defaults, _) =
+            defaults_set(&mut state, &json!({"pre_turn": "router", "signal_room": "engineering"})).unwrap();
+        assert_eq!(defaults["defaults"]["pre_turn"], "router");
+        assert_eq!(defaults["defaults"]["signal_room"], "engineering");
+
+        // Deleting a default-bound lambda must fail closed until cleared.
+        assert!(lambda_set(&mut state, &json!({"name": "router", "code": null})).is_err());
+
+        // Post a JSON pricing/routing signal into engineering.
+        state.collective.posts.push(
+            crate::rooms::Post {
+                room: "engineering".into(),
+                text: r#"{"prefer":"claude:sonnet","reason":"codex quota low"}"#.into(),
+                chat: Some(parent.clone()),
+                run: None,
+                key: "sig-1".into(),
+                delivery: crate::rooms::Delivery::Record,
+            }
+            .into(),
+        );
+
+        let attempt = Attempt {
+            backend: Backend::Codex,
+            model: "gpt-6.1-sol".into(),
+            ..Default::default()
+        };
+        let input = build_pre_turn_input(&state, &child_run, &attempt, 1, now_unix).unwrap();
+        assert_eq!(input.role, "judge");
+        assert_eq!(input.parent_model.as_deref(), Some("codex:gpt-6.1-sol"));
+        assert_eq!(input.team_models.len(), 2);
+        assert_eq!(input.team_models[0].relation, "parent");
+        assert_eq!(input.team_models[0].model, "codex:gpt-6.1-sol");
+        assert_eq!(input.team_models[1].relation, "sibling");
+        assert_eq!(input.team_models[1].role, "worker");
+        assert_eq!(input.team_models[1].model, "claude:sonnet");
+        assert!(input.team_models.iter().all(|p| p.chat_id != unrelated));
+        assert!(input.usage.unknown);
+        assert_eq!(input.usage.window_1h_tokens.get("codex"), Some(&1_250));
+        assert_eq!(input.usage.window_24h_tokens.get("codex+default"), Some(&1_250));
+        assert_eq!(input.signals.len(), 1);
+        assert_eq!(
+            input.signals[0].json.as_ref().and_then(|j| j["prefer"].as_str()),
+            Some("claude:sonnet")
+        );
+
+        // Node default pre_turn resolves automatically for chats without a per-chat binding.
+        let planned = plan_pre_turn(&state, &child_run, &attempt, 1).unwrap();
+        assert_eq!(planned.lambda.as_ref().map(|(n, _)| n.as_str()), Some("router"));
+
+        // Clear defaults and verify cleanup succeeds.
+        let (_, _) = defaults_set(&mut state, &json!({"pre_turn": null, "signal_room": null})).unwrap();
+        let (_, _) = lambda_set(&mut state, &json!({"name": "router", "code": null})).unwrap();
         assert!(state.hooks.is_empty());
     }
 }

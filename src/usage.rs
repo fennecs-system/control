@@ -429,12 +429,27 @@ impl StatsBucket {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsageScope<'a> {
+    Node,
+    Team(&'a str),
+}
+
 /// Pure lock-free token and timing aggregation per provider, model/account, and
 /// chat over an optional time window (`1h`, `24h`, `7d`, `30d`, `all`).
 pub(crate) fn stats_json(
     state: &crate::State,
     arguments: &serde_json::Value,
     now_unix: u64,
+) -> Result<serde_json::Value, &'static str> {
+    stats_json_scoped(state, arguments, now_unix, UsageScope::Node)
+}
+
+pub(crate) fn stats_json_scoped(
+    state: &crate::State,
+    arguments: &serde_json::Value,
+    now_unix: u64,
+    scope: UsageScope<'_>,
 ) -> Result<serde_json::Value, &'static str> {
     let window = arguments["window"].as_str().unwrap_or("all");
     let cutoff = match window {
@@ -445,8 +460,19 @@ pub(crate) fn stats_json(
         "all" => None,
         _ => return Err("Window must be one of: 1h, 24h, 7d, 30d, all."),
     };
+    let team_chats: Option<std::collections::HashSet<&str>> = match scope {
+        UsageScope::Node => None,
+        UsageScope::Team(chat_id) => Some(crate::chat::Lineage::of(&state.chats).team(chat_id)),
+    };
     let chat_filter = match arguments["chat"].as_str().filter(|s| !s.is_empty()) {
-        Some(id) if crate::chat::valid_id(id) => Some(id),
+        Some(id) if crate::chat::valid_id(id) => {
+            if let Some(allowed) = &team_chats
+                && !allowed.contains(id)
+            {
+                return Err("Read usage stats for your own team; only an approved antibody reads other teams.");
+            }
+            Some(id)
+        }
         Some(_) => return Err("Invalid chat ID."),
         None => None,
     };
@@ -459,6 +485,11 @@ pub(crate) fn stats_json(
     let mut matched_runs: u64 = 0;
 
     for run in state.runtime.runs.iter() {
+        if let Some(allowed) = &team_chats
+            && !run.chat_id.as_deref().is_some_and(|id| allowed.contains(id))
+        {
+            continue;
+        }
         if let Some(want_chat) = chat_filter
             && run.chat_id.as_deref() != Some(want_chat)
         {

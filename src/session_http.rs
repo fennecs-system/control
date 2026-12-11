@@ -511,6 +511,8 @@ fn tool_change(
         crate::hooks::policy_set(state, arguments)
     } else if name == "control_hooks_lambda_set" {
         crate::hooks::lambda_set(state, arguments)
+    } else if name == "control_hooks_defaults" {
+        crate::hooks::defaults_set(state, arguments)
     } else if name == "control_chat_hooks" {
         crate::hooks::chat_hooks_set(state, arguments)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {

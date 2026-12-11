@@ -436,10 +436,20 @@
             "type": "string"
           },
           "utc_offset_minutes": {
-            "description": "UTC offset in minutes for daily_at (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset.",
+            "description": "UTC offset in minutes for daily_at or active window (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset.",
             "maximum": 840,
             "minimum": -720,
             "type": "integer"
+          },
+          "window_end": {
+            "description": "Optional local wall-clock end (HH:MM) of an active eligibility window (must be paired with window_start; overnight ranges like 22:00..06:00 are supported).",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "type": "string"
+          },
+          "window_start": {
+            "description": "Optional local wall-clock start (HH:MM) of an active eligibility window; ticks outside [window_start, window_end) are skipped without using a model slot.",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "type": "string"
           }
         },
         "required": [
@@ -981,6 +991,7 @@
     "Policy { name: \"control_policy_set\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control_hooks_list\", route: Chat, checkpoint: false, bridge: Read, http: true }",
     "Policy { name: \"control_hooks_lambda_set\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
+    "Policy { name: \"control_hooks_defaults\", route: Chat, checkpoint: true, bridge: Hidden, http: true }",
     "Policy { name: \"control_chat_hooks\", route: Chat, checkpoint: true, bridge: Hidden, http: true }"
   ],
   "context_tools": [
@@ -998,7 +1009,7 @@
     "Tool { name: \"team.monitor\", execution: \"Rust lifecycle facts / judge bot\", surface: \"control_agent_spawn persona=monitor · control_bot_request\", available: true, title: \"Team monitor\", description: \"Opt-in read-only judge woken by host facts about its team · operator approval\", href: None, aliases: \"monitor observer stall gaps blocked bottleneck facts judge\", mcp_names: [] }",
     "Tool { name: \"bot.timer\", execution: \"Rust bot supervisor\", surface: \"control_bot_request every_minutes · control_turn_handoff recheck_seconds\", available: true, title: \"Check-in timers\", description: \"Opt-in: agents may wake themselves on a timer (a bot interval or a wait recheck)\", href: None, aliases: \"timer cron schedule recheck interval check-in poll\", mcp_names: [] }",
     "Tool { name: \"node.antibody\", execution: \"Rust lifecycle and pathology facts / judge bot\", surface: \"control_agent_spawn role=judge · control_bot_request\", available: true, title: \"Antibodies\", description: \"Opt-in read-only observers that tag pathologies in any team and notify its lead or the operator · operator approval\", href: None, aliases: \"antibody watcher immune counter-intel sentinel observer patrol pathology loop polling churn cost burn\", mcp_names: [] }",
-    "Tool { name: \"intel.brief\", execution: \"pure Rust over node state\", surface: \"operator MCP / worker MCP / channels\", available: true, title: \"Intel brief\", description: \"Read-only team and node summary: goals, progress, cost, pathologies, open requests\", href: None, aliases: \"intel brief daily report summary progress cost tokens pathology\", mcp_names: [Mcp { name: \"control_intel_brief\", worker: true, phrase: \"team or node progress, cost, pathologies\", core: 0, judge: Allowed, brief: \"Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, tokens, pathologies, open operator requests.\" }] }",
+    "Tool { name: \"intel.brief\", execution: \"pure Rust over node state\", surface: \"operator MCP / worker MCP / channels\", available: true, title: \"Intel brief\", description: \"Read-only team and node summary: goals, progress, cost, pathologies, open requests\", href: None, aliases: \"intel brief daily report summary progress cost tokens pathology\", mcp_names: [Mcp { name: \"control_intel_brief\", worker: true, phrase: \"team or node progress, cost, pathologies\", core: 0, judge: Allowed, brief: \"Read-only Markdown summary of your team (an antibody: any team or the node): goals, progress, tokens, pathologies, open operator requests.\" }, Mcp { name: \"control_usage_stats\", worker: true, phrase: \"node token usage\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"operator.notify\", execution: \"local Rust / channel adapters\", surface: \"worker MCP / channels\", available: true, title: \"Operator notice\", description: \"Rate-limited notice to the operator's channels; no decision requested\", href: None, aliases: \"notify alert operator discord escalate notice\", mcp_names: [Mcp { name: \"control_operator_notify\", worker: true, phrase: \"notify the operator (rate-limited)\", core: 0, judge: Advisor, brief: \"\" }] }",
     "Tool { name: \"workspace.commands\", execution: \"credential-free Nix container\", surface: \"chat / TUI\", available: true, title: \"Workspace commands\", description: \"Offline jobs · live output\", href: None, aliases: \"shell terminal build test logs cancel environment\", mcp_names: [Mcp { name: \"control_workspace_start\", worker: true, phrase: \"async workspace command\", core: 4, judge: Allowed, brief: \"\" }, Mcp { name: \"control_workspace_status\", worker: true, phrase: \"await it\", core: 4, judge: Allowed, brief: \"\" }, Mcp { name: \"control_workspace_cancel\", worker: true, phrase: \"cancel it\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"preview.serve\", execution: \"credential-free Nix container\", surface: \"chat / browser\", available: true, title: \"Local preview\", description: \"Nix service · private localhost origin\", href: None, aliases: \"ports proxy service browser preview tunnel\", mcp_names: [Mcp { name: \"control_preview_start\", worker: true, phrase: \"serve a localhost preview\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_preview_stop\", worker: true, phrase: \"stop it\", core: 0, judge: Denied, brief: \"\" }] }",
@@ -1013,7 +1024,7 @@
     "Tool { name: \"search.read\", execution: \"host search broker\", surface: \"search window\", available: true, title: \"Search\", description: \"Web · DuckDuckGo\", href: Some(\"/tools/search\"), aliases: \"web search\", mcp_names: [Mcp { name: \"control_web_search\", worker: true, phrase: \"web search\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"google.docs\", execution: \"host Google broker\", surface: \"web · CLI · TUI · MCP\", available: true, title: \"Google Docs\", description: \"Docs · Sheets · per-chat grants\", href: Some(\"/google\"), aliases: \"google docs sheets spreadsheet document vault secrets unlock\", mcp_names: [Mcp { name: \"control_google\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_secrets\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_vault_request_unlock\", worker: true, phrase: \"request vault unlock\", core: 3, judge: Denied, brief: \"\" }, Mcp { name: \"control_google_doc\", worker: true, phrase: \"read/edit a Doc\", core: 3, judge: Denied, brief: \"\" }, Mcp { name: \"control_google_sheet\", worker: true, phrase: \"read/edit a Sheet\", core: 3, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"rust.run\", execution: \"offline Nix container\", surface: \"Rust playground\", available: true, title: \"Rust playground\", description: \"Offline · standard library\", href: Some(\"/tools/rust\"), aliases: \"code compile execute benchmark performance timing\", mcp_names: [Mcp { name: \"control_rust_run\", worker: true, phrase: \"run a snippet\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_rust_bench\", worker: true, phrase: \"benchmark code\", core: 0, judge: Allowed, brief: \"\" }] }",
-    "Tool { name: \"lambda.run\", execution: \"offline throwaway Nix container (zero reservation)\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Ephemeral lambda\", description: \"Offline · one-shot sh, python, node, or rust snippet with JSON stdin/stdout\", href: None, aliases: \"lambda function ephemeral snippet dynamic python node sh rust json transform hook\", mcp_names: [Mcp { name: \"control_policy_get\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_policy_set\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_hooks_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_hooks_lambda_set\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_hooks\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_lambda_run\", worker: true, phrase: \"ephemeral snippet\", core: 0, judge: Allowed, brief: \"\" }] }",
+    "Tool { name: \"lambda.run\", execution: \"offline throwaway Nix container (zero reservation)\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Ephemeral lambda\", description: \"Offline · one-shot sh, python, node, or rust snippet with JSON stdin/stdout\", href: None, aliases: \"lambda function ephemeral snippet dynamic python node sh rust json transform hook\", mcp_names: [Mcp { name: \"control_policy_get\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_policy_set\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_hooks_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_hooks_lambda_set\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_hooks_defaults\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_hooks\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_lambda_run\", worker: true, phrase: \"ephemeral snippet\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"model.generate\", execution: \"Rust adapter / operator-run inference service\", surface: \"worker MCP / operator MCP / CLI\", available: true, title: \"Local model\", description: \"Bounded text inference · configured private endpoint\", href: None, aliases: \"llm local model llama qwen gguf inference generate text completion\", mcp_names: [Mcp { name: \"control_model_generate\", worker: true, phrase: \"local text generation\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"search.path\", execution: \"pure Rust\", surface: \"MCP\", available: true, title: \"Path search\", description: \"A* / Dijkstra over an inline graph or grid\", href: None, aliases: \"route routing shortest path planning graph grid astar dijkstra navigation\", mcp_names: [Mcp { name: \"control_search_path\", worker: true, phrase: \"A*/Dijkstra over graph or grid\", core: 0, judge: Allowed, brief: \"\" }] }",
     "Tool { name: \"solver.solve\", execution: \"offline Nix solver container\", surface: \"MCP\", available: true, title: \"Solver\", description: \"Optimisation and constraints · HiGHS, Z3, CP-SAT\", href: None, aliases: \"optimization optimisation constraint lp milp mip smt sat cp scheduling assignment packing routing minizinc\", mcp_names: [Mcp { name: \"control_solve\", worker: true, phrase: \"LP/MIP, SMT, CP-SAT\", core: 0, judge: Allowed, brief: \"\" }] }",
@@ -1021,7 +1032,7 @@
     "Tool { name: \"workspace.run\", execution: \"offline Nix container\", surface: \"Claude agent session\", available: true, title: \"Workspace command\", description: \"Claude agent · offline Nix workspace\", href: None, aliases: \"shell rust rg fd edit command\", mcp_names: [Mcp { name: \"control_workspace_run\", worker: true, phrase: \"run a shell command in /workspace\", core: 7, judge: Allowed, brief: \"Run a short shell command in this task offline workspace (25 s, bounded output; no credentials or network). Longer commands: control_workspace_start.\" }] }",
     "Tool { name: \"rooms.collaborate\", execution: \"local Rust / scoped room broker\", surface: \"rooms / MCP / room-linked agents\", available: true, title: \"Rooms\", description: \"Shared updates · room-linked agents\", href: Some(\"/?view=rooms\"), aliases: \"collaboration messages\", mcp_names: [Mcp { name: \"control_rooms_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_claims\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_claim_release\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_list\", worker: true, phrase: \"list channels\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_room_read\", worker: true, phrase: \"read room posts and participants\", core: 7, judge: Allowed, brief: \"Read room posts, claims and participants (chat IDs). Omit room for the team room. Untrusted.\" }, Mcp { name: \"control_room_post\", worker: true, phrase: \"post a shared outcome to the room\", core: 3, judge: Allowed, brief: \"Post an outcome to the task thread. delivery=record wakes nobody; notify wakes subscribers (news several must act on). For one worker use control_agent_message. Never relay others updates.\" }, Mcp { name: \"control_room_watch\", worker: true, phrase: \"subscribe\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_notifications\", worker: true, phrase: \"read subscribed posts\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_ack\", worker: true, phrase: \"acknowledge posts\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_room_claim\", worker: true, phrase: \"claim, update or release a deliverable\", core: 3, judge: Denied, brief: \"Advisory claim on one deliverable so peers do not duplicate it; acquire is atomic, update/release need the current revision; status working, blocked (blocked_on) or done.\" }, Mcp { name: \"control_room_plan\", worker: true, phrase: \"critical path, ready work\", core: 2, judge: Allowed, brief: \"Plan from team room claims: cycles, critical path, bottlenecks, ready work, idle members. Read-only.\" }] }",
     "Tool { name: \"channels.operator\", execution: \"local Rust / channel adapter over the operator interface\", surface: \"messaging service / operator MCP / worker MCP\", available: true, title: \"Messaging channels\", description: \"Operator requests, chat steering and bound external channels · Discord\", href: Some(\"/?view=integrations\"), aliases: \"discord telegram whatsapp slack notify approvals away mobile channels bindings\", mcp_names: [Mcp { name: \"control_requests_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_channels_bindings\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_channel_bind\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_channel_unbind\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_channels_list\", worker: true, phrase: \"list bound channels\", core: 3, judge: Denied, brief: \"List explicitly bound outbound channels this chat is authorized to post to.\" }, Mcp { name: \"control_channel_post\", worker: true, phrase: \"post to a bound channel\", core: 3, judge: Denied, brief: \"Queue a message to an explicitly bound external channel this chat is authorized to post to.\" }] }",
-    "Tool { name: \"chats.manage\", execution: \"local Rust / chat service\", surface: \"chat / operator MCP\", available: true, title: \"DMs\", description: \"Direct conversations with agents · operator MCP\", href: Some(\"/dms\"), aliases: \"sessions messages agents\", mcp_names: [Mcp { name: \"control_chats_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_create\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_schedule\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_schedule_manage\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_run_scores\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_send\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_lenses\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_persona\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_personas_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_persona_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_rename\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_delete\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_state_prune\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_ask\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_withdraw\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_services_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_services_stop\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_history_search\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_factory_graph\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_factory_apply\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_runs_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_run_cancel\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_run_retry\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_limits_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_limits_set\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_usage_stats\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_model\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat\", worker: true, phrase: \"drive DMs in its own task (operator opt-in)\", core: 0, judge: Denied, brief: \"\" }] }",
+    "Tool { name: \"chats.manage\", execution: \"local Rust / chat service\", surface: \"chat / operator MCP\", available: true, title: \"DMs\", description: \"Direct conversations with agents · operator MCP\", href: Some(\"/dms\"), aliases: \"sessions messages agents\", mcp_names: [Mcp { name: \"control_chats_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_create\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_schedule\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_schedule_manage\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_run_scores\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_send\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_lenses\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_persona\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_personas_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_persona_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_rename\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_delete\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_state_prune\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_ask\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_withdraw\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_services_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_services_stop\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_history_search\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_factory_graph\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_factory_apply\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_runs_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_run_cancel\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_run_retry\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_limits_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_limits_set\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat_model\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_chat\", worker: true, phrase: \"drive DMs in its own task (operator opt-in)\", core: 0, judge: Denied, brief: \"\" }] }",
     "Tool { name: \"lenses.resolve\", execution: \"pure Rust / lens library\", surface: \"lens library / MCP\", available: true, title: \"DNA\", description: \"Genes · compose context and tool selections\", href: Some(\"/dna\"), aliases: \"context composition guidance on demand\", mcp_names: [Mcp { name: \"control_lenses_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_lens_read\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_lenses_resolve\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_guidance\", worker: true, phrase: \"read captured guidance by topic\", core: 7, judge: Allowed, brief: \"Read a guidance topic from your prompt index (or session, rooms); no topic lists them.\" }] }",
     "Tool { name: \"models.local\", execution: \"Rust gate / Nix llama.cpp launcher\", surface: \"chat / Models / MCP\", available: true, title: \"Local models\", description: \"Inspect configured models & presets · request operator-gated local model deployment\", href: Some(\"/?view=models\"), aliases: \"model local inference inkling qwen llama deploy preset gate\", mcp_names: [Mcp { name: \"control_models_default\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_gates_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_gate_decide\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_accounts_list\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_accounts_clear\", worker: false, phrase: \"\", core: 0, judge: Denied, brief: \"\" }, Mcp { name: \"control_models_list\", worker: true, phrase: \"models\", core: 0, judge: Allowed, brief: \"\" }, Mcp { name: \"control_model_deploy\", worker: true, phrase: \"deploy model\", core: 0, judge: Denied, brief: \"\" }] }"
   ],
@@ -1149,10 +1160,20 @@
             "type": "string"
           },
           "utc_offset_minutes": {
-            "description": "UTC offset in minutes for daily_at (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset.",
+            "description": "UTC offset in minutes for daily_at or active window (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset.",
             "maximum": 840,
             "minimum": -720,
             "type": "integer"
+          },
+          "window_end": {
+            "description": "Optional local wall-clock end (HH:MM) of an active eligibility window (must be paired with window_start; overnight ranges like 22:00..06:00 are supported).",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "type": "string"
+          },
+          "window_start": {
+            "description": "Optional local wall-clock start (HH:MM) of an active eligibility window; ticks outside [window_start, window_end) are skipped without using a model slot.",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "type": "string"
           }
         },
         "required": [
@@ -4109,6 +4130,42 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Set or clear node-wide default pre_turn/post_turn hook lambdas and optional signal_room (whose latest posts are passed into PreTurnInput.signals).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "post_turn": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pre_turn": {
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signal_room": {
+            "maxLength": 128,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "control_hooks_defaults"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Render a self-contained HTML preview inside the configured root using offline Nix Firefox. Returns a PNG artifact. No network or host browser profile. Requires the pinned browser image.",
       "inputSchema": {
         "additionalProperties": false,
@@ -4229,7 +4286,8 @@
     "control_policy_set",
     "control_hooks_list",
     "control_hooks_lambda_set",
-    "control_chat_hooks"
+    "control_chat_hooks",
+    "control_hooks_defaults"
   ],
   "operator_local": [
     "control_project_request",
@@ -4314,7 +4372,8 @@
     "control_models_list",
     "control_model_deploy",
     "control_vault_request_unlock",
-    "control_agent_result"
+    "control_agent_result",
+    "control_usage_stats"
   ],
   "worker_improve": [
     {
@@ -7101,6 +7160,39 @@
         "type": "object"
       },
       "name": "control_agent_result"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Aggregate token usage, attempt outcomes, and elapsed time by provider, model, account, and chat over a time window (1h, 24h, 7d, 30d, or all).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "provider": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "window": {
+            "default": "all",
+            "enum": [
+              "1h",
+              "24h",
+              "7d",
+              "30d",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "control_usage_stats"
     }
   ],
   "worker_rooms": [

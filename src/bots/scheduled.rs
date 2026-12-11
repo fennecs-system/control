@@ -26,6 +26,72 @@ const MIN_UTC_OFFSET_MINUTES: i16 = -720;
 const MAX_UTC_OFFSET_MINUTES: i16 = 840;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveWindow {
+    pub(crate) start_minute: u16,
+    pub(crate) end_minute: u16,
+    pub(crate) utc_offset_minutes: i16,
+}
+
+impl ActiveWindow {
+    pub(crate) fn parse(
+        start: Option<&str>,
+        end: Option<&str>,
+        utc_offset_minutes: i16,
+    ) -> Result<Option<Self>, &'static str> {
+        match (start, end) {
+            (None, None) => Ok(None),
+            (Some(_), None) | (None, Some(_)) => Err("Specify both window_start and window_end (HH:MM)."),
+            (Some(s), Some(e)) => {
+                let (sh, sm) = parse_hhmm(s, "window_start must be a 24-hour HH:MM time (00:00 to 23:59).")?;
+                let (eh, em) = parse_hhmm(e, "window_end must be a 24-hour HH:MM time (00:00 to 23:59).")?;
+                let start_minute = u16::from(sh) * 60 + u16::from(sm);
+                let end_minute = u16::from(eh) * 60 + u16::from(em);
+                if start_minute == end_minute {
+                    return Err("window_start and window_end must differ.");
+                }
+                if !(MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
+                    return Err("utc_offset_minutes must be an integer from -720 to 840.");
+                }
+                Ok(Some(Self {
+                    start_minute,
+                    end_minute,
+                    utc_offset_minutes,
+                }))
+            }
+        }
+    }
+
+    pub(crate) fn contains(self, now_ms: u64) -> bool {
+        let unix_minutes = (now_ms / 60_000) as i64;
+        let local_minute =
+            (unix_minutes + i64::from(self.utc_offset_minutes)).rem_euclid(i64::from(MINUTES_PER_DAY)) as u16;
+        if self.start_minute < self.end_minute {
+            local_minute >= self.start_minute && local_minute < self.end_minute
+        } else {
+            // Overnight window (e.g. 22:00–06:00).
+            local_minute >= self.start_minute || local_minute < self.end_minute
+        }
+    }
+
+    pub(crate) fn start_text(self) -> String {
+        format!("{:02}:{:02}", self.start_minute / 60, self.start_minute % 60)
+    }
+
+    pub(crate) fn end_text(self) -> String {
+        format!("{:02}:{:02}", self.end_minute / 60, self.end_minute % 60)
+    }
+
+    pub(crate) fn describe(self) -> String {
+        format!(
+            "{}–{} ({})",
+            self.start_text(),
+            self.end_text(),
+            format_utc_offset(self.utc_offset_minutes)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Schedule {
     EveryMinutes(u64),
     DailyAt {
@@ -46,9 +112,6 @@ impl Schedule {
             (Some(_), Some(_)) => Err("Specify either every_minutes or daily_at, not both."),
             (None, None) => Err("Specify either every_minutes or daily_at."),
             (Some(minutes), None) => {
-                if utc_offset_minutes.is_some() {
-                    return Err("utc_offset_minutes can only be used with daily_at.");
-                }
                 if !(1..=MAX_INTERVAL_MINUTES).contains(&minutes) {
                     return Err("every_minutes must be an integer from 1 to 1440.");
                 }
@@ -118,6 +181,7 @@ pub(crate) struct Task {
     objective: String,
     context: String,
     schedule: Schedule,
+    window: Option<ActiveWindow>,
     genes: Vec<String>,
     priority: Priority,
     surface_threshold: u8,
@@ -135,6 +199,10 @@ struct TaskRecord {
     daily_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     utc_offset_minutes: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_end: Option<String>,
     genes: Vec<String>,
     #[serde(default, skip_serializing_if = "Priority::is_normal")]
     priority: Priority,
@@ -144,7 +212,7 @@ struct TaskRecord {
 
 impl From<Task> for TaskRecord {
     fn from(task: Task) -> Self {
-        let (every_minutes, daily_at, utc_offset_minutes) = match task.schedule {
+        let (every_minutes, daily_at, schedule_offset) = match task.schedule {
             Schedule::EveryMinutes(minutes) => (Some(minutes), None, None),
             Schedule::DailyAt {
                 hour,
@@ -152,6 +220,7 @@ impl From<Task> for TaskRecord {
                 utc_offset_minutes,
             } => (None, Some(format!("{hour:02}:{minute:02}")), Some(utc_offset_minutes)),
         };
+        let utc_offset_minutes = schedule_offset.or_else(|| task.window.map(|w| w.utc_offset_minutes));
         Self {
             key: task.key,
             title: task.title,
@@ -160,6 +229,8 @@ impl From<Task> for TaskRecord {
             every_minutes,
             daily_at,
             utc_offset_minutes,
+            window_start: task.window.map(ActiveWindow::start_text),
+            window_end: task.window.map(ActiveWindow::end_text),
             genes: task.genes,
             priority: task.priority,
             surface_threshold: task.surface_threshold,
@@ -171,11 +242,20 @@ impl TryFrom<TaskRecord> for Task {
     type Error = &'static str;
 
     fn try_from(record: TaskRecord) -> Result<Self, Self::Error> {
+        let has_window = record.window_start.is_some() || record.window_end.is_some();
+        if record.every_minutes.is_some() && !has_window && record.utc_offset_minutes.is_some() {
+            return Err("utc_offset_minutes requires daily_at or window_start/window_end.");
+        }
         let schedule = Schedule::try_from_parts(
             record.every_minutes,
             record.daily_at.as_deref(),
             record.utc_offset_minutes,
             0,
+        )?;
+        let window = ActiveWindow::parse(
+            record.window_start.as_deref(),
+            record.window_end.as_deref(),
+            record.utc_offset_minutes.unwrap_or(0),
         )?;
         Ok(Self {
             key: record.key,
@@ -183,6 +263,7 @@ impl TryFrom<TaskRecord> for Task {
             objective: record.objective,
             context: record.context,
             schedule,
+            window,
             genes: record.genes,
             priority: record.priority,
             surface_threshold: record.surface_threshold,
@@ -194,7 +275,7 @@ fn is_zero(value: &u8) -> bool {
     *value == 0
 }
 
-fn parse_daily_at(raw: &str) -> Result<(u8, u8), &'static str> {
+fn parse_hhmm(raw: &str, err: &'static str) -> Result<(u8, u8), &'static str> {
     let bytes = raw.trim().as_bytes();
     if bytes.len() != 5
         || bytes[2] != b':'
@@ -203,14 +284,18 @@ fn parse_daily_at(raw: &str) -> Result<(u8, u8), &'static str> {
         || !bytes[3].is_ascii_digit()
         || !bytes[4].is_ascii_digit()
     {
-        return Err("daily_at must be a 24-hour HH:MM time (00:00 to 23:59).");
+        return Err(err);
     }
     let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
     let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
     if hour >= 24 || minute >= 60 {
-        return Err("daily_at must be a 24-hour HH:MM time (00:00 to 23:59).");
+        return Err(err);
     }
     Ok((hour, minute))
+}
+
+fn parse_daily_at(raw: &str) -> Result<(u8, u8), &'static str> {
+    parse_hhmm(raw, "daily_at must be a 24-hour HH:MM time (00:00 to 23:59).")
 }
 
 fn daily_at_minute_utc(hour: u8, minute: u8, utc_offset_minutes: i16) -> u16 {
@@ -231,6 +316,12 @@ impl Task {
     pub(super) fn schedule(&self) -> Schedule {
         self.schedule
     }
+    pub(crate) fn window(&self) -> Option<ActiveWindow> {
+        self.window
+    }
+    pub(crate) fn in_window(&self, now_ms: u64) -> bool {
+        self.window.is_none_or(|w| w.contains(now_ms))
+    }
     fn matches_request(&self, candidate: &Self, explicit_utc_offset: bool) -> bool {
         let same_schedule = match (self.schedule, candidate.schedule) {
             (
@@ -247,7 +338,17 @@ impl Task {
             ) => h1 == h2 && m1 == m2 && (!explicit_utc_offset || o1 == o2),
             (left, right) => left == right,
         };
+        let same_window = match (self.window, candidate.window) {
+            (Some(a), Some(b)) => {
+                a.start_minute == b.start_minute
+                    && a.end_minute == b.end_minute
+                    && (!explicit_utc_offset || a.utc_offset_minutes == b.utc_offset_minutes)
+            }
+            (None, None) => true,
+            _ => false,
+        };
         same_schedule
+            && same_window
             && self.key == candidate.key
             && self.title == candidate.title
             && self.objective == candidate.objective
@@ -278,7 +379,9 @@ pub(crate) fn schema(name: &str) -> Value {
             "context":{"type":"string","maxLength":TEXT_CHARS,"description":"Standing context for every occurrence, such as a document link or report format."},
             "every_minutes":{"type":"integer","minimum":1,"maximum":MAX_INTERVAL_MINUTES,"description":"Run on a fixed interval in minutes (mutually exclusive with daily_at)."},
             "daily_at":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Run once per day at this 24-hour wall-clock time HH:MM (mutually exclusive with every_minutes)."},
-            "utc_offset_minutes":{"type":"integer","minimum":MIN_UTC_OFFSET_MINUTES,"maximum":MAX_UTC_OFFSET_MINUTES,"description":"UTC offset in minutes for daily_at (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset."},
+            "utc_offset_minutes":{"type":"integer","minimum":MIN_UTC_OFFSET_MINUTES,"maximum":MAX_UTC_OFFSET_MINUTES,"description":"UTC offset in minutes for daily_at or active window (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset."},
+            "window_start":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Optional local wall-clock start (HH:MM) of an active eligibility window; ticks outside [window_start, window_end) are skipped without using a model slot."},
+            "window_end":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Optional local wall-clock end (HH:MM) of an active eligibility window (must be paired with window_start; overnight ranges like 22:00..06:00 are supported)."},
             "run_now":{"type":"boolean","description":"Whether to queue an immediate first run on creation. Defaults to true for every_minutes and false for daily_at."},
             "genes":{"type":"array","items":{"type":"string"},"maxItems":GENES},
             "priority":{"type":"string","enum":["opportunistic","normal","immediate"]},
@@ -300,7 +403,10 @@ fn text<'a>(args: &'a Value, name: &str, error: &'static str) -> Result<&'a str,
         .ok_or(error)
 }
 
-fn parse_schedule(args: &Value, default_utc_offset_minutes: i16) -> Result<(Schedule, bool), &'static str> {
+fn parse_schedule(
+    args: &Value,
+    default_utc_offset_minutes: i16,
+) -> Result<(Schedule, Option<ActiveWindow>, bool), &'static str> {
     let every_minutes = match args.get("every_minutes") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -326,8 +432,33 @@ fn parse_schedule(args: &Value, default_utc_offset_minutes: i16) -> Result<(Sche
                 .ok_or("utc_offset_minutes must be an integer from -720 to 840.")?,
         ),
     };
+    let window_start = match args.get("window_start") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or("window_start must be a 24-hour HH:MM time (00:00 to 23:59).")?,
+        ),
+    };
+    let window_end = match args.get("window_end") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or("window_end must be a 24-hour HH:MM time (00:00 to 23:59).")?,
+        ),
+    };
+    let has_window = window_start.is_some() || window_end.is_some();
+    if every_minutes.is_some() && !has_window && utc_offset_minutes.is_some() {
+        return Err("utc_offset_minutes can only be used with daily_at or window_start/window_end.");
+    }
     let schedule = Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, default_utc_offset_minutes)?;
-    Ok((schedule, utc_offset_minutes.is_some()))
+    let window = ActiveWindow::parse(
+        window_start,
+        window_end,
+        utc_offset_minutes.unwrap_or(default_utc_offset_minutes),
+    )?;
+    Ok((schedule, window, utc_offset_minutes.is_some()))
 }
 
 pub(crate) fn create_with_offset(
@@ -353,7 +484,7 @@ pub(crate) fn create_with_offset(
     } else {
         text(args, "context", "Context must be text of at most 4000 characters.")?
     };
-    let (schedule, explicit_utc_offset) = parse_schedule(args, default_utc_offset_minutes)?;
+    let (schedule, window, explicit_utc_offset) = parse_schedule(args, default_utc_offset_minutes)?;
     let run_now = match args.get("run_now") {
         None | Some(Value::Null) => matches!(schedule, Schedule::EveryMinutes(_)),
         Some(Value::Bool(value)) => *value,
@@ -392,6 +523,7 @@ pub(crate) fn create_with_offset(
         objective: objective.into(),
         context: context.into(),
         schedule,
+        window,
         genes,
         priority,
         surface_threshold,
@@ -463,7 +595,7 @@ pub(crate) fn manage(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
 fn summary(state: &State, id: &str, task: &Task) -> Value {
     let next_wake_unix = state.bots.supervisor.timer_deadline(&bot(id)).map(|ms| ms / 1000);
     let status = status(state, id).unwrap_or_else(|| "stopped".into());
-    match task.schedule {
+    let mut out = match task.schedule {
         Schedule::EveryMinutes(every_minutes) => json!({
             "id": id,
             "key": task.key,
@@ -483,7 +615,15 @@ fn summary(state: &State, id: &str, task: &Task) -> Value {
             "next_wake_unix": next_wake_unix,
             "status": status,
         }),
+    };
+    if let Some(window) = task.window {
+        out["window_start"] = json!(window.start_text());
+        out["window_end"] = json!(window.end_text());
+        if out.get("utc_offset_minutes").is_none() {
+            out["utc_offset_minutes"] = json!(window.utc_offset_minutes);
+        }
     }
+    out
 }
 
 #[cfg(test)]

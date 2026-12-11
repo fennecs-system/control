@@ -429,54 +429,135 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         .ok()
         .flatten();
     let mut pre_skip: Option<String> = None;
+    let mut pre_defer: Option<(u64, Option<String>)> = None;
     if let Some(plan) = pre_plan {
         let pre = crate::hooks::run_pre_turn(spawner, isolation, plan);
         if let Some(activity) = pre.activity {
             attempt.activity.push(activity);
         }
-        attempt.policy_effort = pre.effort;
-        attempt.pre_turn_note = pre.note;
-        // Tier B `pre_turn` lambda model override takes precedence over Tier A policy target.
-        let resolved_target = pre
-            .model_selector
-            .as_deref()
-            .and_then(|selector| {
-                state
-                    .read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
-                    .ok()
-                    .flatten()
-            })
-            .or(pre.policy_target);
-        let target_changed = resolved_target.is_some();
-        if let Some(target) = resolved_target {
-            attempt.backend = target.backend;
-            attempt.account = target.account.clone();
-            attempt.provider = target.backend.label().into();
-            attempt.image = target.backend.image();
-            attempt.model = target.model_or_default();
+        if let Some(secs) = pre.defer_seconds {
+            pre_defer = Some((secs, pre.defer_reason.or(pre.note)));
+        } else {
+            attempt.policy_effort = pre.effort;
+            attempt.pre_turn_note = pre.note;
+            // Tier B `pre_turn` lambda model override takes precedence over Tier A policy target.
+            let resolved_target = pre
+                .model_selector
+                .as_deref()
+                .and_then(|selector| {
+                    state
+                        .read(|s| crate::hooks::resolve_hook_target(s, attempt.backend, selector))
+                        .ok()
+                        .flatten()
+                })
+                .or(pre.policy_target);
+            let target_changed = resolved_target.is_some();
+            if let Some(target) = resolved_target {
+                attempt.backend = target.backend;
+                attempt.account = target.account.clone();
+                attempt.provider = target.backend.label().into();
+                attempt.image = target.backend.image();
+                attempt.model = target.model_or_default();
+            }
+            if attempt.policy_effort.is_some() || target_changed {
+                // Keep the live in-state attempt snapshot aligned for worker tools, local_agent, and UI.
+                let _ = state.write(|s| {
+                    if let Some(live) = s
+                        .runtime
+                        .runs
+                        .get_mut(&task.0)
+                        .and_then(|r| r.attempts.last_mut())
+                        .filter(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
+                    {
+                        live.backend = attempt.backend;
+                        live.account = attempt.account.clone();
+                        live.provider.clone_from(&attempt.provider);
+                        live.image.clone_from(&attempt.image);
+                        live.model.clone_from(&attempt.model);
+                        live.policy_effort = attempt.policy_effort;
+                    }
+                });
+            }
+            pre_skip = pre.skip_reason;
         }
-        if attempt.policy_effort.is_some() || target_changed {
-            // Keep the live in-state attempt snapshot aligned for worker tools, local_agent, and UI.
-            let _ = state.write(|s| {
-                if let Some(live) = s
-                    .runtime
-                    .runs
-                    .get_mut(&task.0)
-                    .and_then(|r| r.attempts.last_mut())
-                    .filter(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
-                {
-                    live.backend = attempt.backend;
-                    live.account = attempt.account.clone();
-                    live.provider.clone_from(&attempt.provider);
-                    live.image.clone_from(&attempt.image);
-                    live.model.clone_from(&attempt.model);
-                    live.policy_effort = attempt.policy_effort;
-                }
-            });
-        }
-        pre_skip = pre.skip_reason;
     }
-    let mut outcome = if let Some(reason) = pre_skip {
+    enum DeferOutcome {
+        Deferred,
+        NotDeferred,
+        SaveFailed,
+    }
+    let mut defer_save_failed = false;
+    if let Some((secs, reason)) = pre_defer {
+        let until = crate::bots::now_ms().saturating_add(secs.saturating_mul(1000));
+        match state.staged(|s, stage| {
+            let Some(run) = s.runtime.runs.get_mut(&task.0) else {
+                return DeferOutcome::NotDeferred;
+            };
+            if run.status != RunStatus::Running {
+                return DeferOutcome::NotDeferred;
+            }
+            let popped = if run
+                .attempts
+                .last()
+                .is_some_and(|a| a.workspace_id.as_deref() == Some(workspace_id.as_str()))
+            {
+                run.attempts.pop()
+            } else {
+                None
+            };
+            let prev_status = std::mem::replace(&mut run.status, RunStatus::Queued);
+            let prev_until = run.hold_until.replace(until);
+            let prev_reason = std::mem::replace(&mut run.hold_reason, reason.clone());
+            if stage.save(s).is_err() {
+                if let Some(run) = s.runtime.runs.get_mut(&task.0) {
+                    run.status = prev_status;
+                    run.hold_until = prev_until;
+                    run.hold_reason = prev_reason;
+                    if let Some(a) = popped {
+                        run.attempts.push(a);
+                    }
+                }
+                return DeferOutcome::SaveFailed;
+            }
+            DeferOutcome::Deferred
+        }) {
+            Ok(staged) => match staged.kept() {
+                (DeferOutcome::Deferred, Ok(())) => return,
+                (DeferOutcome::Deferred, Err(_)) => {
+                    eprintln!("Could not persist pre_turn hold asynchronously; held state remains in memory.");
+                    return;
+                }
+                (DeferOutcome::NotDeferred, _) => {
+                    // Run status changed (e.g. Cancelling) while the hook ran; fall through to commit.
+                }
+                (DeferOutcome::SaveFailed, _) => {
+                    defer_save_failed = true;
+                }
+            },
+            Err(_) => {
+                eprintln!("Worker hold not committed: state unavailable.");
+                return;
+            }
+        }
+    }
+    // Clear any expired hold once a run actually starts executing.
+    let _ = state.write(|s| {
+        if let Some(run) = s.runtime.runs.get_mut(&task.0) {
+            run.hold_until = None;
+            run.hold_reason = None;
+        }
+    });
+    let mut outcome = if crate::lifecycle::cancelled(Some((&state, &task.0))) {
+        Err((
+            control_agent::Status::Cancelled,
+            "Run cancelled before provider launch.".into(),
+        ))
+    } else if defer_save_failed {
+        Err((
+            control_agent::Status::Interrupted,
+            "Could not persist pre_turn hold; run was not started.".into(),
+        ))
+    } else if let Some(reason) = pre_skip {
         Err((
             control_agent::Status::Blocked,
             format!("Turn skipped by pre_turn hook: {reason}"),

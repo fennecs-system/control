@@ -495,3 +495,34 @@ fn channels_cli_parsers_map_to_canonical_mcp_tools() {
         assert!(parse_channels_command(&words(&bad)).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn hooks_defaults_cli_parser_maps_to_canonical_mcp_tool() {
+    assert_eq!(
+        parse_hooks_command(&words(&[
+            "defaults",
+            "--pre",
+            "router",
+            "--post",
+            "none",
+            "--signal-room",
+            "engineering",
+        ]))
+        .unwrap(),
+        (
+            "control_hooks_defaults",
+            json!({
+                "pre_turn": "router",
+                "post_turn": null,
+                "signal_room": "engineering",
+            })
+        )
+    );
+    assert_eq!(
+        parse_hooks_command(&words(&["defaults", "--signal-room", "none"])).unwrap(),
+        ("control_hooks_defaults", json!({"signal_room": null}))
+    );
+    assert!(parse_hooks_command(&words(&["defaults"])).is_err());
+    assert!(parse_hooks_command(&words(&["defaults", "--pre"])).is_err());
+    assert!(parse_hooks_command(&words(&["defaults", "--bogus", "x"])).is_err());
+}

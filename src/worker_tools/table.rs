@@ -103,6 +103,7 @@ fn table() -> HashMap<&'static str, Entry> {
             "control_agent_result",
             entry(Fence::Design, Handler::Read(&AGENT_RESULT)),
         ),
+        ("control_usage_stats", entry(Fence::Design, Handler::Read(&USAGE_STATS))),
         (
             "control_workspace_run",
             entry(Fence::Design, Handler::External(&WORKSPACE_RUN)),
@@ -208,6 +209,24 @@ static AGENT_RESULT: Read<Result<crate::delegated_results::Plan, &'static str>> 
     view: |state, caller, call| crate::delegated_results::prepare(state, caller.id(), call.arguments.clone()),
     reply: |plan| match plan.and_then(crate::delegated_results::execute) {
         Ok(value) => text(&value.to_string()),
+        Err(message) => failure(message),
+    },
+};
+
+static USAGE_STATS: Read<Result<Value, &'static str>> = Read {
+    view: |state, caller, call| {
+        let run = caller.run(state);
+        let standing = crate::personas::of(&state.bots, run);
+        let chat = run.chat_id.as_deref().ok_or("A chat is required")?;
+        let scope = if standing.antibody() && state.bots.antibody(chat) {
+            crate::usage::UsageScope::Node
+        } else {
+            crate::usage::UsageScope::Team(chat)
+        };
+        crate::usage::stats_json_scoped(state, call.arguments, crate::config::unix_seconds(), scope)
+    },
+    reply: |result| match result {
+        Ok(value) => as_text(&value),
         Err(message) => failure(message),
     },
 };

@@ -154,6 +154,12 @@ pub struct Record {
     pub target: crate::providers::Target,
     #[serde(default)]
     pub queue_order: u64,
+    /// Optional earliest Unix millisecond timestamp at which a queued run may
+    /// start (set by a `pre_turn` hook Hold / `defer_seconds` decision).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_reason: Option<String>,
     #[serde(default)]
     pub context: crate::history::Spilled<Option<control_context::Resolved>>,
     #[serde(default)]
@@ -226,6 +232,8 @@ impl Submission {
             continuation: None.into(),
             target,
             queue_order,
+            hold_until: None,
+            hold_reason: None,
             context: None.into(),
             lenses: None,
             chat_id: None,

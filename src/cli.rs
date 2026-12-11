@@ -1310,7 +1310,7 @@ fn parse_policy_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 }
 
 fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
-    const USAGE: &str = "Usage: control hooks list | set-lambda NAME --runtime R --code CODE|@FILE [--timeout S] [--memory-mb M] [--description TEXT] | remove-lambda NAME | bind CHAT_ID [--pre NAME|none] [--post NAME|none]";
+    const USAGE: &str = "Usage: control hooks list | set-lambda NAME --runtime R --code CODE|@FILE [--timeout S] [--memory-mb M] [--description TEXT] | remove-lambda NAME | defaults [--pre NAME|none] [--post NAME|none] [--signal-room ROOM|none] | bind CHAT_ID [--pre NAME|none] [--post NAME|none]";
     match args.first().map(String::as_str) {
         None | Some("list") if args.len() <= 1 => Ok(("control_hooks_list", json!({}))),
         Some("remove-lambda") => {
@@ -1385,6 +1385,34 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             }
             Ok(("control_hooks_lambda_set", Value::Object(map)))
         }
+        Some("defaults") => {
+            let mut map = serde_json::Map::new();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--pre" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        map.insert("pre_turn".into(), if v == "none" { Value::Null } else { json!(v) });
+                        i += 2;
+                    }
+                    "--post" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        map.insert("post_turn".into(), if v == "none" { Value::Null } else { json!(v) });
+                        i += 2;
+                    }
+                    "--signal-room" => {
+                        let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                        map.insert("signal_room".into(), if v == "none" { Value::Null } else { json!(v) });
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            if map.is_empty() {
+                return Err(io::Error::other(USAGE));
+            }
+            Ok(("control_hooks_defaults", Value::Object(map)))
+        }
         Some("bind") => {
             let chat_id = args
                 .get(1)
@@ -1439,7 +1467,7 @@ tools [--json]: shorthand for control tool --list [--json]\n\
 apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
 lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]: run an ephemeral offline lambda\n\
 policy show | set FILE [--bounds FILE] | clear: inspect or install a verified Control eBPF harness policy\n\
-hooks list | set-lambda NAME ... | remove-lambda NAME | bind CHAT_ID [--pre NAME|none] [--post NAME|none]: manage named hook lambdas and per-chat bindings\n\
+hooks list | set-lambda NAME ... | remove-lambda NAME | defaults [--pre NAME|none] [--post NAME|none] [--signal-room ROOM|none] | bind CHAT_ID [--pre NAME|none] [--post NAME|none]: manage named hook lambdas, node defaults and per-chat bindings\n\
 discord --enable: listen to this node's configured DMs\n\
 doctor [--json]: offline prerequisites; no model calls\n\
 config init | path [--json]: initialize or locate personal configuration\n\

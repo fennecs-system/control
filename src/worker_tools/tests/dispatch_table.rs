@@ -75,6 +75,7 @@ fn legacy(name: &str) -> Option<Fence> {
                 | "control_google_sheet"
                 | "control_channels_list"
                 | "control_channel_post"
+                | "control_usage_stats"
         )
         || [
             "control_room_list",
