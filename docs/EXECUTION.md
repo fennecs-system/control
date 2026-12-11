@@ -1,6 +1,6 @@
 # Bounded execution
 
-The node runs up to three model attempts at once (`max_parallel_runs`), across
+The node runs up to 16 model attempts at once (`max_parallel_runs`), across
 independent chats. Each chat has one writer and runs its turns in FIFO order.
 `/spawn` and `/btw` use separate chats and writable workspaces. A run waiting for
 a delegated child or a design answer gives up its model slot but keeps its chat
@@ -26,7 +26,7 @@ Invalid configuration stops startup and fails `control doctor`. Limits are never
 taken from saved run state, model output or tool arguments.
 
 ```json
-{"max_parallel_runs": 3}
+{"max_parallel_runs": 16}
 ```
 
 `CONTROL_MAX_PARALLEL_RUNS` in the startup environment overrides
@@ -34,7 +34,7 @@ taken from saved run state, model output or tool arguments.
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `max_parallel_runs` | 3 | 1–32 | Concurrent model attempts; 1 is serial. A swarm wants at least one slot per persistent agent plus its observers, or turns queue. |
+| `max_parallel_runs` | 16 | 1–32 | Concurrent model attempts; 1 is serial. A swarm wants at least one slot per persistent agent plus its observers, or turns queue. |
 | `max_agents_per_root` | 64 | 1–65,536 | Agents one root task may spawn or delegate ([delegation](DELEGATION.md)). |
 | `max_pending_agent_intents` | 256 | 1–65,536 | Node-wide backlog of accepted, not yet started agents. |
 | `max_advisors_per_root` | 3 | 0–8 | Team observers ([advisors](LENSES.md#team-advisor), [monitors](LENSES.md#team-monitor) and [acceptance checks](LENSES.md#acceptance-check)) per root task; 0 disables. |
