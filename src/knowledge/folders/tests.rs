@@ -16,7 +16,7 @@ fn listed_public_ids_and_long_unicode_paths_work_for_moves_reads_and_lookups() {
         fields.insert("folder".into(), folder.clone());
         super::super::save_with(&mut state, &fields, |_| Ok(())).unwrap();
         let listed =
-            crate::knowledge_tools::local(&mut state, "control.knowledge.list", &serde_json::json!({}), |_| Ok(()))
+            crate::knowledge_tools::local(&mut state, "control_knowledge_list", &serde_json::json!({}), |_| Ok(()))
                 .unwrap();
         let note = &listed["entries"][0];
         let id = note["id"].as_str().unwrap().to_owned();
@@ -24,7 +24,7 @@ fn listed_public_ids_and_long_unicode_paths_work_for_moves_reads_and_lookups() {
         assert!(id.starts_with("document:"));
         crate::knowledge_tools::local(
             &mut state,
-            "control.knowledge.move",
+            "control_knowledge_move",
             &serde_json::json!({"id":id,"revision":1,"folder":folder}),
             |_| Ok(()),
         )
@@ -32,7 +32,7 @@ fn listed_public_ids_and_long_unicode_paths_work_for_moves_reads_and_lookups() {
         assert_eq!(state.documents[0].revision, 2);
         let read = crate::knowledge_tools::local(
             &mut state,
-            "control.knowledge.read",
+            "control_knowledge_read",
             &serde_json::json!({"name":path}),
             |_| Ok(()),
         )
@@ -40,7 +40,7 @@ fn listed_public_ids_and_long_unicode_paths_work_for_moves_reads_and_lookups() {
         assert_eq!(read["body"], "text");
         let lookup = crate::knowledge_tools::local(
             &mut state,
-            "control.knowledge.lookup",
+            "control_knowledge_lookup",
             &serde_json::json!({"name":path}),
             |_| Ok(()),
         )
@@ -54,7 +54,7 @@ fn proposals_and_editor_saves_keep_empty_groups_when_the_last_note_moves() {
     let mut state = crate::State::default();
     crate::knowledge_tools::local(
         &mut state,
-        "control.knowledge.propose",
+        "control_knowledge_propose",
         &serde_json::json!({"note":{"name":"Grouped","body":"text","folder":"A"},"reason":"test grouping"}),
         |_| Ok(()),
     )
@@ -98,7 +98,7 @@ fn empty_folders_and_ancestors_survive_reload_and_share_web_and_mcp() {
     let mut loaded: crate::State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     assert!(loaded.documents.is_empty());
     let listed =
-        crate::knowledge_tools::local(&mut loaded, "control.knowledge.folders", &serde_json::json!({}), |_| {
+        crate::knowledge_tools::local(&mut loaded, "control_knowledge_folders", &serde_json::json!({}), |_| {
             Ok(())
         })
         .unwrap();
@@ -149,7 +149,7 @@ fn moves_are_revision_checked_keep_content_and_roll_back_on_storage_failure() {
         &state.documents,
         &state.collective.proposals,
         None,
-        "control.knowledge.lookup",
+        "control_knowledge_lookup",
         &serde_json::json!({"name":"Projects/Control/one"}),
     )
     .unwrap();
@@ -171,7 +171,7 @@ fn failed_folder_creation_preserves_state_and_invalid_paths_never_save() {
         assert!(
             crate::knowledge_tools::local(
                 &mut state,
-                "control.knowledge.folder.create",
+                "control_knowledge_folder_create",
                 &serde_json::json!({"path":input}),
                 |_| panic!("invalid folder was persisted")
             )

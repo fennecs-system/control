@@ -31,18 +31,18 @@ pub const TOOLS: [&str; 10] = [
 /// Chats one task may hold before `chat_create` refuses.
 const MAX_TEAM: usize = 32;
 const READS: [&str; 4] = [
-    "control.chats.list",
-    "control.chat.read",
-    "control.requests.list",
-    "control.services.list",
+    "control_chats_list",
+    "control_chat_read",
+    "control_requests_list",
+    "control_services_list",
 ];
 const WRITES: [&str; 6] = [
-    "control.chat.create",
-    "control.chat.send",
-    "control.chat.lenses",
-    "control.chat.rename",
-    "control.chat.persona",
-    "control.services.stop",
+    "control_chat_create",
+    "control_chat_send",
+    "control_chat_lenses",
+    "control_chat_rename",
+    "control_chat_persona",
+    "control_services_stop",
 ];
 
 /// The operator endpoint limited to `own`'s subtree.
@@ -89,7 +89,7 @@ impl Scoped<'_> {
         }) {
             return Err(io::Error::other("Agents send plain text, /model or /cancel only."));
         }
-        if name == "control.chat.create" && team.len() >= MAX_TEAM {
+        if name == "control_chat_create" && team.len() >= MAX_TEAM {
             return Err(io::Error::other(format!("This task already has {MAX_TEAM} chats.")));
         }
         Ok(team)
@@ -102,7 +102,7 @@ impl Remote for Scoped<'_> {
         let arguments = json!({"id":id,"message":message});
         self.shared
             .staged(|state, stage| {
-                self.admit(state, "control.chat.send", &arguments)?;
+                self.admit(state, "control_chat_send", &arguments)?;
                 crate::session_http::send_with_tail(state, &arguments, stage)
                     .map_err(|error| io::Error::other(error.into_owned()))
             })?
@@ -128,7 +128,7 @@ impl Remote for Scoped<'_> {
                 let mut data = result["structuredContent"]["data"].clone();
                 match name {
                     // A DM an agent creates is its own child, so it stays in its task.
-                    "control.chat.create" => {
+                    "control_chat_create" => {
                         let id = data["id"]
                             .as_str()
                             .ok_or_else(|| io::Error::other("Invalid chat response."))?
@@ -143,13 +143,13 @@ impl Remote for Scoped<'_> {
                         stage.save(state)?;
                         data["parent_chat"] = json!(self.own);
                     }
-                    "control.chats.list" => {
+                    "control_chats_list" => {
                         if let Some(rows) = data.as_array_mut() {
                             rows.retain(|row| row["id"].as_str().is_some_and(|id| team.contains(id)));
                         }
                     }
                     // One group for this task, holding only its own chats' requests.
-                    "control.requests.list" => {
+                    "control_requests_list" => {
                         let services = state
                             .services
                             .iter()

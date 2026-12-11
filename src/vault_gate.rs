@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io;
 
-pub(crate) const OPERATOR_TOOL: &str = "control.vault.request_unlock";
+pub(crate) const OPERATOR_TOOL: &str = "control_vault_request_unlock";
 pub(crate) const WORKER_TOOL: &str = "control_vault_request_unlock";
 
 /// Pluggable host vault unlocker so production runs Touch ID / Secure Enclave

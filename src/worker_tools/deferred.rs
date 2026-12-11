@@ -159,11 +159,6 @@ pub(crate) fn offered(facts: &Facts) -> Vec<Value> {
     if facts.rooms {
         tools.extend(crate::rooms::worker_definitions(facts.judge));
     }
-    for tool in &mut tools {
-        if let Some(worker) = control_context::worker_name(name(tool)) {
-            tool["name"] = json!(worker);
-        }
-    }
     tools.retain(|tool| {
         let name = name(tool);
         (facts.managed || !matches!(name, "control_turn_context" | "control_turn_handoff"))
@@ -506,7 +501,7 @@ pub(crate) fn unwrap(envelope: &Value) -> Result<Option<Value>, String> {
     if tool == CALL {
         return Err("control_call cannot call itself. Call the tool by name: control_call {\"tool\":\"<name>\",\"arguments\":{...}}.".into());
     }
-    if !tool.starts_with("control_") || control_context::mcp(&tool).is_none() {
+    if !control_context::mcp(&tool).is_some_and(|m| m.worker) {
         return Err(format!(
             "Unknown tool {:?}; nothing ran. Next: call control_tool_search {{\"query\":\"<task words>\"}} to find a callable tool.",
             input.tool.chars().take(64).collect::<String>()

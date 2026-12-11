@@ -7,7 +7,7 @@ fn toolbox_tools_reject_unknown_arguments() {
         call(
             &integrations,
             &threads(),
-            "control.rust.run",
+            "control_rust_run",
             &json!({"code":"", "mount":"/"})
         )
         .is_err()
@@ -16,7 +16,7 @@ fn toolbox_tools_reject_unknown_arguments() {
         call(
             &integrations,
             &threads(),
-            "control.web.search",
+            "control_web_search",
             &json!({"query":"", "url":"http://localhost"})
         )
         .is_err()

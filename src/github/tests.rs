@@ -503,7 +503,7 @@ fn github_mcp_envelopes_are_pinned() {
     let (_, listed) =
         send(json!({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"name":"control_github_write"}}));
     assert!(listed.unwrap()["result"]["tools"].is_array());
-    let (_, chats) = send(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"control.chats.list"}}));
+    let (_, chats) = send(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"control_chats_list"}}));
     assert_eq!(chats.unwrap()["result"]["structuredContent"]["data"], json!([]));
 }
 

@@ -2123,7 +2123,7 @@ pub(crate) fn tool_queued(
     tx: Tx,
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     match name {
-        "control.chat.send" => send_tool(state, arguments, tx),
+        "control_chat_send" => send_tool(state, arguments, tx),
         crate::bots::scheduled::CREATE => crate::bots::scheduled::create_with_offset(
             state,
             arguments,
@@ -2147,7 +2147,7 @@ pub(crate) fn chat_id(arguments: &Value) -> Result<&str, &'static str> {
 pub(crate) fn fixed_tool(state: &mut State, name: &str, arguments: &Value) -> Result<Value, &'static str> {
     let id = || chat_id(arguments);
     match name {
-        "control.services.stop" => {
+        "control_services_stop" => {
             let service = match arguments.get("service_id") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(service)) => Some(service.as_str()),
@@ -2164,19 +2164,19 @@ pub(crate) fn fixed_tool(state: &mut State, name: &str, arguments: &Value) -> Re
                 },
             )
         }
-        "control.intel.brief" => crate::intel::tool(state, arguments),
-        "control.chat.persona" => crate::personas::tool(state, name, arguments),
-        "control.chat.ask" | "control.chat.withdraw" => crate::design::tool(state, name, arguments),
-        "control.chat.rename" => {
+        "control_intel_brief" => crate::intel::tool(state, arguments),
+        "control_chat_persona" => crate::personas::tool(state, name, arguments),
+        "control_chat_ask" | "control_chat_withdraw" => crate::design::tool(state, name, arguments),
+        "control_chat_rename" => {
             let id = id()?;
             rename(state, id, arguments["name"].as_str().unwrap_or(""))?;
             detail(state, id)
         }
-        "control.chat.lenses" => {
+        "control_chat_lenses" => {
             let id = set_lenses(state, arguments)?;
             detail(state, id)
         }
-        "control.chat.create" => {
+        "control_chat_create" => {
             let id = create_from(state, arguments)?;
             detail(state, &id)
         }

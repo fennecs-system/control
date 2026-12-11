@@ -26,8 +26,8 @@ fn universe() -> Vec<String> {
                 deferred::SEARCH,
                 deferred::CALL,
                 "control_agent_delegate",
-                "control.browser.capture",
-                "control.room.read",
+                "control_browser_capture",
+                "control_room_read",
                 "control_web.fetch",
                 "unknown",
                 "",
@@ -54,11 +54,6 @@ fn legacy(name: &str) -> Option<Fence> {
     if name == "control_agent_spawn_blocking" {
         return Some(Fence::Standing);
     }
-    let resolved = control_context::dotted_name(name)
-        .filter(|dotted| {
-            crate::tool_registry::lookup(dotted).is_some_and(|e| e.route == crate::tool_registry::Route::Toolbox)
-        })
-        .unwrap_or(name);
     let answered = crate::knowledge_tools::known(name)
         || crate::tool_registry::attempt_tools(name).is_some()
         || matches!(
@@ -70,10 +65,10 @@ fn legacy(name: &str) -> Option<Fence> {
                 | "control_agent_result"
                 | "control_workspace_run"
         )
-        || resolved == crate::model_calls::tool::NAME
-        || crate::toolbox::known(resolved)
+        || name == crate::model_calls::tool::NAME
+        || crate::toolbox::known(name)
         || matches!(
-            resolved,
+            name,
             "control_web_fetch"
                 | "control_browser_capture"
                 | "control_google_doc"
@@ -91,7 +86,7 @@ fn legacy(name: &str) -> Option<Fence> {
             "control_room_claim",
             "control_room_plan",
         ]
-        .contains(&resolved);
+        .contains(&name);
     answered.then_some(Fence::Design)
 }
 

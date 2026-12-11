@@ -366,7 +366,7 @@ fn a_root_dm_selects_a_persona_and_each_message_captures_it() {
         select(&mut state, &chat, Some("antibody")).is_err(),
         "observers are spawned, not DMs"
     );
-    let tool = tool(&mut state, "control.chat.persona", &json!({"id":chat,"persona":null})).unwrap();
+    let tool = tool(&mut state, "control_chat_persona", &json!({"id":chat,"persona":null})).unwrap();
     assert_eq!(tool["persona"], Value::Null);
     crate::chat::send(&mut state, &chat, "Carry on", "test").unwrap();
     assert!(
@@ -444,7 +444,7 @@ fn the_personas_page_lists_built_ins_and_saves_revisions() {
         "acting personas never see the node"
     );
     assert!(
-        tool(&mut state, "control.personas.list", &json!({}))
+        tool(&mut state, "control_personas_list", &json!({}))
             .unwrap()
             .as_array()
             .unwrap()

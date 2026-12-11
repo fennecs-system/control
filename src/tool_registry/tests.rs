@@ -5,7 +5,7 @@ fn listing_schemas_advertise_optional_filters() {
     let entries = entries();
     let chats = &entries
         .iter()
-        .find(|e| e.name() == "control.chats.list")
+        .find(|e| e.name() == "control_chats_list")
         .unwrap()
         .definition["inputSchema"];
     assert_eq!(chats["properties"]["limit"]["minimum"], 1);
@@ -15,7 +15,7 @@ fn listing_schemas_advertise_optional_filters() {
     assert!(chats.get("required").is_none());
     let lenses = &entries
         .iter()
-        .find(|e| e.name() == "control.lenses.list")
+        .find(|e| e.name() == "control_lenses_list")
         .unwrap()
         .definition["inputSchema"];
     assert_eq!(lenses["properties"]["summary_only"]["default"], false);
@@ -25,6 +25,14 @@ fn schemas_and_transport_policy_share_one_registration() {
     let mut names = std::collections::HashSet::new();
     for entry in entries() {
         assert!(names.insert(entry.name()));
+        assert!(
+            entry
+                .name()
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "Operator tool must use underscore spelling: {}",
+            entry.name()
+        );
         assert!(entry.definition["inputSchema"].is_object());
         if entry.checkpoint {
             assert_eq!(entry.definition["annotations"]["readOnlyHint"], false);
@@ -46,23 +54,23 @@ fn schemas_and_transport_policy_share_one_registration() {
         assert!(names.contains(policy.name));
     }
     for name in [
-        "control.chat.create",
-        "control.chat.send",
-        "control.room.post",
-        "control.chat.lenses",
-        "control.project.request",
+        "control_chat_create",
+        "control_chat_send",
+        "control_room_post",
+        "control_chat_lenses",
+        "control_project_request",
         "control_github_open_pr",
     ] {
         assert!(checkpoint(name));
     }
-    for name in ["control.chat.send", "unknown", "control.browser.capture"] {
+    for name in ["control_chat_send", "unknown", "control_browser_capture"] {
         assert!(!bridge_forward(name));
     }
-    assert!(bridge_forward("control.project.request"));
+    assert!(bridge_forward("control_project_request"));
     assert!(
         !http_definitions()
             .iter()
-            .any(|d| d["name"] == "control.browser.capture")
+            .any(|d| d["name"] == "control_browser_capture")
     );
 }
 #[test]
@@ -74,11 +82,12 @@ fn every_worker_schema_is_registered_for_ui_and_provider_discovery() {
             control_context::tool_for_mcp(name).is_some(),
             "Missing UI registration: {name}"
         );
-        let worker_name = name.replace('.', "_");
         assert!(
-            names.contains(&worker_name.as_str()),
-            "Missing provider discovery: {name}"
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "Worker tool must use underscore spelling: {name}"
         );
+        assert!(names.contains(&name), "Missing provider discovery: {name}");
     }
 }
 #[test]
@@ -109,7 +118,7 @@ fn attempt_tools_route_each_name_to_exactly_one_group() {
     for name in [
         "control_agent_result",
         "control_workspace_run",
-        "control.chat.send",
+        "control_chat_send",
         "unknown",
         "",
     ] {

@@ -162,7 +162,7 @@ impl<'a> From<&'a Definition> for LensSummary<'a> {
 }
 pub fn tool(sources: Sources<'_>, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
     match name {
-        "control.lenses.list" => {
+        "control_lenses_list" => {
             let options = if args.is_null() {
                 LensListOptions::default()
             } else {
@@ -176,12 +176,12 @@ pub fn tool(sources: Sources<'_>, name: &str, args: &serde_json::Value) -> Resul
                 Ok(serde_json::json!(sources.library.current()))
             }
         }
-        "control.lens.read" => sources
+        "control_lens_read" => sources
             .library
             .get(args["id"].as_str().ok_or("Missing lens ID.")?)
             .map(|d| serde_json::json!(d))
             .ok_or("Lens not found."),
-        "control.lenses.resolve" => {
+        "control_lenses_resolve" => {
             let roots = args["lenses"]
                 .as_array()
                 .filter(|a| a.len() <= 128)

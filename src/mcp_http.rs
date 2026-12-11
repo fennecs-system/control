@@ -98,8 +98,8 @@ pub(crate) fn handle_with_effects(
     if method == "POST"
         && request.as_ref().is_some_and(|request| {
             request["method"] == "tools/call"
-                && (request["params"]["name"] == "control.chat.model"
-                    || (request["params"]["name"] == "control.chat.send"
+                && (request["params"]["name"] == "control_chat_model"
+                    || (request["params"]["name"] == "control_chat_send"
                         && request["params"]["arguments"]["message"]
                             .as_str()
                             .is_some_and(|message| {
@@ -131,7 +131,7 @@ fn unlocked(
     let id = control_mcp::id(request);
     let acknowledged = control_mcp::is_v2(request) && !control_mcp::is_notification(request);
     Some(match call.name {
-        "control.gate.decide" if acknowledged => {
+        "control_gate_decide" if acknowledged => {
             if version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Embedded)
             } else {
@@ -145,17 +145,17 @@ fn unlocked(
         "control_github_write" => (Ok(crate::github::operations::mcp(shared, request)), Policy::Restricted),
         "control_github_read" => (Ok(crate::github::inspection::mcp(shared, request)), Policy::Restricted),
         "control_github_open_pr" => (Ok(crate::github::mcp_open_pr(shared, request)), Policy::Restricted),
-        "control.models.default" if acknowledged && version.is_none_or(control_mcp::supported) => {
+        "control_models_default" if acknowledged && version.is_none_or(control_mcp::supported) => {
             let result = crate::inference::set_default_unlocked(shared, call.arguments)
                 .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
             (Ok(control_mcp::reply(id, result)), Policy::Embedded)
         }
-        "control.channel.bind" if acknowledged && version.is_none_or(control_mcp::supported) => {
+        "control_channel_bind" if acknowledged && version.is_none_or(control_mcp::supported) => {
             let result = crate::operator_tools::channel_bind_unlocked(shared, call.arguments)
                 .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
             (Ok(control_mcp::reply(id, result)), Policy::Embedded)
         }
-        "control.channel.unbind" if acknowledged && version.is_none_or(control_mcp::supported) => {
+        "control_channel_unbind" if acknowledged && version.is_none_or(control_mcp::supported) => {
             let result = crate::operator_tools::channel_unbind(call.arguments)
                 .map_or_else(control_mcp::failure, |value| control_mcp::data(&value));
             (Ok(control_mcp::reply(id, result)), Policy::Embedded)
@@ -173,11 +173,11 @@ fn unlocked(
                 )
             }
         }
-        "control.chat.delete" | "control.state.prune" if acknowledged => {
+        "control_chat_delete" | "control_state_prune" if acknowledged => {
             if version.is_some_and(|version| !control_mcp::supported(version)) {
                 (Err("Invalid MCP request."), Policy::Embedded)
             } else {
-                let result = if call.name == "control.chat.delete" {
+                let result = if call.name == "control_chat_delete" {
                     crate::cleanup::delete_store(shared, call.arguments)
                 } else {
                     crate::cleanup::prune_store(shared, call.arguments)

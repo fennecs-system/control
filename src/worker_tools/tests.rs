@@ -1078,7 +1078,7 @@ fn workers_get_concrete_tools_without_operator_authority_or_room_access() {
     let forbidden = rpc(
         &state,
         &run,
-        &json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control.chat.send"}}}),
+        &json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_chat_send"}}}),
     );
     assert!(crate::toolbox::failure_text(&forbidden).is_some());
     state.guard().unwrap().runtime.runs[0].status = RunStatus::Completed;

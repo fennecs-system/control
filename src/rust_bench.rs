@@ -5,7 +5,7 @@ use std::io;
 
 pub fn definition() -> Value {
     json!({
-        "name": "control.rust.bench",
+        "name": "control_rust_bench",
         "description": concat!(
             "Benchmark a standalone Rust expression with optional setup code in a fresh offline Nix container. ",
             "Optimized Rust 2024, standard library only; setup runs once, warmup then repeated samples. Use ",

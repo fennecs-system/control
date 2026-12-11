@@ -864,7 +864,7 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
         "dry_run": dry_run,
     });
     if let Ok(mut hive) = control_client::Hive::connect_configured() {
-        match hive.tool("control.state.prune", payload) {
+        match hive.tool("control_state_prune", payload) {
             Ok(value) => {
                 println!("{}", serde_json::to_string_pretty(&value).map_err(io::Error::other)?);
                 return Ok(());
@@ -918,7 +918,7 @@ pub fn cli_chat(args: &[String]) -> io::Result<()> {
             let include_children = !args[2..].iter().any(|a| a == "--keep-children");
             let payload = json!({"id": id, "include_children": include_children});
             if let Ok(mut hive) = control_client::Hive::connect_configured() {
-                match hive.tool("control.chat.delete", payload) {
+                match hive.tool("control_chat_delete", payload) {
                     Ok(value) => {
                         println!("{}", serde_json::to_string_pretty(&value).map_err(io::Error::other)?);
                         return Ok(());

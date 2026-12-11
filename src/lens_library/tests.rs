@@ -4,20 +4,20 @@ use std::io;
 #[test]
 fn list_summary_omits_only_instructions() {
     let state = State::default();
-    let full = tool(Sources::of(&state), "control.lenses.list", &serde_json::json!({})).unwrap();
+    let full = tool(Sources::of(&state), "control_lenses_list", &serde_json::json!({})).unwrap();
     assert!(!full.as_array().unwrap().is_empty());
     assert_eq!(
         full,
         tool(
             Sources::of(&state),
-            "control.lenses.list",
+            "control_lenses_list",
             &serde_json::json!({"summary_only":false})
         )
         .unwrap()
     );
     let summary = tool(
         Sources::of(&state),
-        "control.lenses.list",
+        "control_lenses_list",
         &serde_json::json!({"summary_only":true}),
     )
     .unwrap();
@@ -29,7 +29,7 @@ fn list_summary_omits_only_instructions() {
     assert!(
         tool(
             Sources::of(&state),
-            "control.lenses.list",
+            "control_lenses_list",
             &serde_json::json!({"summary_only":"yes"})
         )
         .is_err()

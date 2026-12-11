@@ -1399,17 +1399,17 @@ fn live_shutdown(parallel: bool) {
         assert_ne!(value["isError"], true, "QA request refused");
         value["structuredContent"]["data"].clone()
     };
-    let chat = tool("control.chat.create", json!({}))["id"]
+    let chat = tool("control_chat_create", json!({}))["id"]
         .as_str()
         .unwrap()
         .to_owned();
     tool(
-        "control.chat.send",
+        "control_chat_send",
         json!({"id":chat,"message":"Use one workspace shell command to run exactly: printf shutdown-proof > shutdown-proof.txt; sleep 90. Do not change other files or inspect credentials. Wait for the command."}),
     );
     let started = Instant::now();
     loop {
-        let detail = tool("control.chat.read", json!({"id":chat}));
+        let detail = tool("control_chat_read", json!({"id":chat}));
         let message = &detail["messages"][0];
         let executing = message["attempts"]
             .as_array()
@@ -1441,17 +1441,17 @@ fn live_shutdown(parallel: bool) {
         std::thread::sleep(Duration::from_millis(100));
     }
     if parallel {
-        let sibling = tool("control.chat.create", json!({}))["id"]
+        let sibling = tool("control_chat_create", json!({}))["id"]
             .as_str()
             .unwrap()
             .to_owned();
         tool(
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":sibling,"message":"Use one workspace shell command to run exactly: printf overlap-proof > overlap-proof.txt; sleep 90. Do not change other files or inspect credentials. Wait for the command."}),
         );
         let started = Instant::now();
         loop {
-            let detail = tool("control.chat.read", json!({"id":sibling}));
+            let detail = tool("control_chat_read", json!({"id":sibling}));
             let message = &detail["messages"][0];
             let marker = message["attempts"]
                 .as_array()
@@ -1460,7 +1460,7 @@ fn live_shutdown(parallel: bool) {
                 .and_then(|id| runtime::workspace(id).ok())
                 .is_some_and(|workspace| workspace.join("overlap-proof.txt").is_file());
             assert_eq!(
-                tool("control.chat.read", json!({"id":chat}))["messages"][0]["status"],
+                tool("control_chat_read", json!({"id":chat}))["messages"][0]["status"],
                 "running",
                 "First worker finished before overlap was established"
             );
@@ -1474,10 +1474,10 @@ fn live_shutdown(parallel: bool) {
             assert!(started.elapsed() < Duration::from_secs(60), "Workers did not overlap");
             std::thread::sleep(Duration::from_millis(100));
         }
-        tool("control.chat.send", json!({"id":sibling,"message":"/cancel"}));
+        tool("control_chat_send", json!({"id":sibling,"message":"/cancel"}));
         let started = Instant::now();
         loop {
-            let detail = tool("control.chat.read", json!({"id":sibling}));
+            let detail = tool("control_chat_read", json!({"id":sibling}));
             if detail["messages"][0]["status"] == "cancelled" {
                 let id = detail["messages"][0]["attempts"].as_array().unwrap().last().unwrap()["workspace_id"]
                     .as_str()
@@ -1501,12 +1501,12 @@ fn live_shutdown(parallel: bool) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(
-            tool("control.chat.read", json!({"id":chat}))["messages"][0]["status"],
+            tool("control_chat_read", json!({"id":chat}))["messages"][0]["status"],
             "running"
         );
     }
     tool(
-        "control.chat.send",
+        "control_chat_send",
         json!({"id":chat,"message":"Follow up after this task."}),
     );
     assert_eq!(unsafe { libc::kill(server.0.id() as libc::pid_t, libc::SIGTERM) }, 0);

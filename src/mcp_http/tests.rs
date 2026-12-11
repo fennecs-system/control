@@ -94,15 +94,15 @@ fn unlocked_tools_keep_their_own_checks() {
     for (header, body) in [
         (
             "",
-            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control.web.search"}}),
+            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control_web_search"}}),
         ),
         (
             "",
-            json!({"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"control.web.search"}}),
+            json!({"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"control_web_search"}}),
         ),
         (
             "Mcp-Protocol-Version: 1999-01-01\r\n",
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.web.search","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_web_search","arguments":{}}}),
         ),
     ] {
         assert_eq!(
@@ -115,7 +115,7 @@ fn unlocked_tools_keep_their_own_checks() {
         &shared,
         "POST",
         "",
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control.web.search","arguments":{}}})
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_web_search","arguments":{}}})
             .to_string()
             .as_bytes(),
     );
@@ -124,7 +124,7 @@ fn unlocked_tools_keep_their_own_checks() {
         serde_json::from_str::<Value>(&body).unwrap(),
         json!({"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Expected query and optional limit"}],"isError":true}})
     );
-    let (_, status, body) = send(&shared, "POST", "", json!({"jsonrpc":"1.0","id":3,"method":"tools/call","params":{"name":"control.packages.search","arguments":{}}}).to_string().as_bytes());
+    let (_, status, body) = send(&shared, "POST", "", json!({"jsonrpc":"1.0","id":3,"method":"tools/call","params":{"name":"control_packages_search","arguments":{}}}).to_string().as_bytes());
     assert_eq!(
         (status.as_str(), serde_json::from_str::<Value>(&body).unwrap()),
         (
@@ -168,44 +168,44 @@ fn read_only_tools_take_the_read_path() {
         ReadCall::of("POST", None, &request).is_some()
     };
     for name in [
-        "control.chats.list",
-        "control.chat.read",
-        "control.requests.list",
-        "control.run.scores",
-        "control.services.list",
-        "control.personas.list",
-        "control.persona.read",
-        "control.lenses.list",
-        "control.lens.read",
-        "control.lenses.resolve",
-        "control.knowledge.search",
-        "control.knowledge.read",
+        "control_chats_list",
+        "control_chat_read",
+        "control_requests_list",
+        "control_run_scores",
+        "control_services_list",
+        "control_personas_list",
+        "control_persona_read",
+        "control_lenses_list",
+        "control_lens_read",
+        "control_lenses_resolve",
         "control_knowledge_search",
-        "control.rooms.list",
-        "control.room.read",
-        "control.artifacts.list",
-        "control.artifact.read",
+        "control_knowledge_read",
+        "control_knowledge_search",
+        "control_rooms_list",
+        "control_room_read",
+        "control_artifacts_list",
+        "control_artifact_read",
     ] {
         assert!(call(name, json!({})), "{name} takes the read path");
     }
     assert!(
-        call("control.services.list", json!({"id":"c-1","team":true})),
+        call("control_services_list", json!({"id":"c-1","team":true})),
         "chat_team"
     );
     // `control.intel.brief` saves the brief with `save: true`.
     for name in [
-        "control.intel.brief",
-        "control.services.stop",
-        "control.chat.send",
-        "control.chat.persona",
-        "control.knowledge.propose",
-        "control.room.post",
+        "control_intel_brief",
+        "control_services_stop",
+        "control_chat_send",
+        "control_chat_persona",
+        "control_knowledge_propose",
+        "control_room_post",
         "control_github_read",
         "unknown",
     ] {
         assert!(!call(name, json!({})), "{name} stays off the read path");
     }
-    let unchecked = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.rooms.list"}});
+    let unchecked = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_rooms_list"}});
     assert!(ReadCall::of("GET", None, &unchecked).is_none());
     assert!(ReadCall::of("POST", Some("1999-01-01"), &unchecked).is_none());
     assert!(ReadCall::of("POST", None, &json!({"jsonrpc":"2.0","method":"tools/call"})).is_none());

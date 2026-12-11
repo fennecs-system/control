@@ -404,7 +404,7 @@ pub fn paths(tail: &str, home: Option<&str>) -> Vec<String> {
 }
 pub fn definition(worker: bool) -> Value {
     json!({
-        "name": if worker {"control_project_request"} else {"control.project.request"},
+        "name": "control_project_request",
         "description": concat!(
             "Request an isolated project at /workspace/name. Path accepts an absolute folder on this node, ",
             "https://github.com/OWNER/REPO for a public checkout, github:OWNER/REPO for a vault-bound checkout, ",

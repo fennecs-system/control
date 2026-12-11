@@ -7,19 +7,19 @@ use std::io;
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut definitions = vec![
-        json!({"name":"control.google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control.secrets with a private source file. Never put secret values in chat.",
+        json!({"name":"control_google", "description":"Google Docs/Sheets setup on this Control node. Inspect status, save client_id, connect (returns a browser authorization URL), unlock the vault, or disconnect. Secret entry is private: follow secrets_url or use control_secrets with a private source file. Never put secret values in chat.",
             "inputSchema":{"type":"object","properties":{"action":{"enum":["status","client","connect","unlock","disconnect"]},"client_id":{"type":"string"}},"required":["action"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
-        json!({"name":"control.secrets", "description":"Manage the same node vault as control secrets and /secrets. list returns metadata only. add reads a private, owner-only local source file; never send its contents as arguments. init/recover/rekey use local paths. With no args, returns the private entry page. google-refresh-token is written only by Google sign-in.",
+        json!({"name":"control_secrets", "description":"Manage the same node vault as control secrets and /secrets. list returns metadata only. add reads a private, owner-only local source file; never send its contents as arguments. init/recover/rekey use local paths. With no args, returns the private entry page. google-refresh-token is written only by Google sign-in.",
             "inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"}},"source":{"type":"string","description":"Owner-only local file containing the value for add; never the value itself."}},"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}}),
-        json!({"name":"control.github.open_pr", "description":"Open a pull request (or idempotently return an existing open PR for the same head and base branch) in an authorized GitHub repository using its vault-backed token.",
+        json!({"name":"control_github_create_pr", "description":"Open a pull request (or idempotently return an existing open PR for the same head and base branch) in an authorized GitHub repository using its vault-backed token.",
             "inputSchema":{"type":"object","properties":{"head":{"type":"string","minLength":1,"maxLength":256},"title":{"type":"string","minLength":1,"maxLength":256},"body":{"type":"string","maxLength":65536},"base":{"type":"string","minLength":1,"maxLength":256},"draft":{"type":"boolean","default":false},"repository":{"type":"string","maxLength":201}},"required":["head","title"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}}),
-        json!({"name":"control.github.merge_pr", "description":"Squash-merge (or merge/rebase) an open, non-draft PR in an authorized GitHub repository using its vault-backed token. Requires exact 40-character expected_head_sha and allow_merge enabled at /github or via control github configure/add-repo.",
+        json!({"name":"control_github_merge_pr", "description":"Squash-merge (or merge/rebase) an open, non-draft PR in an authorized GitHub repository using its vault-backed token. Requires exact 40-character expected_head_sha and allow_merge enabled at /github or via control github configure/add-repo.",
             "inputSchema":{"type":"object","properties":{"pull_request":{"type":"integer","minimum":1,"maximum":u32::MAX},"expected_head_sha":{"type":"string","pattern":"^[0-9a-fA-F]{40}$"},"method":{"type":"string","enum":["squash","merge","rebase"],"default":"squash"},"repository":{"type":"string","maxLength":201}},"required":["pull_request","expected_head_sha"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
-        json!({"name":"control.github.workflow_dispatch", "description":"Dispatch a GitHub Actions workflow on an authorized GitHub repository using its vault-backed token (POST /actions/workflows/{workflow}/dispatches, expecting HTTP 204). Requires allow_dispatch enabled at /github or via control github configure/add-repo.",
+        json!({"name":"control_github_workflow_dispatch", "description":"Dispatch a GitHub Actions workflow on an authorized GitHub repository using its vault-backed token (POST /actions/workflows/{workflow}/dispatches, expecting HTTP 204). Requires allow_dispatch enabled at /github or via control github configure/add-repo.",
             "inputSchema":{"type":"object","properties":{"workflow":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._-]+$"},"ref":{"type":"string","minLength":1,"maxLength":256},"repository":{"type":"string","maxLength":201},"inputs":{"type":"object","maxProperties":10,"additionalProperties":{"type":"string","maxLength":1024}}},"required":["workflow"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}),
         crate::vault_gate::operator_definition(),
@@ -35,12 +35,12 @@ pub(crate) fn definitions() -> Vec<Value> {
 pub(crate) fn known(name: &str) -> bool {
     matches!(
         name,
-        "control.google"
-            | "control.secrets"
-            | "control.vault.request_unlock"
-            | "control.github.open_pr"
-            | "control.github.merge_pr"
-            | "control.github.workflow_dispatch"
+        "control_google"
+            | "control_secrets"
+            | "control_vault_request_unlock"
+            | "control_github_create_pr"
+            | "control_github_merge_pr"
+            | "control_github_workflow_dispatch"
             | "control_google_doc"
             | "control_google_sheet"
     )
@@ -56,7 +56,7 @@ pub(crate) fn call(shared: &crate::store::Store, name: &str, arguments: &Value) 
 fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::Result<Value> {
     let (google, secrets) = (shared.integrations().google(), shared.integrations().secrets());
     match name {
-        "control.google" => {
+        "control_google" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Input {
@@ -88,7 +88,7 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
                 _ => Err(io::Error::other("Use status, client, connect, unlock or disconnect.")),
             }
         }
-        "control.secrets" => {
+        "control_secrets" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Input {
@@ -114,14 +114,14 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
             let message = crate::secrets_cli::operator(&input.args, &bytes)?;
             Ok(json!({"message":message}))
         }
-        "control.github.open_pr" => {
+        "control_github_create_pr" => {
             let input: crate::github::operations::OpenPrInput =
                 serde_json::from_value(arguments.clone()).map_err(|_| {
                     io::Error::other("Expected head, title, and optional body, base, draft, and repository.")
                 })?;
             crate::github::operations::operator_open_pr(secrets, input)
         }
-        "control.github.merge_pr" => {
+        "control_github_merge_pr" => {
             let input: crate::github::operations::MergeInput =
                 serde_json::from_value(arguments.clone()).map_err(|_| {
                     io::Error::other(
@@ -130,7 +130,7 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
                 })?;
             crate::github::operations::operator_merge(secrets, input)
         }
-        "control.github.workflow_dispatch" => {
+        "control_github_workflow_dispatch" => {
             let input: crate::github::operations::WorkflowDispatchInput = serde_json::from_value(arguments.clone())
                 .map_err(|_| {
                     io::Error::other(
@@ -139,7 +139,7 @@ fn execute(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::R
                 })?;
             crate::github::operations::operator_dispatch_workflow(secrets, input)
         }
-        "control.vault.request_unlock" => crate::vault_gate::request_operator(shared, arguments),
+        "control_vault_request_unlock" => crate::vault_gate::request_operator(shared, arguments),
         "control_google_doc" | "control_google_sheet" => document(shared, name, arguments),
         _ => Err(io::Error::other("Unknown integration tool.")),
     }
@@ -192,7 +192,7 @@ fn document(shared: &crate::store::Store, name: &str, arguments: &Value) -> io::
         .map_err(io::Error::other)?;
     if !shared.integrations().google().connected() {
         return Err(io::Error::other(
-            "Google is not connected. Use control.google status or open Integrations → Google to finish setup.",
+            "Google is not connected. Use control_google status or open Integrations → Google to finish setup.",
         ));
     }
     let answer = crate::google_tools::execute_plan(shared, plan);

@@ -31,7 +31,7 @@ fn task_threads_isolate_history_participants_and_inboxes_without_timers() {
     let mut state = State::default();
     tool(
         &mut state,
-        "control.room.post",
+        "control_room_post",
         &json!({"room":"general","message":"old shared history"}),
     )
     .unwrap();
@@ -84,7 +84,7 @@ fn task_threads_isolate_history_participants_and_inboxes_without_timers() {
     // An operator targets a thread explicitly; only that thread's inbox sees it.
     tool(
         &mut state,
-        "control.room.post",
+        "control_room_post",
         &json!({"room":thread,"message":"operator direction"}),
     )
     .unwrap();
@@ -109,7 +109,7 @@ fn task_threads_isolate_history_participants_and_inboxes_without_timers() {
     crate::bots::command(&mut state, &other, "on").unwrap();
     tool(
         &mut state,
-        "control.room.post",
+        "control_room_post",
         &json!({"room":thread,"message":"new dependency ready"}),
     )
     .unwrap();
@@ -223,7 +223,7 @@ fn worker_is_scoped_and_cannot_forge_authority_or_duplicate_posts() {
     );
     assert!(render(&state, "engineering").contains("&lt;shared&gt;"));
     let forbidden =
-        json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control.chat.send"}}});
+        json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_chat_send"}}});
     let denied = worker_rpc(&mut state, &run, &forbidden);
     assert_eq!(
         crate::toolbox::failure_text(&denied),
@@ -286,7 +286,7 @@ fn delivery_is_explicit_durable_and_cannot_be_changed_by_retry() {
     assert_eq!(old.delivery, Delivery::Notify);
     tool(
         &mut state,
-        "control.room.post",
+        "control_room_post",
         &json!({"room":"general","message":"Human steering","delivery":"record"}),
     )
     .unwrap();

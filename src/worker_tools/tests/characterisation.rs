@@ -215,13 +215,13 @@ fn tools() -> Vec<Tool> {
         ),
         external("control_web_search", json!({"query":"rust"})),
         external("control_rust_run", json!({"code":"fn main() {}"})),
-        external("control.rust.run", json!({"code":"fn main() {}"})),
+        external("control_rust_run", json!({"code":"fn main() {}"})),
         tool(
             "control_design_ask",
             json!({"question":"Which format?","options":["Text","JSON"],"recommended":1}),
         ),
         tool("control_knowledge_search", json!({"query":"parser"})),
-        tool("control.knowledge.search", json!({"query":"parser"})),
+        tool("control_knowledge_search", json!({"query":"parser"})),
         tool("control_knowledge_read", json!({"id":"doc:missing"})),
         tool(
             "control_knowledge_propose",

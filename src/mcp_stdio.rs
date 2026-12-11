@@ -182,7 +182,7 @@ impl control_mcp::Tools for Bridge<'_> {
     }
     fn call(&mut self, call: control_mcp::Call<'_>) -> Value {
         let (name, arguments) = (call.name, call.arguments);
-        let result = if name == "control.browser.capture" {
+        let result = if name == "control_browser_capture" {
             capture(self.root, arguments)
         } else if crate::toolbox::known(name) && self.scope != Scope::Operator {
             Ok(crate::toolbox::result(crate::toolbox::call(

@@ -343,7 +343,7 @@ fn read_only_mount_skips_checkpoint_and_preview_and_deserializes_legacy_state() 
             "id": 1,
             "method": "tools/call",
             "params": {
-                "name": "control.project.request",
+                "name": "control_project_request",
                 "arguments": {
                     "id": chat_id,
                     "path": source.to_str().unwrap(),

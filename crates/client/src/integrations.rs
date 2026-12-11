@@ -12,10 +12,10 @@ pub fn request(command: &str, input: &str) -> io::Result<(&'static str, Value)> 
         .unwrap_or((input.trim(), ""));
     match command {
         "google" => match (action, rest.trim()) {
-            ("" | "status", "") => Ok(("control.google", json!({"action":"status"}))),
-            ("connect" | "unlock" | "disconnect", "") => Ok(("control.google", json!({"action":action}))),
-            ("client", id) if !id.is_empty() => Ok(("control.google", json!({"action":"client","client_id":id}))),
-            ("secret", "") => Ok(("control.secrets", json!({}))),
+            ("" | "status", "") => Ok(("control_google", json!({"action":"status"}))),
+            ("connect" | "unlock" | "disconnect", "") => Ok(("control_google", json!({"action":action}))),
+            ("client", id) if !id.is_empty() => Ok(("control_google", json!({"action":"client","client_id":id}))),
+            ("secret", "") => Ok(("control_secrets", json!({}))),
             ("doc" | "sheet", args) => {
                 let (chat, json) = args.split_once(char::is_whitespace).ok_or_else(invalid)?;
                 let mut value: Value = serde_json::from_str(json).map_err(|_| invalid())?;
@@ -48,7 +48,7 @@ pub fn request(command: &str, input: &str) -> io::Result<(&'static str, Value)> 
                     Ok(source)
                 })
                 .transpose()?;
-            Ok(("control.secrets", json!({"args":args,"source":source})))
+            Ok(("control_secrets", json!({"args":args,"source":source})))
         }
         _ => Err(invalid()),
     }

@@ -262,7 +262,7 @@ pub(crate) fn lambda_set(state: &mut State, args: &Value) -> Result<(Value, Effe
             .collect();
         if !bound_chats.is_empty() {
             return Err(Cow::Owned(format!(
-                "Cannot remove lambda '{}': still bound on chat(s) {}. Unbind with control.chat.hooks first.",
+                "Cannot remove lambda '{}': still bound on chat(s) {}. Unbind with control_chat_hooks first.",
                 input.name,
                 bound_chats.join(", ")
             )));
@@ -346,7 +346,7 @@ pub(crate) fn chat_hooks_set(state: &mut State, args: &Value) -> Result<(Value, 
     {
         if !state.hooks.lambdas.contains_key(requested) {
             return Err(Cow::Owned(format!(
-                "Unknown named lambda '{requested}'; register it with control.hooks.lambda.set first."
+                "Unknown named lambda '{requested}'; register it with control_hooks_lambda_set first."
             )));
         }
     }

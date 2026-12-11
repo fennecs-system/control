@@ -155,7 +155,7 @@ fn long_unicode_messages_reach_runs_and_reject_overflow_without_changes() {
     let mut state = State::default();
     let id = create(&mut state);
     let text = format!("{} END", "🦊".repeat(control_context::limits::CHAT_MESSAGE_CHARS - 4));
-    tool(&mut state, "control.chat.send", &json!({"id":id,"message":text})).unwrap();
+    tool(&mut state, "control_chat_send", &json!({"id":id,"message":text})).unwrap();
     assert_eq!(state.chats[0].messages[0].text, text);
     assert_eq!(state.runtime.runs[0].objective.as_str(), text);
     for backend in [crate::backend::Backend::Codex, crate::backend::Backend::Claude] {
@@ -167,7 +167,7 @@ fn long_unicode_messages_reach_runs_and_reject_overflow_without_changes() {
         assert!(
             tool(
                 &mut state,
-                "control.chat.send",
+                "control_chat_send",
                 &json!({"id":id,"message":invalid,"mode":"improve"})
             )
             .is_err()
@@ -177,7 +177,7 @@ fn long_unicode_messages_reach_runs_and_reject_overflow_without_changes() {
     assert!(!render(&state, &id).unwrap().contains("maxlength='2000'"));
     assert!(!landing_mode(&state, "engineering", None, false).contains("maxlength='2000'"));
     assert_eq!(
-        crate::tool_registry::lookup("control.chat.send").unwrap().definition["inputSchema"]["properties"]["message"]["maxLength"],
+        crate::tool_registry::lookup("control_chat_send").unwrap().definition["inputSchema"]["properties"]["message"]["maxLength"],
         control_context::limits::CHAT_MESSAGE_CHARS
     );
 }
@@ -539,7 +539,7 @@ fn runs_pin_nested_definitions_and_document_contents() {
     definition.revision = 2;
     definition.documents.push("doc-1".into());
     state.lens_library.definitions.push(definition.clone());
-    let chat = tool(&mut state, "control.chat.create", &json!({"lenses":["engineering"]})).unwrap();
+    let chat = tool(&mut state, "control_chat_create", &json!({"lenses":["engineering"]})).unwrap();
     let id = chat["id"].as_str().unwrap();
     send(&mut state, id, "Check the architecture", "test").unwrap();
     let first = state.runtime.runs[0].id().as_str().to_owned();
@@ -620,7 +620,7 @@ fn composing_and_changing_lenses_preserves_each_runs_selection() {
     let mut state = State::default();
     let chat = tool(
         &mut state,
-        "control.chat.create",
+        "control_chat_create",
         &json!({"lenses":["research","engineering","research"],"design_context":"knowledge"}),
     )
     .unwrap();
@@ -628,7 +628,7 @@ fn composing_and_changing_lenses_preserves_each_runs_selection() {
     assert_eq!(chat["lenses"], json!(["engineering", "research"]));
     send(&mut state, id, "Review this design", "test").unwrap();
     let first = state.runtime.runs[0].id().as_str().to_owned();
-    tool(&mut state, "control.chat.lenses", &json!({"id":id,"lenses":[]})).unwrap();
+    tool(&mut state, "control_chat_lenses", &json!({"id":id,"lenses":[]})).unwrap();
     send(&mut state, id, "Continue without lenses", "test").unwrap();
     assert!(prompt(&state, &first).unwrap().contains("Engineering + Research"));
     assert!(
@@ -645,7 +645,7 @@ fn composing_and_changing_lenses_preserves_each_runs_selection() {
     assert!(
         tool(
             &mut state,
-            "control.chat.lenses",
+            "control_chat_lenses",
             &json!({"id":id,"lenses":["unknown"]})
         )
         .is_err()
@@ -657,14 +657,14 @@ fn composing_and_changing_lenses_preserves_each_runs_selection() {
     assert!(page.contains("design of Knowledge"));
     assert_eq!(state.chats.len(), count);
     assert_eq!(state.runtime.runs.len(), runs);
-    assert!(tool(&mut state, "control.chat.create", &json!({"design_context":"<script>"})).is_err());
+    assert!(tool(&mut state, "control_chat_create", &json!({"design_context":"<script>"})).is_err());
 }
 #[test]
 fn optional_guidance_survives_child_wake_and_library_edits_without_retroactive_changes() {
     let mut state = State::default();
     let created = tool(
         &mut state,
-        "control.chat.create",
+        "control_chat_create",
         &json!({"lenses":["autonomy","investigation","coordination"]}),
     )
     .unwrap();
@@ -740,7 +740,7 @@ fn optional_guidance_survives_child_wake_and_library_edits_without_retroactive_c
         "Future coordination guidance only"
     );
     assert_eq!(guidance(&state, &last, "planning"), "Future planning guidance only");
-    tool(&mut state, "control.chat.lenses", &json!({"id":id,"lenses":[]})).unwrap();
+    tool(&mut state, "control_chat_lenses", &json!({"id":id,"lenses":[]})).unwrap();
     send(&mut state, &id, "Continue without optional guidance", "test").unwrap();
     let plain = prompt(&state, state.runtime.runs.last().unwrap().id()).unwrap();
     assert!(!plain.contains("Captured lens guidance") && !plain.contains("three distinct tries"));
@@ -749,7 +749,7 @@ fn optional_guidance_survives_child_wake_and_library_edits_without_retroactive_c
 #[test]
 fn chat_context_is_captured_and_does_not_follow_browser_defaults() {
     let mut state = State::default();
-    let created = tool(&mut state, "control.chat.create", &json!({"lens":"research"})).unwrap();
+    let created = tool(&mut state, "control_chat_create", &json!({"lens":"research"})).unwrap();
     let id = created["id"].as_str().unwrap();
     send(&mut state, id, "Find a useful source", "test").unwrap();
     let page = crate::render(&state, "session", "engineering", id);
@@ -761,7 +761,7 @@ fn chat_context_is_captured_and_does_not_follow_browser_defaults() {
             .contains("Selected context lenses: Research")
     );
     let count = state.chats.len();
-    assert!(tool(&mut state, "control.chat.create", &json!({"lens":"unknown"})).is_err());
+    assert!(tool(&mut state, "control_chat_create", &json!({"lens":"unknown"})).is_err());
     assert_eq!(state.chats.len(), count);
     let legacy: Session =
         serde_json::from_value(json!({"id":"old","actor":{"type":"local_operator"},"title":"Old chat","messages":[]}))
@@ -833,7 +833,7 @@ fn html_escapes_chat_and_api_does_not_accept_actor_overrides() {
     let id = create(&mut state);
     tool(
         &mut state,
-        "control.chat.send",
+        "control_chat_send",
         &json!({"id":id,"message":"<script>bad</script>","actor":{"type":"unknown"}}),
     )
     .unwrap();
@@ -961,7 +961,7 @@ fn chats_show_callsigns_and_every_client_sees_the_same_rename() {
     // The typed client tool (TUI, Discord) and the composer command (web) rename alike.
     let renamed = tool(
         &mut state,
-        "control.chat.rename",
+        "control_chat_rename",
         &serde_json::json!({"id":chat,"name":" Farm  lead "}),
     )
     .unwrap();
@@ -995,7 +995,7 @@ fn chats_show_callsigns_and_every_client_sees_the_same_rename() {
     assert!(
         tool(
             &mut state,
-            "control.chat.rename",
+            "control_chat_rename",
             &serde_json::json!({"id":chat,"name":"x".repeat(40)})
         )
         .is_err()
@@ -1003,7 +1003,7 @@ fn chats_show_callsigns_and_every_client_sees_the_same_rename() {
     assert!(
         tool(
             &mut state,
-            "control.chat.rename",
+            "control_chat_rename",
             &serde_json::json!({"id":chat,"name":"a\u{7}b"})
         )
         .is_err()

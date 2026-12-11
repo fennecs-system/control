@@ -100,7 +100,7 @@ fn session_definitions() -> Vec<Value> {
     json!({
         "tools": [
             {
-                "name": "control.chats.list",
+                "name": "control_chats_list",
                 "description": "List local chats.",
                 "inputSchema": {"type": "object", "properties": {
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200},
@@ -109,7 +109,7 @@ fn session_definitions() -> Vec<Value> {
                 }}
             },
             {
-                "name": "control.chat.create",
+                "name": "control_chat_create",
                 "description": concat!(
                     "Create a local operator chat with lenses, optional room/design topic and chat or architect-only ",
                     "improve mode. A channel name creates a fresh task thread; an existing full room address ",
@@ -137,7 +137,7 @@ fn session_definitions() -> Vec<Value> {
                 "inputSchema": schema(MANAGE)
             },
             {
-                "name": "control.chat.lenses",
+                "name": "control_chat_lenses",
                 "description": concat!(
                     "Set lenses from the library for future messages. ",
                     "Existing runs retain their resolved context."
@@ -149,7 +149,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.chat.rename",
+                "name": "control_chat_rename",
                 "description": "Rename a chat. Every client shows this name in place of the chat's callsign.",
                 "inputSchema": {
                     "type": "object",
@@ -161,7 +161,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.chat.delete",
+                "name": "control_chat_delete",
                 "description": concat!(
                     "Delete a non-active chat (and its spawned subagent team by default), removing its runs ",
                     "and reclaiming orphaned workspace/artifact/checkpoint files on disk. Preserves knowledge ",
@@ -179,7 +179,7 @@ fn session_definitions() -> Vec<Value> {
                 "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
             },
             {
-                "name": "control.state.prune",
+                "name": "control_state_prune",
                 "description": concat!(
                     "Reclaim orphaned run workspaces, artifacts, superseded project checkpoints, recovery snapshots, ",
                     "watches, and history files from disk; optionally delete all finished non-active chats first. ",
@@ -196,14 +196,14 @@ fn session_definitions() -> Vec<Value> {
                 "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
             },
             {
-                "name": "control.lenses.list",
+                "name": "control_lenses_list",
                 "description": "List current declarative lens definitions.",
                 "inputSchema": {"type": "object", "properties": {
                     "summary_only": {"type": "boolean", "default": false}
                 }}
             },
             {
-                "name": "control.chat.persona",
+                "name": "control_chat_persona",
                 "description": concat!(
                     "Select a persona (purpose, DNA, standing, default model, behaviours) for a root DM's future ",
                     "messages, or null to clear. Its genes become the DM's DNA; each message captures the current ",
@@ -216,7 +216,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.personas.list",
+                "name": "control_personas_list",
                 "description": concat!(
                     "List the persona library (current revisions): purpose, DNA, standing, body and behaviours. ",
                     "Personas compose existing pieces and grant nothing."
@@ -224,7 +224,7 @@ fn session_definitions() -> Vec<Value> {
                 "inputSchema": {"type": "object", "properties": {}}
             },
             {
-                "name": "control.persona.read",
+                "name": "control_persona_read",
                 "description": concat!(
                     "Read one persona definition (optionally an earlier revision) with its revision history and ",
                     "standing summary."
@@ -236,12 +236,12 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.lens.read",
+                "name": "control_lens_read",
                 "description": "Read a lens definition and its current revision.",
                 "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
             },
             {
-                "name": "control.lenses.resolve",
+                "name": "control_lenses_resolve",
                 "description": concat!(
                     "Resolve nested lenses against explicit local ",
                     "document snapshots. Does not grant tool authority."
@@ -253,17 +253,17 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.rooms.list",
+                "name": "control_rooms_list",
                 "description": "List collaboration rooms.",
                 "inputSchema": {"type": "object", "properties": {}}
             },
             {
-                "name": "control.room.read",
+                "name": "control_room_read",
                 "description": "Read recent room posts and linked chats.",
                 "inputSchema": {"type": "object", "properties": {"room": {"type": "string"}}, "required": ["room"]}
             },
             {
-                "name": "control.room.post",
+                "name": "control_room_post",
                 "description": "Post a concise shared update. This does not send a chat prompt or grant authority.",
                 "inputSchema": {
                     "type": "object",
@@ -275,12 +275,12 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.chat.read",
+                "name": "control_chat_read",
                 "description": "Read a chat and its run status.",
                 "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
             },
             {
-                "name": "control.run.scores",
+                "name": "control_run_scores",
                 "description": concat!(
                     "Read the workload score series of a run: the score probes declared anywhere in the chat's team ",
                     "(root chat and descendants), each with its samples (time, trigger, values), plus the team's ",
@@ -289,7 +289,7 @@ fn session_definitions() -> Vec<Value> {
                 "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
             },
             {
-                "name": "control.intel.brief",
+                "name": "control_intel_brief",
                 "description": concat!(
                     "Render the Markdown intel brief for the last 24 hours: per team its goal, progress (claims, ",
                     "score probe changes), cost in tokens, observed pathologies and requests waiting on the operator. ",
@@ -302,7 +302,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.history.search",
+                "name": "control_history_search",
                 "description": concat!(
                     "Search raw recent chat turns, room posts and claims with multi-word AND matching, ",
                     "phrase bonus and optional kind/scope/time filters. Read-only and zero-I/O."
@@ -321,7 +321,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.factory.graph",
+                "name": "control_factory_graph",
                 "description": concat!(
                     "Project the live node as a factory topology: slot capacity and satisfaction (power), ",
                     "bots and active workers (machines), directed message/room/port/spawn links (belts), ",
@@ -335,7 +335,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.factory.apply",
+                "name": "control_factory_apply",
                 "description": concat!(
                     "Plan or idempotently apply a declarative factory blueprint of rooms and scheduled bots ",
                     "(including opportunistic/immediate priority and surface_threshold). Pass dry_run=true to preview."
@@ -356,16 +356,16 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.requests.list",
+                "name": "control_requests_list",
                 "description": concat!(
                     "List pending operator decisions across all chats: design questions, bot requests and port ",
-                    "approvals, grouped by top-level chat in the same shape as control.chat.read. Decide them in that ",
+                    "approvals, grouped by top-level chat in the same shape as control_chat_read. Decide them in that ",
                     "chat."
                 ),
                 "inputSchema": {"type": "object", "properties": {}}
             },
             {
-                "name": "control.chat.ask",
+                "name": "control_chat_ask",
                 "description": concat!(
                     "Ask the operator a decision as a design question: in chat id (an idle operator DM) or else the ",
                     "Decisions DM. It is listed and forwarded like an agent's question, approves nothing and resumes ",
@@ -388,7 +388,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.chat.withdraw",
+                "name": "control_chat_withdraw",
                 "description": concat!(
                     "Withdraw a pending design question the chat MCP caller asked, with an optional short reason; ",
                     "as=operator also withdraws an agent's question for an operator who lets this caller decide ",
@@ -405,7 +405,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.services.list",
+                "name": "control_services_list",
                 "description": concat!(
                     "List the live persistent services a chat owns; ",
                     "team=true includes every chat spawned from it."
@@ -417,7 +417,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.services.stop",
+                "name": "control_services_stop",
                 "description": concat!(
                     "Stop the live persistent services a chat owns (team=true: and every chat spawned from it), or ",
                     "only service_id. The same stop as the services page; ports bound to a stopped service lose ",
@@ -434,7 +434,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.chat.send",
+                "name": "control_chat_send",
                 "description": concat!(
                     "Send as the chat's original actor. Optional mode changes persist; improve requires architect ",
                     "access."
@@ -454,7 +454,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.models.list",
+                "name": "control_models_list",
                 "description": concat!(
                     "List configured hosted models, registered local endpoints, the active default, ",
                     "and pinned local model presets."
@@ -462,7 +462,7 @@ fn session_definitions() -> Vec<Value> {
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
             },
             {
-                "name": "control.models.default",
+                "name": "control_models_default",
                 "description": "Select the default backend and model for new chats and spawned agents.",
                 "inputSchema": {
                     "type": "object",
@@ -475,7 +475,7 @@ fn session_definitions() -> Vec<Value> {
                 }
             },
             {
-                "name": "control.gates.list",
+                "name": "control_gates_list",
                 "description": concat!(
                     "List all pending operator approval gates across the node (grants, local model deployments, ",
                     "design questions, folders, ports, bots, and knowledge proposals)."
@@ -551,17 +551,7 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
         .map(|e| e.definition.clone())
         .collect::<Vec<_>>();
     tools.push(crate::design::definition());
-    tools.extend(
-        crate::knowledge_tools::worker_definitions()
-            .into_iter()
-            .map(|mut definition| {
-                let name = definition["name"].as_str().unwrap();
-                definition["name"] = json!(
-                    control_context::worker_name(name).expect("Knowledge tools have catalogued worker spellings")
-                );
-                definition
-            }),
-    );
+    tools.extend(crate::knowledge_tools::worker_definitions());
     tools.push(crate::web_access::definition());
     tools.extend(crate::google_tools::definitions());
     tools.extend(crate::channel_tools::definitions());
@@ -591,7 +581,7 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
 }
 fn browser_definition() -> Value {
     json!({
-        "name": "control.browser.capture",
+        "name": "control_browser_capture",
         "description": concat!(
             "Render a self-contained HTML preview inside the configured root using offline Nix Firefox. Returns a PNG ",
             "artifact. No network or host browser profile. Requires the pinned browser image."

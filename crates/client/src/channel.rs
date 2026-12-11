@@ -626,7 +626,7 @@ impl Channel {
     }
     /// Whether `notice`'s request is still pending, when that can be read.
     fn pending_now(&mut self, notice: &Notice) -> Option<bool> {
-        let groups = self.hive().ok()?.tool("control.requests.list", json!({})).ok()?;
+        let groups = self.hive().ok()?.tool("control_requests_list", json!({})).ok()?;
         Some(open_requests(&groups).contains(&(notice.chat.as_str(), notice.kind, notice.id.as_str())))
     }
     /// A reply to `notice`, as the TUI would decide it in that chat; the
@@ -658,7 +658,7 @@ impl Channel {
                 Ok("Usage: /use GENE… (space or comma separated), or /use none to clear. /genes lists them.".into())
             }
             Navigation::Genes => {
-                let library = hive.tool("control.lenses.list", json!({})).map_err(fail)?;
+                let library = hive.tool("control_lenses_list", json!({})).map_err(fail)?;
                 Ok(chats::gene_list(&library))
             }
             Navigation::Use(Some(lenses)) => {
@@ -676,7 +676,7 @@ impl Channel {
                 ))
             }
             Navigation::Personas => {
-                let library = hive.tool("control.personas.list", json!({})).map_err(fail)?;
+                let library = hive.tool("control_personas_list", json!({})).map_err(fail)?;
                 Ok(chats::persona_list(&library))
             }
             Navigation::Persona(persona) => {
@@ -724,11 +724,11 @@ impl Channel {
                 ))
             }
             Navigation::List => {
-                let list = hive.tool("control.chats.list", json!({})).map_err(fail)?;
+                let list = hive.tool("control_chats_list", json!({})).map_err(fail)?;
                 Ok(chat_list(to, &list))
             }
             Navigation::Open(id) => {
-                let detail = hive.tool("control.chat.read", json!({"id":id})).map_err(fail)?;
+                let detail = hive.tool("control_chat_read", json!({"id":id})).map_err(fail)?;
                 let count = detail["messages"].as_array().map_or(0, Vec::len);
                 self.ledger.select(to, Some((id.clone(), count)));
                 Ok(format!(
@@ -738,7 +738,7 @@ impl Channel {
                 ))
             }
             Navigation::New => {
-                let detail = hive.tool("control.chat.create", json!({})).map_err(fail)?;
+                let detail = hive.tool("control_chat_create", json!({})).map_err(fail)?;
                 let id = detail["id"].as_str().unwrap_or("").to_owned();
                 self.ledger.select(to, Some((id.clone(), 0)));
                 Ok(format!(
@@ -804,7 +804,7 @@ impl Channel {
         if !recipients.is_empty()
             && let Some(today) = brief_due(settings, &self.ledger.briefed, now)
             && let Some((hive, _)) = self.hive.as_mut()
-            && let Ok(brief) = hive.tool("control.intel.brief", json!({"save":true}))
+            && let Ok(brief) = hive.tool("control_intel_brief", json!({"save":true}))
             && self.brief(transport, recipients, &today, brief["markdown"].as_str().unwrap_or(""))
         {
             self.ledger.briefed = today;
@@ -818,7 +818,7 @@ impl Channel {
         if !(updates.changed() || first || (stale && !updates.connected())) {
             return Ok(());
         }
-        let Ok(list) = hive.tool("control.chats.list", json!({})) else {
+        let Ok(list) = hive.tool("control_chats_list", json!({})) else {
             self.hive = None;
             return Err("Could not read the chat list; retrying.");
         };
@@ -833,7 +833,7 @@ impl Channel {
             // Turning forwarding on later reads the pending requests afresh.
             self.revisions = Value::Null;
         } else if first || revisions != self.revisions {
-            match hive.tool("control.requests.list", json!({})) {
+            match hive.tool("control_requests_list", json!({})) {
                 Ok(groups) => {
                     self.revisions = revisions;
                     retry |= self.forward(transport, settings, recipients, &groups);
@@ -866,7 +866,7 @@ impl Channel {
                 cached.clone()
             } else {
                 let Some((hive, _)) = self.hive.as_mut() else { break };
-                let Ok(detail) = hive.tool("control.chat.read", json!({"id":active.chat})) else {
+                let Ok(detail) = hive.tool("control_chat_read", json!({"id":active.chat})) else {
                     retry = true;
                     continue;
                 };
@@ -899,7 +899,7 @@ impl Channel {
                 cached.clone()
             } else {
                 let Some((hive, _)) = self.hive.as_mut() else { break };
-                let Ok(detail) = hive.tool("control.chat.read", json!({"id": chat_id})) else {
+                let Ok(detail) = hive.tool("control_chat_read", json!({"id": chat_id})) else {
                     retry = true;
                     continue;
                 };

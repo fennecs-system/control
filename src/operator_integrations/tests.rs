@@ -3,8 +3,8 @@ use super::*;
 #[test]
 fn every_operator_surface_discovers_setup_and_documents_without_worker_vault_access() {
     for name in [
-        "control.google",
-        "control.secrets",
+        "control_google",
+        "control_secrets",
         "control_google_doc",
         "control_google_sheet",
     ] {
@@ -24,27 +24,27 @@ fn every_operator_surface_discovers_setup_and_documents_without_worker_vault_acc
     assert!(!workers.iter().any(|tool| matches!(
         tool["name"].as_str(),
         Some(
-            "control.google"
-                | "control.secrets"
-                | "control.github.open_pr"
-                | "control.github.merge_pr"
-                | "control.github.workflow_dispatch"
+            "control_google"
+                | "control_secrets"
+                | "control_github_create_pr"
+                | "control_github_merge_pr"
+                | "control_github_workflow_dispatch"
         )
     )));
-    assert!(!crate::tool_registry::bridge_forward("control.github.open_pr"));
-    assert!(!crate::tool_registry::bridge_forward("control.github.merge_pr"));
+    assert!(!crate::tool_registry::bridge_forward("control_github_create_pr"));
+    assert!(!crate::tool_registry::bridge_forward("control_github_merge_pr"));
     assert!(!crate::tool_registry::bridge_forward(
-        "control.github.workflow_dispatch"
+        "control_github_workflow_dispatch"
     ));
     assert!(
         crate::tool_registry::http_definitions()
             .iter()
-            .any(|tool| tool["name"] == "control.github.open_pr")
+            .any(|tool| tool["name"] == "control_github_create_pr")
     );
     assert!(
         crate::tool_registry::http_definitions()
             .iter()
-            .any(|tool| tool["name"] == "control.github.workflow_dispatch")
+            .any(|tool| tool["name"] == "control_github_workflow_dispatch")
     );
     let doc = definitions()
         .into_iter()
@@ -71,11 +71,11 @@ fn secret_values_are_rejected_in_mcp_without_echoing_them() {
     let shared = crate::store::Store::new(crate::State::default());
     for (tool, input) in [
         (
-            "control.secrets",
+            "control_secrets",
             json!({"args":["add","google-client-secret"],"value":"CANARY-private-value"}),
         ),
         (
-            "control.google",
+            "control_google",
             json!({"action":"client","client_secret":"CANARY-private-value"}),
         ),
     ] {

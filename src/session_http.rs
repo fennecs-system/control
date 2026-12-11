@@ -172,7 +172,7 @@ fn send_change(
                 .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on"))
         );
     }
-    let sent = staged(state, "control.chat.send", &arguments, |state| {
+    let sent = staged(state, "control_chat_send", &arguments, |state| {
         chat::send_applied(state, &arguments, tx).map(|effects| ((), effects))
     });
     match sent {
@@ -369,7 +369,7 @@ fn change_lenses(
     let arguments = json!({"id":id,"lenses":chat::form_lenses(fields,"none")});
     saved_under_lock(
         state,
-        "control.chat.lenses",
+        "control_chat_lenses",
         &arguments,
         |state| {
             chat::set_lenses(state, &arguments)
@@ -417,7 +417,7 @@ fn reorder_queue(
     let arguments = json!({"id": id});
     saved_under_lock(
         state,
-        "control.chat.queue",
+        "control_chat_queue",
         &arguments,
         |state| {
             chat::reorder_queue(state, id, &request)
@@ -437,7 +437,7 @@ pub(crate) fn send_with_tail(
     let tx = crate::store::legacy_tx();
     saved_under_lock(
         state,
-        "control.chat.send",
+        "control_chat_send",
         arguments,
         |state| {
             let effects = chat::send_applied(state, arguments, tx)?;
@@ -485,39 +485,39 @@ fn tool_change(
         )
         .map(|value| (value, Effects::none()))
         .map_err(Into::into)
-    } else if name == "control.models.default" {
+    } else if name == "control_models_default" {
         crate::inference::set_default(&mut state.runtime, arguments, crate::providers::save_settings)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into)
-    } else if name == "control.accounts.clear" {
+    } else if name == "control_accounts_clear" {
         crate::operator_tools::accounts_clear(state, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into)
-    } else if name == "control.bot.manage" {
+    } else if name == "control_bot_manage" {
         crate::operator_tools::bot_manage(state, arguments).map_err(Into::into)
-    } else if name == "control.room.claim.release" {
+    } else if name == "control_room_claim_release" {
         crate::operator_tools::room_claim_release(state, arguments).map_err(Into::into)
-    } else if name == "control.knowledge.save" {
+    } else if name == "control_knowledge_save" {
         crate::operator_tools::knowledge_save(state, arguments).map_err(Into::into)
-    } else if name == "control.run.cancel" {
+    } else if name == "control_run_cancel" {
         crate::operator_tools::run_cancel(state, arguments).map_err(Into::into)
-    } else if name == "control.run.retry" {
+    } else if name == "control_run_retry" {
         crate::operator_tools::run_retry(state, arguments).map_err(Into::into)
-    } else if name == "control.limits.set" {
+    } else if name == "control_limits_set" {
         crate::operator_tools::limits_set(state, arguments).map_err(Into::into)
-    } else if name == "control.chat.model" {
+    } else if name == "control_chat_model" {
         crate::operator_tools::chat_model(state, arguments)
-    } else if name == "control.policy.set" {
+    } else if name == "control_policy_set" {
         crate::hooks::policy_set(state, arguments)
-    } else if name == "control.hooks.lambda.set" {
+    } else if name == "control_hooks_lambda_set" {
         crate::hooks::lambda_set(state, arguments)
-    } else if name == "control.chat.hooks" {
+    } else if name == "control_chat_hooks" {
         crate::hooks::chat_hooks_set(state, arguments)
     } else if crate::tool_registry::lookup(name).is_some_and(|tool| tool.route == crate::tool_registry::Route::Room) {
         crate::rooms::tool(state, name, arguments)
             .map(|value| (value, Effects::none()))
             .map_err(Into::into)
-    } else if name == "control.factory.apply" {
+    } else if name == "control_factory_apply" {
         crate::factory::apply(state, arguments, tx)
     } else {
         chat::tool_queued(state, name, arguments, tx)
@@ -533,7 +533,7 @@ fn staged<T>(
     arguments: &Value,
     apply: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
 ) -> Result<(T, Effects, chat::Checkpoint), std::borrow::Cow<'static, str>> {
-    let related = if name == "control.chat.send" {
+    let related = if name == "control_chat_send" {
         arguments["message"].as_str().and_then(|text| {
             if let Some(answer) = control_context::commands::tail(text.trim(), control_context::commands::Kind::Answer)
             {
@@ -556,9 +556,9 @@ fn staged<T>(
                 None
             }
         })
-    } else if name == "control.chat.ask" && arguments["id"].is_null() {
+    } else if name == "control_chat_ask" && arguments["id"].is_null() {
         crate::design::desk(state).map(str::to_owned)
-    } else if name == "control.chat.withdraw" {
+    } else if name == "control_chat_withdraw" {
         crate::design::question_chat(state, arguments["question_id"].as_str().unwrap_or("")).map(str::to_owned)
     } else {
         None
@@ -566,7 +566,7 @@ fn staged<T>(
     let targets: std::collections::HashSet<_> =
         arguments["id"].as_str().into_iter().chain(related.as_deref()).collect();
     let checkpoint = match (name, arguments["message"].as_str()) {
-        ("control.chat.send", Some(text)) => chat::Checkpoint::for_send(state, &targets, text),
+        ("control_chat_send", Some(text)) => chat::Checkpoint::for_send(state, &targets, text),
         _ => chat::Checkpoint::capture(state, &targets),
     };
     match apply(state) {
@@ -617,15 +617,15 @@ impl<S: crate::store::Save> control_mcp::Tools for Operator<'_, S> {
         let result: Result<Value, std::borrow::Cow<'static, str>> = if let Some(read) = ReadTool::of(name, arguments) {
             // The steps `/mcp` takes around the lock, here under it.
             read.view(state).and_then(reads::Viewed::value).map_err(Into::into)
-        } else if name == "control.accounts.clear" {
+        } else if name == "control_accounts_clear" {
             crate::operator_tools::accounts_clear(state, arguments).map_err(Into::into)
-        } else if name == "control.channel.bind" {
+        } else if name == "control_channel_bind" {
             crate::operator_tools::channel_bind(state, arguments).map_err(Into::into)
-        } else if name == "control.channel.unbind" {
+        } else if name == "control_channel_unbind" {
             crate::operator_tools::channel_unbind(arguments).map_err(Into::into)
-        } else if name == "control.chat.delete" {
+        } else if name == "control_chat_delete" {
             crate::cleanup::delete_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
-        } else if name == "control.state.prune" {
+        } else if name == "control_state_prune" {
             crate::cleanup::prune_tool(state, arguments, |state| save.save(state)).map_err(Into::into)
         } else if crate::knowledge_tools::known(name) {
             crate::knowledge_tools::local(state, name, arguments, |state| save.save(state)).map_err(Into::into)

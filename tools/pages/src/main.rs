@@ -139,15 +139,6 @@ fn catalog_meta(name: &str) -> (String, Option<&'static Mcp>) {
     (family, mcp)
 }
 
-fn normalize_worker_name(def: &mut Value) -> String {
-    let raw = def["name"].as_str().unwrap_or_default().to_owned();
-    let normalized = control_context::worker_name(&raw)
-        .map(str::to_owned)
-        .unwrap_or_else(|| raw.replace('.', "_"));
-    def["name"] = json!(normalized);
-    normalized
-}
-
 fn is_read_only(definition: &Value, checkpoint: Option<bool>) -> bool {
     if let Some(flag) = definition["annotations"]["readOnlyHint"].as_bool() {
         return flag;
@@ -189,16 +180,12 @@ fn collect_worker(catalogue: &Value) -> io::Result<Vec<WorkerTool>> {
     let non_improve: HashSet<String> = array_field(catalogue, "worker")?
         .iter()
         .filter_map(Value::as_str)
-        .map(|raw| {
-            control_context::worker_name(raw)
-                .map(str::to_owned)
-                .unwrap_or_else(|| raw.replace('.', "_"))
-        })
+        .map(str::to_owned)
         .collect();
 
     for raw_def in array_field(catalogue, "worker_improve")? {
-        let mut def = raw_def.clone();
-        let name = normalize_worker_name(&mut def);
+        let def = raw_def.clone();
+        let name = def["name"].as_str().unwrap_or_default().to_owned();
         if !seen.insert(name.clone()) {
             continue;
         }
@@ -215,8 +202,8 @@ fn collect_worker(catalogue: &Value) -> io::Result<Vec<WorkerTool>> {
 
     let mut non_judge_rooms = HashSet::new();
     for raw_def in array_field(catalogue, "worker_rooms")? {
-        let mut def = raw_def.clone();
-        let name = normalize_worker_name(&mut def);
+        let def = raw_def.clone();
+        let name = def["name"].as_str().unwrap_or_default().to_owned();
         non_judge_rooms.insert(name.clone());
         if !seen.insert(name.clone()) {
             continue;
@@ -232,8 +219,8 @@ fn collect_worker(catalogue: &Value) -> io::Result<Vec<WorkerTool>> {
     }
 
     for raw_def in array_field(catalogue, "worker_rooms_judge")? {
-        let mut def = raw_def.clone();
-        let name = normalize_worker_name(&mut def);
+        let def = raw_def.clone();
+        let name = def["name"].as_str().unwrap_or_default().to_owned();
         if !seen.insert(name.clone()) {
             continue;
         }
@@ -788,8 +775,8 @@ fn render_html(operator: &[OperatorTool], worker: &[WorkerTool], chat_bridge: &[
         "      </div>\n",
         "      <pre><code># Discover or invoke operator tools against a running node\n",
         "control tool --list\n",
-        "control tool --schema control.lambda.run\n",
-        "control tool control.policy.get '{}'\n\n",
+        "control tool --schema control_lambda_run\n",
+        "control tool control_policy_get '{}'\n\n",
         "# Register stdio bridges with Claude Code or Codex\n",
         "control mcp          # read-only + local sandboxed tools\n",
         "control mcp --chat   # chat &amp; knowledge bridge</code></pre>\n",
@@ -888,11 +875,14 @@ mod tests {
             parsed["counts"]["operator"].as_u64().unwrap() as usize,
             tool_policy::POLICIES.len()
         );
+        for surface in ["operator", "worker", "chat_bridge"] {
+            let tools = parsed["surfaces"][surface].as_array().unwrap();
+            assert!(
+                tools.iter().all(|t| !t["name"].as_str().unwrap().contains('.')),
+                "All tools on surface '{surface}' must use unified underscore names"
+            );
+        }
         let workers = parsed["surfaces"]["worker"].as_array().unwrap();
-        assert!(
-            workers.iter().all(|w| !w["name"].as_str().unwrap().contains('.')),
-            "Worker tools must use normalized underscore names"
-        );
         let lambda = workers
             .iter()
             .find(|w| w["name"] == "control_lambda_run")

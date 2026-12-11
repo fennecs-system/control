@@ -54,8 +54,7 @@ these ceilings:
 | `lambda-max-memory-mib` | 4096 | 256–65536 | Per-lambda hard memory cap (clamped to `lambda-memory-gib`). |
 | `lambda-max-concurrent` | 8 | 1–64 | Concurrent lambda execution ceiling. |
 
-- **Operator MCP:** `control.lambda.run`
-- **Worker MCP (deferred; judges allowed):** `control_lambda_run`
+- **Operator & Worker MCP (deferred for workers; judges allowed):** `control_lambda_run`
 - **CLI:**
 
 ```sh
@@ -114,7 +113,7 @@ control policy set policy.json [--bounds bounds.json]
 control policy clear
 ```
 
-- **Operator MCP:** `control.policy.get`, `control.policy.set`
+- **Operator MCP:** `control_policy_get`, `control_policy_set`
 
 ## Tier B: named lambdas and per-chat turn hooks
 
@@ -131,8 +130,8 @@ control hooks bind CHAT_ID --pre none
 control hooks remove-lambda route-hint
 ```
 
-- **Operator MCP:** `control.hooks.list`, `control.hooks.lambda.set`,
-  `control.chat.hooks`
+- **Operator MCP:** `control_hooks_list`, `control_hooks_lambda_set`,
+  `control_chat_hooks`
 
 ### `pre_turn` JSON contract
 

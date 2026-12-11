@@ -125,12 +125,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some("status") => {
             let mut hive = global.connect()?;
             let status = json!({
-                "chats": hive.tool("control.chats.list", json!({"limit": 20}))?,
-                "bots": hive.tool("control.bots.list", json!({}))?,
-                "gates": hive.tool("control.gates.list", json!({}))?,
-                "runs": hive.tool("control.runs.list", json!({"limit": 10}))?,
-                "limits": hive.tool("control.limits.read", json!({}))?,
-                "accounts": hive.tool("control.accounts.list", json!({}))?,
+                "chats": hive.tool("control_chats_list", json!({"limit": 20}))?,
+                "bots": hive.tool("control_bots_list", json!({}))?,
+                "gates": hive.tool("control_gates_list", json!({}))?,
+                "runs": hive.tool("control_runs_list", json!({"limit": 10}))?,
+                "limits": hive.tool("control_limits_read", json!({}))?,
+                "accounts": hive.tool("control_accounts_list", json!({}))?,
             });
             print_json(&status)
         }
@@ -235,7 +235,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             let blueprint: Value = serde_json::from_str(&text)
                 .map_err(|err| io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
             let result = global.connect()?.tool(
-                "control.factory.apply",
+                "control_factory_apply",
                 json!({"dry_run": dry_run, "blueprint": blueprint}),
             )?;
             print_json(&result)
@@ -482,7 +482,7 @@ fn parse_apply_command(args: &[String]) -> io::Result<(&str, bool)> {
 
 fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     match args.first().map(String::as_str) {
-        None | Some("list") => Ok(("control.gates.list", json!({}))),
+        None | Some("list") => Ok(("control_gates_list", json!({}))),
         Some("decide") => {
             let kind = args
                 .get(1)
@@ -540,7 +540,7 @@ fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                     _ => return Err(io::Error::other("Unknown option for control gate decide")),
                 }
             }
-            Ok(("control.gate.decide", Value::Object(body)))
+            Ok(("control_gate_decide", Value::Object(body)))
         }
         _ => Err(io::Error::other("Usage: control gate list | decide ...")),
     }
@@ -548,12 +548,12 @@ fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     match args.first().map(String::as_str) {
-        None | Some("list") => Ok(("control.bots.list", json!({}))),
+        None | Some("list") => Ok(("control_bots_list", json!({}))),
         Some(action @ ("pause" | "resume" | "stop")) => {
             let id = args
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control bots pause|resume|stop CHAT_ID"))?;
-            Ok(("control.bot.manage", json!({"id": id, "action": action})))
+            Ok(("control_bot_manage", json!({"id": id, "action": action})))
         }
         Some(action @ ("priority" | "threshold")) => {
             let id = args
@@ -563,7 +563,7 @@ fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                 .get(2)
                 .ok_or_else(|| io::Error::other("Usage: control bots priority|threshold CHAT_ID VALUE"))?;
             Ok((
-                "control.bot.manage",
+                "control_bot_manage",
                 json!({"id": id, "action": action, "value": value}),
             ))
         }
@@ -575,12 +575,12 @@ fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn parse_rooms_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     match args.first().map(String::as_str) {
-        None | Some("list") => Ok(("control.rooms.list", json!({}))),
+        None | Some("list") => Ok(("control_rooms_list", json!({}))),
         Some("read") => {
             let room = args
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control rooms read ROOM"))?;
-            Ok(("control.room.read", json!({"room": room})))
+            Ok(("control_room_read", json!({"room": room})))
         }
         Some("post") => {
             let room = args
@@ -590,19 +590,19 @@ fn parse_rooms_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             if message.trim().is_empty() {
                 return Err(io::Error::other("Usage: control rooms post ROOM MESSAGE"));
             }
-            Ok(("control.room.post", json!({"room": room, "message": message})))
+            Ok(("control_room_post", json!({"room": room, "message": message})))
         }
         Some("claims") => {
             let room = args
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control rooms claims ROOM"))?;
-            Ok(("control.room.claims", json!({"room": room})))
+            Ok(("control_room_claims", json!({"room": room})))
         }
         Some("plan") => {
             let room = args
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control rooms plan ROOM"))?;
-            Ok(("control.room.plan", json!({"room": room})))
+            Ok(("control_room_plan", json!({"room": room})))
         }
         Some("release") => {
             let room = args
@@ -617,7 +617,7 @@ fn parse_rooms_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                 .parse()
                 .map_err(|_| io::Error::other("Revision must be a positive integer"))?;
             Ok((
-                "control.room.claim.release",
+                "control_room_claim_release",
                 json!({"room": room, "key": key, "revision": revision}),
             ))
         }
@@ -629,28 +629,28 @@ fn parse_rooms_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn parse_knowledge_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     match args.first().map(String::as_str) {
-        None | Some("list") => Ok(("control.knowledge.list", json!({}))),
-        Some("graph") => Ok(("control.knowledge.graph", json!({}))),
+        None | Some("list") => Ok(("control_knowledge_list", json!({}))),
+        Some("graph") => Ok(("control_knowledge_graph", json!({}))),
         Some("neighbors") => parse_knowledge_neighbors(args.get(1..).unwrap_or(&[])),
         Some("subgraph") => parse_knowledge_subgraph(args.get(1..).unwrap_or(&[])),
         Some("stale") => {
             if args.len() > 1 {
                 return Err(io::Error::other("Usage: control knowledge stale"));
             }
-            Ok(("control.knowledge.stale", json!({})))
+            Ok(("control_knowledge_stale", json!({})))
         }
         Some("search") => {
             let query = args.get(1..).unwrap_or(&[]).join(" ");
             if query.trim().is_empty() {
                 return Err(io::Error::other("Usage: control knowledge search QUERY"));
             }
-            Ok(("control.knowledge.search", json!({"query": query})))
+            Ok(("control_knowledge_search", json!({"query": query})))
         }
         Some("read") => {
             let name = args
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control knowledge read NAME"))?;
-            Ok(("control.knowledge.read", json!({"name": name})))
+            Ok(("control_knowledge_read", json!({"name": name})))
         }
         Some("save") => parse_knowledge_save(args.get(1..).unwrap_or(&[])),
         _ => Err(io::Error::other(
@@ -717,7 +717,7 @@ fn parse_knowledge_neighbors(args: &[String]) -> io::Result<(&'static str, Value
     if !kinds.is_empty() {
         map.insert("kinds".into(), json!(kinds));
     }
-    Ok(("control.knowledge.neighbors", Value::Object(map)))
+    Ok(("control_knowledge_neighbors", Value::Object(map)))
 }
 
 fn parse_knowledge_subgraph(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -759,7 +759,7 @@ fn parse_knowledge_subgraph(args: &[String]) -> io::Result<(&'static str, Value)
     if let Some(limit) = max_nodes {
         map.insert("max_nodes".into(), json!(limit));
     }
-    Ok(("control.knowledge.subgraph", Value::Object(map)))
+    Ok(("control_knowledge_subgraph", Value::Object(map)))
 }
 
 fn parse_knowledge_save(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -773,7 +773,7 @@ fn parse_knowledge_save(args: &[String]) -> io::Result<(&'static str, Value)> {
         }
         body.insert("body".into(), json!(stdin_text));
     }
-    Ok(("control.knowledge.save", Value::Object(body)))
+    Ok(("control_knowledge_save", Value::Object(body)))
 }
 
 fn parse_knowledge_save_args(args: &[String]) -> io::Result<serde_json::Map<String, Value>> {
@@ -859,7 +859,7 @@ fn parse_usage_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             }
         }
     }
-    Ok(("control.usage.stats", Value::Object(map)))
+    Ok(("control_usage_stats", Value::Object(map)))
 }
 
 fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -899,7 +899,7 @@ fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                     }
                 }
             }
-            Ok(("control.runs.list", Value::Object(body)))
+            Ok(("control_runs_list", Value::Object(body)))
         }
         Some("cancel") => {
             let id = args
@@ -909,13 +909,13 @@ fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             if let Some(scope) = args.get(2) {
                 body["scope"] = json!(scope);
             }
-            Ok(("control.run.cancel", body))
+            Ok(("control_run_cancel", body))
         }
         Some("retry") => {
             let id = args
                 .get(1)
                 .ok_or_else(|| io::Error::other("Usage: control runs retry RUN_ID"))?;
-            Ok(("control.run.retry", json!({"id": id})))
+            Ok(("control_run_retry", json!({"id": id})))
         }
         _ => Err(io::Error::other(
             "Usage: control runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID",
@@ -925,7 +925,7 @@ fn parse_runs_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn parse_limits_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     match args.first().map(String::as_str) {
-        None | Some("read" | "show") => Ok(("control.limits.read", json!({}))),
+        None | Some("read" | "show") => Ok(("control_limits_read", json!({}))),
         Some("set") => {
             let mut body = serde_json::Map::new();
             let mut i = 1;
@@ -954,7 +954,7 @@ fn parse_limits_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             if body.is_empty() {
                 return Err(io::Error::other("Provide at least one limit flag to set."));
             }
-            Ok(("control.limits.set", Value::Object(body)))
+            Ok(("control_limits_set", Value::Object(body)))
         }
         _ => Err(io::Error::other("Usage: control limits [show | set ...]")),
     }
@@ -964,7 +964,7 @@ fn parse_models_list_command(args: &[String]) -> io::Result<(&'static str, Value
     if !args.is_empty() {
         return Err(io::Error::other("Usage: control models list"));
     }
-    Ok(("control.models.list", json!({})))
+    Ok(("control_models_list", json!({})))
 }
 
 fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -983,7 +983,7 @@ fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> 
                     _ => return Err(io::Error::other(USAGE)),
                 }
             }
-            Ok(("control.channels.bindings", Value::Object(body)))
+            Ok(("control_channels_bindings", Value::Object(body)))
         }
         Some("bind") => {
             let channel_id = args
@@ -1035,7 +1035,7 @@ fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> 
             if !allowed_senders.is_empty() {
                 body.insert("allowed_senders".into(), json!(allowed_senders));
             }
-            Ok(("control.channel.bind", Value::Object(body)))
+            Ok(("control_channel_bind", Value::Object(body)))
         }
         Some("unbind") => {
             let channel_id = args
@@ -1055,7 +1055,7 @@ fn parse_channels_command(args: &[String]) -> io::Result<(&'static str, Value)> 
                     _ => return Err(io::Error::other(USAGE)),
                 }
             }
-            Ok(("control.channel.unbind", Value::Object(body)))
+            Ok(("control_channel_unbind", Value::Object(body)))
         }
         _ => Err(io::Error::other(USAGE)),
     }
@@ -1118,7 +1118,7 @@ fn parse_github_open_pr_command(args: &[String]) -> io::Result<(&'static str, Va
     if let Some(repository) = repository {
         map.insert("repository".into(), json!(repository));
     }
-    Ok(("control.github.open_pr", Value::Object(map)))
+    Ok(("control_github_create_pr", Value::Object(map)))
 }
 
 fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -1158,7 +1158,7 @@ fn parse_github_dispatch_command(args: &[String]) -> io::Result<(&'static str, V
     if !inputs.is_empty() {
         map.insert("inputs".into(), Value::Object(inputs));
     }
-    Ok(("control.github.workflow_dispatch", Value::Object(map)))
+    Ok(("control_github_workflow_dispatch", Value::Object(map)))
 }
 
 fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -1253,8 +1253,8 @@ fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 fn parse_policy_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     const USAGE: &str = "Usage: control policy show | set FILE [--bounds FILE] | clear";
     match args.first().map(String::as_str) {
-        None | Some("show" | "get") if args.len() <= 1 => Ok(("control.policy.get", json!({}))),
-        Some("clear") if args.len() == 1 => Ok(("control.policy.set", json!({"policy": null}))),
+        None | Some("show" | "get") if args.len() <= 1 => Ok(("control_policy_get", json!({}))),
+        Some("clear") if args.len() == 1 => Ok(("control_policy_set", json!({"policy": null}))),
         Some("set") => {
             let file = args.get(1).ok_or_else(|| io::Error::other(USAGE))?;
             let meta = std::fs::metadata(file)?;
@@ -1278,7 +1278,7 @@ fn parse_policy_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                     _ => return Err(io::Error::other(USAGE)),
                 }
             }
-            Ok(("control.policy.set", Value::Object(map)))
+            Ok(("control_policy_set", Value::Object(map)))
         }
         _ => Err(io::Error::other(USAGE)),
     }
@@ -1287,7 +1287,7 @@ fn parse_policy_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
     const USAGE: &str = "Usage: control hooks list | set-lambda NAME --runtime R --code CODE|@FILE [--timeout S] [--memory-mb M] [--description TEXT] | remove-lambda NAME | bind CHAT_ID [--pre NAME|none] [--post NAME|none]";
     match args.first().map(String::as_str) {
-        None | Some("list") if args.len() <= 1 => Ok(("control.hooks.list", json!({}))),
+        None | Some("list") if args.len() <= 1 => Ok(("control_hooks_list", json!({}))),
         Some("remove-lambda") => {
             let name = args
                 .get(1)
@@ -1296,7 +1296,7 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             if args.len() != 2 {
                 return Err(io::Error::other(USAGE));
             }
-            Ok(("control.hooks.lambda.set", json!({"name": name, "code": null})))
+            Ok(("control_hooks_lambda_set", json!({"name": name, "code": null})))
         }
         Some("set-lambda") => {
             let name = args
@@ -1358,7 +1358,7 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             if !map.contains_key("runtime") || !map.contains_key("code") {
                 return Err(io::Error::other(USAGE));
             }
-            Ok(("control.hooks.lambda.set", Value::Object(map)))
+            Ok(("control_hooks_lambda_set", Value::Object(map)))
         }
         Some("bind") => {
             let chat_id = args
@@ -1386,7 +1386,7 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             if !map.contains_key("pre_turn") && !map.contains_key("post_turn") {
                 return Err(io::Error::other(USAGE));
             }
-            Ok(("control.chat.hooks", Value::Object(map)))
+            Ok(("control_chat_hooks", Value::Object(map)))
         }
         _ => Err(io::Error::other(USAGE)),
     }

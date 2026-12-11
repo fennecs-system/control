@@ -714,7 +714,7 @@ pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, E
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Room initialized by factory blueprint.");
-                crate::rooms::tool(state, "control.room.post", &json!({"room": room.name, "message": text}))?;
+                crate::rooms::tool(state, "control_room_post", &json!({"room": room.name, "message": text}))?;
                 effects = effects.and(Effects::wake());
             }
         }

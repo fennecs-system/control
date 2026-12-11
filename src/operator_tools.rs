@@ -21,7 +21,7 @@ use std::io;
 pub(crate) fn definitions() -> Vec<Value> {
     vec![
         json!({
-            "name": "control.gate.decide",
+            "name": "control_gate_decide",
             "description": concat!(
                 "Decide an operator approval gate (port, folder, knowledge proposal, bot request, grant, or ",
                 "design question) over MCP without submitting HTML forms or slash-command strings."
@@ -43,13 +43,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.accounts.list",
+            "name": "control_accounts_list",
             "description": "List cooling and rate-limited provider accounts and held runs.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.accounts.clear",
+            "name": "control_accounts_clear",
             "description": "Clear a provider account's cooldown so its held turns can start.",
             "inputSchema": {
                 "type": "object",
@@ -63,13 +63,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.bots.list",
+            "name": "control_bots_list",
             "description": "List all defined bots with their status, priority, surface threshold, budget, and subscriptions.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.bot.manage",
+            "name": "control_bot_manage",
             "description": "Control a bot: pause, resume, stop, or adjust priority (opportunistic|normal|immediate) or surface threshold (0-100).",
             "inputSchema": {
                 "type": "object",
@@ -84,7 +84,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.room.claims",
+            "name": "control_room_claims",
             "description": "List claims (active, blocked, done, abandoned) in a room.",
             "inputSchema": {
                 "type": "object",
@@ -95,7 +95,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.room.claim.release",
+            "name": "control_room_claim_release",
             "description": "Release a room claim whose owner can no longer act, checked against its exact revision.",
             "inputSchema": {
                 "type": "object",
@@ -110,7 +110,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.room.plan",
+            "name": "control_room_plan",
             "description": "Read the dependency DAG plan and ready/blocked claim frontier for a room.",
             "inputSchema": {
                 "type": "object",
@@ -121,13 +121,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.knowledge.graph",
+            "name": "control_knowledge_graph",
             "description": "Return the knowledge graph as structured JSON: nodes, resolved directed typed edges, unresolved links/relations, and orphan notes.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.knowledge.neighbors",
+            "name": "control_knowledge_neighbors",
             "description": "Traverse the knowledge graph via bounded BFS (depth 1-3) from a target note, returning the root node, discovered neighbors, and connecting directed typed edges (both outgoing and incoming).",
             "inputSchema": {
                 "type": "object",
@@ -149,7 +149,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.knowledge.subgraph",
+            "name": "control_knowledge_subgraph",
             "description": "Extract a bounded induced subgraph (up to 100 nodes) expanding from one or more seed notes, returning all selected nodes and directed typed edges among them.",
             "inputSchema": {
                 "type": "object",
@@ -168,13 +168,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.knowledge.stale",
+            "name": "control_knowledge_stale",
             "description": "Return a deterministic staleness report of knowledge notes that are superseded, involved in contradictions, or carry unresolved wikilinks or typed frontmatter targets.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.knowledge.save",
+            "name": "control_knowledge_save",
             "description": "Create or update a knowledge note directly as the operator (base_revision required when updating an existing note).",
             "inputSchema": {
                 "type": "object",
@@ -192,7 +192,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.runs.list",
+            "name": "control_runs_list",
             "description": "List recent runs across the node, optionally filtered by chat ID or status.",
             "inputSchema": {
                 "type": "object",
@@ -206,7 +206,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.run.cancel",
+            "name": "control_run_cancel",
             "description": "Cancel a chat's active run, a specific run ID, or the whole spawned team (`scope: \"all\"`).",
             "inputSchema": {
                 "type": "object",
@@ -220,7 +220,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.run.retry",
+            "name": "control_run_retry",
             "description": "Re-queue a failed, cancelled, or interrupted run by its run ID.",
             "inputSchema": {
                 "type": "object",
@@ -231,13 +231,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.limits.read",
+            "name": "control_limits_read",
             "description": "Read the node's active execution and hive scheduling limits.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.limits.set",
+            "name": "control_limits_set",
             "description": "Update live node scheduling limits (validated against hard safety bounds).",
             "inputSchema": {
                 "type": "object",
@@ -254,7 +254,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.usage.stats",
+            "name": "control_usage_stats",
             "description": "Aggregate token usage, attempt outcomes, and elapsed time by provider, model, account, and chat over a time window (1h, 24h, 7d, 30d, or all).",
             "inputSchema": {
                 "type": "object",
@@ -268,7 +268,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.chat.model",
+            "name": "control_chat_model",
             "description": "Select the model (e.g. claude:sonnet or codex:gpt-6.1-sol) for a chat's future turns, or null to reset to the node default. Active attempts keep their captured model.",
             "inputSchema": {
                 "type": "object",
@@ -282,7 +282,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.channels.bindings",
+            "name": "control_channels_bindings",
             "description": "List configured external channel bindings across messaging adapters, optionally filtered by adapter name.",
             "inputSchema": {
                 "type": "object",
@@ -294,7 +294,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.channel.bind",
+            "name": "control_channel_bind",
             "description": "Create or update an explicit external channel binding (post_only, mention_only, or respond_all), optionally linked to a specific Control chat or bot DM.",
             "inputSchema": {
                 "type": "object",
@@ -316,7 +316,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.channel.unbind",
+            "name": "control_channel_unbind",
             "description": "Remove an explicit external channel binding from a messaging adapter.",
             "inputSchema": {
                 "type": "object",
@@ -330,13 +330,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.policy.get",
+            "name": "control_policy_get",
             "description": "Read the active verified in-process harness policy bundle (Control eBPF), safety bounds, and invariant verification status.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.policy.set",
+            "name": "control_policy_set",
             "description": "Install a verified loop-free PolicyBundle (checked against all 5 TCB safety invariants before admission) or pass policy=null to clear.",
             "inputSchema": {
                 "type": "object",
@@ -350,13 +350,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.hooks.list",
+            "name": "control_hooks_list",
             "description": "List registered named hook lambdas and per-chat pre_turn/post_turn hook bindings.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }),
         json!({
-            "name": "control.hooks.lambda.set",
+            "name": "control_hooks_lambda_set",
             "description": "Register or update a named reusable hook lambda, or pass code=null to remove an unbound lambda.",
             "inputSchema": {
                 "type": "object",
@@ -374,7 +374,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
         json!({
-            "name": "control.chat.hooks",
+            "name": "control_chat_hooks",
             "description": "Bind or clear named pre_turn and/or post_turn lambdas on a chat or bot DM.",
             "inputSchema": {
                 "type": "object",
@@ -791,7 +791,7 @@ pub(crate) fn channels_bindings_with(
 ) -> Result<Value, &'static str> {
     let map = arguments.as_object().ok_or("Expected a JSON object.")?;
     if !map.keys().all(|k| k == "adapter") {
-        return Err("Unexpected parameter for control.channels.bindings; only adapter is accepted.");
+        return Err("Unexpected parameter for control_channels_bindings; only adapter is accepted.");
     }
     let filter = match map.get("adapter") {
         None | Some(Value::Null) => None,
@@ -1310,7 +1310,7 @@ pub(crate) fn chat_model(
         .as_object()
         .ok_or("Expected an object with id and model (string or null).")?;
     if !map.keys().all(|k| matches!(k.as_str(), "id" | "model")) {
-        return Err("Unexpected parameter for control.chat.model; only id and model are accepted.".into());
+        return Err("Unexpected parameter for control_chat_model; only id and model are accepted.".into());
     }
     let id = map
         .get("id")
@@ -1378,7 +1378,7 @@ pub(crate) fn channel_bind_with(
             "adapter" | "channel_id" | "mode" | "chat_id" | "label" | "allowed_senders"
         )
     }) {
-        return Err("Unexpected parameter for control.channel.bind.");
+        return Err("Unexpected parameter for control_channel_bind.");
     }
     let adapter = match map.get("adapter") {
         None | Some(Value::Null) => "discord",
@@ -1474,7 +1474,7 @@ pub(crate) fn channel_unbind_with(
 ) -> Result<Value, &'static str> {
     let map = arguments.as_object().ok_or("Expected a JSON object.")?;
     if !map.keys().all(|k| matches!(k.as_str(), "adapter" | "channel_id")) {
-        return Err("Unexpected parameter for control.channel.unbind.");
+        return Err("Unexpected parameter for control_channel_unbind.");
     }
     let adapter = match map.get("adapter") {
         None | Some(Value::Null) => "discord",

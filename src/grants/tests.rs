@@ -12,7 +12,7 @@ fn doc(mode: Mode) -> Access {
     }
 }
 fn chat_of(state: &mut State) -> String {
-    let created = crate::chat::tool(state, "control.chat.create", &json!({})).unwrap();
+    let created = crate::chat::tool(state, "control_chat_create", &json!({})).unwrap();
     created["id"].as_str().unwrap().to_owned()
 }
 fn ask(state: &mut State, chat: &str, access: Access, id: &str) -> Asked {

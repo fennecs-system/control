@@ -5,7 +5,7 @@ use super::{Endpoint, Generation, generate};
 use serde_json::{Value, json};
 use std::{io, sync::Mutex};
 
-pub const NAME: &str = "control.model.generate";
+pub const NAME: &str = "control_model_generate";
 pub(crate) const SYSTEM: &str = "You are a local text model called through Control. You have no tools, files or network access. Answer the request directly and concisely.";
 const SYSTEM_BYTES: usize = 8192;
 /// One in-flight generation per Control process; the endpoint has its own slots.

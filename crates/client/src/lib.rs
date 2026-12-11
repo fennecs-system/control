@@ -153,7 +153,7 @@ impl Hive {
             PortDecision::Deny => "deny",
         };
         self.call_tool(
-            "control.gate.decide",
+            "control_gate_decide",
             json!({
                 "kind": "port",
                 "chat": chat,
@@ -172,7 +172,7 @@ impl Hive {
             return Err(failure("Knowledge proposal IDs look like claim:N"));
         }
         self.call_tool(
-            "control.gate.decide",
+            "control_gate_decide",
             json!({
                 "kind": "knowledge",
                 "request": id,
@@ -187,7 +187,7 @@ impl Hive {
     pub fn approve_project(&mut self, chat: &str, request: &str) -> io::Result<ProjectApproval> {
         let accepted = self
             .call_tool(
-                "control.gate.decide",
+                "control_gate_decide",
                 json!({
                     "kind": "folder",
                     "chat": chat,
@@ -200,7 +200,7 @@ impl Hive {
         // the recorded outcome rather than holding the request open.
         let started = std::time::Instant::now();
         loop {
-            let detail = self.tool("control.chat.read", json!({"id":chat}))?;
+            let detail = self.tool("control_chat_read", json!({"id":chat}))?;
             if detail["project_importing"] != true || detail["project"]["request"] != request {
                 return Ok(ProjectApproval::from_response(detail, request, accepted));
             }
@@ -213,12 +213,12 @@ impl Hive {
 
     /// The accounts cooling down, over `/mcp` (`control.accounts.list`).
     pub fn account_notes(&self) -> io::Result<Value> {
-        self.call_tool("control.accounts.list", json!({}))
+        self.call_tool("control_accounts_list", json!({}))
     }
     /// Clear an account's cooldown over `/mcp` (`control.accounts.clear`).
     pub fn clear_account(&self, backend: &str, account: &str) -> io::Result<()> {
         self.call_tool(
-            "control.accounts.clear",
+            "control_accounts_clear",
             json!({"provider": backend, "account": account}),
         )
         .map(drop)
@@ -227,7 +227,7 @@ impl Hive {
     /// Dismiss the exact displayed folder request over `/mcp` (`control.gate.decide`).
     pub fn dismiss_project(&self, chat: &str, request: &str) -> io::Result<String> {
         let value = self.call_tool(
-            "control.gate.decide",
+            "control_gate_decide",
             json!({
                 "kind": "folder",
                 "chat": chat,
@@ -303,11 +303,11 @@ impl Hive {
                         Some(
                             "control_github_read"
                                 | "control_github_write"
-                                | "control.github.open_pr"
-                                | "control.github.merge_pr"
-                                | "control.github.workflow_dispatch"
-                                | "control.google"
-                                | "control.secrets"
+                                | "control_github_create_pr"
+                                | "control_github_merge_pr"
+                                | "control_github_workflow_dispatch"
+                                | "control_google"
+                                | "control_secrets"
                                 | "control_google_doc"
                                 | "control_google_sheet"
                         )

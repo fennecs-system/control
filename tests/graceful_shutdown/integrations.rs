@@ -128,7 +128,7 @@ fn google_setup_and_vault_entries_are_shared_across_operator_interfaces() {
             .unwrap();
         let mut input = process.stdin.take().unwrap();
         writeln!(input, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control.google","arguments":{"action":"status"}}})).unwrap();
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_google","arguments":{"action":"status"}}})).unwrap();
         drop(input);
         let output = process.wait_with_output().unwrap();
         assert!(output.status.success());
@@ -136,8 +136,8 @@ fn google_setup_and_vault_entries_are_shared_across_operator_interfaces() {
         assert!(!text.contains("CANARY-fixture-only"));
         let replies: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         for name in [
-            "control.google",
-            "control.secrets",
+            "control_google",
+            "control_secrets",
             "control_google_doc",
             "control_google_sheet",
         ] {

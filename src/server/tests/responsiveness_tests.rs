@@ -137,7 +137,7 @@ fn encoded_maximum_chat_messages_fit_their_transport_limits() {
     ] {
         assert!(form.len() < body_limit(target));
     }
-    let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.chat.send","arguments":{"id":"c-test","message":text}}}).to_string();
+    let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_chat_send","arguments":{"id":"c-test","message":text}}}).to_string();
     assert!(request.len() < body_limit("/mcp"));
     assert!(request.len() + 1 < control_context::limits::CHAT_REQUEST_BYTES);
     assert_eq!(body_limit("/rooms/general"), 32768);

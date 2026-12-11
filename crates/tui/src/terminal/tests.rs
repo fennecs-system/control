@@ -232,7 +232,7 @@ fn terminal_folder_approval_uses_displayed_identity_and_retains_errors_without_a
             if index == 0 || index == 2 {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(request["params"]["name"], "control.gate.decide");
+                assert_eq!(request["params"]["name"], "control_gate_decide");
                 assert_eq!(
                     request["params"]["arguments"],
                     json!({"kind":"folder","chat":"c-fixture","request":"p-fixture","decision":"approve"})
@@ -250,7 +250,7 @@ fn terminal_folder_approval_uses_displayed_identity_and_retains_errors_without_a
             } else {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(request["params"]["name"], "control.chat.read");
+                assert_eq!(request["params"]["name"], "control_chat_read");
                 assert_eq!(request["params"]["arguments"], json!({"id":"c-fixture"}));
                 let project = if index == 1 {
                     json!({"request":"p-fixture","path":"/node/project","name":"project","pending":true,"error":"Source is not a directory"})
@@ -347,7 +347,7 @@ fn terminal_dismissal_names_the_displayed_request() {
             let response = if index == 0 {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(request["params"]["name"], "control.gate.decide");
+                assert_eq!(request["params"]["name"], "control_gate_decide");
                 assert_eq!(
                     request["params"]["arguments"],
                     json!({"kind":"folder","chat":"c-fixture","request":"p-fixture","decision":"dismiss"})
@@ -356,7 +356,7 @@ fn terminal_dismissal_names_the_displayed_request() {
             } else {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(request["params"]["name"], "control.chat.read");
+                assert_eq!(request["params"]["name"], "control_chat_read");
                 json!({"jsonrpc":"2.0","id":request["id"],"result":{"isError":false,"structuredContent":{"data":{"id":"c-fixture","project":null}}}})
             };
             control_http::respond(
@@ -431,7 +431,7 @@ fn listen_commands_reach_the_server_and_render_returned_state() {
             let mut bytes = vec![0; length];
             reader.read_exact(&mut bytes).unwrap();
             let request: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(request["params"]["name"], "control.chat.send");
+            assert_eq!(request["params"]["name"], "control_chat_send");
             assert_eq!(
                 request["params"]["arguments"],
                 json!({"id":"c-fixture","message":command})
@@ -517,7 +517,7 @@ fn terminal_port_decisions_require_explicit_loopback_and_use_operator_http() {
             let value = if index == 0 {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(request["params"]["name"], "control.gate.decide");
+                assert_eq!(request["params"]["name"], "control_gate_decide");
                 assert_eq!(
                     request["params"]["arguments"],
                     json!({"kind":"port","chat":"c-fixture","request":"port-fixture","decision":"deny","loopback":false,"seconds":-1})
@@ -526,7 +526,7 @@ fn terminal_port_decisions_require_explicit_loopback_and_use_operator_http() {
             } else {
                 assert_eq!(path, "/mcp");
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(request["params"]["name"], "control.chat.read");
+                assert_eq!(request["params"]["name"], "control_chat_read");
                 json!({"jsonrpc":"2.0","id":request["id"],"result":{"isError":false,"structuredContent":{"data":{"id":"c-fixture","pending_ports":[]}}}})
             };
             control_http::respond(
@@ -604,10 +604,10 @@ fn refresh_keeps_a_new_chat_blank_and_preserves_explicit_resume() {
             let tool = request["params"]["name"].as_str().unwrap();
             calls.push(tool.to_owned());
             let value = match tool {
-                "control.chats.list" => {
+                "control_chats_list" => {
                     json!([{"id":"c-existing","title":"Existing","revision":7}])
                 }
-                "control.chat.read" => json!({"id":"c-existing","title":"Existing","revision":7}),
+                "control_chat_read" => json!({"id":"c-existing","title":"Existing","revision":7}),
                 _ => panic!("Refreshing must not create or send chats"),
             };
             let response = json!({"jsonrpc":"2.0","id":request["id"],"result":{"isError":false,"structuredContent":{"data":value}}});
@@ -643,11 +643,11 @@ fn refresh_keeps_a_new_chat_blank_and_preserves_explicit_resume() {
     assert_eq!(
         server.join().unwrap(),
         [
-            "control.chats.list",
-            "control.chats.list",
-            "control.chats.list",
-            "control.chat.read",
-            "control.chats.list"
+            "control_chats_list",
+            "control_chats_list",
+            "control_chats_list",
+            "control_chat_read",
+            "control_chats_list"
         ]
     );
 }
@@ -725,7 +725,7 @@ fn live_rust_benchmarks_use_mcp_and_compare_html_escaping() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "control.rust.bench")
+            .any(|t| t["name"] == "control_rust_bench")
     );
     let current = include_str!("../../../../tools/rust-analysis/escape-candidate.rs")
         .lines()
@@ -744,7 +744,7 @@ fn live_rust_benchmarks_use_mcp_and_compare_html_escaping() {
             serde_json::to_string(&input).unwrap()
         );
         for implementation in ["previous", "escape_html"] {
-            let result=hive.tool("control.rust.bench",json!({"setup":setup,"code":format!("{implementation}(std::hint::black_box(input.as_str()))"),"iterations":1000,"samples":9})).unwrap();
+            let result=hive.tool("control_rust_bench",json!({"setup":setup,"code":format!("{implementation}(std::hint::black_box(input.as_str()))"),"iterations":1000,"samples":9})).unwrap();
             assert_eq!(result["success"], true, "{}", result["output"]);
             assert_eq!(result["timings"]["samples"], 9);
             assert_eq!(result["opt_level"], 3);
@@ -755,7 +755,7 @@ fn live_rust_benchmarks_use_mcp_and_compare_html_escaping() {
         }
     }
     for (code, status) in [("not valid Rust", "compile 1"), ("loop {}", "run timeout")] {
-        let result = hive.tool("control.rust.bench", json!({"code":code})).unwrap();
+        let result = hive.tool("control_rust_bench", json!({"code":code})).unwrap();
         assert_eq!(result["success"], false);
         assert_eq!(result["status"], status);
         assert!(result["timings"].is_null());
@@ -779,15 +779,15 @@ fn live_improve_build_and_independent_judge_roundtrip() {
         );
     }
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
-    let chat = hive.tool("control.chat.create", json!({"mode":"improve"})).unwrap()["id"]
+    let chat = hive.tool("control_chat_create", json!({"mode":"improve"})).unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let submitted=hive.tool("control.chat.send",json!({"id":chat,"message":"Implement this small self-development verification task in the isolated Control source. Create docs/self-development-proof.md containing exactly: Control self-development verified. Do not change any other source file. Then use control_workspace_start with environment build and timeout_seconds 1800 to run cargo test --locked --bin control github::tests. Use the status tool until the job completes and verify exit code zero. Next call control_agent_spawn_blocking with role judge and objective: Review docs/self-development-proof.md against the requested exact text Control self-development verified. Inspect the actual file in the read-only source; report findings and do not modify files. Stop after blocking-spawn acknowledgement. When Control resumes you with the judge feedback, use control_agent_result section summary to inspect its full report, verify the proof file remains correct and finish briefly. Do not publish a PR, deploy, inspect credentials or modify the host checkout."})).unwrap();
+    let submitted=hive.tool("control_chat_send",json!({"id":chat,"message":"Implement this small self-development verification task in the isolated Control source. Create docs/self-development-proof.md containing exactly: Control self-development verified. Do not change any other source file. Then use control_workspace_start with environment build and timeout_seconds 1800 to run cargo test --locked --bin control github::tests. Use the status tool until the job completes and verify exit code zero. Next call control_agent_spawn_blocking with role judge and objective: Review docs/self-development-proof.md against the requested exact text Control self-development verified. Inspect the actual file in the read-only source; report findings and do not modify files. Stop after blocking-spawn acknowledgement. When Control resumes you with the judge feedback, use control_agent_result section summary to inspect its full report, verify the proof file remains correct and finish briefly. Do not publish a PR, deploy, inspect credentials or modify the host checkout."})).unwrap();
     let root = submitted["messages"][0]["run_id"].as_str().unwrap().to_owned();
     let started = Instant::now();
     loop {
-        let detail = hive.tool("control.chat.read", json!({"id":chat})).unwrap();
+        let detail = hive.tool("control_chat_read", json!({"id":chat})).unwrap();
         let last = detail["messages"].as_array().unwrap().last().unwrap();
         let status = last["status"].as_str().unwrap();
         if status == "completed" {
@@ -853,7 +853,7 @@ fn live_improve_build_and_independent_judge_roundtrip() {
         .unwrap();
     let proof = hive
         .tool(
-            "control.artifact.read",
+            "control_artifact_read",
             json!({"id":chat,"artifact":artifact,"path":"docs/self-development-proof.md"}),
         )
         .unwrap();
@@ -890,7 +890,7 @@ fn live_workspace_diff_tracks_real_edits_and_persists() {
     let id = if std::env::var_os("CONTROL_QA_DIFF_RELOAD").is_some() {
         fs::read_to_string(&fixture).unwrap()
     } else {
-        let id = hive.tool("control.chat.create", json!({})).unwrap()["id"]
+        let id = hive.tool("control_chat_create", json!({})).unwrap()["id"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -899,12 +899,12 @@ fn live_workspace_diff_tracks_real_edits_and_persists() {
             "Edit edit-demo.txt: replace only the second line beta with gamma, retaining alpha and the final newline. Use the edit/patch tool if available. Do not create any other files. Reply briefly.",
         ] {
             let submitted = hive
-                .tool("control.chat.send", json!({"id":id,"message":request}))
+                .tool("control_chat_send", json!({"id":id,"message":request}))
                 .unwrap();
             let index = submitted["messages"].as_array().unwrap().len() - 1;
             let deadline = Instant::now() + Duration::from_secs(180);
             loop {
-                let detail = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+                let detail = hive.tool("control_chat_read", json!({"id":id})).unwrap();
                 let status = detail["messages"][index]["status"].as_str().unwrap();
                 if status == "completed" {
                     break;
@@ -914,7 +914,7 @@ fn live_workspace_diff_tracks_real_edits_and_persists() {
                 std::thread::sleep(Duration::from_millis(300));
             }
             if index == 0 {
-                let first = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+                let first = hive.tool("control_chat_read", json!({"id":id})).unwrap();
                 let changes = first["messages"][0]["attempts"][0]["activity"]
                     .as_array()
                     .unwrap()
@@ -928,7 +928,7 @@ fn live_workspace_diff_tracks_real_edits_and_persists() {
         fs::write(&fixture, &id).unwrap();
         id
     };
-    let detail = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+    let detail = hive.tool("control_chat_read", json!({"id":id})).unwrap();
     let events = detail["messages"][1]["attempts"][0]["activity"].as_array().unwrap();
     let patch = events
         .iter()
@@ -959,16 +959,16 @@ fn live_design_question_pauses_and_resumes_checkpoint() {
     let id = if std::env::var_os("CONTROL_QA_DESIGN_RESUME").is_some() {
         fs::read_to_string(&fixture).unwrap()
     } else {
-        let id = hive.tool("control.chat.create", json!({})).unwrap()["id"]
+        let id = hive.tool("control_chat_create", json!({})).unwrap()["id"]
             .as_str()
             .unwrap()
             .to_owned();
-        hive.tool("control.chat.send",json!({"id":id,"message":"Checkpoint test: first write checkpoint-proof.txt containing exactly design-before. Then use control_design_ask to ask Which output format? with options Plain text and JSON, recommended index 1. Stop after asking. When the user answers, continue this original task: verify checkpoint-proof.txt still contains design-before and write answer-proof.txt containing exactly the chosen option text. Do not ask again. Reply briefly."})).unwrap();
+        hive.tool("control_chat_send",json!({"id":id,"message":"Checkpoint test: first write checkpoint-proof.txt containing exactly design-before. Then use control_design_ask to ask Which output format? with options Plain text and JSON, recommended index 1. Stop after asking. When the user answers, continue this original task: verify checkpoint-proof.txt still contains design-before and write answer-proof.txt containing exactly the chosen option text. Do not ask again. Reply briefly."})).unwrap();
         id
     };
     let deadline = Instant::now() + Duration::from_secs(180);
     let paused = loop {
-        let detail = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+        let detail = hive.tool("control_chat_read", json!({"id":id})).unwrap();
         let status = detail["messages"][0]["status"].as_str().unwrap_or("");
         if status == "waiting" {
             break detail;
@@ -987,7 +987,7 @@ fn live_design_question_pauses_and_resumes_checkpoint() {
     let artifact = paused["messages"][0]["attempts"][0]["artifact"].as_str().unwrap();
     let before = hive
         .tool(
-            "control.artifact.read",
+            "control_artifact_read",
             json!({"id":id,"artifact":artifact,"path":"checkpoint-proof.txt"}),
         )
         .unwrap();
@@ -1015,7 +1015,7 @@ fn live_design_question_pauses_and_resumes_checkpoint() {
     assert_eq!(response.status().as_u16(), 303);
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
-        let detail = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+        let detail = hive.tool("control_chat_read", json!({"id":id})).unwrap();
         assert_eq!(detail["messages"][0]["question"]["answer"], "JSON");
         let message = &detail["messages"][1];
         let status = message["status"].as_str().unwrap_or("");
@@ -1023,7 +1023,7 @@ fn live_design_question_pauses_and_resumes_checkpoint() {
             let artifact = message["attempts"][0]["artifact"].as_str().unwrap();
             let after = hive
                 .tool(
-                    "control.artifact.read",
+                    "control_artifact_read",
                     json!({"id":id,"artifact":artifact,"path":"answer-proof.txt"}),
                 )
                 .unwrap();
@@ -1043,25 +1043,25 @@ fn live_design_question_pauses_and_resumes_checkpoint() {
 fn live_harness_commands_create_children_and_cancel_without_losing_history() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
-    let parent = hive.tool("control.chat.create", json!({})).unwrap()["id"]
+    let parent = hive.tool("control_chat_create", json!({})).unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    hive.tool("control.chat.send", json!({"id":parent,"message":"Build a parser"}))
+    hive.tool("control_chat_send", json!({"id":parent,"message":"Build a parser"}))
         .unwrap();
     hive.tool(
-        "control.chat.send",
+        "control_chat_send",
         json!({"id":parent,"message":"/steer Include tests"}),
     )
     .unwrap();
     hive.tool(
-        "control.chat.send",
+        "control_chat_send",
         json!({"id":parent,"message":"/btw Explain the grammar"}),
     )
     .unwrap();
     let detail = hive
         .tool(
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":parent,"message":"/spawn Review the grammar"}),
         )
         .unwrap();
@@ -1072,7 +1072,7 @@ fn live_harness_commands_create_children_and_cancel_without_losing_history() {
             .unwrap()
             .strip_prefix("Agent conversation: /dm/")
             .unwrap();
-        let child = hive.tool("control.chat.read", json!({"id":child})).unwrap();
+        let child = hive.tool("control_chat_read", json!({"id":child})).unwrap();
         assert_eq!(child["parent_chat"], parent);
         assert_eq!(child["mode"], "chat");
         assert_eq!(child["messages"][0]["status"], "queued");
@@ -1080,7 +1080,7 @@ fn live_harness_commands_create_children_and_cancel_without_losing_history() {
     let first = detail["messages"][0]["run_id"].as_str().unwrap();
     let detail = hive
         .tool(
-            "control.chat.send",
+            "control_chat_send",
             json!({"id":parent,"message":format!("/cancel {first}")}),
         )
         .unwrap();
@@ -1095,7 +1095,7 @@ fn live_harness_commands_create_children_and_cancel_without_losing_history() {
         .send()
         .unwrap();
     assert_eq!(response.status().as_u16(), 303);
-    let detail = hive.tool("control.chat.read", json!({"id":parent})).unwrap();
+    let detail = hive.tool("control_chat_read", json!({"id":parent})).unwrap();
     assert_eq!(detail["messages"][1]["status"], "cancelled");
     assert!(detail["revision"].as_u64().unwrap() > revision);
     assert_eq!(detail["messages"][0]["text"], "Build a parser");
@@ -1176,7 +1176,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
         json!({"cookie":{"name":"control_operator","value":cookie,"path":"/","httpOnly":true,"sameSite":"Strict"}}),
     );
     browser.post("/url", json!({"url":format!("{server}/dms")}));
-    let before = hive.tool("control.chats.list", json!({})).unwrap();
+    let before = hive.tool("control_chats_list", json!({})).unwrap();
     let input = browser.input();
     browser.post(&format!("/element/{input}/value"), json!({"text":"first"}));
     browser.post("/actions", json!({"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"\u{e008}"},{"type":"keyDown","value":"\u{e007}"},{"type":"keyUp","value":"\u{e007}"},{"type":"keyUp","value":"\u{e008}"}]}]}));
@@ -1185,7 +1185,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
         browser.get(&format!("/element/{input}/property/value")),
         "first\nsecond"
     );
-    assert_eq!(hive.tool("control.chats.list", json!({})).unwrap(), before);
+    assert_eq!(hive.tool("control_chats_list", json!({})).unwrap(), before);
     browser.enter();
     let start = Instant::now();
     let chat_id = loop {
@@ -1197,7 +1197,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
         assert!(start.elapsed() < Duration::from_secs(10), "Enter did not submit");
         std::thread::sleep(Duration::from_millis(100));
     };
-    let chat = hive.tool("control.chat.read", json!({"id":chat_id})).unwrap();
+    let chat = hive.tool("control_chat_read", json!({"id":chat_id})).unwrap();
     assert_eq!(chat["messages"][0]["text"], "first\r\nsecond");
     let transcript = hive
         .http()
@@ -1215,7 +1215,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     browser.enter();
     let start = Instant::now();
     loop {
-        let chat = hive.tool("control.chat.read", json!({"id":chat_id})).unwrap();
+        let chat = hive.tool("control_chat_read", json!({"id":chat_id})).unwrap();
         if chat["messages"].as_array().unwrap().len() == 2 {
             assert_eq!(chat["messages"][1]["text"], "followup");
             break;
@@ -1231,7 +1231,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     browser.post(&format!("/element/{input}/value"), json!({"text":"\u{e007}"}));
     assert_eq!(browser.get(&format!("/element/{input}/property/value")), "");
     assert_eq!(
-        hive.tool("control.chat.read", json!({"id":chat_id})).unwrap()["messages"]
+        hive.tool("control_chat_read", json!({"id":chat_id})).unwrap()["messages"]
             .as_array()
             .unwrap()
             .len(),
@@ -1253,7 +1253,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     browser.enter();
     assert_eq!(browser.get(&format!("/element/{input}/property/value")), "/improve");
     assert_eq!(
-        hive.tool("control.chat.read", json!({"id":chat_id})).unwrap()["mode"],
+        hive.tool("control_chat_read", json!({"id":chat_id})).unwrap()["mode"],
         "chat"
     );
     let highlighted = browser.post(
@@ -1270,7 +1270,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     browser.enter();
     let start = Instant::now();
     loop {
-        if hive.tool("control.chat.read", json!({"id":chat_id})).unwrap()["mode"] == "improve" {
+        if hive.tool("control_chat_read", json!({"id":chat_id})).unwrap()["mode"] == "improve" {
             break;
         }
         assert!(
@@ -1288,7 +1288,7 @@ fn live_chat_enter_sends_and_shift_enter_adds_newline() {
     browser.enter();
     let start = Instant::now();
     loop {
-        if hive.tool("control.chat.read", json!({"id":chat_id})).unwrap()["mode"] == "chat" {
+        if hive.tool("control_chat_read", json!({"id":chat_id})).unwrap()["mode"] == "chat" {
             break;
         }
         assert!(
@@ -1407,11 +1407,11 @@ fn live_tools_catalog_and_rust_roundtrip() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "control.rust.run")
+            .any(|t| t["name"] == "control_rust_run")
     );
     let result = hive
         .tool(
-            "control.rust.run",
+            "control_rust_run",
             json!({"code":"fn main() { println!(\"tool-roundtrip-ok\"); }"}),
         )
         .unwrap();
@@ -1429,7 +1429,7 @@ fn live_tools_catalog_and_rust_roundtrip() {
         .unwrap();
     assert!(result.contains("&lt;script&gt;escaped&lt;/script&gt;"));
     assert!(!result.contains("<script>escaped</script>"));
-    let rejected = hive.http().post(format!("{server}/mcp")).json(&json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control.rust.run","arguments":{"code":"fn main() {}"}}})).send().unwrap();
+    let rejected = hive.http().post(format!("{server}/mcp")).json(&json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"control_rust_run","arguments":{"code":"fn main() {}"}}})).send().unwrap();
     assert_eq!(rejected.status().as_u16(), 400);
 }
 #[test]
@@ -1437,12 +1437,12 @@ fn live_tools_catalog_and_rust_roundtrip() {
 fn live_worker_uses_credential_free_playground_tool() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use isolated server");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
-    let chat = hive.tool("control.chat.create", json!({})).unwrap();
+    let chat = hive.tool("control_chat_create", json!({})).unwrap();
     let id = chat["id"].as_str().unwrap();
-    hive.tool("control.chat.send", json!({"id":id,"message":"Use the control_rust_run MCP tool to compile and run fn main() { println!(\"worker-playground-ok\"); }. Do not use shell commands. Reply briefly with its output."})).unwrap();
+    hive.tool("control_chat_send", json!({"id":id,"message":"Use the control_rust_run MCP tool to compile and run fn main() { println!(\"worker-playground-ok\"); }. Do not use shell commands. Reply briefly with its output."})).unwrap();
     let start = Instant::now();
     loop {
-        let chat = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+        let chat = hive.tool("control_chat_read", json!({"id":id})).unwrap();
         let message = chat["messages"].as_array().unwrap().last().unwrap();
         match message["status"].as_str().unwrap() {
             "queued" | "running" if start.elapsed() < Duration::from_secs(180) => {
@@ -1746,7 +1746,7 @@ fn live_declarative_lens_library() {
         .unwrap();
     assert_eq!(saved.status().as_u16(), 303);
     let resolved = hive
-        .tool("control.lenses.resolve", json!({"lenses":[lens_id]}))
+        .tool("control_lenses_resolve", json!({"lenses":[lens_id]}))
         .unwrap();
     assert_eq!(resolved["tools"].as_array().unwrap().len(), 5);
     assert_eq!(resolved["documents"][0]["body"], "A pinned knowledge fixture.");
@@ -1757,7 +1757,7 @@ fn live_declarative_lens_library() {
             .iter()
             .any(|s| s == "Fixture instructions.")
     );
-    let chat = hive.tool("control.chat.create", json!({"lenses":[lens_id]})).unwrap();
+    let chat = hive.tool("control_chat_create", json!({"lenses":[lens_id]})).unwrap();
     assert_eq!(chat["lenses"], json!([lens_id]));
     let page = hive
         .http()
@@ -1806,7 +1806,7 @@ fn live_declarative_lens_library() {
 fn live_chat_composition_and_design_entry() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
-    let before = hive.tool("control.chats.list", json!({})).unwrap();
+    let before = hive.tool("control_chats_list", json!({})).unwrap();
     let response = hive
         .http()
         .get(format!("{server}/dms?discuss=knowledge"))
@@ -1816,7 +1816,7 @@ fn live_chat_composition_and_design_entry() {
     let page = response.text().unwrap();
     assert!(page.contains("design of Knowledge"));
     assert!(!page.contains("right-panel"));
-    assert_eq!(hive.tool("control.chats.list", json!({})).unwrap(), before);
+    assert_eq!(hive.tool("control_chats_list", json!({})).unwrap(), before);
     for origin in ["null", "https://foreign.example"] {
         let rejected = hive
             .http()
@@ -1827,7 +1827,7 @@ fn live_chat_composition_and_design_entry() {
             .unwrap();
         assert_eq!(rejected.status().as_u16(), 403);
     }
-    assert_eq!(hive.tool("control.chats.list", json!({})).unwrap(), before);
+    assert_eq!(hive.tool("control_chats_list", json!({})).unwrap(), before);
     let result = hive
         .http()
         .post(format!("{server}/dms"))
@@ -1853,7 +1853,7 @@ fn live_chat_composition_and_design_entry() {
         .send()
         .unwrap();
     assert_eq!(invalid.status().as_u16(), 400); // Reaches validation, not the origin rejection.
-    let detail = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+    let detail = hive.tool("control_chat_read", json!({"id":id})).unwrap();
     assert_eq!(detail["lenses"], json!(["engineering", "research"]));
     assert_eq!(detail["design_context"], "knowledge");
     assert!(detail["messages"].as_array().unwrap().is_empty());
@@ -1866,7 +1866,7 @@ fn live_chat_composition_and_design_entry() {
         .unwrap();
     assert_eq!(result.status().as_u16(), 303);
     assert_eq!(
-        hive.tool("control.chat.read", json!({"id":id})).unwrap()["lenses"],
+        hive.tool("control_chat_read", json!({"id":id})).unwrap()["lenses"],
         json!([])
     );
     let page = hive
@@ -1951,19 +1951,19 @@ fn live_room_tools_connect_worker_chat_and_ui() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
     let chat = hive
-        .tool("control.chat.create", json!({"room":"research","lens":"research"}))
+        .tool("control_chat_create", json!({"room":"research","lens":"research"}))
         .unwrap();
     let id = chat["id"].as_str().unwrap();
     let thread = chat["room"].as_str().unwrap();
     hive.tool(
-        "control.room.post",
+        "control_room_post",
         json!({"room":thread,"message":"The shared test marker is ROOM_CEDAR."}),
     )
     .unwrap();
-    hive.tool("control.chat.send",json!({"id":id,"message":"Use the control_rooms MCP tools: read this room, then post exactly the shared test marker as a concise update. Do not use shell files to post it. Reply briefly."})).unwrap();
+    hive.tool("control_chat_send",json!({"id":id,"message":"Use the control_rooms MCP tools: read this room, then post exactly the shared test marker as a concise update. Do not use shell files to post it. Reply briefly."})).unwrap();
     let started = Instant::now();
     loop {
-        let chat = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+        let chat = hive.tool("control_chat_read", json!({"id":id})).unwrap();
         let last = chat["messages"].as_array().unwrap().last().unwrap();
         match last["status"].as_str().unwrap() {
             "completed" => break,
@@ -1973,7 +1973,7 @@ fn live_room_tools_connect_worker_chat_and_ui() {
             _ => panic!("Room worker did not complete; no private diagnostics displayed"),
         }
     }
-    let room = hive.tool("control.room.read", json!({"room":thread})).unwrap();
+    let room = hive.tool("control_room_read", json!({"room":thread})).unwrap();
     assert!(
         room["posts"]
             .as_array()
@@ -1981,7 +1981,7 @@ fn live_room_tools_connect_worker_chat_and_ui() {
             .iter()
             .any(|p| p["chat"] == id && p["text"] == "ROOM_CEDAR" && p["author"] == "agent")
     );
-    let other = hive.tool("control.room.read", json!({"room":"engineering"})).unwrap();
+    let other = hive.tool("control_room_read", json!({"room":"engineering"})).unwrap();
     assert!(!other.to_string().contains("ROOM_CEDAR"));
     let room_page = format!("/?view=rooms&channel={thread}");
     for (path, expected) in [
@@ -2010,22 +2010,22 @@ fn live_room_tools_connect_worker_chat_and_ui() {
 fn live_task_threads_isolate_operator_posts_and_ui() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
-    let first = hive.tool("control.chat.create", json!({"room":"general"})).unwrap();
-    let second = hive.tool("control.chat.create", json!({"room":"general"})).unwrap();
+    let first = hive.tool("control_chat_create", json!({"room":"general"})).unwrap();
+    let second = hive.tool("control_chat_create", json!({"room":"general"})).unwrap();
     let first_room = first["room"].as_str().unwrap();
     let second_room = second["room"].as_str().unwrap();
     assert_ne!(first_room, second_room);
     hive.tool(
-        "control.room.post",
+        "control_room_post",
         json!({"room":first_room,"message":"FIRST_THREAD_ONLY"}),
     )
     .unwrap();
     hive.tool(
-        "control.room.post",
+        "control_room_post",
         json!({"room":second_room,"message":"SECOND_THREAD_ONLY"}),
     )
     .unwrap();
-    let first_posts = hive.tool("control.room.read", json!({"room":first_room})).unwrap();
+    let first_posts = hive.tool("control_room_read", json!({"room":first_room})).unwrap();
     assert!(first_posts.to_string().contains("FIRST_THREAD_ONLY"));
     assert!(!first_posts.to_string().contains("SECOND_THREAD_ONLY"));
     let page = hive
@@ -2050,11 +2050,11 @@ fn live_task_threads_isolate_operator_posts_and_ui() {
         response.headers().get("location").unwrap().to_str().unwrap(),
         format!("/?view=rooms&channel={first_room}")
     );
-    let posts = hive.tool("control.room.read", json!({"room":first_room})).unwrap();
+    let posts = hive.tool("control_room_read", json!({"room":first_room})).unwrap();
     assert!(posts.to_string().contains("OPERATOR_REPLY"));
     assert!(
         !hive
-            .tool("control.room.read", json!({"room":second_room}))
+            .tool("control_room_read", json!({"room":second_room}))
             .unwrap()
             .to_string()
             .contains("OPERATOR_REPLY")
@@ -2065,17 +2065,17 @@ fn live_task_threads_isolate_operator_posts_and_ui() {
 fn live_shared_chat_keeps_context_and_web_transcript() {
     let server = std::env::var("CONTROL_QA_URL").expect("Use an isolated server URL");
     let mut hive = Hive::connect(&server.parse().unwrap()).unwrap();
-    let value = hive.tool("control.chat.create", json!({})).unwrap();
+    let value = hive.tool("control_chat_create", json!({})).unwrap();
     let id = value["id"].as_str().unwrap().to_string();
     for request in [
         "Remember the codeword RIVER_CEDAR. Reply with the codeword.",
         "What codeword did I give you in the previous message? Reply with that codeword.",
     ] {
-        hive.tool("control.chat.send", json!({"id":id,"message":request}))
+        hive.tool("control_chat_send", json!({"id":id,"message":request}))
             .unwrap();
         let started = Instant::now();
         loop {
-            let data = hive.tool("control.chat.read", json!({"id":id})).unwrap();
+            let data = hive.tool("control_chat_read", json!({"id":id})).unwrap();
             let last = data["messages"].as_array().unwrap().last().unwrap();
             match last["status"].as_str().unwrap() {
                 "completed" => {
@@ -2112,7 +2112,7 @@ fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
     let reload = std::env::var_os("CONTROL_QA_VERIFY_RELOAD").is_some();
     let improve = std::env::var_os("CONTROL_QA_IMPROVE_MODE").is_some();
     let chat = if reload {
-        hive.tool("control.chats.list", json!({}))
+        hive.tool("control_chats_list", json!({}))
             .unwrap()
             .as_array()
             .unwrap()
@@ -2122,18 +2122,18 @@ fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
             .unwrap()
             .to_owned()
     } else {
-        hive.tool("control.chat.create", json!({})).unwrap()["id"]
+        hive.tool("control_chat_create", json!({})).unwrap()["id"]
             .as_str()
             .unwrap()
             .to_owned()
     };
     if improve {
         if !reload {
-            hive.tool("control.chat.send", json!({"id":chat,"message":"/improve"}))
+            hive.tool("control_chat_send", json!({"id":chat,"message":"/improve"}))
                 .unwrap();
         }
         assert_eq!(
-            hive.tool("control.chat.read", json!({"id":chat})).unwrap()["mode"],
+            hive.tool("control_chat_read", json!({"id":chat})).unwrap()["mode"],
             "improve"
         );
     }
@@ -2148,11 +2148,11 @@ fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
         ]
     };
     for (index, message) in messages.iter().enumerate() {
-        hive.tool("control.chat.send", json!({"id":chat,"message":message}))
+        hive.tool("control_chat_send", json!({"id":chat,"message":message}))
             .unwrap();
         let started = Instant::now();
         loop {
-            let detail = hive.tool("control.chat.read", json!({"id":chat})).unwrap();
+            let detail = hive.tool("control_chat_read", json!({"id":chat})).unwrap();
             let current = detail["messages"].as_array().unwrap().last().unwrap();
             match current["status"].as_str().unwrap() {
                 "queued" | "running" if started.elapsed() < Duration::from_secs(180) => {
@@ -2162,12 +2162,12 @@ fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
                 status => panic!("Artifact test ended with {status}: {}", current["reply"]),
             }
         }
-        let listed = hive.tool("control.artifacts.list", json!({"id":chat})).unwrap();
+        let listed = hive.tool("control_artifacts_list", json!({"id":chat})).unwrap();
         let artifact = listed["artifacts"][0]["id"].as_str().unwrap();
         if improve {
             let source = hive
                 .tool(
-                    "control.artifact.read",
+                    "control_artifact_read",
                     json!({"id":chat,"artifact":artifact,"path":"src/main.rs"}),
                 )
                 .unwrap();
@@ -2175,19 +2175,19 @@ fn live_artifacts_preserve_project_files_and_viewer_after_restart() {
         }
         let read = hive
             .tool(
-                "control.artifact.read",
+                "control_artifact_read",
                 json!({"id":chat,"artifact":artifact,"path":"counter.txt"}),
             )
             .unwrap();
         let expected = if reload { 3 } else { index + 1 };
         assert_eq!(read["text"].as_str().unwrap().trim(), expected.to_string());
         let unsafe_path = hive.tool(
-            "control.artifact.read",
+            "control_artifact_read",
             json!({"id":chat,"artifact":artifact,"path":"../operator-session"}),
         );
         assert!(unsafe_path.is_err());
         let other = hive.tool(
-            "control.artifact.read",
+            "control_artifact_read",
             json!({"id":chat,"artifact":"unknown-output","path":"counter.txt"}),
         );
         assert!(other.is_err());

@@ -81,9 +81,9 @@ fn requests_are_read_without_validation() {
 
 #[test]
 fn calls_name_their_tool_or_the_empty_name() {
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control.chats.list","arguments":{"limit":2}}});
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_chats_list","arguments":{"limit":2}}});
     let call = call(&request).unwrap();
-    assert_eq!((call.name, call.arguments), ("control.chats.list", &json!({"limit":2})));
+    assert_eq!((call.name, call.arguments), ("control_chats_list", &json!({"limit":2})));
     assert_eq!(call.params, &request["params"]);
     let unnamed = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":7}});
     let unnamed = super::call(&unnamed).unwrap();

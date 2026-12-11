@@ -124,19 +124,15 @@ fn table() -> HashMap<&'static str, Entry> {
         ),
     ];
     let knowledge = [
-        "control.knowledge.search",
-        "control.knowledge.read",
-        "control.knowledge.lookup",
-        "control.knowledge.list",
-        "control.knowledge.proposals",
-        "control.knowledge.propose",
-        "control.knowledge.folders",
-        "control.knowledge.folder.create",
-        "control.knowledge.move",
         "control_knowledge_search",
         "control_knowledge_read",
         "control_knowledge_lookup",
+        "control_knowledge_list",
+        "control_knowledge_proposals",
         "control_knowledge_propose",
+        "control_knowledge_folders",
+        "control_knowledge_folder_create",
+        "control_knowledge_move",
     ]
     .map(|name| (name, entry(Fence::Design, Handler::Write(knowledge))));
     let families = crate::tool_registry::attempt_families().iter().flat_map(|&family| {
@@ -145,24 +141,22 @@ fn table() -> HashMap<&'static str, Entry> {
             .iter()
             .map(move |&name| (name, entry(Fence::Design, Handler::Family(family))))
     });
-    // Toolbox tools answer to their registered (dotted) names and to their
-    // worker spellings; generation also observes the attempt's cancellation and
-    // web search is charged to the attempt.
+    // Toolbox tools share one canonical underscore name across operator and worker
+    // surfaces; generation also observes the attempt's cancellation and web search
+    // is charged to the attempt.
     let toolbox = crate::tool_registry::entries()
         .iter()
         .filter(|e| e.route == crate::tool_registry::Route::Toolbox)
-        .flat_map(|registered| {
-            let dotted = registered.name();
-            let handler = if dotted == crate::model_calls::tool::NAME {
+        .map(|registered| {
+            let name = registered.name();
+            let handler = if name == crate::model_calls::tool::NAME {
                 Handler::External(&MODEL_GENERATE)
-            } else if dotted == crate::toolbox::search::NAME {
+            } else if name == crate::toolbox::search::NAME {
                 Handler::External(&WEB_SEARCH)
             } else {
                 Handler::Pure(toolbox)
             };
-            std::iter::once(dotted)
-                .chain(control_context::worker_name(dotted))
-                .map(move |name| (name, entry(Fence::Design, handler)))
+            (name, entry(Fence::Design, handler))
         });
     let rooms = [
         "control_room_read",
@@ -387,17 +381,9 @@ fn toolbox(integrations: &crate::integrations::Integrations, call: &Call<'_>) ->
     crate::toolbox::result(crate::toolbox::call(
         integrations,
         call.spawner,
-        toolbox_name(call.name),
+        call.name,
         call.arguments,
     ))
-}
-/// A worker spelling of a toolbox tool resolves to its registered name.
-fn toolbox_name(name: &str) -> &str {
-    control_context::dotted_name(name)
-        .filter(|dotted| {
-            crate::tool_registry::lookup(dotted).is_some_and(|e| e.route == crate::tool_registry::Route::Toolbox)
-        })
-        .unwrap_or(name)
 }
 fn browser_capture(_: &crate::integrations::Integrations, call: &Call<'_>) -> Value {
     crate::web_access::capture_tool(call.arguments).unwrap_or_else(|error| crate::toolbox::result(Err(error)))

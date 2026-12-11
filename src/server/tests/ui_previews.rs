@@ -411,7 +411,7 @@ pub(crate) fn knowledge(state: &mut State) {
     let chat = crate::chat::create(state);
     crate::knowledge_tools::local(
         state,
-        "control.knowledge.propose",
+        "control_knowledge_propose",
         &serde_json::json!({"chat":chat,"reason":"New standing direction from today",
             "note":{"name":"artifact-pane","type":"feedback","description":"Show artifacts beside Preview","body":"Keep the count slot. See [[ui-vocabulary]]."}}),
         |_| Ok(()),
@@ -419,7 +419,7 @@ pub(crate) fn knowledge(state: &mut State) {
     .unwrap();
     crate::knowledge_tools::local(
         state,
-        "control.knowledge.propose",
+        "control_knowledge_propose",
         &serde_json::json!({"chat":chat,"reason":"Clarified wording","base_revision":2,
             "note":{"name":"pr-merge-workflow","body":"---\ntype: feedback\n---\nUpdated."}}),
         |_| Ok(()),
