@@ -87,20 +87,24 @@ control hooks set-lambda ocr-ingest \
    (`control_lambda_run {"named": "ocr-ingest", "input": {...}}`). Inline worker
    lambdas may also pass `origins` limited strictly to public origins already
    approved for that chat via `WebOrigin` grants (with zero secret headers).
-3. Inside the container, `$CONTROL_HTTP_REQ_DIR` (`/run/control-http/req`,
-   writable and quota-bounded) and `$CONTROL_HTTP_RES_DIR`
-   (`/run/control-http/res`, read-only) are mounted when origins are configured,
-   and `$CONTROL_HTTP_ORIGINS` lists the allowed origins. The lambda writes
-   `$CONTROL_HTTP_REQ_DIR/req-<id>.json` (atomically via rename from `.tmp`):
-   `{"method":"POST","url":"https://api.mistral.ai/v1/ocr","headers":{...},"body":"..."}`
+3. Inside the container, a single pre-created regular file `$CONTROL_HTTP_REQ_FILE`
+   (`/run/control-http/req.json`, writable under kernel `RLIMIT_FSIZE`, with the
+   parent `/run/control-http` directory on the `--read-only` rootfs so no new
+   files, symlinks, or unlinked files can be created on the host) and
+   `$CONTROL_HTTP_RES_DIR` (`/run/control-http/res`, read-only) are mounted when
+   origins are configured, and `$CONTROL_HTTP_ORIGINS` lists the allowed origins.
+   The lambda overwrites `$CONTROL_HTTP_REQ_FILE` with one newline-terminated
+   JSON line:
+   `{"id":"1","method":"POST","url":"https://api.mistral.ai/v1/ocr","headers":{...},"body":"..."}\n`
    (or `"body_base64"` for binary uploads) and reads
    `$CONTROL_HTTP_RES_DIR/res-<id>.json`:
    `{"ok":true,"status":200,"headers":{...},"body":"...","body_base64":null,"truncated":false}`.
 4. The host broker enforces public unicast DNS resolution (blocking loopback,
    RFC1918 LAN, link-local metadata, and private IPv6), validates every redirect
    hop against `allowed_origins`, injects bound vault headers strictly on exact
-   origin matches (stripping them on cross-origin redirects), and bounds calls
-   to 16 requests per run (1 MiB request body / 2 MiB response body).
+   origin matches (stripping them on cross-origin redirects), and caps calls at
+   16 requests per run (1 MiB request body / 2 MiB response body), writing at
+   most one limit-reached error response and aborting the container if exceeded.
 
 - **Workflow IR (`control-program`):** `NodeKind::Lambda` embeds the same
   runtime, timeout and memory bounds inside typed port-graph workflows alongside

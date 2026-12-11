@@ -30,8 +30,8 @@ use std::{
 
 pub(crate) mod http_broker;
 pub use http_broker::{
-    CONTAINER_HTTP_DIR, CONTAINER_HTTP_REQ_DIR, CONTAINER_HTTP_RES_DIR, MAX_ALLOWED_ORIGINS, MAX_SECRET_HEADERS,
-    NetworkPolicy, SecretHeader, validate_origins,
+    CONTAINER_HTTP_DIR, CONTAINER_HTTP_REQ_FILE, CONTAINER_HTTP_RES_DIR, MAX_ALLOWED_ORIGINS, MAX_REQUEST_FILE_BYTES,
+    MAX_SECRET_HEADERS, NetworkPolicy, SecretHeader, validate_origins,
 };
 
 pub const TOOL_NAME: &str = "control_lambda_run";
@@ -429,10 +429,18 @@ pub(crate) fn container_spec_with_http(
     })
     .env("HOME", "/tmp");
 
-    if let Some((req_dir, res_dir, policy)) = http {
+    if let Some((req_file, res_dir, policy)) = http {
+        // Kernel-enforced RLIMIT_FSIZE bounds the single writable host-mounted
+        // req.json file even while an HTTP request is in flight. Rust needs room
+        // for compiled binary output in /tmp; host broker still enforces
+        // MAX_REQUEST_FILE_BYTES on req.json and aborts if exceeded.
+        spec.limits.file_size = Some(match lambda.runtime {
+            Runtime::Rust => Size::Mib(32),
+            Runtime::Sh | Runtime::Python | Runtime::Node => Size::Bytes(MAX_REQUEST_FILE_BYTES as u64),
+        });
         spec.mounts.push(Mount {
-            source: Source::Bind(req_dir.to_path_buf()),
-            target: CONTAINER_HTTP_REQ_DIR.into(),
+            source: Source::Bind(req_file.to_path_buf()),
+            target: CONTAINER_HTTP_REQ_FILE.into(),
             access: Access::ReadWrite,
         });
         spec.mounts.push(Mount {
@@ -442,7 +450,7 @@ pub(crate) fn container_spec_with_http(
         });
         spec = spec
             .env("CONTROL_HTTP_DIR", CONTAINER_HTTP_DIR)
-            .env("CONTROL_HTTP_REQ_DIR", CONTAINER_HTTP_REQ_DIR)
+            .env("CONTROL_HTTP_REQ_FILE", CONTAINER_HTTP_REQ_FILE)
             .env("CONTROL_HTTP_RES_DIR", CONTAINER_HTTP_RES_DIR)
             .env("CONTROL_HTTP_ORIGINS", &policy.origins_csv());
     }
@@ -759,7 +767,7 @@ pub(crate) fn run_with_isolation_network(
         &name,
         image,
         &lambda,
-        broker.as_ref().map(|(b, p)| (b.host_req_dir(), b.host_res_dir(), p)),
+        broker.as_ref().map(|(b, p)| (b.host_req_file(), b.host_res_dir(), p)),
     );
     let finished = crate::engine::ephemeral::run(
         spawner,
@@ -1203,18 +1211,26 @@ mod tests {
         assert_eq!(policy.secret_headers.len(), 1);
 
         // Container spec with HTTP broker still strictly enforces Network::None,
-        // mounts req/ read-write and res/ read-only.
+        // mounts single pre-created req.json read-write with kernel RLIMIT_FSIZE,
+        // and mounts res/ read-only.
         let spec = container_spec_with_http(
             "test-net-lambda",
             "sha256:0000000000000000000000000000000000000000000000000000000000000000",
             &lambda,
-            Some((Path::new("/tmp/fake-req"), Path::new("/tmp/fake-res"), &policy)),
+            Some((Path::new("/tmp/fake-req.json"), Path::new("/tmp/fake-res"), &policy)),
         );
         assert_eq!(spec.network, Network::None);
+        assert_eq!(spec.limits.file_size, Some(Size::Bytes(MAX_REQUEST_FILE_BYTES as u64)));
+        let args = control_isolation::Docker::run_arguments(&spec).unwrap();
+        assert!(args.iter().any(|a| a == "--ulimit"));
+        assert!(
+            args.iter()
+                .any(|a| a == &format!("fsize={MAX_REQUEST_FILE_BYTES}:{MAX_REQUEST_FILE_BYTES}"))
+        );
         assert!(
             spec.mounts
                 .iter()
-                .any(|m| m.target == CONTAINER_HTTP_REQ_DIR && m.access == Access::ReadWrite)
+                .any(|m| m.target == CONTAINER_HTTP_REQ_FILE && m.access == Access::ReadWrite)
         );
         assert!(
             spec.mounts
@@ -1229,7 +1245,7 @@ mod tests {
         assert!(
             spec.env
                 .iter()
-                .any(|(k, v)| k == "CONTROL_HTTP_REQ_DIR" && v == CONTAINER_HTTP_REQ_DIR)
+                .any(|(k, v)| k == "CONTROL_HTTP_REQ_FILE" && v == CONTAINER_HTTP_REQ_FILE)
         );
         assert!(
             spec.env

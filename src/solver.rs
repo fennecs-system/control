@@ -444,6 +444,7 @@ fn container(image: &str, name: &str, request: &Request) -> RunSpec {
             memory: Some(memory),
             memory_swap: Some(memory),
             cpus: Some(u64::from(CPUS)),
+            ..Limits::default()
         },
         network: Network::None,
         logs: Logs::None,

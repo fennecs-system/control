@@ -42,7 +42,7 @@ use std::{
 };
 
 pub const CONTAINER_HTTP_DIR: &str = "/run/control-http";
-pub const CONTAINER_HTTP_REQ_DIR: &str = "/run/control-http/req";
+pub const CONTAINER_HTTP_REQ_FILE: &str = "/run/control-http/req.json";
 pub const CONTAINER_HTTP_RES_DIR: &str = "/run/control-http/res";
 pub const MAX_ALLOWED_ORIGINS: usize = 16;
 pub const MAX_SECRET_HEADERS: usize = 8;
@@ -50,8 +50,6 @@ pub const MAX_REQUESTS_PER_RUN: usize = 16;
 pub const MAX_REQUEST_FILE_BYTES: usize = 1_536 * 1024;
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
-const MAX_MAILBOX_ENTRIES: usize = 32;
-const MAX_MAILBOX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 3;
 const MAX_HEADER_NAME_BYTES: usize = 64;
 const MAX_PREFIX_BYTES: usize = 64;
@@ -209,6 +207,8 @@ fn is_forbidden_header(name: &str) -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireRequest {
+    #[serde(default)]
+    id: String,
     #[serde(default = "default_method")]
     method: String,
     url: String,
@@ -396,8 +396,8 @@ fn parse_method(raw: &str) -> io::Result<Method> {
 fn execute_wire_request(
     policy: &NetworkPolicy,
     transport: &impl HttpTransport,
-    secret_lookup: &impl Fn(&str) -> io::Result<String>,
-    origin_authorized: &impl Fn(&Origin) -> io::Result<()>,
+    secret_lookup: &(impl Fn(&str) -> io::Result<String> + ?Sized),
+    origin_authorized: &(impl Fn(&Origin) -> io::Result<()> + ?Sized),
     request: WireRequest,
     deadline: Instant,
 ) -> WireResponse {
@@ -410,8 +410,8 @@ fn execute_wire_request(
 fn execute_wire_request_inner(
     policy: &NetworkPolicy,
     transport: &impl HttpTransport,
-    secret_lookup: &impl Fn(&str) -> io::Result<String>,
-    origin_authorized: &impl Fn(&Origin) -> io::Result<()>,
+    secret_lookup: &(impl Fn(&str) -> io::Result<String> + ?Sized),
+    origin_authorized: &(impl Fn(&Origin) -> io::Result<()> + ?Sized),
     request: WireRequest,
     deadline: Instant,
 ) -> io::Result<WireResponse> {
@@ -553,12 +553,18 @@ fn read_regular_bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("HTTP mailbox entry must be a regular file."));
     }
     if meta.len() > limit as u64 {
-        return Err(io::Error::other("HTTP request file exceeds size limit."));
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "HTTP request file exceeds size limit.",
+        ));
     }
     let mut buf = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut buf)?;
     if buf.len() > limit {
-        return Err(io::Error::other("HTTP request file exceeds size limit."));
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "HTTP request file exceeds size limit.",
+        ));
     }
     Ok(buf)
 }
@@ -587,44 +593,86 @@ fn write_response_atomic(res_dir: &Path, id: &str, seq: u64, response: &WireResp
     Ok(())
 }
 
-/// Checks the container-writable request directory against entry-count and
-/// total-byte caps without following symlinks. Returns `true` when exceeded.
-fn req_quota_exceeded(req_dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(req_dir) else {
-        return false;
+/// Processes one observed payload from the single bind-mounted `req.json` slot.
+/// Returns `true` when the broker must abort the container and stop processing
+/// (e.g., request file exceeded size limit or the hard per-run request cap was
+/// exceeded). Never writes more than `MAX_REQUESTS_PER_RUN + 1` response files.
+#[allow(clippy::too_many_arguments)]
+fn process_request_file<T: HttpTransport>(
+    req_file: &Path,
+    res_dir: &Path,
+    policy: &NetworkPolicy,
+    transport: &T,
+    lookup: &dyn Fn(&str) -> io::Result<String>,
+    origin_auth: &dyn Fn(&Origin) -> io::Result<()>,
+    deadline: Instant,
+    processed: &mut usize,
+    seen_ids: &mut HashSet<String>,
+    last_invalid: &mut Option<Vec<u8>>,
+    response_seq: &mut u64,
+) -> bool {
+    let bytes = match read_regular_bounded(req_file, MAX_REQUEST_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::FileTooLarge => return true,
+        Err(_) => return false,
     };
-    let mut count = 0usize;
-    let mut total_bytes = 0u64;
-    for entry in entries.flatten() {
-        count += 1;
-        if count > MAX_MAILBOX_ENTRIES {
-            return true;
-        }
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if !meta.file_type().is_file() {
-            return true;
-        }
-        total_bytes = total_bytes.saturating_add(meta.len());
-        if total_bytes > MAX_MAILBOX_BYTES {
-            return true;
-        }
+    if bytes.is_empty() || !bytes.ends_with(b"\n") {
+        return false;
     }
-    false
-}
-
-fn purge_dir_contents(dir: &Path) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir()) {
-                let _ = fs::remove_dir_all(&path);
-            } else {
-                let _ = fs::remove_file(&path);
+    let req = match serde_json::from_slice::<WireRequest>(&bytes) {
+        Ok(req) if valid_request_id(&req.id) => {
+            *last_invalid = None;
+            req
+        }
+        Ok(_) => {
+            if last_invalid.as_deref() != Some(bytes.as_slice()) {
+                *last_invalid = Some(bytes);
+                *response_seq = response_seq.wrapping_add(1);
+                let _ = write_response_atomic(
+                    res_dir,
+                    "error",
+                    *response_seq,
+                    &WireResponse::error("Invalid or missing request id (1..=32 ASCII [A-Za-z0-9_-])."),
+                );
             }
+            return false;
         }
+        Err(err) => {
+            if last_invalid.as_deref() != Some(bytes.as_slice()) {
+                *last_invalid = Some(bytes);
+                *response_seq = response_seq.wrapping_add(1);
+                let _ = write_response_atomic(
+                    res_dir,
+                    "error",
+                    *response_seq,
+                    &WireResponse::error(format!("Invalid HTTP request JSON: {err}")),
+                );
+            }
+            return false;
+        }
+    };
+    if seen_ids.contains(&req.id) {
+        return false;
     }
+    let id = req.id.clone();
+    if *processed >= MAX_REQUESTS_PER_RUN {
+        *response_seq = response_seq.wrapping_add(1);
+        let _ = write_response_atomic(
+            res_dir,
+            &id,
+            *response_seq,
+            &WireResponse::error(format!(
+                "Lambda HTTP request limit reached (max {MAX_REQUESTS_PER_RUN} requests per run)."
+            )),
+        );
+        return true;
+    }
+    *processed += 1;
+    seen_ids.insert(id.clone());
+    let response = execute_wire_request(policy, transport, lookup, origin_auth, req, deadline);
+    *response_seq = response_seq.wrapping_add(1);
+    let _ = write_response_atomic(res_dir, &id, *response_seq, &response);
+    false
 }
 
 fn check_grant_scope(shared: Option<&Store>, scope: Option<&(String, Actor)>, origin: &Origin) -> io::Result<()> {
@@ -646,12 +694,13 @@ fn check_grant_scope(shared: Option<&Store>, scope: Option<&(String, Actor)>, or
 }
 
 /// Active host-side HTTP mailbox broker bound to one lambda invocation.
-/// Mounts `req/` read-write (bounded by host quota + abort) and `res/` read-only
-/// inside the container. Stops the worker thread and deletes its temporary
-/// directory on [`Drop`].
+/// Mounts a single pre-created regular file `req.json` read-write (bounded at
+/// the kernel level by `RLIMIT_FSIZE`, with zero ability to create, symlink, or
+/// unlink files on the host) and `res/` read-only inside the container. Stops
+/// the worker thread and deletes its temporary directory on [`Drop`].
 pub(crate) struct HttpBroker {
     root: PathBuf,
-    req_dir: PathBuf,
+    req_file: PathBuf,
     res_dir: PathBuf,
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
@@ -667,20 +716,26 @@ impl HttpBroker {
         tag: &str,
     ) -> io::Result<Self> {
         let root = std::env::temp_dir().join(format!("control-lambda-http-{tag}"));
-        let req_dir = root.join("req");
+        let req_file = root.join("req.json");
         let res_dir = root.join("res");
-        fs::create_dir_all(&req_dir)?;
         fs::create_dir_all(&res_dir)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        // Container runs as uid 65532 inside `--network none`: writes to req/, reads res/ (read-only mount).
-        fs::set_permissions(&req_dir, fs::Permissions::from_mode(0o777))?;
+        // Container runs as uid 65532 inside `--network none` with `--read-only` rootfs:
+        // only this single pre-created file is writable (and bounded by kernel RLIMIT_FSIZE),
+        // while `res/` is mounted read-only.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(&req_file)?;
+        fs::set_permissions(&req_file, fs::Permissions::from_mode(0o666))?;
         fs::set_permissions(&res_dir, fs::Permissions::from_mode(0o755))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let abort = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let abort_thread = Arc::clone(&abort);
-        let req_thread = req_dir.clone();
+        let req_thread = req_file.clone();
         let res_thread = res_dir.clone();
         let spawner_thread = spawner.clone();
 
@@ -693,57 +748,25 @@ impl HttpBroker {
                 let origin_auth =
                     |origin: &Origin| check_grant_scope(shared.as_ref(), policy.grant_scope.as_ref(), origin);
                 let mut processed = 0usize;
+                let mut seen_ids = HashSet::new();
+                let mut last_invalid = None;
                 let mut response_seq = 0u64;
                 while !stop_thread.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    if req_quota_exceeded(&req_thread) {
-                        purge_dir_contents(&req_thread);
+                    if process_request_file(
+                        &req_thread,
+                        &res_thread,
+                        &policy,
+                        &transport,
+                        &lookup,
+                        &origin_auth,
+                        deadline,
+                        &mut processed,
+                        &mut seen_ids,
+                        &mut last_invalid,
+                        &mut response_seq,
+                    ) {
                         abort_thread.store(true, Ordering::Relaxed);
                         break;
-                    }
-                    if let Ok(entries) = fs::read_dir(&req_thread) {
-                        for entry in entries.flatten() {
-                            if stop_thread.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let name = entry.file_name();
-                            let Some(name_str) = name.to_str() else {
-                                continue;
-                            };
-                            let Some(id) = name_str
-                                .strip_prefix("req-")
-                                .and_then(|rest| rest.strip_suffix(".json"))
-                            else {
-                                continue;
-                            };
-                            if !valid_request_id(id) {
-                                let _ = fs::remove_file(entry.path());
-                                continue;
-                            }
-                            let response = if processed >= MAX_REQUESTS_PER_RUN {
-                                WireResponse::error(format!(
-                                    "Lambda HTTP request limit reached (max {MAX_REQUESTS_PER_RUN} requests per run)."
-                                ))
-                            } else {
-                                processed += 1;
-                                match read_regular_bounded(&entry.path(), MAX_REQUEST_FILE_BYTES) {
-                                    Ok(bytes) => match serde_json::from_slice::<WireRequest>(&bytes) {
-                                        Ok(req) => execute_wire_request(
-                                            &policy,
-                                            &transport,
-                                            &lookup,
-                                            &origin_auth,
-                                            req,
-                                            deadline,
-                                        ),
-                                        Err(err) => WireResponse::error(format!("Invalid HTTP request JSON: {err}")),
-                                    },
-                                    Err(err) => WireResponse::error(err.to_string()),
-                                }
-                            };
-                            response_seq = response_seq.wrapping_add(1);
-                            let _ = write_response_atomic(&res_thread, id, response_seq, &response);
-                            let _ = fs::remove_file(entry.path());
-                        }
                     }
                     thread::sleep(POLL_INTERVAL);
                 }
@@ -752,7 +775,7 @@ impl HttpBroker {
 
         Ok(Self {
             root,
-            req_dir,
+            req_file,
             res_dir,
             stop,
             abort,
@@ -760,8 +783,8 @@ impl HttpBroker {
         })
     }
 
-    pub(crate) fn host_req_dir(&self) -> &Path {
-        &self.req_dir
+    pub(crate) fn host_req_file(&self) -> &Path {
+        &self.req_file
     }
 
     pub(crate) fn host_res_dir(&self) -> &Path {
@@ -914,6 +937,7 @@ mod tests {
             },
             &|_| Ok(()),
             WireRequest {
+                id: "1".into(),
                 method: "POST".into(),
                 url: "https://api.example.com/v1/ocr".into(),
                 headers: container_headers,
@@ -946,6 +970,7 @@ mod tests {
             &|_| Ok(String::new()),
             &|_| Ok(()),
             WireRequest {
+                id: "1".into(),
                 method: "GET".into(),
                 url: "https://evil.example.net/steal".into(),
                 headers: BTreeMap::new(),
@@ -970,6 +995,7 @@ mod tests {
             &|_| Ok(String::new()),
             &|_| Ok(()),
             WireRequest {
+                id: "2".into(),
                 method: "GET".into(),
                 url: "https://api.example.com/latest".into(),
                 headers: BTreeMap::new(),
@@ -999,6 +1025,7 @@ mod tests {
                 ))
             },
             WireRequest {
+                id: "3".into(),
                 method: "GET".into(),
                 url: "https://api.example.com/v1/feed".into(),
                 headers: BTreeMap::new(),
@@ -1011,29 +1038,49 @@ mod tests {
         assert!(revoked.error.as_deref().unwrap().contains("no longer active"));
         assert!(transport.seen_headers.borrow().is_empty());
 
-        // Symlink refusal in read_regular_bounded and quota enforcement in req_quota_exceeded.
+        // Symlink refusal in read_regular_bounded, hard request cap + abort in process_request_file.
         let dir = std::env::temp_dir().join(format!("control-http-broker-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let real = dir.join("real.json");
-        fs::write(&real, br#"{"method":"GET","url":"https://api.example.com"}"#).unwrap();
+        let res_dir = dir.join("res");
+        fs::create_dir_all(&res_dir).unwrap();
+        let req_file = dir.join("req.json");
+        fs::write(
+            &req_file,
+            br#"{"id":"1","method":"GET","url":"https://api.example.com"}"#,
+        )
+        .unwrap();
         let link = dir.join("req-sym.json");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(&req_file, &link).unwrap();
         assert!(read_regular_bounded(&link, MAX_REQUEST_FILE_BYTES).is_err());
-        assert!(read_regular_bounded(&real, MAX_REQUEST_FILE_BYTES).is_ok());
+        assert!(read_regular_bounded(&req_file, MAX_REQUEST_FILE_BYTES).is_ok());
 
-        // Non-regular entries (symlinks, subdirs, FIFOs) trip the mailbox guard immediately.
-        assert!(req_quota_exceeded(&dir));
-        fs::remove_file(&link).unwrap();
-        assert!(!req_quota_exceeded(&dir));
-
-        // Quota exceeded when entries > MAX_MAILBOX_ENTRIES.
-        for i in 0..=MAX_MAILBOX_ENTRIES {
-            fs::write(dir.join(format!("junk-{i}.txt")), b"x").unwrap();
-        }
-        assert!(req_quota_exceeded(&dir));
-        purge_dir_contents(&dir);
-        assert!(!req_quota_exceeded(&dir));
+        // Exceeding MAX_REQUESTS_PER_RUN writes at most one final error response and returns abort=true.
+        let mut processed = MAX_REQUESTS_PER_RUN;
+        let mut seen_ids = HashSet::new();
+        let mut last_invalid = None;
+        let mut response_seq = 0u64;
+        fs::write(
+            &req_file,
+            b"{\"id\":\"over-limit\",\"method\":\"GET\",\"url\":\"https://api.example.com\"}\n",
+        )
+        .unwrap();
+        let should_abort = process_request_file(
+            &req_file,
+            &res_dir,
+            &policy,
+            &transport,
+            &|_| Ok(String::new()),
+            &|_| Ok(()),
+            Instant::now() + Duration::from_secs(10),
+            &mut processed,
+            &mut seen_ids,
+            &mut last_invalid,
+            &mut response_seq,
+        );
+        assert!(should_abort);
+        let written: Vec<_> = fs::read_dir(&res_dir).unwrap().flatten().collect();
+        assert_eq!(written.len(), 1);
+        assert!(res_dir.join("res-over-limit.json").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
