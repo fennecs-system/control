@@ -91,6 +91,14 @@ impl ActiveWindow {
     }
 }
 
+pub(crate) fn validate_schedule_parts(
+    every_minutes: Option<u64>,
+    daily_at: Option<&str>,
+    utc_offset_minutes: Option<i16>,
+) -> Result<(), &'static str> {
+    Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, 0).map(|_| ())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Schedule {
     EveryMinutes(u64),

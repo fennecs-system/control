@@ -1537,6 +1537,10 @@ pub fn detail(state: &State, id: &str) -> Result<Value, &'static str> {
         value["pending_bots"]=crate::bots::pending_json(state,id);
         value["pending_knowledge"]=json!(crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id));
         value["pending_grants"]=json!(team_grants(&state.chats,&state.grants,id));
+        let pending_factory = crate::factory::pending_json(state, id);
+        if !pending_factory.is_empty() {
+            value["pending_factory"] = json!(pending_factory);
+        }
         value["bot_revision"]=json!(crate::bots::decision_revision(state));
         value["port_revision"]=json!(crate::ports::decision_revision(&state.ports));
         value["agent_activity"]=json!(agent_activity(state,id));
@@ -1864,6 +1868,7 @@ pub(crate) fn pending_decision_chats(state: &State) -> impl Iterator<Item = (&st
         .chain(ports)
         .chain(crate::knowledge_tools::pending_chats(&state.collective.proposals).map(|id| (id, None)))
         .chain(state.grants.waiting().map(|request| (request.chat.0.as_str(), None)))
+        .chain(state.factory_proposals.iter().map(|p| (p.chat.as_str(), None)))
         .chain(folders)
 }
 /// Every `(chat_id, request_actor)` with a pending operator decision or recent
@@ -1887,8 +1892,12 @@ impl Waiting {
         }
         Self(roots.into_iter().filter_map(|id| {
             let session = state.chats.iter().find(|s| s.id == id && valid_id(&s.id))?;
-            let entry = json!({"chat_id":id,"title":crate::callsigns::name_or_id(&state.chats,id),"pending_questions":crate::design::pending_json(state,id,now),"pending_bots":crate::bots::pending_json(state,id),"pending_ports":crate::ports::pending_json(state,id),"pending_notices":crate::intel::pending_json_tree(state,id),"pending_folders":pending_folders(state,id,&session.actor),"pending_knowledge":crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id),"pending_grants":team_grants(&state.chats,&state.grants,id)});
-            ["pending_questions","pending_bots","pending_ports","pending_notices","pending_folders","pending_knowledge","pending_grants"].iter().any(|k| entry[k].as_array().is_some_and(|a| !a.is_empty())).then(|| identity::Unchecked::new(session.actor.clone(), entry))
+            let mut entry = json!({"chat_id":id,"title":crate::callsigns::name_or_id(&state.chats,id),"pending_questions":crate::design::pending_json(state,id,now),"pending_bots":crate::bots::pending_json(state,id),"pending_ports":crate::ports::pending_json(state,id),"pending_notices":crate::intel::pending_json_tree(state,id),"pending_folders":pending_folders(state,id,&session.actor),"pending_knowledge":crate::knowledge_tools::pending_json(&state.collective.proposals, Lineage::of(&state.chats), id),"pending_grants":team_grants(&state.chats,&state.grants,id)});
+            let pending_factory = crate::factory::pending_json(state, id);
+            if !pending_factory.is_empty() {
+                entry["pending_factory"] = json!(pending_factory);
+            }
+            ["pending_questions","pending_bots","pending_ports","pending_notices","pending_folders","pending_knowledge","pending_grants","pending_factory"].iter().any(|k| entry[k].as_array().is_some_and(|a| !a.is_empty())).then(|| identity::Unchecked::new(session.actor.clone(), entry))
         }).collect())
     }
     /// The groups whose chat's actor may run a task, as

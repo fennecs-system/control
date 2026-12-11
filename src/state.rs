@@ -44,6 +44,9 @@ pub(crate) struct State {
     /// Verified in-process policy bundle and named reusable hook lambdas.
     #[serde(default, skip_serializing_if = "no_hooks")]
     pub(crate) hooks: Part<crate::hooks::Registry>,
+    /// Agent-proposed declarative factory blueprints waiting for operator approval.
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub(crate) factory_proposals: Part<Vec<crate::factory::Proposal>>,
 }
 
 /// Legacy `saved` flag (historical `bool`) or unix timestamp (`u64`) read
@@ -83,6 +86,7 @@ struct StateWire {
     packages: Part<Vec<packages::Manifest>>,
     auto_decisions: Part<Vec<auto_approval::Record>>,
     hooks: Part<crate::hooks::Registry>,
+    factory_proposals: Part<Vec<crate::factory::Proposal>>,
     note: Option<String>,
     saved: Option<LegacySaved>,
 }
@@ -127,6 +131,7 @@ impl From<StateWire> for State {
             packages: wire.packages,
             auto_decisions: wire.auto_decisions,
             hooks: wire.hooks,
+            factory_proposals: wire.factory_proposals,
         }
     }
 }

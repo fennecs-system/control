@@ -334,27 +334,7 @@ fn session_definitions() -> Vec<Value> {
                     }
                 }
             },
-            {
-                "name": "control_factory_apply",
-                "description": concat!(
-                    "Plan or idempotently apply a declarative factory blueprint of rooms and scheduled bots ",
-                    "(including opportunistic/immediate priority and surface_threshold). Pass dry_run=true to preview."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "dry_run": {"type": "boolean", "default": false},
-                        "blueprint": {
-                            "type": "object",
-                            "properties": {
-                                "rooms": {"type": "array", "items": {"type": "object"}},
-                                "bots": {"type": "array", "items": {"type": "object"}}
-                            }
-                        }
-                    },
-                    "required": ["blueprint"]
-                }
-            },
+            factory_apply_definition(),
             {
                 "name": "control_requests_list",
                 "description": concat!(
@@ -478,7 +458,7 @@ fn session_definitions() -> Vec<Value> {
                 "name": "control_gates_list",
                 "description": concat!(
                     "List all pending operator approval gates across the node (grants, local model deployments, ",
-                    "design questions, folders, ports, bots, and knowledge proposals)."
+                    "design questions, folders, ports, bots, knowledge proposals, and factory blueprint proposals)."
                 ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
             }
@@ -487,6 +467,35 @@ fn session_definitions() -> Vec<Value> {
         .as_array()
         .unwrap()
         .clone()
+}
+fn factory_apply_definition() -> Value {
+    json!({
+        "name": "control_factory_apply",
+        "description": concat!(
+            "Plan or idempotently apply a declarative factory blueprint of named lambdas (including allowed_origins ",
+            "and operator-only secret_headers), Tier A policy/policy_bounds, node hook defaults, rooms, and ",
+            "scheduled bots (every_minutes or daily_at, window_start/window_end, model, pre_turn/post_turn, ",
+            "priority, surface_threshold). Pass dry_run=true to preview."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dry_run": {"type": "boolean", "default": false},
+                "blueprint": {
+                    "type": "object",
+                    "properties": {
+                        "lambdas": {"type": "array", "items": {"type": "object"}},
+                        "policy": {"type": "object"},
+                        "policy_bounds": {"type": "object"},
+                        "defaults": {"type": "object"},
+                        "rooms": {"type": "array", "items": {"type": "object"}},
+                        "bots": {"type": "array", "items": {"type": "object"}}
+                    }
+                }
+            },
+            "required": ["blueprint"]
+        }
+    })
 }
 pub fn entries() -> &'static [Entry] {
     static CATALOG: OnceLock<Vec<Entry>> = OnceLock::new();
@@ -584,6 +593,7 @@ pub fn worker_definitions(improve: bool) -> Vec<Value> {
     );
     tools.push(crate::delegated_results::definition());
     tools.push(crate::operator_tools::usage_stats_definition());
+    tools.push(crate::factory::propose_definition());
     tools
 }
 fn browser_definition() -> Value {

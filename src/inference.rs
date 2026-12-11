@@ -559,6 +559,21 @@ impl Gates {
                 ));
             }
         }
+        for proposal in state.factory_proposals.iter() {
+            items.push(crate::identity::Unchecked::new(
+                actor_for(Some(proposal.chat.as_str())),
+                json!({
+                    "kind": "factory",
+                    "id": proposal.id,
+                    "request": proposal.id,
+                    "chat_id": proposal.chat,
+                    "chat": proposal.chat,
+                    "subject": proposal.summary,
+                    "detail": format!("{} planned action(s)", proposal.actions.len()),
+                    "actions": proposal.actions,
+                }),
+            ));
+        }
         Self { items }
     }
 
