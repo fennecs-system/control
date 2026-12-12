@@ -1,6 +1,10 @@
+use crate::cron::{CronExpr, Timezone};
 use control_effect::machine::{Durability, Machine, Now, Planned, Stamp};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
+
+/// Maximum skipped occurrences remembered per bot for operator inspection.
+const SKIPPED_HISTORY: usize = 16;
 
 /// Coalesced reasons a sleeping bot keeps before its next turn.
 const PENDING: usize = 16;
@@ -64,13 +68,90 @@ impl Topic {
     }
 }
 
-/// What a bot listens to: application topics, an interval timer, or a daily UTC wall-clock wake.
+/// CronJob concurrency policy (Kubernetes CronJob model; Replace deferred).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum ConcurrencyPolicy {
+    /// Skip a new scheduled occurrence if a prior turn is still running (default).
+    #[default]
+    Forbid,
+    /// Queue a single pending trigger while a prior turn is in progress (never
+    /// restarts or interrupts the progressing attempt).
+    Allow,
+}
+impl ConcurrencyPolicy {
+    pub fn is_forbid(&self) -> bool {
+        *self == Self::Forbid
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Forbid => "forbid",
+            Self::Allow => "allow",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, &'static str> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "forbid" => Ok(Self::Forbid),
+            "allow" => Ok(Self::Allow),
+            _ => Err("Concurrency policy must be 'forbid' or 'allow'."),
+        }
+    }
+}
+
+/// Stable identifier for one scheduled cron occurrence. Persisted so restarts
+/// never submit the same occurrence twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OccurrenceId {
+    pub definition_revision: u64,
+    pub scheduled_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum SkipReason {
+    ConcurrencyForbid,
+    MissedDeadline,
+    CoalescedOlder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SkippedOccurrence {
+    pub scheduled_ms: u64,
+    pub skipped_at_ms: u64,
+    pub reason: SkipReason,
+}
+
+/// What a bot listens to: application topics, an interval timer, a daily UTC wall-clock wake,
+/// or a timezone-aware calendar cron schedule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Source {
     Topic(Topic),
-    Timer { every_ms: u64 },
-    DailyAt { minute_of_day_utc: u16 },
+    Timer {
+        every_ms: u64,
+    },
+    DailyAt {
+        minute_of_day_utc: u16,
+    },
+    Cron {
+        expr: CronExpr,
+        #[cfg_attr(feature = "serde", serde(default))]
+        timezone: Timezone,
+        #[cfg_attr(feature = "serde", serde(default))]
+        concurrency: ConcurrencyPolicy,
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        starting_deadline_seconds: Option<u64>,
+    },
 }
 
 /// An application message, like a GenServer's `handle_info` input. The
@@ -191,20 +272,45 @@ impl Definition {
         }) {
             return Err("Daily schedules need a UTC minute of day from 0 to 1439");
         }
+        if self.sources.iter().any(|source| {
+            matches!(
+                source,
+                Source::Cron {
+                    starting_deadline_seconds: Some(0),
+                    ..
+                }
+            )
+        }) {
+            return Err("Cron starting_deadline_seconds must be positive when set");
+        }
         Ok(())
     }
     fn has_timer(&self) -> bool {
-        self.sources
-            .iter()
-            .any(|source| matches!(source, Source::Timer { .. } | Source::DailyAt { .. }))
+        self.sources.iter().any(|source| {
+            matches!(
+                source,
+                Source::Timer { .. } | Source::DailyAt { .. } | Source::Cron { .. }
+            )
+        })
     }
-    fn schedule_key(&self) -> (Option<u64>, Vec<u16>) {
+    fn cron_source(&self) -> Option<(&CronExpr, &Timezone, ConcurrencyPolicy, Option<u64>)> {
+        self.sources.iter().find_map(|source| match source {
+            Source::Cron {
+                expr,
+                timezone,
+                concurrency,
+                starting_deadline_seconds,
+            } => Some((expr, timezone, *concurrency, *starting_deadline_seconds)),
+            _ => None,
+        })
+    }
+    fn schedule_key(&self) -> ScheduleKey {
         let every = self
             .sources
             .iter()
             .filter_map(|source| match source {
                 Source::Timer { every_ms } => Some(*every_ms),
-                Source::Topic(_) | Source::DailyAt { .. } => None,
+                Source::Topic(_) | Source::DailyAt { .. } | Source::Cron { .. } => None,
             })
             .min();
         let mut daily: Vec<u16> = self
@@ -212,12 +318,30 @@ impl Definition {
             .iter()
             .filter_map(|source| match source {
                 Source::DailyAt { minute_of_day_utc } => Some(*minute_of_day_utc),
-                Source::Topic(_) | Source::Timer { .. } => None,
+                Source::Topic(_) | Source::Timer { .. } | Source::Cron { .. } => None,
             })
             .collect();
         daily.sort_unstable();
         daily.dedup();
-        (every, daily)
+        let crons: Vec<_> = self
+            .sources
+            .iter()
+            .filter_map(|source| match source {
+                Source::Cron {
+                    expr,
+                    timezone,
+                    concurrency,
+                    starting_deadline_seconds,
+                } => Some(CronScheduleKey {
+                    expr: expr.as_str().to_owned(),
+                    timezone: timezone.name(),
+                    concurrency: *concurrency,
+                    starting_deadline_seconds: *starting_deadline_seconds,
+                }),
+                _ => None,
+            })
+            .collect();
+        ScheduleKey { every, daily, crons }
     }
     fn next_timer(&self, now: u64) -> Option<u64> {
         self.sources
@@ -225,9 +349,26 @@ impl Definition {
             .filter_map(|source| match source {
                 Source::Timer { every_ms } => now.checked_add(*every_ms),
                 Source::DailyAt { minute_of_day_utc } => next_daily_at(now, *minute_of_day_utc),
+                Source::Cron { expr, timezone, .. } => expr.next_after(timezone, now),
                 Source::Topic(_) => None,
             })
             .min()
+    }
+    /// Preview the next `count` scheduled UTC timestamps strictly after `now`.
+    pub fn next_runs(&self, now: u64, count: usize) -> Vec<u64> {
+        if let Some((expr, tz, _, _)) = self.cron_source() {
+            return expr.next_runs(tz, now, count);
+        }
+        let mut out = Vec::with_capacity(count);
+        let mut cursor = now;
+        for _ in 0..count {
+            let Some(next) = self.next_timer(cursor) else {
+                break;
+            };
+            out.push(next);
+            cursor = next;
+        }
+        out
     }
     fn subscribes(&self, topic: &Topic) -> bool {
         self.sources
@@ -368,6 +509,15 @@ struct Bot<I> {
     /// A wait that selected deferred input was released by it: it wakes now.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "std::ops::Not::not"))]
     selected: bool,
+    /// Monotonic revision of this bot's schedule definition (captured in OccurrenceId).
+    #[cfg_attr(feature = "serde", serde(default))]
+    definition_revision: u64,
+    /// Last cron occurrence admitted so restarts never fire the same occurrence twice.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    last_occurrence: Option<OccurrenceId>,
+    /// Bounded recent skipped cron occurrences with reasons.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "VecDeque::is_empty"))]
+    skipped: VecDeque<SkippedOccurrence>,
 }
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -583,6 +733,26 @@ impl<I: Info> Supervisor<I> {
     pub fn timer_deadline(&self, bot: &BotId) -> Option<u64> {
         self.bots.get(bot).and_then(|bot| bot.timer_due)
     }
+    /// Preview the next `count` scheduled UTC fire timestamps for `bot`.
+    pub fn next_runs(&self, bot: &BotId, now: Now, count: usize) -> Vec<u64> {
+        self.bots
+            .get(bot)
+            .map_or_else(Vec::new, |bot| bot.definition.next_runs(now.0, count))
+    }
+    /// Monotonic schedule definition revision for `bot`.
+    pub fn definition_revision(&self, bot: &BotId) -> Option<u64> {
+        self.bots.get(bot).map(|bot| bot.definition_revision)
+    }
+    /// Last cron occurrence admitted for `bot`.
+    pub fn last_occurrence(&self, bot: &BotId) -> Option<OccurrenceId> {
+        self.bots.get(bot).and_then(|bot| bot.last_occurrence)
+    }
+    /// Recent skipped cron occurrences for `bot` (bounded to the last 16).
+    pub fn skipped_occurrences(&self, bot: &BotId) -> Vec<SkippedOccurrence> {
+        self.bots
+            .get(bot)
+            .map_or_else(Vec::new, |bot| bot.skipped.iter().copied().collect())
+    }
     /// Topics this bot's active wait is narrowed to (`None` when not waiting;
     /// `Some(&[])` for an open wait).
     pub fn waiting_topics(&self, bot: &BotId) -> Option<&[Topic]> {
@@ -660,6 +830,7 @@ impl<I: Info> Supervisor<I> {
             Some(bot) if !bot.stopping => {
                 if bot.definition.schedule_key() != schedule {
                     bot.timer_due = definition.next_timer(now);
+                    bot.definition_revision = bot.definition_revision.saturating_add(1).max(1);
                 }
                 if bot.definition.restart == Restart::Temporary && definition.restart == Restart::Permanent {
                     bot.rearm = false;
@@ -691,6 +862,9 @@ impl<I: Info> Supervisor<I> {
                     idle: 0,
                     deferred_since: None,
                     selected: false,
+                    definition_revision: 1,
+                    last_occurrence: None,
+                    skipped: VecDeque::new(),
                 };
                 self.bots.insert(bot.definition.bot.clone(), bot);
             }
@@ -864,10 +1038,40 @@ impl<I: Info> Supervisor<I> {
                 && let Some(due) = bot.timer_due
                 && due <= now
             {
-                if bot.wait.is_none() {
-                    bot.accept(None, Reason::Timer);
+                if let Some((expr, tz, concurrency, deadline_secs)) = bot
+                    .definition
+                    .cron_source()
+                    .map(|(e, t, c, d)| (e.clone(), t.clone(), c, d))
+                {
+                    let (latest_opt, older_skipped) = expr.latest_due_in(&tz, due, now);
+                    if older_skipped > 0 {
+                        record_skip(&mut bot.skipped, due, now, SkipReason::CoalescedOlder);
+                    }
+                    if let Some(latest_due) = latest_opt {
+                        let occ = OccurrenceId {
+                            definition_revision: bot.definition_revision.max(1),
+                            scheduled_ms: latest_due,
+                        };
+                        let missed_deadline = deadline_secs
+                            .is_some_and(|secs| now.saturating_sub(latest_due) > secs.saturating_mul(1_000));
+                        if missed_deadline {
+                            record_skip(&mut bot.skipped, latest_due, now, SkipReason::MissedDeadline);
+                        } else if bot.last_occurrence == Some(occ) {
+                            // Restart idempotency: this exact (revision, scheduled_ms) already fired.
+                        } else if concurrency == ConcurrencyPolicy::Forbid && bot.turn.is_some() {
+                            record_skip(&mut bot.skipped, latest_due, now, SkipReason::ConcurrencyForbid);
+                        } else if bot.wait.is_none() {
+                            bot.last_occurrence = Some(occ);
+                            bot.accept(None, Reason::Timer);
+                        }
+                    }
+                    bot.timer_due = bot.definition.next_timer(now);
+                } else {
+                    if bot.wait.is_none() {
+                        bot.accept(None, Reason::Timer);
+                    }
+                    bot.timer_due = bot.definition.next_timer(now);
                 }
-                bot.timer_due = bot.definition.next_timer(now);
             }
         }
     }
@@ -980,6 +1184,32 @@ impl<I: Info> Machine for Supervisor<I> {
         self.deliver(event, now.0);
         self.drain(now.0)
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct CronScheduleKey {
+    expr: String,
+    timezone: String,
+    concurrency: ConcurrencyPolicy,
+    starting_deadline_seconds: Option<u64>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ScheduleKey {
+    every: Option<u64>,
+    daily: Vec<u16>,
+    crons: Vec<CronScheduleKey>,
+}
+
+fn record_skip(skipped: &mut VecDeque<SkippedOccurrence>, scheduled_ms: u64, skipped_at_ms: u64, reason: SkipReason) {
+    if skipped.len() >= SKIPPED_HISTORY {
+        skipped.pop_front();
+    }
+    skipped.push_back(SkippedOccurrence {
+        scheduled_ms,
+        skipped_at_ms,
+        reason,
+    });
 }
 
 #[cfg(test)]

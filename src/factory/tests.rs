@@ -518,6 +518,11 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
             "context",
             "every_minutes",
             "daily_at",
+            "cron",
+            "timezone",
+            "concurrency_policy",
+            "starting_deadline_seconds",
+            "run_now",
             "utc_offset_minutes",
             "window_start",
             "window_end",
@@ -598,13 +603,15 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
     assert_eq!(bot_all_of.len(), 4);
     assert_eq!(bot_all_of[0]["oneOf"][0]["required"], json!(["every_minutes"]));
     assert_eq!(bot_all_of[0]["oneOf"][1]["required"], json!(["daily_at"]));
+    assert_eq!(bot_all_of[0]["oneOf"][2]["required"], json!(["cron"]));
     assert_eq!(bot_all_of[1]["if"]["required"], json!(["window_start"]));
     assert_eq!(bot_all_of[1]["then"]["required"], json!(["window_end"]));
     assert_eq!(bot_all_of[2]["if"]["required"], json!(["window_end"]));
     assert_eq!(bot_all_of[2]["then"]["required"], json!(["window_start"]));
     assert_eq!(bot_all_of[3]["if"]["required"], json!(["utc_offset_minutes"]));
     assert_eq!(bot_all_of[3]["then"]["anyOf"][0]["required"], json!(["daily_at"]));
-    assert_eq!(bot_all_of[3]["then"]["anyOf"][1]["required"], json!(["window_start"]));
+    assert_eq!(bot_all_of[3]["then"]["anyOf"][1]["required"], json!(["cron"]));
+    assert_eq!(bot_all_of[3]["then"]["anyOf"][2]["required"], json!(["window_start"]));
     assert!(
         defs["DefaultsSpec"]["properties"]["signal_room"]["description"]
             .as_str()
@@ -980,4 +987,48 @@ fn prune_replaces_lambdas_at_full_capacity_and_checkpoint_restores_abandoned_cla
             .iter()
             .any(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == "claimer"))
     );
+}
+
+#[test]
+fn cron_bot_in_factory_blueprint_applies_exports_and_previews_next_runs() {
+    let mut state = State::default();
+    let tx = crate::application::runs::Tx::at(1_700_000_000_000);
+    let bp = json!({
+        "bots": [
+            {
+                "key": "weekday-standup",
+                "title": "Standup",
+                "objective": "Run weekday morning triage",
+                "cron": "0 9 * * mon-fri",
+                "timezone": "+10:00",
+                "concurrency_policy": "allow",
+                "starting_deadline_seconds": 300
+            }
+        ]
+    });
+
+    let (applied, _) = apply(&mut state, &json!({"blueprint": bp}), tx).unwrap();
+    assert_eq!(applied["applied"], true);
+
+    let exported = export(&state).unwrap();
+    assert_eq!(exported["bots"][0]["cron"], "0 9 * * mon-fri");
+    assert_eq!(exported["bots"][0]["timezone"], "+10:00");
+    assert_eq!(exported["bots"][0]["concurrency_policy"], "allow");
+    assert_eq!(exported["bots"][0]["starting_deadline_seconds"], 300);
+
+    // Re-planning exported blueprint is 100% unchanged.
+    let re_plan = plan_only(&state, &json!({"blueprint": exported})).unwrap();
+    assert!(
+        re_plan["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["action"] == "unchanged")
+    );
+
+    // control_bots_list exposes next_runs_unix (5 preview timestamps) & definition_revision.
+    let listed = crate::operator_tools::bots_list(&state);
+    let bot_entry = &listed["bots"][0];
+    assert_eq!(bot_entry["next_runs_unix"].as_array().unwrap().len(), 5);
+    assert_eq!(bot_entry["definition_revision"], 1);
 }

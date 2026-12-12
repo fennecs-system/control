@@ -685,8 +685,14 @@ fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
         Some(action @ ("pause" | "resume" | "stop")) => {
             let id = args
                 .get(1)
-                .ok_or_else(|| io::Error::other("Usage: control bots pause|resume|stop CHAT_ID"))?;
+                .ok_or_else(|| io::Error::other("Usage: control bots pause|resume|stop|run-now CHAT_ID"))?;
             Ok(("control_bot_manage", json!({"id": id, "action": action})))
+        }
+        Some("run-now" | "run_now") => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| io::Error::other("Usage: control bots pause|resume|stop|run-now CHAT_ID"))?;
+            Ok(("control_bot_manage", json!({"id": id, "action": "run_now"})))
         }
         Some(action @ ("priority" | "threshold")) => {
             let id = args
@@ -701,7 +707,7 @@ fn parse_bots_command(args: &[String]) -> io::Result<(&'static str, Value)> {
             ))
         }
         _ => Err(io::Error::other(
-            "Usage: control bots list | pause|resume|stop ID | priority|threshold ID VALUE",
+            "Usage: control bots list | pause|resume|stop|run-now ID | priority|threshold ID VALUE",
         )),
     }
 }
@@ -1740,7 +1746,7 @@ mcp [--scope read|chat|operator] [--root DIRECTORY] [--server ORIGIN]: stdio MCP
 status: JSON snapshot of chats, bots, gates, runs, limits and accounts\n\
 usage [--window 1h|24h|7d|30d|all] [--chat ID] [--provider NAME]: token and attempt telemetry by provider, model, account and chat\n\
 gate list | decide KIND REQUEST [DECISION] [--chat ID] [--loopback] [--answer TEXT]: inspect or decide operator gates\n\
-bots list | pause|resume|stop ID | priority|threshold ID VALUE: inspect or manage bots\n\
+bots list | pause|resume|stop|run-now ID | priority|threshold ID VALUE: inspect or manage bots\n\
 rooms list | read ROOM | post ROOM MSG | claims ROOM | plan ROOM | release ROOM KEY REV: inspect and coordinate rooms\n\
 knowledge list | graph | neighbors TARGET [--depth N] [--kind KIND]... | subgraph SEED... [--max-nodes N] | stale | search QUERY | read NAME | save NAME [--body TEXT]: inspect, query and save knowledge notes and typed graph\n\
 runs list [--chat ID] [--status S] [--limit N] | cancel CHAT_ID [scope] | retry RUN_ID: inspect and control runs\n\

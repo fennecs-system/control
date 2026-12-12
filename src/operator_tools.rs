@@ -70,12 +70,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "control_bot_manage",
-            "description": "Control a bot: pause, resume, stop, or adjust priority (opportunistic|normal|immediate) or surface threshold (0-100).",
+            "description": "Control a bot: pause, resume, stop, run_now, or adjust priority (opportunistic|normal|immediate) or surface threshold (0-100).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "action": {"type": "string", "enum": ["pause", "resume", "stop", "priority", "threshold"]},
+                    "action": {"type": "string", "enum": ["pause", "resume", "stop", "run_now", "priority", "threshold"]},
                     "value": {"type": "string", "maxLength": 64}
                 },
                 "required": ["id", "action"],
@@ -455,13 +455,21 @@ pub(crate) fn bots_list(state: &State) -> Value {
                 Some(control_bot::Status::Ready) => "ready",
                 None => "stopped",
             };
-            json!({
+            let next_runs_unix: Vec<u64> = supervisor
+                .next_runs(&def.bot, now, 5)
+                .into_iter()
+                .map(|ms| ms / 1000)
+                .collect();
+            let skipped = supervisor.skipped_occurrences(&def.bot);
+            let mut item = json!({
                 "id": chat_id,
                 "title": title,
                 "kind": state.bots.kind(chat_id),
                 "status": status,
                 "schedule": crate::bots::schedule_summary(state, chat_id, def),
                 "next_wake_unix": supervisor.timer_deadline(&def.bot).map(|ms| ms / 1000),
+                "next_runs_unix": next_runs_unix,
+                "definition_revision": supervisor.definition_revision(&def.bot),
                 "priority": format!("{:?}", def.priority).to_lowercase(),
                 "surface_threshold": def.surface_threshold,
                 "turns_in_window": supervisor.turns_in_window(&def.bot, now),
@@ -469,7 +477,14 @@ pub(crate) fn bots_list(state: &State) -> Value {
                 "budget_exhausted": supervisor.budget_exhausted(&def.bot),
                 "sources": def.sources.len(),
                 "pending": supervisor.pending_count(&def.bot),
-            })
+            });
+            if let Some(occ) = supervisor.last_occurrence(&def.bot) {
+                item["last_occurrence"] = json!(occ);
+            }
+            if !skipped.is_empty() {
+                item["skipped_occurrences"] = json!(skipped);
+            }
+            item
         })
         .collect();
     json!({
@@ -1225,6 +1240,7 @@ pub(crate) fn bot_manage(state: &mut State, arguments: &Value) -> Result<(Value,
         "pause" => crate::bots::Control::Pause,
         "resume" => crate::bots::Control::Resume,
         "stop" => crate::bots::Control::Stop,
+        "run_now" => crate::bots::Control::RunNow,
         "priority" => {
             let value = arguments["value"].as_str().ok_or("Missing priority value.")?;
             crate::bots::Control::Priority(crate::bots::Control::parse_priority(value)?)
@@ -1236,6 +1252,11 @@ pub(crate) fn bot_manage(state: &mut State, arguments: &Value) -> Result<(Value,
         _ => return Err("Unsupported bot action."),
     };
     let message = crate::bots::apply_control(state, id, control)?;
+    let effects = if matches!(control, crate::bots::Control::RunNow | crate::bots::Control::Resume) {
+        Effects::wake()
+    } else {
+        Effects::none()
+    };
     Ok((
         json!({
             "ok": true,
@@ -1243,7 +1264,7 @@ pub(crate) fn bot_manage(state: &mut State, arguments: &Value) -> Result<(Value,
             "action": action,
             "message": message,
         }),
-        Effects::none(),
+        effects,
     ))
 }
 

@@ -6,8 +6,10 @@
 //! application persists the supervisor together with the intents it emits and
 //! interprets them through ordinary conversation turns.
 //! See docs/research/BOT-CONTROL.md for the contract this implements a slice of.
+pub mod cron;
 pub mod supervisor;
+pub use cron::{CronExpr, LocalResolution, PosixRule, PosixTz, Timezone, TzTransition};
 pub use supervisor::{
-    BotId, Budget, ChatId, DAY_MS, Definition, Effect, Event, Info, MINUTES_PER_DAY, Priority, Reason, Restart, Source,
-    Status, Supervisor, Topic, TurnId, next_daily_at,
+    BotId, Budget, ChatId, ConcurrencyPolicy, DAY_MS, Definition, Effect, Event, Info, MINUTES_PER_DAY, OccurrenceId,
+    Priority, Reason, Restart, SkipReason, SkippedOccurrence, Source, Status, Supervisor, Topic, TurnId, next_daily_at,
 };
