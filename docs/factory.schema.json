@@ -6,6 +6,9 @@
   "x-spec": "control-factory/v1",
   "type": "object",
   "additionalProperties": false,
+  "dependentRequired": {
+    "policy_bounds": ["policy"]
+  },
   "properties": {
     "lambdas": {
       "type": "array",
@@ -80,32 +83,41 @@
       "description": "Named ephemeral lambda specification. Runs inside a read-only-root, --network none container with zero persistent service memory reservation.",
       "additionalProperties": false,
       "required": ["name", "runtime", "code"],
+      "if": {
+        "properties": { "runtime": { "const": "rust" } },
+        "required": ["runtime"]
+      },
+      "then": {
+        "properties": {
+          "memory_mb": { "type": ["integer", "null"], "minimum": 256, "maximum": 65536 }
+        }
+      },
       "properties": {
         "name": {
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
-          "description": "Unique stable identifier referenced by defaults, bots, or control_lambda_run named calls."
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "description": "Unique lowercase identifier referenced by defaults, bots, or control_lambda_run named calls."
         },
         "runtime": { "$ref": "#/$defs/LambdaRuntime" },
         "code": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 65536,
-          "description": "Inline source code executed with JSON input on stdin and JSON/text output on stdout."
+          "maxLength": 32768,
+          "description": "Inline source code (max 32 KiB) executed with JSON input on stdin and JSON/text output on stdout."
         },
         "timeout_seconds": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 1,
-          "maximum": 120,
-          "description": "Per-invocation wall-clock timeout in seconds (default 15)."
+          "maximum": 60,
+          "description": "Per-invocation wall-clock timeout in seconds (1..=60, default 15)."
         },
         "memory_mb": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 32,
-          "maximum": 16384,
-          "description": "Per-invocation cgroup memory limit in MiB (bounded by node lambda-max-memory-mib)."
+          "maximum": 65536,
+          "description": "Per-invocation cgroup memory limit in MiB (min 32 for sh/python/node, min 256 for rust; default node cap 12,288, hard ceiling 65,536 via lambda-max-memory-mib)."
         },
         "description": {
           "type": "string",
@@ -418,7 +430,7 @@
         },
         "signal_room": {
           "type": ["string", "null"],
-          "description": "Valid room name ('general', 'engineering', 'research', or '<channel>/<chat_id>') whose latest 16 posts are injected into PreTurnInput.signals."
+          "description": "Valid room name ('general', 'engineering', 'research', or '<channel>/<chat_id>') whose latest 8 posts are injected into PreTurnInput.signals."
         }
       }
     },
@@ -447,9 +459,67 @@
     },
     "BotSpec": {
       "type": "object",
-      "description": "Scheduled persistent bot specification. Specify exactly one of every_minutes or daily_at.",
+      "description": "Scheduled persistent bot specification. Specify exactly one of every_minutes or daily_at; pair window_start with window_end; utc_offset_minutes requires daily_at or an active window.",
       "additionalProperties": false,
       "required": ["key", "title", "objective"],
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": ["every_minutes"],
+              "properties": {
+                "every_minutes": { "type": "integer" },
+                "daily_at": { "type": "null" }
+              }
+            },
+            {
+              "required": ["daily_at"],
+              "properties": {
+                "daily_at": { "type": "string" },
+                "every_minutes": { "type": "null" }
+              }
+            }
+          ]
+        },
+        {
+          "if": {
+            "required": ["window_start"],
+            "properties": { "window_start": { "type": "string" } }
+          },
+          "then": {
+            "required": ["window_end"],
+            "properties": { "window_end": { "type": "string" } }
+          }
+        },
+        {
+          "if": {
+            "required": ["window_end"],
+            "properties": { "window_end": { "type": "string" } }
+          },
+          "then": {
+            "required": ["window_start"],
+            "properties": { "window_start": { "type": "string" } }
+          }
+        },
+        {
+          "if": {
+            "required": ["utc_offset_minutes"],
+            "properties": { "utc_offset_minutes": { "type": "integer" } }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": ["daily_at"],
+                "properties": { "daily_at": { "type": "string" } }
+              },
+              {
+                "required": ["window_start"],
+                "properties": { "window_start": { "type": "string" } }
+              }
+            ]
+          }
+        }
+      ],
       "properties": {
         "key": {
           "type": "string",
@@ -461,8 +531,8 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 48,
-          "description": "Human-readable bot title."
+          "maxLength": 32,
+          "description": "Human-readable bot title (max 32 characters)."
         },
         "objective": {
           "type": "string",
@@ -537,6 +607,23 @@
       }
     }
   },
+  "x-contracts": [
+    {
+      "title": "pre_turn hook contract (stdin -> stdout)",
+      "summary": "Input JSON includes chat_id, run_id, attempt_index, objective, current_model, role, persona, parent_model, team_models[] (up to 16), lenses[], is_bot, retry_count, unix_seconds, local_hour, local_minute, available_models[], usage (unknown, window_1h_tokens, window_24h_tokens), and signals[] (latest 8 posts from defaults.signal_room).",
+      "snippet": "{\n  \"model\": \"claude:sonnet\",\n  \"note\": \"Optional context prepended to the turn (max 4,000 chars)\",\n  \"skip_reason\": null,\n  \"defer_seconds\": 120,\n  \"defer_reason\": \"Hold turn in Queued without burning a tick\"\n}"
+    },
+    {
+      "title": "post_turn hook contract (stdin -> stdout)",
+      "summary": "Receives chat_id, run_id, ok, status, elapsed_ms, model, reply_preview, input_tokens, cached_input_tokens, and output_tokens; returns optional metrics (up to 32 finite numeric entries) and note.",
+      "snippet": "{\n  \"metrics\": { \"score\": 1.0 },\n  \"note\": \"Optional turn summary note\"\n}"
+    },
+    {
+      "title": "Host-brokered lambda HTTP(S) mailbox",
+      "summary": "Containers with allowed_origins remain --network none with --read-only rootfs. Write one newline-terminated JSON request to $CONTROL_HTTP_REQ_FILE (/run/control-http/req.json, kernel-bounded by RLIMIT_FSIZE) and read the host response from read-only $CONTROL_HTTP_RES_DIR/res-<id>.json (/run/control-http/res). Hard limits: 16 requests/run, 1 MiB request body, 2 MiB response body, 3 redirects, public unicast DNS only, exact-origin vault headers stripped on cross-origin redirects.",
+      "snippet": "# Request written to /run/control-http/req.json (newline-terminated)\n{\"id\":\"1\",\"method\":\"POST\",\"url\":\"https://api.example.com/v1/ocr\",\"headers\":{},\"body\":\"...\"}\n\n# Response written atomically by host to /run/control-http/res/res-1.json\n{\"ok\":true,\"status\":200,\"url\":\"https://api.example.com/v1/ocr\",\"headers\":{},\"body\":\"...\",\"truncated\":false}"
+    }
+  ],
   "examples": [
     {
       "lambdas": [

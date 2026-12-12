@@ -545,6 +545,66 @@ fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_card(
+    out: &mut String,
+    anchor: &str,
+    name: &str,
+    badges: &[(&'static str, String)],
+    description: &str,
+    cli_hint: Option<&str>,
+    schema: &Value,
+    open: bool,
+) {
+    out.push_str("<details class=\"tool-card\" id=\"");
+    push_escaped(out, anchor);
+    if open {
+        out.push_str("\" open>");
+    } else {
+        out.push_str("\">");
+    }
+    out.push_str("<summary><span class=\"tool-head\"><code class=\"tool-name\">");
+    push_escaped(out, name);
+    out.push_str("</code><span class=\"tool-badges\">");
+    for (kind, label) in badges {
+        out.push_str("<span class=\"badge badge-");
+        push_escaped(out, kind);
+        out.push_str("\">");
+        push_escaped(out, label);
+        out.push_str("</span>");
+    }
+    out.push_str("</span></span>");
+    if !description.is_empty() {
+        out.push_str("<span class=\"tool-summary\">");
+        push_escaped(out, &short_summary(description));
+        out.push_str("</span>");
+    }
+    out.push_str("</summary><div class=\"tool-body\">");
+    if !description.is_empty() {
+        out.push_str("<p>");
+        push_escaped(out, description);
+        out.push_str("</p>");
+    }
+    if let Some(cli) = cli_hint {
+        out.push_str("<p class=\"tool-cli\">CLI: <code>");
+        push_escaped(out, cli);
+        out.push_str("</code> · <a href=\"#");
+        push_escaped(out, anchor);
+        out.push_str("\">#link</a></p>");
+    } else {
+        out.push_str("<p class=\"tool-cli\"><a href=\"#");
+        push_escaped(out, anchor);
+        out.push_str("\">#link</a></p>");
+    }
+    if schema.get("properties").is_some() {
+        render_param_table(out, schema);
+    }
+    let pretty_schema = serde_json::to_string_pretty(&canonicalize_json(schema)).expect("schema serializes");
+    out.push_str("<details class=\"schema-raw\"><summary>JSON Schema</summary><pre><code>");
+    push_escaped(out, &pretty_schema);
+    out.push_str("</code></pre></details></div></details>\n");
+}
+
 fn render_surface_section(
     out: &mut String,
     section_id: &str,
@@ -595,40 +655,16 @@ fn render_surface_section(
         push_escaped(out, family);
         out.push_str("</h3>\n");
         for tool in group {
-            out.push_str("<details class=\"tool-card\" id=\"");
-            push_escaped(out, &tool.anchor);
-            out.push_str("\"><summary><span class=\"tool-head\"><code class=\"tool-name\">");
-            push_escaped(out, &tool.name);
-            out.push_str("</code><span class=\"tool-badges\">");
-            for (kind, label) in &tool.badges {
-                out.push_str("<span class=\"badge badge-");
-                push_escaped(out, kind);
-                out.push_str("\">");
-                push_escaped(out, label);
-                out.push_str("</span>");
-            }
-            out.push_str("</span></span><span class=\"tool-summary\">");
-            push_escaped(out, &short_summary(&tool.description));
-            out.push_str("</span></summary><div class=\"tool-body\"><p>");
-            push_escaped(out, &tool.description);
-            out.push_str("</p>");
-            if let Some(cli) = &tool.cli_hint {
-                out.push_str("<p class=\"tool-cli\">CLI: <code>");
-                push_escaped(out, cli);
-                out.push_str("</code> · <a href=\"#");
-                push_escaped(out, &tool.anchor);
-                out.push_str("\">#link</a></p>");
-            } else {
-                out.push_str("<p class=\"tool-cli\"><a href=\"#");
-                push_escaped(out, &tool.anchor);
-                out.push_str("\">#link</a></p>");
-            }
-            render_param_table(out, &tool.schema);
-            let pretty_schema =
-                serde_json::to_string_pretty(&canonicalize_json(&tool.schema)).expect("tool schema serializes");
-            out.push_str("<details class=\"schema-raw\"><summary>JSON Schema</summary><pre><code>");
-            push_escaped(out, &pretty_schema);
-            out.push_str("</code></pre></details></div></details>\n");
+            render_card(
+                out,
+                &tool.anchor,
+                &tool.name,
+                &tool.badges,
+                &tool.description,
+                tool.cli_hint.as_deref(),
+                &tool.schema,
+                false,
+            );
         }
     }
     out.push_str("</section>\n");
@@ -944,69 +980,39 @@ fn render_factory_spec_html(schema: &Value) -> io::Result<String> {
         let def = &defs[name];
         let anchor = anchor_id("def", name);
         let desc = def["description"].as_str().unwrap_or("");
-        let kind = schema_type(def);
-        let is_open = matches!(name, "LambdaSpec" | "BotSpec");
-        out.push_str("      <details class=\"tool-card\" id=\"");
-        push_escaped(&mut out, &anchor);
-        if is_open {
-            out.push_str("\" open>\n");
-        } else {
-            out.push_str("\">\n");
-        }
-        out.push_str("        <summary><div class=\"tool-head\"><span class=\"tool-name\">");
-        push_escaped(&mut out, name);
-        out.push_str("</span><span class=\"tool-badges\"><span class=\"badge badge-accent\">");
-        push_escaped(&mut out, &kind);
-        out.push_str("</span>");
+        let mut badges = vec![("accent", schema_type(def))];
         if name == "SecretHeader" {
-            out.push_str("<span class=\"badge badge-warn\">operator-only</span>");
+            badges.push(("warn", "operator-only".to_owned()));
         }
         if def.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
-            out.push_str("<span class=\"badge badge-read\">strict</span>");
+            badges.push(("read", "strict".to_owned()));
         }
-        out.push_str("</span></div>");
-        if !desc.is_empty() {
-            out.push_str("<span class=\"tool-summary\">");
-            push_escaped(&mut out, &short_summary(desc));
-            out.push_str("</span>");
-        }
-        out.push_str("</summary>\n        <div class=\"tool-body\">\n");
-        if !desc.is_empty() {
-            out.push_str("          <p>");
-            push_escaped(&mut out, desc);
-            out.push_str("</p>\n");
-        }
-        if def.get("properties").is_some() {
-            render_param_table(&mut out, def);
-        }
-        let raw_json = serde_json::to_string_pretty(def).map_err(io::Error::other)?;
-        out.push_str("          <details class=\"schema-raw\"><summary>Raw JSON Schema</summary><pre><code>");
-        push_escaped(&mut out, &raw_json);
-        out.push_str("</code></pre></details>\n        </div>\n      </details>\n");
+        let is_open = matches!(name, "LambdaSpec" | "BotSpec");
+        render_card(&mut out, &anchor, name, &badges, desc, None, def, is_open);
     }
 
     out.push_str(concat!(
         "    </section>\n",
         "    <section id=\"contracts\" aria-labelledby=\"contracts-title\">\n",
-        "      <p class=\"eyebrow\">Runtime contracts</p>\n",
+        "      <p class=\"eyebrow\">Runtime contracts (from factory.schema.json)</p>\n",
         "      <h2 id=\"contracts-title\">Turn hooks and host-brokered HTTP</h2>\n",
-        "      <h3>pre_turn hook contract (stdin → stdout)</h3>\n",
-        "      <p>Input JSON includes <code>chat_id</code>, <code>run_id</code>, <code>attempt_index</code>, <code>objective</code>, <code>current_model</code>, <code>role</code>, <code>persona</code>, <code>parent_model</code>, <code>team_models[]</code>, <code>lenses[]</code>, <code>is_bot</code>, <code>retry_count</code>, <code>unix_seconds</code>, <code>local_hour</code>, <code>local_minute</code>, <code>available_models[]</code>, <code>usage</code> (<code>unknown</code>, <code>window_1h_tokens</code>, <code>window_24h_tokens</code>), and <code>signals[]</code> from <code>defaults.signal_room</code>.</p>\n",
-        "      <pre><code>{\n",
-        "  \"model\": \"claude:sonnet\",\n",
-        "  \"note\": \"Optional context prepended to the turn (max 4,000 chars)\",\n",
-        "  \"skip_reason\": null,\n",
-        "  \"defer_seconds\": 120,\n",
-        "  \"defer_reason\": \"Hold turn in Queued without burning a tick\"\n",
-        "}</code></pre>\n",
-        "      <h3>post_turn hook contract (stdin → stdout)</h3>\n",
-        "      <p>Receives turn status, timing, model, reply preview, and token counts; returns optional <code>{\"metrics\": {\"score\": 1.0}, \"note\": \"...\"}</code> (up to 32 finite numeric metrics).</p>\n",
-        "      <h3>Host-brokered lambda HTTP(S) mailbox</h3>\n",
-        "      <p>Containers with <code>allowed_origins</code> stay <code>--network none</code> with <code>--read-only</code> rootfs. Write one newline-terminated JSON request to <code>$CONTROL_HTTP_REQ_FILE</code> (<code>/run/control-http/req.json</code>, kernel-bounded by <code>RLIMIT_FSIZE</code>) and read the host response from read-only <code>$CONTROL_HTTP_RES_DIR/res-&lt;id&gt;.json</code> (<code>/run/control-http/res</code>). Hard caps: 16 requests/run, 1 MiB request body, 2 MiB response body, 3 redirects, public unicast DNS only, exact-origin vault headers stripped on cross-origin redirects.</p>\n",
-        "      <pre><code># Request written to /run/control-http/req.json (newline-terminated)\n",
-        "{\"id\":\"1\",\"method\":\"POST\",\"url\":\"https://api.example.com/v1/ocr\",\"headers\":{},\"body\":\"...\"}\n\n",
-        "# Response written atomically by host to /run/control-http/res/res-1.json\n",
-        "{\"ok\":true,\"status\":200,\"url\":\"https://api.example.com/v1/ocr\",\"headers\":{},\"body\":\"...\",\"truncated\":false}</code></pre>\n",
+    ));
+    let contracts = schema["x-contracts"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("factory.schema.json missing x-contracts array"))?;
+    for contract in contracts {
+        let title = contract["title"].as_str().unwrap_or_default();
+        let summary = contract["summary"].as_str().unwrap_or_default();
+        let snippet = contract["snippet"].as_str().unwrap_or_default();
+        out.push_str("      <h3>");
+        push_escaped(&mut out, title);
+        out.push_str("</h3>\n      <p>");
+        push_escaped(&mut out, summary);
+        out.push_str("</p>\n      <pre><code>");
+        push_escaped(&mut out, snippet);
+        out.push_str("</code></pre>\n");
+    }
+    out.push_str(concat!(
         "    </section>\n",
         "    <section id=\"examples\" aria-labelledby=\"examples-title\">\n",
         "      <p class=\"eyebrow\">Test-verified examples from factory.schema.json</p>\n",

@@ -444,32 +444,160 @@ fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval(
 
 #[test]
 fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
+    use std::collections::BTreeSet;
+
     let raw = include_str!("../../docs/factory.schema.json");
     let schema: Value = serde_json::from_str(raw).expect("valid factory.schema.json");
     assert_eq!(schema["x-spec"], "control-factory/v1");
-    let props = schema["properties"].as_object().expect("root properties");
-    let expected_keys: std::collections::BTreeSet<&str> =
-        ["lambdas", "policy", "policy_bounds", "defaults", "rooms", "bots"]
-            .into_iter()
+
+    let assert_keys = |obj: &Value, expected: &[&str], label: &str| {
+        let actual: BTreeSet<&str> = obj
+            .as_object()
+            .unwrap_or_else(|| panic!("{label} missing properties object"))
+            .keys()
+            .map(String::as_str)
             .collect();
-    let actual_keys: std::collections::BTreeSet<&str> = props.keys().map(String::as_str).collect();
-    assert_eq!(actual_keys, expected_keys);
+        let want: BTreeSet<&str> = expected.iter().copied().collect();
+        assert_eq!(actual, want, "schema property mismatch for {label}");
+    };
 
-    let examples = schema["examples"].as_array().expect("examples array");
-    assert!(examples.len() >= 2);
+    assert_keys(
+        &schema["properties"],
+        &["lambdas", "policy", "policy_bounds", "defaults", "rooms", "bots"],
+        "Blueprint",
+    );
+    assert_eq!(schema["dependentRequired"]["policy_bounds"], json!(["policy"]));
 
-    let state = State::default();
-    // Example 0: full operator factory (includes secret_headers, Tier A policy + bounds, defaults, rooms, bots).
-    let op_blueprint: Blueprint =
-        serde_json::from_value(examples[0].clone()).expect("operator example deserializes into Blueprint");
-    validate_blueprint_for(&state, &op_blueprint, true).expect("operator example validates");
-    assert!(
-        validate_blueprint_for(&state, &op_blueprint, false).is_err(),
-        "operator example with secret_headers must fail worker validation"
+    let defs = &schema["$defs"];
+    assert_keys(
+        &defs["LambdaSpec"]["properties"],
+        &[
+            "name",
+            "runtime",
+            "code",
+            "timeout_seconds",
+            "memory_mb",
+            "description",
+            "allowed_origins",
+            "secret_headers",
+        ],
+        "LambdaSpec",
+    );
+    assert_keys(
+        &defs["SecretHeader"]["properties"],
+        &["origin", "header", "secret", "prefix"],
+        "SecretHeader",
+    );
+    assert_keys(
+        &defs["DefaultsSpec"]["properties"],
+        &["pre_turn", "post_turn", "signal_room"],
+        "DefaultsSpec",
+    );
+    assert_keys(&defs["RoomSpec"]["properties"], &["name", "notice"], "RoomSpec");
+    assert_keys(
+        &defs["BotSpec"]["properties"],
+        &[
+            "key",
+            "title",
+            "objective",
+            "context",
+            "every_minutes",
+            "daily_at",
+            "utc_offset_minutes",
+            "window_start",
+            "window_end",
+            "model",
+            "pre_turn",
+            "post_turn",
+            "genes",
+            "room",
+            "priority",
+            "surface_threshold",
+        ],
+        "BotSpec",
+    );
+    assert_keys(
+        &defs["SafetyBounds"]["properties"],
+        &[
+            "hard_overflow_pct",
+            "min_compact_cooldown",
+            "min_pinned_turns",
+            "low_budget_pct",
+            "max_stop_refusals",
+        ],
+        "SafetyBounds",
+    );
+    assert_keys(
+        &defs["PolicyBundle"]["properties"],
+        &[
+            "should_compact",
+            "compact_action",
+            "choose_effort",
+            "choose_provider",
+            "stop_check",
+        ],
+        "PolicyBundle",
     );
 
-    // Example 1: worker-proposable factory (no secret_headers).
-    let worker_blueprint: Blueprint =
-        serde_json::from_value(examples[1].clone()).expect("worker example deserializes into Blueprint");
-    validate_blueprint_for(&state, &worker_blueprint, false).expect("worker example validates");
+    // Check exact numeric bounds match compiled Rust validation constants.
+    let lambda_props = &defs["LambdaSpec"]["properties"];
+    assert_eq!(lambda_props["name"]["pattern"], "^[a-z][a-z0-9_-]{0,63}$");
+    assert_eq!(lambda_props["code"]["maxLength"], crate::lambdas::MAX_CODE_BYTES);
+    assert_eq!(
+        lambda_props["timeout_seconds"]["minimum"],
+        crate::lambdas::MIN_LAMBDA_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        lambda_props["timeout_seconds"]["maximum"],
+        crate::lambdas::MAX_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        lambda_props["memory_mb"]["minimum"],
+        crate::lambdas::MIN_SCRIPT_LAMBDA_MEMORY_MB
+    );
+    assert_eq!(lambda_props["memory_mb"]["maximum"], crate::lambdas::MAX_MEMORY_MB);
+    assert_eq!(
+        defs["LambdaSpec"]["then"]["properties"]["memory_mb"]["minimum"],
+        control_program::MIN_RUST_LAMBDA_MEMORY_MB
+    );
+    assert_eq!(
+        lambda_props["description"]["maxLength"],
+        crate::hooks::MAX_DESCRIPTION_CHARS
+    );
+    assert_eq!(
+        lambda_props["allowed_origins"]["maxItems"],
+        crate::lambdas::MAX_ALLOWED_ORIGINS
+    );
+    assert_eq!(
+        lambda_props["secret_headers"]["maxItems"],
+        crate::lambdas::MAX_SECRET_HEADERS
+    );
+    assert_eq!(
+        defs["BotSpec"]["properties"]["title"]["maxLength"],
+        crate::callsigns::MAX_NAME
+    );
+    assert!(defs["BotSpec"]["allOf"].as_array().is_some_and(|a| a.len() == 4));
+    assert!(
+        defs["DefaultsSpec"]["properties"]["signal_room"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("latest {} posts", crate::hooks::MAX_SIGNAL_POSTS))
+    );
+
+    // Deserialize and validate every embedded example against Blueprint & validate_blueprint_for.
+    let examples = schema["examples"].as_array().expect("examples array");
+    assert!(examples.len() >= 2);
+    let state = State::default();
+    for (idx, example) in examples.iter().enumerate() {
+        let blueprint: Blueprint = serde_json::from_value(example.clone())
+            .unwrap_or_else(|err| panic!("example[{idx}] failed Blueprint deserialization: {err}"));
+        validate_blueprint_for(&state, &blueprint, true)
+            .unwrap_or_else(|err| panic!("example[{idx}] failed operator validation: {err}"));
+        let has_secrets = blueprint.lambdas.iter().any(|l| !l.secret_headers.is_empty());
+        assert_eq!(
+            validate_blueprint_for(&state, &blueprint, false).is_ok(),
+            !has_secrets,
+            "example[{idx}] worker validation mismatch (has_secrets={has_secrets})"
+        );
+    }
 }

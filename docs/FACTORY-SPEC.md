@@ -61,7 +61,7 @@ Control invokes it before calling the model with JSON on `stdin`:
 - `lenses[]`, `is_bot`, `retry_count`, `unix_seconds`, `local_hour`, `local_minute`
 - `available_models[]` (`{ backend, account, model, cooling, default, agent_usable }`)
 - `usage` (`{ unknown, window_1h_tokens, window_24h_tokens }`)
-- `signals[]` (latest 16 posts from `defaults.signal_room`, with parsed `json` when valid)
+- `signals[]` (latest 8 posts from `defaults.signal_room`, with parsed `json` when valid)
 
 Optional JSON decision on `stdout`:
 
@@ -117,6 +117,9 @@ control gate decide factory PROPOSAL_ID deny
 
 ## Schema verification
 
-`src/factory/tests.rs` verifies `docs/factory.schema.json` directly against
-Control's compiled `Blueprint` serde types and validates every embedded example
-in both operator and worker modes on every `cargo test` run.
+`src/factory/tests.rs` checks `docs/factory.schema.json` against the compiled
+Rust field sets and validation constants (lambda code/timeout/memory/name
+bounds, bot title cap, origin/header/signal limits) and deserializes and
+validates every embedded example in `examples[]` through `Blueprint` and
+`validate_blueprint_for` (verifying that examples containing `secret_headers`
+validate for operators and fail closed for workers).
