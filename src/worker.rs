@@ -129,6 +129,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
     let execution_failed = failed.clone();
     let (watcher, verdicts) = watch_engine(state.clone(), isolation, spawner);
     let runs = spawner.clone();
+    let lambda_spawner = spawner.clone();
     let dispatcher = spawner
         .spawn(Kind::Service, None, move || {
             let mut workers = RunningWorkers {
@@ -170,6 +171,9 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                     for import in crate::projects::start_deferred(&state, crate::storage::submit) {
                         let _ = runs.run(import);
                     }
+                    for lambda_job in crate::programs::launch_pending_lambdas(&state, &lambda_spawner) {
+                        let _ = runs.run(lambda_job);
+                    }
                 }
                 if triggered {
                     crate::providers::accounts::refresh(&state);
@@ -185,11 +189,12 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                             if crate::history::emit(s, |s| stage.save(s)).is_err() {
                                 s.runtime.notice = "Could not record deliveries; they will be retried.".into();
                             }
-                            let reconciles: [Reconcile; 4] = [
+                            let reconciles: [Reconcile; 5] = [
                                 |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
                                 |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
                                 |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
                                 crate::bots::reconcile_staged,
+                                |s, stage| crate::programs::reconcile(s, |s| stage.save(s)),
                             ];
                             if reconcile_at_capacity(s, stage, workers.handles.len(), reconciles) {
                                 return Pass::Idle;
@@ -1062,7 +1067,12 @@ pub(crate) fn checkpoint_next(
 }
 /// One reconcile of the dispatcher pass, saving through the pass's stage.
 type Reconcile = fn(&mut State, &mut Stage<'_>) -> Result<(), &'static str>;
-fn reconcile_at_capacity(state: &mut State, stage: &mut Stage<'_>, running: usize, reconciles: [Reconcile; 4]) -> bool {
+fn reconcile_at_capacity<const N: usize>(
+    state: &mut State,
+    stage: &mut Stage<'_>,
+    running: usize,
+    reconciles: [Reconcile; N],
+) -> bool {
     for reconcile in reconciles {
         if let Err(message) = reconcile(state, stage) {
             state.runtime.notice = message.into();

@@ -259,6 +259,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
             print_json(&result)
         }
         Some("factory") => run_factory_command(&global, tail),
+        Some("program") => {
+            let (tool, arguments) = parse_program_command(tail)?;
+            let result = global.connect()?.tool(tool, arguments)?;
+            print_json(&result)
+        }
         Some("--help" | "help") => {
             print_help();
             Ok(())
@@ -575,6 +580,98 @@ fn parse_factory_command(args: &[String]) -> io::Result<FactoryCommand<'_>> {
                 }
             }
             Ok(FactoryCommand::Graph { search })
+        }
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
+fn parse_program_command(args: &[String]) -> io::Result<(&'static str, Value)> {
+    const USAGE: &str = "Usage: control program submit FILE [--dry-run] | status [ID] | cancel ID [--node NODE] | splice ID SLOT FILE | signal ID NODE [--payload JSON] | remove ID";
+    match args.first().map(String::as_str) {
+        Some("submit") => {
+            let mut file: Option<&str> = None;
+            let mut dry_run = false;
+            for arg in &args[1..] {
+                if arg == "--dry-run" {
+                    dry_run = true;
+                } else if !arg.starts_with('-') && file.is_none() {
+                    file = Some(arg.as_str());
+                } else {
+                    return Err(io::Error::other(USAGE));
+                }
+            }
+            let file = file.ok_or_else(|| io::Error::other(USAGE))?;
+            let bytes = control_config::read_regular(std::path::Path::new(file), 256 * 1024, false)
+                .map_err(|err| io::Error::other(format!("Could not read program file '{file}': {err}")))?;
+            let program: Value = serde_json::from_slice(&bytes)
+                .map_err(|err| io::Error::other(format!("Invalid program JSON: {err}")))?;
+            Ok((
+                "control_program_submit",
+                json!({"program": program, "dry_run": dry_run}),
+            ))
+        }
+        Some("status") => match args.get(1) {
+            None => Ok(("control_program_status", json!({}))),
+            Some(id) if args.len() == 2 => Ok(("control_program_status", json!({"id": id}))),
+            _ => Err(io::Error::other(USAGE)),
+        },
+        Some("cancel") => {
+            let id = args.get(1).ok_or_else(|| io::Error::other(USAGE))?;
+            let mut body = json!({"id": id, "action": "cancel"});
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--node" {
+                    let node = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                    body["node"] = json!(node);
+                    i += 2;
+                } else {
+                    return Err(io::Error::other(USAGE));
+                }
+            }
+            Ok(("control_program_control", body))
+        }
+        Some("splice") => {
+            let id = args.get(1).ok_or_else(|| io::Error::other(USAGE))?;
+            let slot = args.get(2).ok_or_else(|| io::Error::other(USAGE))?;
+            let file = args.get(3).ok_or_else(|| io::Error::other(USAGE))?;
+            if args.len() != 4 {
+                return Err(io::Error::other(USAGE));
+            }
+            let bytes = control_config::read_regular(std::path::Path::new(file), 256 * 1024, false)
+                .map_err(|err| io::Error::other(format!("Could not read splice subprogram '{file}': {err}")))?;
+            let subprogram: Value = serde_json::from_slice(&bytes)
+                .map_err(|err| io::Error::other(format!("Invalid splice subprogram JSON: {err}")))?;
+            Ok((
+                "control_program_control",
+                json!({"id": id, "action": "splice", "slot": slot, "subprogram": subprogram}),
+            ))
+        }
+        Some("signal") => {
+            let id = args.get(1).ok_or_else(|| io::Error::other(USAGE))?;
+            let node = args.get(2).ok_or_else(|| io::Error::other(USAGE))?;
+            let mut payload = Value::Null;
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "--payload" {
+                    let raw = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+                    payload = serde_json::from_str(raw)
+                        .map_err(|err| io::Error::other(format!("Invalid --payload JSON: {err}")))?;
+                    i += 2;
+                } else {
+                    return Err(io::Error::other(USAGE));
+                }
+            }
+            Ok((
+                "control_program_control",
+                json!({"id": id, "action": "signal", "node": node, "payload": payload}),
+            ))
+        }
+        Some("remove") => {
+            let id = args.get(1).ok_or_else(|| io::Error::other(USAGE))?;
+            if args.len() != 2 {
+                return Err(io::Error::other(USAGE));
+            }
+            Ok(("control_program_control", json!({"id": id, "action": "remove"})))
         }
         _ => Err(io::Error::other(USAGE)),
     }
@@ -1756,6 +1853,7 @@ tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canon
 tools [--json]: shorthand for control tool --list [--json]\n\
 apply PATH [--dry-run] [--prune]: plan or apply a factory JSON file or directory bundle (inlines code_file/policy_file)\n\
 factory export [--out FILE | --dir DIR] | destroy PATH [--dry-run] | graph [--search QUERY]: export, tear down, or inspect a factory\n\
+program submit FILE [--dry-run] | status [ID] | cancel ID [--node NODE] | splice ID SLOT FILE | signal ID NODE [--payload JSON] | remove ID: run and inspect typed port-graph workflows\n\
 lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]: run an ephemeral offline lambda\n\
 policy show | set FILE [--bounds FILE] | clear: inspect or install a verified Control eBPF harness policy\n\
 hooks list | set-lambda NAME ... | remove-lambda NAME | defaults [--pre NAME|none] [--post NAME|none] [--signal-room ROOM|none] | bind CHAT_ID [--pre NAME|none] [--post NAME|none]: manage named hook lambdas, node defaults and per-chat bindings\n\

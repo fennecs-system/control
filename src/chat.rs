@@ -2365,6 +2365,8 @@ pub(crate) struct Checkpoint {
     web_grants: Part<Vec<crate::web_access::Grant>>,
     /// Shared, not copied: policy and named hook lambda mutations roll back atomically.
     hooks: Part<crate::hooks::Registry>,
+    /// Shared, not copied: typed port-graph workflow programs roll back atomically.
+    programs: Part<crate::programs::Programs>,
     /// Only when the command may change bots (`changes_bots`): a clone of
     /// every bot's state is the costliest part of a capture.
     bots: Option<crate::bots::Bots>,
@@ -2405,6 +2407,7 @@ impl Checkpoint {
             grants: state.grants.clone(),
             web_grants: state.web_grants.clone(),
             hooks: state.hooks.clone(),
+            programs: state.programs.clone(),
             bots: bots.then(|| (*state.bots).clone()),
             mailbox_origins: state
                 .runtime
@@ -2444,6 +2447,7 @@ impl Checkpoint {
         state.grants = self.grants;
         state.web_grants = self.web_grants;
         state.hooks = self.hooks;
+        state.programs = self.programs;
         if let Some(bots) = self.bots {
             *state.bots = bots;
         }
