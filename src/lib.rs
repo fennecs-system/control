@@ -94,6 +94,7 @@ mod ports;
 mod posts;
 mod previews;
 mod process_tree;
+mod programs;
 mod projects;
 mod provider_sign_in;
 mod providers;

@@ -523,6 +523,10 @@ fn tool_change(
         crate::factory::apply(state, arguments, tx)
     } else if name == "control_factory_destroy" {
         crate::factory::destroy(state, arguments, tx)
+    } else if name == "control_program_submit" {
+        crate::programs::submit(state, arguments, tx)
+    } else if name == "control_program_control" {
+        crate::programs::control(state, arguments, tx)
     } else {
         chat::tool_queued(state, name, arguments, tx)
     }

@@ -667,3 +667,35 @@ fn factory_and_apply_cli_parsers_support_bundles_prune_export_and_destroy() {
     );
     assert!(parse_factory_command(&words(&["destroy"])).is_err());
 }
+
+#[test]
+fn program_cli_parser_maps_status_cancel_signal_and_remove() {
+    assert_eq!(
+        parse_program_command(&words(&["status"])).unwrap(),
+        ("control_program_status", json!({}))
+    );
+    assert_eq!(
+        parse_program_command(&words(&["status", "wf-1"])).unwrap(),
+        ("control_program_status", json!({"id": "wf-1"}))
+    );
+    assert_eq!(
+        parse_program_command(&words(&["cancel", "wf-1", "--node", "step-a"])).unwrap(),
+        (
+            "control_program_control",
+            json!({"id": "wf-1", "action": "cancel", "node": "step-a"})
+        )
+    );
+    assert_eq!(
+        parse_program_command(&words(&["signal", "wf-1", "watch", "--payload", r#"{"ok":true}"#])).unwrap(),
+        (
+            "control_program_control",
+            json!({"id": "wf-1", "action": "signal", "node": "watch", "payload": {"ok": true}})
+        )
+    );
+    assert_eq!(
+        parse_program_command(&words(&["remove", "wf-1"])).unwrap(),
+        ("control_program_control", json!({"id": "wf-1", "action": "remove"}))
+    );
+    assert!(parse_program_command(&words(&["submit"])).is_err());
+    assert!(parse_program_command(&words(&["remove"])).is_err());
+}

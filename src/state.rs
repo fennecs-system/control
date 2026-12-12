@@ -47,6 +47,9 @@ pub(crate) struct State {
     /// Agent-proposed declarative factory blueprints waiting for operator approval.
     #[serde(default, skip_serializing_if = "is_empty")]
     pub(crate) factory_proposals: Part<Vec<crate::factory::Proposal>>,
+    /// Durable typed port-graph workflow programs (`crates/program`).
+    #[serde(default, skip_serializing_if = "no_programs")]
+    pub(crate) programs: Part<crate::programs::Programs>,
 }
 
 /// Legacy `saved` flag (historical `bool`) or unix timestamp (`u64`) read
@@ -87,6 +90,7 @@ struct StateWire {
     auto_decisions: Part<Vec<auto_approval::Record>>,
     hooks: Part<crate::hooks::Registry>,
     factory_proposals: Part<Vec<crate::factory::Proposal>>,
+    programs: Part<crate::programs::Programs>,
     note: Option<String>,
     saved: Option<LegacySaved>,
 }
@@ -132,6 +136,7 @@ impl From<StateWire> for State {
             auto_decisions: wire.auto_decisions,
             hooks: wire.hooks,
             factory_proposals: wire.factory_proposals,
+            programs: wire.programs,
         }
     }
 }
@@ -143,6 +148,9 @@ fn no_grants(grants: &Part<crate::grants::Records>) -> bool {
 }
 fn no_hooks(hooks: &Part<crate::hooks::Registry>) -> bool {
     hooks.is_empty()
+}
+fn no_programs(programs: &Part<crate::programs::Programs>) -> bool {
+    programs.is_empty()
 }
 impl State {
     pub(crate) fn initial() -> Self {
