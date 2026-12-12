@@ -566,7 +566,8 @@ impl Task {
                 every_minutes: None,
                 daily_at: None,
                 cron: Some(expr.as_str().to_owned()),
-                timezone: (timezone_name != "UTC").then(|| timezone_name.clone()),
+                timezone: (timezone_name != "UTC" || self.window.is_some_and(|w| w.utc_offset_minutes != 0))
+                    .then(|| timezone_name.clone()),
                 utc_offset_minutes: self.window.map(|w| w.utc_offset_minutes).filter(|offset| *offset != 0),
                 concurrency_policy: (!concurrency.is_forbid()).then_some(*concurrency),
                 starting_deadline_seconds: *starting_deadline_seconds,

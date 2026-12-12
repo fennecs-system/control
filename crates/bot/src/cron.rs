@@ -284,11 +284,13 @@ impl CronExpr {
         // Downtime spanned >2048 occurrences: jump near `now_ms` (search back in expanding windows
         // up to 366 days) so we still find the exact latest occurrence in O(1) time.
         let windows_ms = [
-            3_600_000u64,     // 1 hour
-            86_400_000,       // 1 day
-            7 * 86_400_000,   // 1 week
-            31 * 86_400_000,  // 1 month
-            366 * 86_400_000, // 1 year
+            3_600_000u64,                                 // 1 hour
+            86_400_000,                                   // 1 day
+            7 * 86_400_000,                               // 1 week
+            31 * 86_400_000,                              // 1 month
+            366 * 86_400_000,                             // 1 year
+            4 * 366 * 86_400_000,                         // 4 years (leap cycle)
+            (MAX_SEARCH_YEARS as u64) * 366 * 86_400_000, // full 28-year Gregorian cycle
         ];
         for window in windows_ms {
             let probe = now_ms.saturating_sub(window).max(latest);
@@ -1044,12 +1046,15 @@ mod tests {
             Some(utc_ms(2026, 12, 14, 0, 0))
         );
 
-        // POSIX Julian footer rules (Jn and 0-based n) compute DST offsets accurately.
+        // POSIX Julian footer rules (both 1-based Jn and 0-based n) compute DST offsets accurately.
         let julian = parse_posix_tz("EST5EDT,J60/2,J300/2").unwrap();
+        let zero_based = parse_posix_tz("EST5EDT,59/2,299/2").unwrap();
         let jul_utc = unix_secs_from_civil(2026, 7, 1, 12, 0);
         let jan_utc = unix_secs_from_civil(2026, 1, 15, 12, 0);
         assert_eq!(julian.offset_at(jul_utc), -4 * 3600);
         assert_eq!(julian.offset_at(jan_utc), -5 * 3600);
+        assert_eq!(zero_based.offset_at(jul_utc), -4 * 3600);
+        assert_eq!(zero_based.offset_at(jan_utc), -5 * 3600);
 
         // Impossible dates rejected.
         assert!(CronExpr::parse("0 0 31 2 *").is_err());
