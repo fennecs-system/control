@@ -650,6 +650,83 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
         "serialized SecretHeader",
     );
 
+    // Verify every serialized variant of Expr (including cmp), CompactAction, ProviderChoice, and StopDecision
+    // matches an object/const branch in its $defs oneOf schema.
+    let assert_matches_one_of = |def_name: &str, samples: Vec<Value>| {
+        let branches = defs[def_name]["oneOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{def_name} missing oneOf"));
+        for sample in samples {
+            let matched = branches.iter().any(|branch| match &sample {
+                Value::String(s) => branch["const"].as_str() == Some(s.as_str()),
+                Value::Object(map) => {
+                    let Some(props) = branch["properties"].as_object() else {
+                        return false;
+                    };
+                    if !(map.len() == props.len() && map.keys().all(|k| props.contains_key(k))) {
+                        return false;
+                    }
+                    let consts_match = props.iter().all(|(k, v)| match v.get("const") {
+                        Some(c) => map.get(k) == Some(c),
+                        None => true,
+                    });
+                    let nested_match = map.iter().all(|(k, val)| {
+                        match (val.as_object(), props[k].get("properties").and_then(Value::as_object)) {
+                            (Some(inner), Some(inner_props)) => {
+                                inner.len() == inner_props.len() && inner.keys().all(|ik| inner_props.contains_key(ik))
+                            }
+                            _ => true,
+                        }
+                    });
+                    consts_match && nested_match
+                }
+                _ => false,
+            });
+            assert!(matched, "{def_name} schema missing serialized variant: {sample}");
+        }
+    };
+
+    assert_matches_one_of(
+        "Expr",
+        vec![
+            serde_json::to_value(control_policy::Expr::True).unwrap(),
+            serde_json::to_value(control_policy::Expr::False).unwrap(),
+            serde_json::to_value(control_policy::Expr::cmp("x", control_policy::CmpOp::Ge, 1)).unwrap(),
+            serde_json::to_value(control_policy::Expr::bool_field("b")).unwrap(),
+            serde_json::to_value(control_policy::Expr::and(vec![control_policy::Expr::True])).unwrap(),
+            serde_json::to_value(control_policy::Expr::or(vec![control_policy::Expr::False])).unwrap(),
+            serde_json::to_value(control_policy::Expr::negate(control_policy::Expr::True)).unwrap(),
+        ],
+    );
+    assert_matches_one_of(
+        "CompactAction",
+        vec![
+            serde_json::to_value(control_policy::CompactAction::KeepRecent { turns: 4 }).unwrap(),
+            serde_json::to_value(control_policy::CompactAction::SummarizeOlder { keep_recent: 4 }).unwrap(),
+            serde_json::to_value(control_policy::CompactAction::DropStaleArtifacts { keep_recent: 4 }).unwrap(),
+            serde_json::to_value(control_policy::CompactAction::NoOp).unwrap(),
+        ],
+    );
+    assert_matches_one_of(
+        "ProviderChoice",
+        vec![
+            serde_json::to_value(control_policy::ProviderChoice::Prefer("codex:gpt-6.1-sol".into())).unwrap(),
+            serde_json::to_value(control_policy::ProviderChoice::Fallback).unwrap(),
+            serde_json::to_value(control_policy::ProviderChoice::CheapestAvailable).unwrap(),
+            serde_json::to_value(control_policy::ProviderChoice::LowestLatency).unwrap(),
+        ],
+    );
+    assert_matches_one_of(
+        "StopDecision",
+        vec![
+            serde_json::to_value(control_policy::StopDecision::AllowStop).unwrap(),
+            serde_json::to_value(control_policy::StopDecision::Continue {
+                reason: "keep going".into(),
+            })
+            .unwrap(),
+        ],
+    );
+
     // Deserialize and validate every embedded example against Blueprint & validate_blueprint_for.
     let examples = schema["examples"].as_array().expect("examples array");
     assert!(examples.len() >= 2);
