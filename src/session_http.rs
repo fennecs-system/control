@@ -521,6 +521,8 @@ fn tool_change(
             .map_err(Into::into)
     } else if name == "control_factory_apply" {
         crate::factory::apply(state, arguments, tx)
+    } else if name == "control_factory_destroy" {
+        crate::factory::destroy(state, arguments, tx)
     } else {
         chat::tool_queued(state, name, arguments, tx)
     }
@@ -565,8 +567,22 @@ fn staged<T>(
     } else {
         None
     };
-    let targets: std::collections::HashSet<_> =
-        arguments["id"].as_str().into_iter().chain(related.as_deref()).collect();
+    let factory_targets: Vec<&str> = if matches!(name, "control_factory_apply" | "control_factory_destroy") {
+        state
+            .chats
+            .iter()
+            .filter(|c| c.scheduled_task.is_some())
+            .map(|c| c.id.as_str())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let targets: std::collections::HashSet<_> = arguments["id"]
+        .as_str()
+        .into_iter()
+        .chain(related.as_deref())
+        .chain(factory_targets)
+        .collect();
     let checkpoint = match (name, arguments["message"].as_str()) {
         ("control_chat_send", Some(text)) => chat::Checkpoint::for_send(state, &targets, text),
         _ => chat::Checkpoint::capture(state, &targets),

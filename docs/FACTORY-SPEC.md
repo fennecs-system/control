@@ -102,18 +102,44 @@ When a lambda configures `allowed_origins`, the container still runs with
 ## CLI and MCP usage
 
 ```sh
-# Preview and apply a factory blueprint as operator
-control apply factory.json --dry-run
-control apply factory.json
+# Preview, apply, or prune-reconcile a factory JSON file or repo directory bundle
+# (directories resolve factory.json / control-factory.json plus relative code_file & policy_file)
+control apply ./my-factory --dry-run
+control apply ./my-factory
+control apply ./my-factory --prune --dry-run
+
+# Export a live node into a single JSON blueprint or a git-ready directory bundle
+control factory export
+control factory export --out factory.json
+control factory export --dir ./my-factory
+
+# Plan or atomically tear down resources declared in a blueprint or bundle
+control factory destroy ./my-factory --dry-run
+control factory destroy ./my-factory
 
 # Inspect live topology (machines, belts, power, signals)
-control tool control_factory_graph '{}'
+control factory graph
 
 # Review and decide agent-proposed factories
 control gate list
 control gate decide factory PROPOSAL_ID allow
 control gate decide factory PROPOSAL_ID deny
 ```
+
+## Repo / directory bundle layout
+
+A git repository or folder can keep lambda source files and Tier A policies as regular files alongside `factory.json` (or `control-factory.json`):
+
+```text
+my-factory/
+├── factory.json        # uses "code_file": "lambdas/router.py" and "policy_file": "policy.json"
+├── policy.json
+└── lambdas/
+    ├── router.py
+    └── ingest.rs
+```
+
+`control apply` and `control factory destroy` resolve relative `code_file` and `policy_file` paths client-side (rejecting absolute paths, `..`, symlinks, and excluded paths like `.git` or `.env`) and send canonical `control-factory/v1` JSON over MCP. The server never reads host paths from blueprints.
 
 ## Schema verification
 

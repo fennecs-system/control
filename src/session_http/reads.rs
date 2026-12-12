@@ -23,7 +23,9 @@ pub(crate) enum ReadTool {
     Lookup(Lookup, String, Value),
     HistorySearch(Value),
     FactoryGraph(String),
+    FactoryExport,
     FactoryPlan(Value),
+    FactoryDestroyPlan(Value),
     AccountsList,
     BotsList,
     RoomClaims(Value),
@@ -69,7 +71,9 @@ impl ReadTool {
             "control_rooms_list" | "control_room_read" => return lookup(Lookup::Rooms),
             "control_history_search" => Self::HistorySearch(arguments.clone()),
             "control_factory_graph" => Self::FactoryGraph(arguments["search"].as_str().unwrap_or("").to_owned()),
+            "control_factory_export" => Self::FactoryExport,
             "control_factory_apply" if arguments["dry_run"] == true => Self::FactoryPlan(arguments.clone()),
+            "control_factory_destroy" if arguments["dry_run"] == true => Self::FactoryDestroyPlan(arguments.clone()),
             "control_accounts_list" => Self::AccountsList,
             "control_bots_list" => Self::BotsList,
             "control_room_claims" => Self::RoomClaims(arguments.clone()),
@@ -109,7 +113,9 @@ impl ReadTool {
             Self::FactoryGraph(search) => {
                 Viewed::FactoryGraph(crate::factory::graph_of(state, &search, crate::bots::now_ms()))
             }
+            Self::FactoryExport => Viewed::Value(crate::factory::export(state)?),
             Self::FactoryPlan(args) => Viewed::Value(crate::factory::plan_only(state, &args)?),
+            Self::FactoryDestroyPlan(args) => Viewed::Value(crate::factory::destroy_plan_only(state, &args)?),
             Self::AccountsList => Viewed::Value(crate::operator_tools::accounts_list(state)),
             Self::BotsList => Viewed::Value(crate::operator_tools::bots_list(state)),
             Self::RoomClaims(args) => Viewed::Value(crate::operator_tools::room_claims(state, &args)?),

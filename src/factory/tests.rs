@@ -463,10 +463,20 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
 
     assert_keys(
         &schema["properties"],
-        &["lambdas", "policy", "policy_bounds", "defaults", "rooms", "bots"],
+        &[
+            "lambdas",
+            "policy",
+            "policy_file",
+            "policy_bounds",
+            "defaults",
+            "rooms",
+            "bots",
+        ],
         "Blueprint",
     );
-    assert_eq!(schema["dependentRequired"]["policy_bounds"], json!(["policy"]));
+    let root_all_of = schema["allOf"].as_array().expect("root allOf");
+    assert_eq!(root_all_of[0]["not"]["required"], json!(["policy", "policy_file"]));
+    assert_eq!(root_all_of[1]["if"]["required"], json!(["policy_bounds"]));
 
     let defs = &schema["$defs"];
     assert_keys(
@@ -475,6 +485,7 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
             "name",
             "runtime",
             "code",
+            "code_file",
             "timeout_seconds",
             "memory_mb",
             "description",
@@ -482,6 +493,10 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
             "secret_headers",
         ],
         "LambdaSpec",
+    );
+    assert_eq!(
+        defs["LambdaSpec"]["oneOf"],
+        json!([{"required": ["code"]}, {"required": ["code_file"]}])
     );
     assert_keys(
         &defs["SecretHeader"]["properties"],
@@ -736,13 +751,162 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
     for (idx, example) in examples.iter().enumerate() {
         let blueprint: Blueprint = serde_json::from_value(example.clone())
             .unwrap_or_else(|err| panic!("example[{idx}] failed Blueprint deserialization: {err}"));
-        validate_blueprint_for(&state, &blueprint, true)
+        validate_blueprint_for(&state, &blueprint, true, false)
             .unwrap_or_else(|err| panic!("example[{idx}] failed operator validation: {err}"));
         let has_secrets = blueprint.lambdas.iter().any(|l| !l.secret_headers.is_empty());
         assert_eq!(
-            validate_blueprint_for(&state, &blueprint, false).is_ok(),
+            validate_blueprint_for(&state, &blueprint, false, false).is_ok(),
             !has_secrets,
             "example[{idx}] worker validation mismatch (has_secrets={has_secrets})"
         );
     }
+}
+
+#[test]
+fn factory_export_round_trips_idempotently_and_destroy_and_prune_work_atomically() {
+    let mut state = State::default();
+    let tx = crate::application::runs::Tx::at(1_700_000_000_000);
+    let bp = json!({
+        "lambdas": [
+            {
+                "name": "route_quota",
+                "runtime": "python",
+                "code": "import json\nprint(json.dumps({}))\n",
+                "timeout_seconds": 15,
+                "description": "Route by quota"
+            },
+            {
+                "name": "extra_helper",
+                "runtime": "sh",
+                "code": "echo ok\n",
+                "timeout_seconds": 10
+            }
+        ],
+        "policy": serde_json::to_value(control_policy::PolicyBundle::default_safe()).unwrap(),
+        "defaults": {
+            "pre_turn": "route_quota",
+            "signal_room": "general"
+        },
+        "rooms": [
+            {"name": "general"}
+        ],
+        "bots": [
+            {
+                "key": "news-worker",
+                "title": "News",
+                "objective": "Summarize updates",
+                "every_minutes": 30,
+                "window_start": "09:00",
+                "window_end": "17:00",
+                "utc_offset_minutes": 600,
+                "pre_turn": "route_quota",
+                "room": "general",
+                "priority": "normal",
+                "surface_threshold": 40
+            },
+            {
+                "key": "extra-bot",
+                "title": "Extra",
+                "objective": "Extra job",
+                "every_minutes": 60,
+                "pre_turn": "extra_helper"
+            }
+        ]
+    });
+
+    let (applied, _) = apply(&mut state, &json!({"blueprint": bp}), tx).unwrap();
+    assert_eq!(applied["applied"], true);
+
+    // Export live state and confirm re-planning against the same state is 100% unchanged.
+    let exported = export(&state).unwrap();
+    let re_plan = plan_only(&state, &json!({"blueprint": exported})).unwrap();
+    let actions = re_plan["actions"].as_array().unwrap();
+    assert!(!actions.is_empty());
+    assert!(
+        actions.iter().all(|a| a["action"] == "unchanged"),
+        "expected all unchanged on export round-trip, got: {actions:?}"
+    );
+
+    // Exported blueprint applies cleanly into a fresh State and reproduces identical resources.
+    let mut fresh = State::default();
+    let _ = apply(&mut fresh, &json!({"blueprint": exported}), tx).unwrap();
+    assert_eq!(export(&fresh).unwrap(), exported);
+
+    // Apply with prune=true shrinks to a subset (dropping extra-bot, extra_helper, policy, defaults).
+    let subset = json!({
+        "lambdas": [
+            {
+                "name": "route_quota",
+                "runtime": "python",
+                "code": "import json\nprint(json.dumps({}))\n",
+                "timeout_seconds": 15,
+                "description": "Route by quota"
+            }
+        ],
+        "bots": [
+            {
+                "key": "news-worker",
+                "title": "News",
+                "objective": "Summarize updates",
+                "every_minutes": 30,
+                "window_start": "09:00",
+                "window_end": "17:00",
+                "utc_offset_minutes": 600,
+                "pre_turn": "route_quota",
+                "room": "general",
+                "priority": "normal",
+                "surface_threshold": 40
+            }
+        ]
+    });
+    let prune_plan = plan_only(&state, &json!({"blueprint": subset, "prune": true})).unwrap();
+    let prune_actions = prune_plan["actions"].as_array().unwrap();
+    assert!(
+        prune_actions
+            .iter()
+            .any(|a| a["resource"] == "bot" && a["key"] == "extra-bot" && a["action"] == "prune")
+    );
+    assert!(
+        prune_actions
+            .iter()
+            .any(|a| a["resource"] == "lambda" && a["key"] == "extra_helper" && a["action"] == "delete")
+    );
+    assert!(
+        prune_actions
+            .iter()
+            .any(|a| a["resource"] == "policy" && a["action"] == "clear")
+    );
+    assert!(
+        prune_actions
+            .iter()
+            .any(|a| a["resource"] == "defaults" && a["action"] == "clear")
+    );
+
+    let _ = apply(&mut state, &json!({"blueprint": subset, "prune": true}), tx).unwrap();
+    assert!(!state.hooks.lambdas.contains_key("extra_helper"));
+    assert!(state.hooks.lambdas.contains_key("route_quota"));
+    assert!(state.hooks.policy.is_none());
+    assert!(state.hooks.default_pre_turn.is_none());
+    assert!(
+        !state
+            .chats
+            .iter()
+            .any(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == "extra-bot"))
+    );
+
+    // Destroy dry-run previews teardown without mutating state.
+    let dplan = destroy_plan_only(&state, &json!({"blueprint": subset})).unwrap();
+    assert_eq!(dplan["dry_run"], true);
+    assert!(state.hooks.lambdas.contains_key("route_quota"));
+
+    // Destroy tears down the remaining bot and lambda cleanly.
+    let (destroyed, _) = destroy(&mut state, &json!({"blueprint": subset}), tx).unwrap();
+    assert_eq!(destroyed["destroyed"], true);
+    assert!(state.hooks.lambdas.is_empty());
+    assert!(
+        !state
+            .chats
+            .iter()
+            .any(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == "news-worker"))
+    );
 }

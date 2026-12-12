@@ -2,6 +2,7 @@
 //! graph projection (`control.factory.graph` and `GET /bots/factory.json`),
 //! declarative factory blueprints (`control.factory.apply` and `control apply`),
 //! and the pan/zoom Factorio-style floor page (`GET /bots/factory`).
+pub(crate) mod bundle;
 pub(crate) use control_web::factory as svg;
 pub(crate) use control_web::factory::{Belt, Graph, Machine, Power, Signal};
 
@@ -509,82 +510,95 @@ const MAX_PENDING_PROPOSALS: usize = 16;
 const MAX_PROPOSAL_SUMMARY_CHARS: usize = 300;
 pub(crate) const PROPOSE_TOOL: &str = "control_factory_propose";
 
-#[derive(Clone, Debug, Default, Deserialize)]
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Blueprint {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) lambdas: Vec<LambdaSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) policy: Option<control_policy::PolicyBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) policy_bounds: Option<control_policy::SafetyBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) defaults: Option<DefaultsSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) rooms: Vec<RoomSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) bots: Vec<BotSpec>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LambdaSpec {
     pub(crate) name: String,
     pub(crate) runtime: crate::lambdas::Runtime,
     pub(crate) code: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) timeout_seconds: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) memory_mb: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) description: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) allowed_origins: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) secret_headers: Vec<crate::lambdas::SecretHeader>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DefaultsSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pre_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) post_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) signal_room: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RoomSpec {
     pub(crate) name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) notice: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BotSpec {
     pub(crate) key: String,
     pub(crate) title: String,
     pub(crate) objective: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) context: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) every_minutes: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) daily_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) utc_offset_minutes: Option<i16>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window_start: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window_end: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pre_turn: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) post_turn: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) genes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) room: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Priority::is_normal")]
     pub(crate) priority: Priority,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub(crate) surface_threshold: u8,
 }
 
@@ -672,6 +686,7 @@ fn validate_blueprint_for(
     state: &State,
     blueprint: &Blueprint,
     allow_secret_headers: bool,
+    prune: bool,
 ) -> Result<(), Cow<'static, str>> {
     if blueprint.lambdas.len() + blueprint.rooms.len() + blueprint.bots.len() > MAX_BLUEPRINT_ITEMS {
         return Err(Cow::Borrowed("Blueprint exceeds 64 total lambdas, rooms, and bots."));
@@ -707,7 +722,7 @@ fn validate_blueprint_for(
         crate::lambdas::NetworkPolicy::validate(&lambda.allowed_origins, lambda.secret_headers.clone())
             .map_err(|e| Cow::Owned(e.to_string()))?;
     }
-    let lambda_known = |name: &str| lambda_names.contains(name) || state.hooks.lambdas.contains_key(name);
+    let lambda_known = |name: &str| lambda_names.contains(name) || (!prune && state.hooks.lambdas.contains_key(name));
 
     if let Some(bundle) = &blueprint.policy {
         let bounds = blueprint
@@ -833,6 +848,10 @@ fn validate_blueprint_for(
 }
 
 pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan {
+    plan_with_prune(state, blueprint, dry_run, false)
+}
+
+pub(crate) fn plan_with_prune(state: &State, blueprint: &Blueprint, dry_run: bool, prune: bool) -> Plan {
     let existing_rooms: HashSet<String> = crate::rooms::names(state).into_iter().collect();
     let mut actions = Vec::new();
     for lambda in &blueprint.lambdas {
@@ -890,9 +909,15 @@ pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan 
         });
     }
     if let Some(defaults) = &blueprint.defaults {
-        let same = (defaults.pre_turn.is_none() || state.hooks.default_pre_turn == defaults.pre_turn)
-            && (defaults.post_turn.is_none() || state.hooks.default_post_turn == defaults.post_turn)
-            && (defaults.signal_room.is_none() || state.hooks.signal_room == defaults.signal_room);
+        let same = if prune {
+            state.hooks.default_pre_turn == defaults.pre_turn
+                && state.hooks.default_post_turn == defaults.post_turn
+                && state.hooks.signal_room == defaults.signal_room
+        } else {
+            (defaults.pre_turn.is_none() || state.hooks.default_pre_turn == defaults.pre_turn)
+                && (defaults.post_turn.is_none() || state.hooks.default_post_turn == defaults.post_turn)
+                && (defaults.signal_room.is_none() || state.hooks.signal_room == defaults.signal_room)
+        };
         actions.push(PlanAction {
             resource: "defaults".into(),
             key: "hooks".into(),
@@ -965,14 +990,14 @@ pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan 
                     .ok()
                     .is_some_and(|chosen| chat.model.as_ref() != Some(&chosen))
                 });
-                let hooks_diff = bot
-                    .pre_turn
-                    .as_deref()
-                    .is_some_and(|h| chat.hooks.as_ref().and_then(|c| c.pre_turn.as_deref()) != Some(h))
-                    || bot
-                        .post_turn
-                        .as_deref()
-                        .is_some_and(|h| chat.hooks.as_ref().and_then(|c| c.post_turn.as_deref()) != Some(h));
+                let current_pre = chat.hooks.as_ref().and_then(|c| c.pre_turn.as_deref());
+                let current_post = chat.hooks.as_ref().and_then(|c| c.post_turn.as_deref());
+                let hooks_diff = if prune {
+                    bot.pre_turn.as_deref() != current_pre || bot.post_turn.as_deref() != current_post
+                } else {
+                    bot.pre_turn.as_deref().is_some_and(|h| current_pre != Some(h))
+                        || bot.post_turn.as_deref().is_some_and(|h| current_post != Some(h))
+                };
                 if schedule_diff || priority_diff || threshold_diff || room_diff || model_diff || hooks_diff {
                     actions.push(PlanAction {
                         resource: "bot".into(),
@@ -991,17 +1016,344 @@ pub(crate) fn plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan 
             }
         }
     }
+    if prune {
+        let wanted_bots: HashSet<&str> = blueprint.bots.iter().map(|b| b.key.as_str()).collect();
+        let mut prune_bots: Vec<_> = state
+            .chats
+            .iter()
+            .filter_map(|c| c.scheduled_task.as_deref().map(|t| (t.key(), c.id.as_str())))
+            .filter(|(key, _)| !wanted_bots.contains(key))
+            .collect();
+        prune_bots.sort_by_key(|(key, _)| *key);
+        for (key, chat_id) in prune_bots {
+            actions.push(PlanAction {
+                resource: "bot".into(),
+                key: key.to_owned(),
+                action: "prune".into(),
+                detail: format!("Stop and unschedule unlisted bot '{key}' on {chat_id}."),
+            });
+        }
+        let want_pre = blueprint.defaults.as_ref().and_then(|d| d.pre_turn.as_ref());
+        let want_post = blueprint.defaults.as_ref().and_then(|d| d.post_turn.as_ref());
+        let want_room = blueprint.defaults.as_ref().and_then(|d| d.signal_room.as_ref());
+        let clear_defaults = (want_pre.is_none() && state.hooks.default_pre_turn.is_some())
+            || (want_post.is_none() && state.hooks.default_post_turn.is_some())
+            || (want_room.is_none() && state.hooks.signal_room.is_some());
+        if clear_defaults && blueprint.defaults.is_none() {
+            actions.push(PlanAction {
+                resource: "defaults".into(),
+                key: "hooks".into(),
+                action: "clear".into(),
+                detail: "Clear unlisted node-wide hook defaults.".into(),
+            });
+        }
+        if blueprint.policy.is_none() && state.hooks.policy.is_some() {
+            actions.push(PlanAction {
+                resource: "policy".into(),
+                key: "node".into(),
+                action: "clear".into(),
+                detail: "Clear unlisted Tier A harness policy.".into(),
+            });
+        }
+        let wanted_lambdas: HashSet<&str> = blueprint.lambdas.iter().map(|l| l.name.as_str()).collect();
+        for name in state.hooks.lambdas.keys() {
+            if !wanted_lambdas.contains(name.as_str()) {
+                actions.push(PlanAction {
+                    resource: "lambda".into(),
+                    key: name.clone(),
+                    action: "delete".into(),
+                    detail: format!("Delete unlisted named lambda '{name}'."),
+                });
+            }
+        }
+    }
     Plan { dry_run, actions }
+}
+
+/// Export the live node's declarative factory resources as a round-trippable
+/// `control-factory/v1` blueprint JSON object.
+pub(crate) fn export(state: &State) -> Result<Value, &'static str> {
+    identity::authorize(&Actor::LocalOperator, Action::Task)?;
+    let lambdas: Vec<LambdaSpec> = state
+        .hooks
+        .lambdas
+        .values()
+        .map(|l| LambdaSpec {
+            name: l.name.clone(),
+            runtime: l.runtime,
+            code: l.code.clone(),
+            timeout_seconds: Some(l.timeout_seconds),
+            memory_mb: l.memory_mb,
+            description: l.description.clone(),
+            allowed_origins: l.allowed_origins.iter().map(|o| o.as_str().to_owned()).collect(),
+            secret_headers: l.secret_headers.clone(),
+        })
+        .collect();
+
+    let policy = state.hooks.policy.clone();
+    let policy_bounds = if policy.is_some() {
+        state.hooks.policy_bounds
+    } else {
+        None
+    };
+
+    let defaults = if state.hooks.default_pre_turn.is_some()
+        || state.hooks.default_post_turn.is_some()
+        || state.hooks.signal_room.is_some()
+    {
+        Some(DefaultsSpec {
+            pre_turn: state.hooks.default_pre_turn.clone(),
+            post_turn: state.hooks.default_post_turn.clone(),
+            signal_room: state.hooks.signal_room.clone(),
+        })
+    } else {
+        None
+    };
+
+    let mut bots: Vec<BotSpec> = state
+        .chats
+        .iter()
+        .filter_map(|chat| {
+            let task = chat.scheduled_task.as_deref()?;
+            let def = state.bots.supervisor().definitions().find(|d| d.chat.0 == chat.id);
+            let (every_minutes, daily_at, utc_offset_minutes) = task.schedule_fields();
+            let window = task.window();
+            Some(BotSpec {
+                key: task.key().to_owned(),
+                title: task.title().to_owned(),
+                objective: task.objective().to_owned(),
+                context: task.context().to_owned(),
+                every_minutes,
+                daily_at,
+                utc_offset_minutes,
+                window_start: window.map(|w| w.start_text()),
+                window_end: window.map(|w| w.end_text()),
+                model: chat.model.as_ref().map(ToString::to_string),
+                pre_turn: chat.hooks.as_ref().and_then(|h| h.pre_turn.clone()),
+                post_turn: chat.hooks.as_ref().and_then(|h| h.post_turn.clone()),
+                genes: task.genes().to_vec(),
+                room: chat.room.clone(),
+                priority: def.map_or_else(|| task.priority(), |d| d.priority),
+                surface_threshold: def.map_or_else(|| task.surface_threshold(), |d| d.surface_threshold),
+            })
+        })
+        .collect();
+    bots.sort_by(|a, b| a.key.cmp(&b.key));
+
+    let mut room_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(ref room) = state.hooks.signal_room {
+        room_names.insert(room.clone());
+    }
+    for bot in &bots {
+        if let Some(ref room) = bot.room {
+            room_names.insert(room.clone());
+        }
+    }
+    for name in crate::rooms::names(state) {
+        if !matches!(name.as_str(), "general" | "engineering" | "research") && crate::rooms::valid(&name) {
+            room_names.insert(name);
+        }
+    }
+    let rooms = room_names
+        .into_iter()
+        .map(|name| RoomSpec { name, notice: None })
+        .collect();
+
+    let blueprint = Blueprint {
+        lambdas,
+        policy,
+        policy_bounds,
+        defaults,
+        rooms,
+        bots,
+    };
+    Ok(serde_json::to_value(&blueprint).expect("exported blueprint encodes"))
 }
 
 /// Read-only dry-run plan for `control_factory_apply` (runs without write lock or save).
 pub(crate) fn plan_only(state: &State, args: &Value) -> Result<Value, &'static str> {
     identity::authorize(&Actor::LocalOperator, Action::Task)?;
+    let prune = args["prune"].as_bool().unwrap_or(false);
     let raw = args.get("blueprint").unwrap_or(args);
     let blueprint: Blueprint = serde_json::from_value(raw.clone()).map_err(|_| "Invalid factory blueprint.")?;
-    validate_blueprint_for(state, &blueprint, true).map_err(|_| "Invalid factory blueprint.")?;
-    let computed = plan(state, &blueprint, true);
+    validate_blueprint_for(state, &blueprint, true, prune).map_err(|_| "Invalid factory blueprint.")?;
+    let computed = plan_with_prune(state, &blueprint, true, prune);
     Ok(serde_json::to_value(&computed).expect("plan encodes"))
+}
+
+fn destroy_plan(state: &State, blueprint: &Blueprint, dry_run: bool) -> Plan {
+    let mut actions = Vec::new();
+    for bot in &blueprint.bots {
+        let existing = state
+            .chats
+            .iter()
+            .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key));
+        match existing {
+            Some(chat) => actions.push(PlanAction {
+                resource: "bot".into(),
+                key: bot.key.clone(),
+                action: "destroy".into(),
+                detail: format!("Stop and unschedule bot '{}' on {}.", bot.title, chat.id),
+            }),
+            None => actions.push(PlanAction {
+                resource: "bot".into(),
+                key: bot.key.clone(),
+                action: "absent".into(),
+                detail: format!("Scheduled bot '{}' is not present.", bot.key),
+            }),
+        }
+    }
+    if let Some(defaults) = &blueprint.defaults {
+        let clear_pre = defaults.pre_turn.is_some() && state.hooks.default_pre_turn == defaults.pre_turn;
+        let clear_post = defaults.post_turn.is_some() && state.hooks.default_post_turn == defaults.post_turn;
+        let clear_room = defaults.signal_room.is_some() && state.hooks.signal_room == defaults.signal_room;
+        let any = clear_pre || clear_post || clear_room;
+        actions.push(PlanAction {
+            resource: "defaults".into(),
+            key: "hooks".into(),
+            action: if any { "clear" } else { "absent" }.into(),
+            detail: if any {
+                "Clear matching node-wide hook defaults.".into()
+            } else {
+                "No matching node-wide hook defaults to clear.".into()
+            },
+        });
+    }
+    if blueprint.policy.is_some() {
+        let present = state.hooks.policy.is_some();
+        actions.push(PlanAction {
+            resource: "policy".into(),
+            key: "node".into(),
+            action: if present { "clear" } else { "absent" }.into(),
+            detail: if present {
+                "Clear active Tier A harness policy.".into()
+            } else {
+                "No active Tier A harness policy.".into()
+            },
+        });
+    }
+    for lambda in &blueprint.lambdas {
+        let present = state.hooks.lambdas.contains_key(&lambda.name);
+        actions.push(PlanAction {
+            resource: "lambda".into(),
+            key: lambda.name.clone(),
+            action: if present { "delete" } else { "absent" }.into(),
+            detail: if present {
+                format!("Delete named lambda '{}'.", lambda.name)
+            } else {
+                format!("Named lambda '{}' is not present.", lambda.name)
+            },
+        });
+    }
+    for room in &blueprint.rooms {
+        actions.push(PlanAction {
+            resource: "room".into(),
+            key: room.name.clone(),
+            action: "retained".into(),
+            detail: format!("Room #{} retained (rooms are append-only).", room.name),
+        });
+    }
+    Plan { dry_run, actions }
+}
+
+/// Read-only dry-run plan for `control_factory_destroy` (runs without write lock or save).
+pub(crate) fn destroy_plan_only(state: &State, args: &Value) -> Result<Value, &'static str> {
+    identity::authorize(&Actor::LocalOperator, Action::Task)?;
+    let raw = args.get("blueprint").unwrap_or(args);
+    let blueprint: Blueprint = serde_json::from_value(raw.clone()).map_err(|_| "Invalid factory blueprint.")?;
+    let computed = destroy_plan(state, &blueprint, true);
+    Ok(serde_json::to_value(&computed).expect("destroy plan encodes"))
+}
+
+pub(crate) fn destroy(state: &mut State, args: &Value, _tx: Tx) -> Result<(Value, Effects), Cow<'static, str>> {
+    identity::authorize(&Actor::LocalOperator, Action::Task).map_err(Cow::Borrowed)?;
+    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
+    let raw = args.get("blueprint").unwrap_or(args);
+    let blueprint: Blueprint =
+        serde_json::from_value(raw.clone()).map_err(|err| Cow::Owned(format!("Invalid factory blueprint: {err}")))?;
+    let computed = destroy_plan(state, &blueprint, dry_run);
+    if dry_run {
+        return Ok((
+            serde_json::to_value(&computed).expect("destroy plan encodes"),
+            Effects::none(),
+        ));
+    }
+
+    let state_before = state.clone();
+    let result: Result<Effects, Cow<'static, str>> = (|| {
+        let mut effects = Effects::none();
+        // 1. Stop and unschedule declared bots first so lambda bindings are freed.
+        for bot in &blueprint.bots {
+            let chat_id = state
+                .chats
+                .iter()
+                .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key))
+                .map(|c| c.id.clone());
+            if let Some(chat_id) = chat_id {
+                teardown_scheduled_bot(state, &chat_id)?;
+                effects = effects.and(Effects::wake());
+            }
+        }
+        // 2. Clear matching node hook defaults.
+        if let Some(defaults) = &blueprint.defaults {
+            let mut map = serde_json::Map::new();
+            if defaults.pre_turn.is_some() && state.hooks.default_pre_turn == defaults.pre_turn {
+                map.insert("pre_turn".into(), Value::Null);
+            }
+            if defaults.post_turn.is_some() && state.hooks.default_post_turn == defaults.post_turn {
+                map.insert("post_turn".into(), Value::Null);
+            }
+            if defaults.signal_room.is_some() && state.hooks.signal_room == defaults.signal_room {
+                map.insert("signal_room".into(), Value::Null);
+            }
+            if !map.is_empty() {
+                let (_, e) = crate::hooks::defaults_set(state, &Value::Object(map))?;
+                effects = effects.and(e);
+            }
+        }
+        // 3. Clear Tier A policy if declared in the blueprint.
+        if blueprint.policy.is_some() && state.hooks.policy.is_some() {
+            let (_, e) = crate::hooks::policy_set(state, &json!({"policy": null}))?;
+            effects = effects.and(e);
+        }
+        // 4. Delete declared named lambdas (rolls back if still referenced elsewhere).
+        let mut deleted = HashSet::new();
+        for lambda in &blueprint.lambdas {
+            if deleted.insert(lambda.name.as_str()) && state.hooks.lambdas.contains_key(&lambda.name) {
+                let (_, e) = crate::hooks::lambda_set(state, &json!({"name": lambda.name}))?;
+                effects = effects.and(e);
+            }
+        }
+        Ok(effects)
+    })();
+
+    let effects = match result {
+        Ok(effects) => effects,
+        Err(err) => {
+            *state = state_before;
+            return Err(err);
+        }
+    };
+
+    Ok((
+        json!({
+            "dry_run": false,
+            "destroyed": true,
+            "actions": computed.actions,
+        }),
+        effects,
+    ))
+}
+
+fn teardown_scheduled_bot(state: &mut State, chat_id: &str) -> Result<(), Cow<'static, str>> {
+    if crate::bots::defined(state, chat_id) {
+        crate::bots::apply_control(state, chat_id, crate::bots::Control::Stop).map_err(Cow::Borrowed)?;
+    }
+    if let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) {
+        session.hooks = None;
+        session.scheduled_task = None;
+    }
+    Ok(())
 }
 
 pub(crate) fn propose_worker(
@@ -1023,7 +1375,7 @@ pub(crate) fn propose_worker(
         serde_json::from_value(args.clone()).map_err(|err| Cow::Owned(format!("Invalid factory proposal: {err}")))?;
     let blueprint: Blueprint = serde_json::from_value(input.blueprint.clone())
         .map_err(|err| Cow::Owned(format!("Invalid factory blueprint: {err}")))?;
-    validate_blueprint_for(state, &blueprint, false)?;
+    validate_blueprint_for(state, &blueprint, false, false)?;
     let computed = plan(state, &blueprint, input.dry_run);
     if input.dry_run {
         return Ok(json!({
@@ -1096,7 +1448,7 @@ pub(crate) fn decide_operator(
             Effects::none(),
         ));
     }
-    match apply_inner(state, &proposal.blueprint, false, false, tx) {
+    match apply_inner(state, &proposal.blueprint, false, false, false, tx) {
         Ok((applied, effects)) => Ok((
             json!({
                 "ok": true,
@@ -1119,22 +1471,24 @@ pub(crate) fn decide_operator(
 pub(crate) fn apply(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, Effects), Cow<'static, str>> {
     identity::authorize(&Actor::LocalOperator, Action::Task).map_err(Cow::Borrowed)?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
+    let prune = args["prune"].as_bool().unwrap_or(false);
     let raw = args.get("blueprint").unwrap_or(args);
-    apply_inner(state, raw, dry_run, true, tx)
+    apply_inner(state, raw, dry_run, prune, true, tx)
 }
 
 fn apply_inner(
     state: &mut State,
     raw: &Value,
     dry_run: bool,
+    prune: bool,
     allow_secret_headers: bool,
     tx: Tx,
 ) -> Result<(Value, Effects), Cow<'static, str>> {
     let blueprint: Blueprint =
         serde_json::from_value(raw.clone()).map_err(|err| Cow::Owned(format!("Invalid factory blueprint: {err}")))?;
-    validate_blueprint_for(state, &blueprint, allow_secret_headers)?;
+    validate_blueprint_for(state, &blueprint, allow_secret_headers, prune)?;
 
-    let computed = plan(state, &blueprint, dry_run);
+    let computed = plan_with_prune(state, &blueprint, dry_run, prune);
     if dry_run {
         return Ok((serde_json::to_value(&computed).expect("plan encodes"), Effects::none()));
     }
@@ -1325,16 +1679,71 @@ fn apply_inner(
                     session.model = Some(chosen);
                 }
             }
-            if bot.pre_turn.is_some() || bot.post_turn.is_some() {
+            if prune || bot.pre_turn.is_some() || bot.post_turn.is_some() {
                 let mut hmap = serde_json::Map::new();
                 hmap.insert("id".into(), json!(chat_id));
-                if let Some(pre) = &bot.pre_turn {
-                    hmap.insert("pre_turn".into(), json!(pre));
-                }
-                if let Some(post) = &bot.post_turn {
-                    hmap.insert("post_turn".into(), json!(post));
+                if prune {
+                    hmap.insert("pre_turn".into(), json!(bot.pre_turn));
+                    hmap.insert("post_turn".into(), json!(bot.post_turn));
+                } else {
+                    if let Some(pre) = &bot.pre_turn {
+                        hmap.insert("pre_turn".into(), json!(pre));
+                    }
+                    if let Some(post) = &bot.post_turn {
+                        hmap.insert("post_turn".into(), json!(post));
+                    }
                 }
                 let (_, e) = crate::hooks::chat_hooks_set(state, &Value::Object(hmap))?;
+                effects = effects.and(e);
+            }
+        }
+        if prune {
+            let wanted_bots: HashSet<&str> = blueprint.bots.iter().map(|b| b.key.as_str()).collect();
+            let to_prune: Vec<String> = state
+                .chats
+                .iter()
+                .filter(|c| {
+                    c.scheduled_task
+                        .as_deref()
+                        .is_some_and(|t| !wanted_bots.contains(t.key()))
+                })
+                .map(|c| c.id.clone())
+                .collect();
+            for chat_id in to_prune {
+                teardown_scheduled_bot(state, &chat_id)?;
+                effects = effects.and(Effects::wake());
+            }
+            let want_pre = blueprint.defaults.as_ref().and_then(|d| d.pre_turn.as_ref());
+            let want_post = blueprint.defaults.as_ref().and_then(|d| d.post_turn.as_ref());
+            let want_room = blueprint.defaults.as_ref().and_then(|d| d.signal_room.as_ref());
+            let mut clear_map = serde_json::Map::new();
+            if want_pre.is_none() && state.hooks.default_pre_turn.is_some() {
+                clear_map.insert("pre_turn".into(), Value::Null);
+            }
+            if want_post.is_none() && state.hooks.default_post_turn.is_some() {
+                clear_map.insert("post_turn".into(), Value::Null);
+            }
+            if want_room.is_none() && state.hooks.signal_room.is_some() {
+                clear_map.insert("signal_room".into(), Value::Null);
+            }
+            if !clear_map.is_empty() {
+                let (_, e) = crate::hooks::defaults_set(state, &Value::Object(clear_map))?;
+                effects = effects.and(e);
+            }
+            if blueprint.policy.is_none() && state.hooks.policy.is_some() {
+                let (_, e) = crate::hooks::policy_set(state, &json!({"policy": null}))?;
+                effects = effects.and(e);
+            }
+            let wanted_lambdas: HashSet<&str> = blueprint.lambdas.iter().map(|l| l.name.as_str()).collect();
+            let unlisted_lambdas: Vec<String> = state
+                .hooks
+                .lambdas
+                .keys()
+                .filter(|name| !wanted_lambdas.contains(name.as_str()))
+                .cloned()
+                .collect();
+            for name in unlisted_lambdas {
+                let (_, e) = crate::hooks::lambda_set(state, &json!({"name": name}))?;
                 effects = effects.and(e);
             }
         }
