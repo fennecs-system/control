@@ -250,20 +250,15 @@ pub fn run(args: &[String]) -> io::Result<()> {
             print_json(&result)
         }
         Some("apply") => {
-            let (file, dry_run) = parse_apply_command(tail)?;
-            let meta = std::fs::metadata(file)?;
-            if meta.len() > 256 * 1024 {
-                return Err(io::Error::other("Blueprint file exceeds 256 KiB limit."));
-            }
-            let text = std::fs::read_to_string(file)?;
-            let blueprint: Value = serde_json::from_str(&text)
-                .map_err(|err| io::Error::other(format!("Invalid blueprint JSON: {err}")))?;
+            let (path, dry_run, prune) = parse_apply_command(tail)?;
+            let blueprint = crate::factory::bundle::load_blueprint_from_path(std::path::Path::new(path))?;
             let result = global.connect()?.tool(
                 "control_factory_apply",
-                json!({"dry_run": dry_run, "blueprint": blueprint}),
+                json!({"dry_run": dry_run, "prune": prune, "blueprint": blueprint}),
             )?;
             print_json(&result)
         }
+        Some("factory") => run_factory_command(&global, tail),
         Some("--help" | "help") => {
             print_help();
             Ok(())
@@ -499,20 +494,123 @@ fn run_config(tail: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-fn parse_apply_command(args: &[String]) -> io::Result<(&str, bool)> {
+fn parse_apply_command(args: &[String]) -> io::Result<(&str, bool, bool)> {
+    const USAGE: &str = "Usage: control apply PATH [--dry-run] [--prune]";
     let mut path: Option<&str> = None;
     let mut dry_run = false;
+    let mut prune = false;
     for arg in args {
         if arg == "--dry-run" {
             dry_run = true;
+        } else if arg == "--prune" {
+            prune = true;
         } else if !arg.starts_with('-') && path.is_none() {
             path = Some(arg.as_str());
         } else {
-            return Err(io::Error::other("Usage: control apply FILE [--dry-run]"));
+            return Err(io::Error::other(USAGE));
         }
     }
-    let file = path.ok_or_else(|| io::Error::other("Usage: control apply FILE [--dry-run]"))?;
-    Ok((file, dry_run))
+    let file = path.ok_or_else(|| io::Error::other(USAGE))?;
+    Ok((file, dry_run, prune))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FactoryCommand<'a> {
+    Export { out: Option<&'a str>, dir: Option<&'a str> },
+    Destroy { path: &'a str, dry_run: bool },
+    Graph { search: Option<&'a str> },
+}
+
+fn parse_factory_command(args: &[String]) -> io::Result<FactoryCommand<'_>> {
+    const USAGE: &str =
+        "Usage: control factory export [--out FILE | --dir DIR] | destroy PATH [--dry-run] | graph [--search QUERY]";
+    match args.first().map(String::as_str) {
+        Some("export") => {
+            let mut out = None;
+            let mut dir = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--out" => {
+                        out = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.as_str());
+                        i += 2;
+                    }
+                    "--dir" => {
+                        dir = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.as_str());
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            if out.is_some() && dir.is_some() {
+                return Err(io::Error::other("Specify either --out FILE or --dir DIR, not both."));
+            }
+            Ok(FactoryCommand::Export { out, dir })
+        }
+        Some("destroy") => {
+            let mut path = None;
+            let mut dry_run = false;
+            for arg in &args[1..] {
+                if arg == "--dry-run" {
+                    dry_run = true;
+                } else if !arg.starts_with('-') && path.is_none() {
+                    path = Some(arg.as_str());
+                } else {
+                    return Err(io::Error::other(USAGE));
+                }
+            }
+            let path = path.ok_or_else(|| io::Error::other(USAGE))?;
+            Ok(FactoryCommand::Destroy { path, dry_run })
+        }
+        Some("graph") => {
+            let mut search = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--search" => {
+                        search = Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.as_str());
+                        i += 2;
+                    }
+                    _ => return Err(io::Error::other(USAGE)),
+                }
+            }
+            Ok(FactoryCommand::Graph { search })
+        }
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
+fn run_factory_command(global: &GlobalFlags, args: &[String]) -> io::Result<()> {
+    match parse_factory_command(args)? {
+        FactoryCommand::Export { out, dir } => {
+            let blueprint = global.connect()?.tool("control_factory_export", json!({}))?;
+            if let Some(dir) = dir {
+                let files = crate::factory::bundle::write_bundle_to_dir(std::path::Path::new(dir), &blueprint)?;
+                print_json(&json!({"dir": dir, "files": files}))
+            } else if let Some(out) = out {
+                crate::factory::bundle::write_manifest_file(std::path::Path::new(out), &blueprint)?;
+                print_json(&json!({"file": out}))
+            } else {
+                print_json(&blueprint)
+            }
+        }
+        FactoryCommand::Destroy { path, dry_run } => {
+            let blueprint = crate::factory::bundle::load_blueprint_from_path(std::path::Path::new(path))?;
+            let result = global.connect()?.tool(
+                "control_factory_destroy",
+                json!({"dry_run": dry_run, "blueprint": blueprint}),
+            )?;
+            print_json(&result)
+        }
+        FactoryCommand::Graph { search } => {
+            let body = match search {
+                Some(q) => json!({"search": q}),
+                None => json!({}),
+            };
+            let result = global.connect()?.tool("control_factory_graph", body)?;
+            print_json(&result)
+        }
+    }
 }
 
 fn parse_gate_command(args: &[String]) -> io::Result<(&'static str, Value)> {
@@ -1633,7 +1731,7 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 
 fn print_help() {
     println!(
-        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | lambda | policy | hooks | discord | doctor | config | open | browser | federation | package]\n\
+        "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | factory | lambda | policy | hooks | discord | doctor | config | open | browser | federation | package]\n\
 serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\
 web [--listen 127.0.0.1:8081] [--server ORIGIN] [--allow-lan]: run local Web frontend against a remote Control backend\n\
 auth connect ORIGIN [--allow-lan]: configure a remote server address and save its operator session token from stdin\n\
@@ -1650,7 +1748,8 @@ limits [show | set --max-parallel N ...]: read or adjust live scheduling limits\
 channels bindings [--adapter NAME] | bind CHANNEL_ID --mode post_only|mention_only|respond_all [--chat ID] [--label NAME] [--adapter NAME] | unbind CHANNEL_ID [--adapter NAME]: manage external channel bindings\n\
 tool NAME [JSON] | --list [--json] | --schema NAME: discover or invoke any canonical MCP primitive\n\
 tools [--json]: shorthand for control tool --list [--json]\n\
-apply FILE [--dry-run]: plan or apply a declarative factory blueprint of rooms and bots\n\
+apply PATH [--dry-run] [--prune]: plan or apply a factory JSON file or directory bundle (inlines code_file/policy_file)\n\
+factory export [--out FILE | --dir DIR] | destroy PATH [--dry-run] | graph [--search QUERY]: export, tear down, or inspect a factory\n\
 lambda run --runtime sh|python|node|rust --code CODE|@FILE [--input JSON|@FILE] [--timeout S] [--memory-mb M]: run an ephemeral offline lambda\n\
 policy show | set FILE [--bounds FILE] | clear: inspect or install a verified Control eBPF harness policy\n\
 hooks list | set-lambda NAME ... | remove-lambda NAME | defaults [--pre NAME|none] [--post NAME|none] [--signal-room ROOM|none] | bind CHAT_ID [--pre NAME|none] [--post NAME|none]: manage named hook lambdas, node defaults and per-chat bindings\n\

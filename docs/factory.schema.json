@@ -6,9 +6,20 @@
   "x-spec": "control-factory/v1",
   "type": "object",
   "additionalProperties": false,
-  "dependentRequired": {
-    "policy_bounds": ["policy"]
-  },
+  "allOf": [
+    {
+      "not": { "required": ["policy", "policy_file"] }
+    },
+    {
+      "if": { "required": ["policy_bounds"] },
+      "then": {
+        "anyOf": [
+          { "required": ["policy"] },
+          { "required": ["policy_file"] }
+        ]
+      }
+    }
+  ],
   "properties": {
     "lambdas": {
       "type": "array",
@@ -19,6 +30,12 @@
     "policy": {
       "$ref": "#/$defs/PolicyBundle",
       "description": "Optional Tier A loop-free harness policy verified by Control's exact TCB safety prover before admission."
+    },
+    "policy_file": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Optional relative path to a PolicyBundle JSON file inside a factory directory bundle (mutually exclusive with policy; inlined client-side by control apply / control factory destroy without following symlinks)."
     },
     "policy_bounds": {
       "$ref": "#/$defs/SafetyBounds",
@@ -82,7 +99,11 @@
       "type": "object",
       "description": "Named ephemeral lambda specification. Runs inside a read-only-root, --network none container with zero persistent service memory reservation.",
       "additionalProperties": false,
-      "required": ["name", "runtime", "code"],
+      "required": ["name", "runtime"],
+      "oneOf": [
+        { "required": ["code"] },
+        { "required": ["code_file"] }
+      ],
       "if": {
         "properties": { "runtime": { "const": "rust" } },
         "required": ["runtime"]
@@ -105,7 +126,13 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 32768,
-          "description": "Inline source code (max 32 KiB) executed with JSON input on stdin and JSON/text output on stdout."
+          "description": "Inline source code (max 32 KiB) executed with JSON input on stdin and JSON/text output on stdout. Mutually exclusive with code_file."
+        },
+        "code_file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Relative path to a UTF-8 source file (max 32 KiB) inside a factory directory bundle. Mutually exclusive with code; inlined client-side by control apply / control factory destroy without following symlinks."
         },
         "timeout_seconds": {
           "type": ["integer", "null"],
