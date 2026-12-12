@@ -44,6 +44,9 @@ pub const DEFAULT_MAX_TIMEOUT_SECONDS: u64 = DEFAULT_MAX_LAMBDA_TIMEOUT_SECONDS 
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = DEFAULT_LAMBDA_TIMEOUT_SECONDS as u64;
 pub const MIN_SCRIPT_MEMORY_MB: u64 = MIN_SCRIPT_LAMBDA_MEMORY_MB as u64;
 pub const DEFAULT_MAX_MEMORY_MB: u64 = DEFAULT_MAX_LAMBDA_MEMORY_MB as u64;
+/// Exact `u64` byte-representation ceiling in MiB (`(2^64 - 1) / 2^20`), so
+/// every accepted MiB limit converts losslessly to `u64` bytes in isolation.
+const MAX_REPRESENTABLE_MEMORY_MB: u64 = u64::MAX / (1024 * 1024);
 const STDOUT_LIMIT_BYTES: usize = 64 * 1024;
 const STDERR_LIMIT_BYTES: usize = 16 * 1024;
 
@@ -79,9 +82,10 @@ impl Budget {
         };
         let pool_memory_mb = read_u64("lambda-memory-gib")
             .and_then(|gib| gib.checked_mul(1024))
+            .filter(|&mb| mb <= MAX_REPRESENTABLE_MEMORY_MB)
             .unwrap_or(Self::DEFAULT.pool_memory_mb);
         let max_memory_mb = read_u64("lambda-max-memory-mib")
-            .filter(|&v| v >= u64::from(control_program::MIN_RUST_LAMBDA_MEMORY_MB))
+            .filter(|&v| v >= u64::from(control_program::MIN_RUST_LAMBDA_MEMORY_MB) && v <= MAX_REPRESENTABLE_MEMORY_MB)
             .unwrap_or(Self::DEFAULT.max_memory_mb)
             .min(pool_memory_mb);
         let max_timeout_seconds = read_u64("lambda-max-timeout-seconds")
@@ -207,7 +211,10 @@ impl LambdaRequest {
             .memory_mb
             .unwrap_or_else(|| u64::from(self.runtime.default_memory_mb()));
         let min_mb = u64::from(self.runtime.min_memory_mb());
-        let max_mb = budget.max_memory_mb;
+        let max_mb = budget
+            .max_memory_mb
+            .min(budget.pool_memory_mb)
+            .min(MAX_REPRESENTABLE_MEMORY_MB);
         if !(min_mb..=max_mb).contains(&memory_mb) {
             return Err(io::Error::other(format!(
                 "Lambda memory_mb for runtime '{}' must be within {min_mb}..={max_mb} (configure lambda-max-memory-mib / lambda-memory-gib to raise)",
@@ -1052,6 +1059,60 @@ mod tests {
             _ => None,
         });
         assert_eq!(invalid, Budget::DEFAULT);
+
+        // Values whose byte conversion would overflow `u64` (`>= 2^64` bytes) are
+        // rejected instead of wrapping to zero in downstream container limits.
+        let unrepresentable = Budget::from_settings(|key| match key {
+            "lambda-memory-gib" => Some("17179869184".into()),
+            "lambda-max-memory-mib" => Some("17592186044416".into()),
+            _ => None,
+        });
+        assert_eq!(unrepresentable, Budget::DEFAULT);
+
+        let max_representable_gib = MAX_REPRESENTABLE_MEMORY_MB / 1024;
+        let max_representable = Budget::from_settings(|key| match key {
+            "lambda-memory-gib" => Some(max_representable_gib.to_string()),
+            "lambda-max-memory-mib" => Some(MAX_REPRESENTABLE_MEMORY_MB.to_string()),
+            _ => None,
+        });
+        assert_eq!(max_representable.pool_memory_mb, max_representable_gib * 1024);
+        assert_eq!(max_representable.max_memory_mb, max_representable_gib * 1024);
+        assert_eq!(
+            Size::Mib(max_representable.max_memory_mb).bytes(),
+            max_representable.max_memory_mb * 1024 * 1024
+        );
+
+        // Even a directly constructed `Budget` cannot validate an unrepresentable MiB request.
+        let direct_overflow_budget = Budget {
+            pool_memory_mb: u64::MAX,
+            max_memory_mb: u64::MAX,
+            max_timeout_seconds: DEFAULT_MAX_TIMEOUT_SECONDS,
+            max_concurrent: 1,
+        };
+        assert!(
+            LambdaRequest {
+                runtime: Runtime::Sh,
+                code: "echo ok".into(),
+                input: Value::Null,
+                timeout_seconds: None,
+                memory_mb: Some(MAX_REPRESENTABLE_MEMORY_MB + 1),
+            }
+            .validate_with_budget(direct_overflow_budget)
+            .is_err()
+        );
+        let validated_boundary = LambdaRequest {
+            runtime: Runtime::Sh,
+            code: "echo ok".into(),
+            input: Value::Null,
+            timeout_seconds: None,
+            memory_mb: Some(MAX_REPRESENTABLE_MEMORY_MB),
+        }
+        .validate_with_budget(direct_overflow_budget)
+        .unwrap();
+        assert_eq!(
+            Size::Mib(validated_boundary.memory_mb).bytes(),
+            MAX_REPRESENTABLE_MEMORY_MB * 1024 * 1024
+        );
     }
 
     #[test]
