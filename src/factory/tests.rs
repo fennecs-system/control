@@ -576,12 +576,78 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
         defs["BotSpec"]["properties"]["title"]["maxLength"],
         crate::callsigns::MAX_NAME
     );
-    assert!(defs["BotSpec"]["allOf"].as_array().is_some_and(|a| a.len() == 4));
+    // Verify structural relationship rules inside BotSpec.allOf (not just entry count).
+    let bot_all_of = defs["BotSpec"]["allOf"].as_array().expect("BotSpec.allOf");
+    assert_eq!(bot_all_of.len(), 4);
+    assert_eq!(bot_all_of[0]["oneOf"][0]["required"], json!(["every_minutes"]));
+    assert_eq!(bot_all_of[0]["oneOf"][1]["required"], json!(["daily_at"]));
+    assert_eq!(bot_all_of[1]["if"]["required"], json!(["window_start"]));
+    assert_eq!(bot_all_of[1]["then"]["required"], json!(["window_end"]));
+    assert_eq!(bot_all_of[2]["if"]["required"], json!(["window_end"]));
+    assert_eq!(bot_all_of[2]["then"]["required"], json!(["window_start"]));
+    assert_eq!(bot_all_of[3]["if"]["required"], json!(["utc_offset_minutes"]));
+    assert_eq!(bot_all_of[3]["then"]["anyOf"][0]["required"], json!(["daily_at"]));
+    assert_eq!(bot_all_of[3]["then"]["anyOf"][1]["required"], json!(["window_start"]));
     assert!(
         defs["DefaultsSpec"]["properties"]["signal_room"]["description"]
             .as_str()
             .unwrap()
             .contains(&format!("latest {} posts", crate::hooks::MAX_SIGNAL_POSTS))
+    );
+
+    // Check serialized Rust types match their schema property sets (including nested PolicyBundle hook rules).
+    let serialized_bounds = serde_json::to_value(control_policy::SafetyBounds::default()).unwrap();
+    let bounds_keys: Vec<&str> = serialized_bounds
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_keys(
+        &defs["SafetyBounds"]["properties"],
+        &bounds_keys,
+        "serialized SafetyBounds",
+    );
+
+    let serialized_policy = serde_json::to_value(control_policy::PolicyBundle::default_safe()).unwrap();
+    let policy_keys: Vec<&str> = serialized_policy
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_keys(
+        &defs["PolicyBundle"]["properties"],
+        &policy_keys,
+        "serialized PolicyBundle",
+    );
+    for hook in &policy_keys {
+        let hook_schema = &defs["PolicyBundle"]["properties"][*hook];
+        assert_keys(&hook_schema["properties"], &["rules", "default"], hook);
+        assert_keys(
+            &hook_schema["properties"]["rules"]["items"]["properties"],
+            &["when", "then"],
+            hook,
+        );
+    }
+
+    let serialized_secret = serde_json::to_value(crate::lambdas::SecretHeader {
+        origin: crate::web_access::Origin::try_from("https://api.example.com".to_owned()).unwrap(),
+        header: "Authorization".into(),
+        secret: "k".into(),
+        prefix: "Bearer ".into(),
+    })
+    .unwrap();
+    let secret_keys: Vec<&str> = serialized_secret
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_keys(
+        &defs["SecretHeader"]["properties"],
+        &secret_keys,
+        "serialized SecretHeader",
     );
 
     // Deserialize and validate every embedded example against Blueprint & validate_blueprint_for.

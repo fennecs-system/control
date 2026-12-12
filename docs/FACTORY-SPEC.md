@@ -117,9 +117,10 @@ control gate decide factory PROPOSAL_ID deny
 
 ## Schema verification
 
-`src/factory/tests.rs` checks `docs/factory.schema.json` against the compiled
-Rust field sets and validation constants (lambda code/timeout/memory/name
-bounds, bot title cap, origin/header/signal limits) and deserializes and
-validates every embedded example in `examples[]` through `Blueprint` and
-`validate_blueprint_for` (verifying that examples containing `secret_headers`
-validate for operators and fail closed for workers).
+`src/factory/tests.rs` checks `docs/factory.schema.json` against compiled Rust
+validation constants (lambda code/timeout/memory/name bounds, bot title cap,
+origin/header/signal limits), asserts serialized `PolicyBundle`, `SafetyBounds`,
+and `SecretHeader` keys plus structural `BotSpec`/`policy_bounds` constraints,
+and deserializes and validates every embedded example in `examples[]` through
+`Blueprint` and `validate_blueprint_for` (verifying that examples containing
+`secret_headers` validate for operators and fail closed for workers).

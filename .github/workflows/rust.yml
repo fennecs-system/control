@@ -1,12 +1,24 @@
 name: Rust
 
 on:
-  # Documentation alone does not run CI. DESIGN.md is compiled into the binary, so it still does.
+  # Documentation alone does not run CI. DESIGN.md and docs/factory.schema.json are compiled into tests/binaries, so they still do.
   pull_request:
-    paths-ignore: ["docs/**", "!docs/factory.schema.json", "README.md", "CONTRIBUTING.md", "AGENTS.md"]
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/factory.schema.json"
+      - "!README.md"
+      - "!CONTRIBUTING.md"
+      - "!AGENTS.md"
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "!docs/factory.schema.json", "README.md", "CONTRIBUTING.md", "AGENTS.md"]
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/factory.schema.json"
+      - "!README.md"
+      - "!CONTRIBUTING.md"
+      - "!AGENTS.md"
   workflow_dispatch:
 
 permissions:
