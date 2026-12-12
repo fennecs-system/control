@@ -122,12 +122,12 @@ impl CronExpr {
     fn matches_day(&self, day: u8, weekday: u8) -> bool {
         let dom_hit = (self.dom & (1u32 << day)) != 0;
         let dow_hit = (self.dow & (1u8 << weekday)) != 0;
-        match (self.dom_wildcard, self.dow_wildcard) {
-            (true, true) => true,
-            (false, true) => dom_hit,
-            (true, false) => dow_hit,
-            // Standard Vixie/POSIX cron: when both dom and dow are restricted, either matches.
-            (false, false) => dom_hit || dow_hit,
+        // Standard Vixie cron semantics: `*` or `*/step` sets the wildcard bit and combines
+        // with AND (`dom && dow`); two explicitly restricted fields combine with OR (`dom || dow`).
+        if self.dom_wildcard || self.dow_wildcard {
+            dom_hit && dow_hit
+        } else {
+            dom_hit || dow_hit
         }
     }
 
@@ -260,23 +260,23 @@ impl CronExpr {
         out
     }
 
-    /// Given an overdue `first_due_ms <= now_ms`, return `(latest_due_ms, older_skipped)`
+    /// Given an overdue `first_due_ms <= now_ms`, return `(latest_due_ms, had_earlier_skipped)`
     /// where `latest_due_ms` is the single most recent scheduled occurrence in
-    /// `[first_due_ms, now_ms]` and `older_skipped` is how many earlier occurrences
-    /// in that interval were superseded.
-    pub fn latest_due_in(&self, tz: &Timezone, first_due_ms: u64, now_ms: u64) -> (Option<u64>, u64) {
+    /// `[first_due_ms, now_ms]` and `had_earlier_skipped` indicates whether one
+    /// or more earlier occurrences in that interval were superseded.
+    pub fn latest_due_in(&self, tz: &Timezone, first_due_ms: u64, now_ms: u64) -> (Option<u64>, bool) {
         if first_due_ms > now_ms {
-            return (None, 0);
+            return (None, false);
         }
         // Fast-forward cleanly if downtime spans a very long period (cap direct step scan at 2048).
         const MAX_DIRECT_STEPS: u64 = 2048;
         let mut latest = first_due_ms;
-        let mut skipped: u64 = 0;
+        let mut skipped = false;
         for _ in 0..MAX_DIRECT_STEPS {
             match self.next_after(tz, latest) {
                 Some(next) if next <= now_ms => {
                     latest = next;
-                    skipped = skipped.saturating_add(1);
+                    skipped = true;
                 }
                 _ => return (Some(latest), skipped),
             }
@@ -302,7 +302,7 @@ impl CronExpr {
                 cursor = next;
             }
             if let Some(hit) = found {
-                return (Some(hit), skipped.saturating_add(1));
+                return (Some(hit), true);
             }
         }
         (Some(latest), skipped)
@@ -348,12 +348,22 @@ pub struct PosixTz {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct PosixRule {
-    pub month: u8,
-    pub week: u8,
-    pub weekday: u8,
-    pub time_seconds: i32,
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
+pub enum PosixRule {
+    MonthWeekDay {
+        month: u8,
+        week: u8,
+        weekday: u8,
+        time_seconds: i32,
+    },
+    /// `Jn`: 1-based Julian day (1..=365), never counting Feb 29.
+    Julian1 { day: u16, time_seconds: i32 },
+    /// `n`: 0-based Julian day (0..=365), counting Feb 29 on leap years.
+    ZeroBasedDay { day: u16, time_seconds: i32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,12 +425,15 @@ impl Timezone {
                 return Err("Invalid TZif v2/v3 second header.");
             }
             let (trans, def_off, v2_end) = parse_tzif_block(bytes, v2_start, true)?;
-            let footer = bytes
+            let footer_raw = bytes
                 .get(v2_end..)
                 .and_then(|tail| std::str::from_utf8(tail).ok())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(parse_posix_tz);
+                .filter(|s| !s.is_empty());
+            let footer = match footer_raw {
+                Some(raw) => Some(parse_posix_tz(raw).ok_or("Unsupported TZif POSIX TZ footer rule.")?),
+                None => None,
+            };
             (trans, def_off, footer)
         } else {
             let (trans, def_off, _) = parse_tzif_block(bytes, 0, false)?;
@@ -543,9 +556,30 @@ impl PosixTz {
 
 impl PosixRule {
     fn to_utc_seconds(self, year: i32, active_offset_seconds: i32) -> i64 {
-        let day = nth_weekday_of_month(year, self.month, self.week, self.weekday);
-        let local_midnight = unix_secs_from_civil(year, self.month, day, 0, 0);
-        local_midnight + i64::from(self.time_seconds) - i64::from(active_offset_seconds)
+        let (local_midnight, time_seconds) = match self {
+            Self::MonthWeekDay {
+                month,
+                week,
+                weekday,
+                time_seconds,
+            } => {
+                let day = nth_weekday_of_month(year, month, week, weekday);
+                (unix_secs_from_civil(year, month, day, 0, 0), time_seconds)
+            }
+            Self::Julian1 { day, time_seconds } => {
+                // Jn: 1..=365 ignoring Feb 29; on leap years days >= 60 (Mar 1) shift +1 day.
+                let jan1_days = days_from_civil(year, 1, 1);
+                let leap_extra = if is_leap_year(year) && day >= 60 { 1 } else { 0 };
+                let target_days = jan1_days + i64::from(day - 1) + leap_extra;
+                (target_days * SECONDS_PER_DAY, time_seconds)
+            }
+            Self::ZeroBasedDay { day, time_seconds } => {
+                let jan1_days = days_from_civil(year, 1, 1);
+                let target_days = jan1_days + i64::from(day);
+                (target_days * SECONDS_PER_DAY, time_seconds)
+            }
+        };
+        local_midnight + i64::from(time_seconds) - i64::from(active_offset_seconds)
     }
 }
 
@@ -667,8 +701,11 @@ fn parse_posix_tz(s: &str) -> Option<PosixTz> {
         }
         -dst_posix_secs
     };
-    let dst_start = parts.next().and_then(parse_posix_m_rule);
-    let dst_end = parts.next().and_then(parse_posix_m_rule);
+    let dst_start = Some(parse_posix_rule(parts.next()?)?);
+    let dst_end = Some(parse_posix_rule(parts.next()?)?);
+    if parts.next().is_some() {
+        return None;
+    }
     Some(PosixTz {
         std_offset_seconds,
         dst_offset_seconds: Some(dst_offset_seconds),
@@ -712,19 +749,11 @@ fn parse_posix_offset(s: &str) -> Option<(i32, &str)> {
     Some((sign * (hh * 3600 + mm * 60 + ss), rest))
 }
 
-fn parse_posix_m_rule(s: &str) -> Option<PosixRule> {
-    let body = s.strip_prefix('M')?;
-    let (date_part, time_part) = match body.split_once('/') {
+fn parse_posix_rule(s: &str) -> Option<PosixRule> {
+    let (date_part, time_part) = match s.split_once('/') {
         Some((d, t)) => (d, Some(t)),
-        None => (body, None),
+        None => (s, None),
     };
-    let mut nums = date_part.split('.');
-    let month: u8 = nums.next()?.parse().ok()?;
-    let week: u8 = nums.next()?.parse().ok()?;
-    let weekday: u8 = nums.next()?.parse().ok()?;
-    if nums.next().is_some() || !(1..=12).contains(&month) || !(1..=5).contains(&week) || weekday > 6 {
-        return None;
-    }
     let time_seconds = match time_part {
         Some(t) => {
             let (secs, leftover) = parse_posix_offset(t)?;
@@ -735,12 +764,33 @@ fn parse_posix_m_rule(s: &str) -> Option<PosixRule> {
         }
         None => 2 * SECONDS_PER_HOUR as i32,
     };
-    Some(PosixRule {
-        month,
-        week,
-        weekday,
-        time_seconds,
-    })
+    if let Some(body) = date_part.strip_prefix('M') {
+        let mut nums = body.split('.');
+        let month: u8 = nums.next()?.parse().ok()?;
+        let week: u8 = nums.next()?.parse().ok()?;
+        let weekday: u8 = nums.next()?.parse().ok()?;
+        if nums.next().is_some() || !(1..=12).contains(&month) || !(1..=5).contains(&week) || weekday > 6 {
+            return None;
+        }
+        return Some(PosixRule::MonthWeekDay {
+            month,
+            week,
+            weekday,
+            time_seconds,
+        });
+    }
+    if let Some(body) = date_part.strip_prefix('J') {
+        let day: u16 = body.parse().ok()?;
+        if !(1..=365).contains(&day) {
+            return None;
+        }
+        return Some(PosixRule::Julian1 { day, time_seconds });
+    }
+    let day: u16 = date_part.parse().ok()?;
+    if day > 365 {
+        return None;
+    }
+    Some(PosixRule::ZeroBasedDay { day, time_seconds })
 }
 
 fn take_digits(s: &str) -> Option<(i32, &str)> {
@@ -788,7 +838,8 @@ fn parse_field(
     names: &[(&str, u8)],
     wrap_seven_to_zero: bool,
 ) -> Result<(u64, bool), &'static str> {
-    let is_wildcard = field == "*";
+    // Vixie cron treats `*` and `*/step` as wildcarded for DOM/DOW combination semantics.
+    let is_wildcard = field == "*" || field.starts_with("*/");
     let mut mask = 0u64;
     for part in field.split(',') {
         if part.is_empty() {
@@ -986,6 +1037,20 @@ mod tests {
         let leap = CronExpr::parse("30 12 29 feb *").unwrap();
         assert_eq!(leap.next_after(&Timezone::Utc, sat), Some(utc_ms(2028, 2, 29, 12, 30)));
 
+        // Stepped wildcard `*/1` keeps Vixie wildcard semantics (matches Mondays only, not every day).
+        let mon_step = CronExpr::parse("0 0 */1 * mon").unwrap();
+        assert_eq!(
+            mon_step.next_after(&Timezone::Utc, sat),
+            Some(utc_ms(2026, 12, 14, 0, 0))
+        );
+
+        // POSIX Julian footer rules (Jn and 0-based n) compute DST offsets accurately.
+        let julian = parse_posix_tz("EST5EDT,J60/2,J300/2").unwrap();
+        let jul_utc = unix_secs_from_civil(2026, 7, 1, 12, 0);
+        let jan_utc = unix_secs_from_civil(2026, 1, 15, 12, 0);
+        assert_eq!(julian.offset_at(jul_utc), -4 * 3600);
+        assert_eq!(julian.offset_at(jan_utc), -5 * 3600);
+
         // Impossible dates rejected.
         assert!(CronExpr::parse("0 0 31 2 *").is_err());
         assert!(CronExpr::parse("0 0 31 4 *").is_err());
@@ -1023,10 +1088,10 @@ mod tests {
         let every_15 = CronExpr::parse("*/15 * * * *").unwrap();
         let due = utc_ms(2026, 12, 12, 10, 0);
         let now = utc_ms(2026, 12, 12, 10, 50);
-        // Occurrences in [10:00, 10:50]: 10:00, 10:15, 10:30, 10:45 -> latest is 10:45, 3 older skipped.
+        // Occurrences in [10:00, 10:50]: 10:00, 10:15, 10:30, 10:45 -> latest is 10:45 with earlier coalesced.
         assert_eq!(
             every_15.latest_due_in(&Timezone::Utc, due, now),
-            (Some(utc_ms(2026, 12, 12, 10, 45)), 3)
+            (Some(utc_ms(2026, 12, 12, 10, 45)), true)
         );
     }
 }

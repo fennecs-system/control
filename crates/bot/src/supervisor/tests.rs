@@ -1548,3 +1548,35 @@ fn cron_allow_queues_single_followup_without_interrupting_progressing_turn() {
     let followup_eff = s.step(done("cron-allow", first_turn), Now(base + 1_860_000));
     assert_eq!(turns(&followup_eff).len(), 1);
 }
+
+#[test]
+fn cron_allow_drops_queued_occurrence_if_deadline_expires_before_dispatch() {
+    use crate::cron::{CronExpr, Timezone};
+
+    let base = (1_700_000_000_000u64 / 3_600_000) * 3_600_000;
+    let expr = CronExpr::parse("*/15 * * * *").unwrap();
+    let mut s = S::default();
+    define(
+        &mut s,
+        "cron-allow-dl",
+        vec![Source::Cron {
+            expr,
+            timezone: Timezone::Utc,
+            concurrency: ConcurrencyPolicy::Allow,
+            starting_deadline_seconds: Some(10),
+        }],
+        budget(0, 3_600_000, 60),
+        base,
+    );
+
+    let first_turn = turns(&s.step(Event::Tick, Now(base + 900_000)))[0].1;
+    // Tick at +30m while turn 1 runs -> queued with deadline = +30m + 10s.
+    assert!(turns(&s.step(Event::Tick, Now(base + 1_800_000))).is_empty());
+    // Turn 1 finishes 60s later (past the 10s starting deadline) -> queued occurrence must be dropped!
+    let after = s.step(done("cron-allow-dl", first_turn), Now(base + 1_860_000));
+    assert!(turns(&after).is_empty());
+    let skipped = s.skipped_occurrences(&bot("cron-allow-dl"));
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].reason, SkipReason::MissedDeadline);
+    assert_eq!(skipped[0].scheduled_ms, base + 1_800_000);
+}
