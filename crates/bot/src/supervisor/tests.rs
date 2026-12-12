@@ -1451,3 +1451,100 @@ fn waiting_topics_reports_active_wait_selection_until_released() {
     s.step(done("agent", active), Now(6));
     assert_eq!(s.waiting_topics(&bot("agent")), Some(&[][..]));
 }
+
+#[test]
+fn cron_forbid_skips_overlap_deadline_skips_stale_and_occurrence_id_prevents_duplicate_on_restart() {
+    use crate::cron::{CronExpr, Timezone};
+
+    let base = (1_700_000_000_000u64 / 3_600_000) * 3_600_000; // exact UTC hour
+    let expr = CronExpr::parse("*/15 * * * *").unwrap();
+    let mut s = S::default();
+    define(
+        &mut s,
+        "cron-forbid",
+        vec![Source::Cron {
+            expr: expr.clone(),
+            timezone: Timezone::Utc,
+            concurrency: ConcurrencyPolicy::Forbid,
+            starting_deadline_seconds: Some(120),
+        }],
+        budget(0, 3_600_000, 60),
+        base,
+    );
+    assert_eq!(s.definition_revision(&bot("cron-forbid")), Some(1));
+    let preview = s.next_runs(&bot("cron-forbid"), Now(base), 3);
+    assert_eq!(preview, vec![base + 900_000, base + 1_800_000, base + 2_700_000]);
+
+    // 1. First occurrence fires at +15m and records stable OccurrenceId.
+    let first_eff = s.step(Event::Tick, Now(base + 900_000));
+    let first_turns = turns(&first_eff);
+    assert_eq!(first_turns.len(), 1);
+    let first_turn = first_turns[0].1;
+    assert_eq!(
+        s.last_occurrence(&bot("cron-forbid")),
+        Some(OccurrenceId {
+            definition_revision: 1,
+            scheduled_ms: base + 900_000,
+        })
+    );
+
+    // 2. While turn 1 is still active, +30m occurrence is skipped under ConcurrencyPolicy::Forbid.
+    let overlap_eff = s.step(Event::Tick, Now(base + 1_800_000));
+    assert!(turns(&overlap_eff).is_empty());
+    let skipped = s.skipped_occurrences(&bot("cron-forbid"));
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].reason, SkipReason::ConcurrencyForbid);
+    assert_eq!(skipped[0].scheduled_ms, base + 1_800_000);
+
+    // Complete turn 1 -> no queued overlap turn should start.
+    assert!(turns(&s.step(done("cron-forbid", first_turn), Now(base + 1_860_000))).is_empty());
+
+    // 3. Downtime past starting_deadline_seconds (120s): +45m wakes at +45m + 180s -> MissedDeadline.
+    let late_eff = s.step(Event::Tick, Now(base + 2_700_000 + 180_000));
+    assert!(turns(&late_eff).is_empty());
+    let skipped = s.skipped_occurrences(&bot("cron-forbid"));
+    assert_eq!(skipped.last().unwrap().reason, SkipReason::MissedDeadline);
+
+    // 4. Restart round-trip: serializing and deserializing preserves last_occurrence & definition_revision.
+    let mut restored: S = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert_eq!(restored.definition_revision(&bot("cron-forbid")), Some(1));
+    assert_eq!(
+        restored.last_occurrence(&bot("cron-forbid")),
+        Some(OccurrenceId {
+            definition_revision: 1,
+            scheduled_ms: base + 900_000,
+        })
+    );
+    // Next occurrence (+60m) fires cleanly after restore.
+    let after_restore = restored.step(Event::Tick, Now(base + 3_600_000));
+    assert_eq!(turns(&after_restore).len(), 1);
+}
+
+#[test]
+fn cron_allow_queues_single_followup_without_interrupting_progressing_turn() {
+    use crate::cron::{CronExpr, Timezone};
+
+    let base = (1_700_000_000_000u64 / 3_600_000) * 3_600_000;
+    let expr = CronExpr::parse("*/15 * * * *").unwrap();
+    let mut s = S::default();
+    define(
+        &mut s,
+        "cron-allow",
+        vec![Source::Cron {
+            expr,
+            timezone: Timezone::Utc,
+            concurrency: ConcurrencyPolicy::Allow,
+            starting_deadline_seconds: None,
+        }],
+        budget(0, 3_600_000, 60),
+        base,
+    );
+
+    let first_turn = turns(&s.step(Event::Tick, Now(base + 900_000)))[0].1;
+    // Tick at +30m while first turn is running: does NOT restart progressing attempt, queues follow-up.
+    assert!(turns(&s.step(Event::Tick, Now(base + 1_800_000))).is_empty());
+    assert!(s.skipped_occurrences(&bot("cron-allow")).is_empty());
+    // Completing first turn immediately dispatches the queued follow-up occurrence.
+    let followup_eff = s.step(done("cron-allow", first_turn), Now(base + 1_860_000));
+    assert_eq!(turns(&followup_eff).len(), 1);
+}

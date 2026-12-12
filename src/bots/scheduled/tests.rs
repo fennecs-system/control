@@ -48,7 +48,7 @@ fn task_serde_preserves_legacy_every_minutes_and_roundtrips_daily_at() {
         "genes": []
     });
     let parsed: Task = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(parsed.schedule(), Schedule::EveryMinutes(1440));
+    assert_eq!(parsed.schedule(), &Schedule::EveryMinutes(1440));
     let encoded = serde_json::to_value(&parsed).unwrap();
     assert_eq!(encoded, legacy);
     assert!(encoded.get("daily_at").is_none());
@@ -66,7 +66,7 @@ fn task_serde_preserves_legacy_every_minutes_and_roundtrips_daily_at() {
     let parsed_daily: Task = serde_json::from_value(daily.clone()).unwrap();
     assert_eq!(
         parsed_daily.schedule(),
-        Schedule::DailyAt {
+        &Schedule::DailyAt {
             hour: 8,
             minute: 0,
             utc_offset_minutes: 660,

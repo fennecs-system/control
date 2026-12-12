@@ -12,6 +12,7 @@ mod pathology;
 mod reconciler;
 pub(crate) mod scheduled;
 mod tools;
+pub(crate) mod tz;
 mod wakes;
 use crate::application::{effects::Effects, runs::Tx};
 use crate::permissions::{AutoApproval, Mode};

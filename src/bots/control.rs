@@ -8,6 +8,7 @@ pub(crate) enum Control {
     Pause,
     Resume,
     Stop,
+    RunNow,
     Priority(Priority),
     Threshold(u8),
 }
@@ -69,6 +70,11 @@ pub(super) fn apply_control_at(
             record(state, effects);
             Ok("Bot resumed.")
         }
+        Control::RunNow if defined(state, chat) => {
+            let effects = state.bots.supervisor.step(Event::Continue(id), now);
+            record(state, effects);
+            Ok("Bot run queued now.")
+        }
         Control::Priority(priority) if defined(state, chat) => {
             set_priority_at(state, chat, priority, now)?;
             Ok(match priority {
@@ -84,7 +90,7 @@ pub(super) fn apply_control_at(
             set_surface_threshold_at(state, chat, threshold, now)?;
             Ok("Bot surface threshold updated.")
         }
-        Control::Pause | Control::Resume | Control::Priority(_) | Control::Threshold(_) => {
+        Control::Pause | Control::Resume | Control::RunNow | Control::Priority(_) | Control::Threshold(_) => {
             Err("This chat has no bot. Start one with /bot on.")
         }
     }

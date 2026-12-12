@@ -265,7 +265,7 @@ pub(crate) fn graph_of(state: &State, search: &str, now_ms: u64) -> Graph {
                 .iter()
                 .filter_map(|s| match s {
                     Source::Topic(Topic { kind, name }) if kind == "room" => Some(RoomName(name.clone())),
-                    Source::Topic(_) | Source::Timer { .. } | Source::DailyAt { .. } => None,
+                    Source::Topic(_) | Source::Timer { .. } | Source::DailyAt { .. } | Source::Cron { .. } => None,
                 })
                 .collect(),
         })
@@ -581,6 +581,16 @@ pub(crate) struct BotSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) daily_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) concurrency_policy: Option<control_bot::ConcurrencyPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) starting_deadline_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) run_now: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) utc_offset_minutes: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window_start: Option<String>,
@@ -600,6 +610,22 @@ pub(crate) struct BotSpec {
     pub(crate) priority: Priority,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub(crate) surface_threshold: u8,
+}
+
+impl BotSpec {
+    fn schedule_spec(&self) -> crate::bots::scheduled::ScheduleSpec<'_> {
+        crate::bots::scheduled::ScheduleSpec {
+            every_minutes: self.every_minutes,
+            daily_at: self.daily_at.as_deref(),
+            cron: self.cron.as_deref(),
+            timezone: self.timezone.as_deref(),
+            utc_offset_minutes: self.utc_offset_minutes,
+            concurrency_policy: self.concurrency_policy,
+            starting_deadline_seconds: self.starting_deadline_seconds,
+            window_start: self.window_start.as_deref(),
+            window_end: self.window_end.as_deref(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -799,15 +825,7 @@ fn validate_blueprint_for(
         if bot.context.trim().chars().take(4001).count() > 4000 {
             return Err(Cow::Borrowed("Blueprint bot context exceeds 4000 characters."));
         }
-        crate::bots::scheduled::parse_schedule_parts(
-            bot.every_minutes,
-            bot.daily_at.as_deref(),
-            bot.utc_offset_minutes,
-            bot.window_start.as_deref(),
-            bot.window_end.as_deref(),
-            0,
-        )
-        .map_err(Cow::Borrowed)?;
+        crate::bots::scheduled::parse_schedule_spec(bot.schedule_spec(), 0).map_err(Cow::Borrowed)?;
         if let Some(selector) = bot.model.as_deref() {
             let chosen = crate::providers::selection::choose(
                 &state.runtime,
@@ -953,9 +971,10 @@ pub(crate) fn plan_with_prune(state: &State, blueprint: &Blueprint, dry_run: boo
             .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == bot.key));
         match existing {
             None => {
-                let cadence = match (bot.every_minutes, bot.daily_at.as_deref()) {
-                    (Some(m), _) => format!("every {m}m"),
-                    (_, Some(d)) => format!("daily at {d}"),
+                let cadence = match (bot.every_minutes, bot.daily_at.as_deref(), bot.cron.as_deref()) {
+                    (Some(m), _, _) => format!("every {m}m"),
+                    (_, Some(d), _) => format!("daily at {d}"),
+                    (_, _, Some(c)) => format!("cron {c}"),
                     _ => "scheduled".into(),
                 };
                 actions.push(PlanAction {
@@ -967,16 +986,10 @@ pub(crate) fn plan_with_prune(state: &State, blueprint: &Blueprint, dry_run: boo
             }
             Some(chat) => {
                 let def = state.bots.supervisor().definitions().find(|d| d.chat.0 == chat.id);
-                let schedule_diff = chat.scheduled_task.as_deref().is_some_and(|t| {
-                    !crate::bots::scheduled::schedule_matches(
-                        t,
-                        bot.every_minutes,
-                        bot.daily_at.as_deref(),
-                        bot.utc_offset_minutes,
-                        bot.window_start.as_deref(),
-                        bot.window_end.as_deref(),
-                    )
-                });
+                let schedule_diff = chat
+                    .scheduled_task
+                    .as_deref()
+                    .is_some_and(|t| !crate::bots::scheduled::schedule_matches_spec(t, bot.schedule_spec()));
                 let priority_diff = def.is_some_and(|d| d.priority != bot.priority);
                 let threshold_diff = def.is_some_and(|d| d.surface_threshold != bot.surface_threshold);
                 let room_diff = bot.room.as_deref().is_some_and(|r| chat.room.as_deref() != Some(r));
@@ -1116,16 +1129,21 @@ pub(crate) fn export(state: &State) -> Result<Value, &'static str> {
         .filter_map(|chat| {
             let task = chat.scheduled_task.as_deref()?;
             let def = state.bots.supervisor().definitions().find(|d| d.chat.0 == chat.id);
-            let (every_minutes, daily_at, utc_offset_minutes) = task.schedule_fields();
+            let sched = task.export_schedule();
             let window = task.window();
             Some(BotSpec {
                 key: task.key().to_owned(),
                 title: task.title().to_owned(),
                 objective: task.objective().to_owned(),
                 context: task.context().to_owned(),
-                every_minutes,
-                daily_at,
-                utc_offset_minutes,
+                every_minutes: sched.every_minutes,
+                daily_at: sched.daily_at,
+                cron: sched.cron,
+                timezone: sched.timezone,
+                concurrency_policy: sched.concurrency_policy,
+                starting_deadline_seconds: sched.starting_deadline_seconds,
+                run_now: None,
+                utc_offset_minutes: sched.utc_offset_minutes,
                 window_start: window.map(|w| w.start_text()),
                 window_end: window.map(|w| w.end_text()),
                 model: chat.model.as_ref().map(ToString::to_string),
@@ -1677,27 +1695,9 @@ fn apply_inner(
                         .iter()
                         .find(|c| c.id == id)
                         .and_then(|c| c.scheduled_task.as_deref())
-                        .is_some_and(|t| {
-                            !crate::bots::scheduled::schedule_matches(
-                                t,
-                                bot.every_minutes,
-                                bot.daily_at.as_deref(),
-                                bot.utc_offset_minutes,
-                                bot.window_start.as_deref(),
-                                bot.window_end.as_deref(),
-                            )
-                        });
+                        .is_some_and(|t| !crate::bots::scheduled::schedule_matches_spec(t, bot.schedule_spec()));
                     if needs_schedule_update {
-                        crate::bots::scheduled::update_schedule_at(
-                            state,
-                            &id,
-                            bot.every_minutes,
-                            bot.daily_at.as_deref(),
-                            bot.utc_offset_minutes,
-                            bot.window_start.as_deref(),
-                            bot.window_end.as_deref(),
-                            now,
-                        )?;
+                        crate::bots::scheduled::update_schedule_spec_at(state, &id, bot.schedule_spec(), now)?;
                     }
                     id
                 }
@@ -1716,6 +1716,21 @@ fn apply_inner(
                     }
                     if let Some(daily) = &bot.daily_at {
                         spec["daily_at"] = json!(daily);
+                    }
+                    if let Some(cron) = &bot.cron {
+                        spec["cron"] = json!(cron);
+                    }
+                    if let Some(tz) = &bot.timezone {
+                        spec["timezone"] = json!(tz);
+                    }
+                    if let Some(policy) = bot.concurrency_policy {
+                        spec["concurrency_policy"] = json!(policy.as_str());
+                    }
+                    if let Some(deadline) = bot.starting_deadline_seconds {
+                        spec["starting_deadline_seconds"] = json!(deadline);
+                    }
+                    if let Some(run_now) = bot.run_now {
+                        spec["run_now"] = json!(run_now);
                     }
                     if let Some(offset) = bot.utc_offset_minutes {
                         spec["utc_offset_minutes"] = json!(offset);

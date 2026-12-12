@@ -1,14 +1,15 @@
 //! An operator's standing task in a dedicated DM. Timing, budgets and
 //! dispatch stay with the existing bot supervisor and its durable outbox.
+use super::tz;
 use super::{
-    Event, MAX_INTERVAL_MINUTES, Now, Priority, Source, bot, define, record, set_priority_at, set_surface_threshold_at,
-    status,
+    Event, MAX_INTERVAL_MINUTES, Now, Priority, Source, bot, define, now_ms, record, set_priority_at,
+    set_surface_threshold_at, status,
 };
 use crate::State;
 use crate::application::effects::Effects;
 use crate::application::runs::Tx;
 use crate::identity::{self, Action, Actor};
-use control_bot::MINUTES_PER_DAY;
+use control_bot::{ConcurrencyPolicy, CronExpr, MINUTES_PER_DAY, Timezone};
 use control_effect::machine::Machine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +25,8 @@ const KEY_CHARS: usize = 128;
 const GENES: usize = 32;
 const MIN_UTC_OFFSET_MINUTES: i16 = -720;
 const MAX_UTC_OFFSET_MINUTES: i16 = 840;
+pub(crate) const MAX_STARTING_DEADLINE_SECONDS: u64 = 86_400;
+const PREVIEW_RUNS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveWindow {
@@ -91,41 +94,52 @@ impl ActiveWindow {
     }
 }
 
-pub(crate) fn parse_schedule_parts(
-    every_minutes: Option<u64>,
-    daily_at: Option<&str>,
-    utc_offset_minutes: Option<i16>,
-    window_start: Option<&str>,
-    window_end: Option<&str>,
-    default_utc_offset_minutes: i16,
-) -> Result<(Schedule, Option<ActiveWindow>, bool), &'static str> {
-    let has_window = window_start.is_some() || window_end.is_some();
-    if every_minutes.is_some() && !has_window && utc_offset_minutes.is_some() {
-        return Err("utc_offset_minutes can only be used with daily_at or window_start/window_end.");
-    }
-    let schedule = Schedule::try_from_parts(every_minutes, daily_at, utc_offset_minutes, default_utc_offset_minutes)?;
-    let window = ActiveWindow::parse(
-        window_start,
-        window_end,
-        utc_offset_minutes.unwrap_or(default_utc_offset_minutes),
-    )?;
-    Ok((schedule, window, utc_offset_minutes.is_some()))
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ScheduleSpec<'a> {
+    pub(crate) every_minutes: Option<u64>,
+    pub(crate) daily_at: Option<&'a str>,
+    pub(crate) cron: Option<&'a str>,
+    pub(crate) timezone: Option<&'a str>,
+    pub(crate) utc_offset_minutes: Option<i16>,
+    pub(crate) concurrency_policy: Option<ConcurrencyPolicy>,
+    pub(crate) starting_deadline_seconds: Option<u64>,
+    pub(crate) window_start: Option<&'a str>,
+    pub(crate) window_end: Option<&'a str>,
 }
 
-pub(crate) fn schedule_matches(
-    task: &Task,
-    every_minutes: Option<u64>,
-    daily_at: Option<&str>,
-    utc_offset_minutes: Option<i16>,
-    window_start: Option<&str>,
-    window_end: Option<&str>,
-) -> bool {
-    let Ok((schedule, window, explicit_offset)) =
-        parse_schedule_parts(every_minutes, daily_at, utc_offset_minutes, window_start, window_end, 0)
-    else {
+pub(crate) fn parse_schedule_spec(
+    spec: ScheduleSpec<'_>,
+    default_utc_offset_minutes: i16,
+) -> Result<(Schedule, Option<ActiveWindow>, bool), &'static str> {
+    let has_window = spec.window_start.is_some() || spec.window_end.is_some();
+    let has_cron = spec.cron.is_some();
+    if spec.every_minutes.is_some() && !has_window && spec.utc_offset_minutes.is_some() {
+        return Err("utc_offset_minutes can only be used with daily_at, cron, or window_start/window_end.");
+    }
+    if !has_cron && (spec.concurrency_policy.is_some() || spec.starting_deadline_seconds.is_some()) {
+        return Err("concurrency_policy and starting_deadline_seconds are only supported with cron schedules.");
+    }
+    if !has_cron && spec.timezone.is_some() {
+        return Err("timezone is only supported with cron schedules (use utc_offset_minutes for daily_at/window).");
+    }
+    let schedule = Schedule::try_from_spec(spec, default_utc_offset_minutes)?;
+    let window = ActiveWindow::parse(
+        spec.window_start,
+        spec.window_end,
+        spec.utc_offset_minutes.unwrap_or(default_utc_offset_minutes),
+    )?;
+    Ok((
+        schedule,
+        window,
+        spec.utc_offset_minutes.is_some() || spec.timezone.is_some(),
+    ))
+}
+
+pub(crate) fn schedule_matches_spec(task: &Task, spec: ScheduleSpec<'_>) -> bool {
+    let Ok((schedule, window, explicit_tz)) = parse_schedule_spec(spec, 0) else {
         return false;
     };
-    let same_schedule = match (task.schedule, schedule) {
+    let same_schedule = match (&task.schedule, &schedule) {
         (
             Schedule::DailyAt {
                 hour: h1,
@@ -137,14 +151,14 @@ pub(crate) fn schedule_matches(
                 minute: m2,
                 utc_offset_minutes: o2,
             },
-        ) => h1 == h2 && m1 == m2 && (!explicit_offset || o1 == o2),
+        ) => h1 == h2 && m1 == m2 && (!explicit_tz || o1 == o2),
         (left, right) => left == right,
     };
     let same_window = match (task.window, window) {
         (Some(a), Some(b)) => {
             a.start_minute == b.start_minute
                 && a.end_minute == b.end_minute
-                && (!explicit_offset || a.utc_offset_minutes == b.utc_offset_minutes)
+                && (!explicit_tz || a.utc_offset_minutes == b.utc_offset_minutes)
         }
         (None, None) => true,
         _ => false,
@@ -152,15 +166,10 @@ pub(crate) fn schedule_matches(
     same_schedule && same_window
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn update_schedule_at(
+pub(crate) fn update_schedule_spec_at(
     state: &mut State,
     chat_id: &str,
-    every_minutes: Option<u64>,
-    daily_at: Option<&str>,
-    utc_offset_minutes: Option<i16>,
-    window_start: Option<&str>,
-    window_end: Option<&str>,
+    spec: ScheduleSpec<'_>,
     now: Now,
 ) -> Result<(), &'static str> {
     let existing_offset = state
@@ -168,25 +177,19 @@ pub(crate) fn update_schedule_at(
         .iter()
         .find(|c| c.id == chat_id)
         .and_then(|c| c.scheduled_task.as_deref())
-        .and_then(|t| match t.schedule {
-            Schedule::DailyAt { utc_offset_minutes, .. } => Some(utc_offset_minutes),
-            Schedule::EveryMinutes(_) => t.window.map(|w| w.utc_offset_minutes),
+        .and_then(|t| match &t.schedule {
+            Schedule::DailyAt { utc_offset_minutes, .. } => Some(*utc_offset_minutes),
+            Schedule::EveryMinutes(_) | Schedule::Cron { .. } => t.window.map(|w| w.utc_offset_minutes),
         })
         .unwrap_or(0);
-    let (schedule, window, _) = parse_schedule_parts(
-        every_minutes,
-        daily_at,
-        utc_offset_minutes,
-        window_start,
-        window_end,
-        existing_offset,
-    )?;
+    let (schedule, window, _) = parse_schedule_spec(spec, existing_offset)?;
     let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) else {
         return Err("Scheduled bot chat not found.");
     };
     let Some(existing) = session.scheduled_task.as_deref().cloned() else {
         return Err("Chat does not have a scheduled task.");
     };
+    let source = schedule.source();
     session.scheduled_task = Some(Arc::new(Task {
         schedule,
         window,
@@ -200,15 +203,15 @@ pub(crate) fn update_schedule_at(
         .cloned();
     if let Some(mut def) = existing_def {
         def.sources
-            .retain(|s| !matches!(s, Source::Timer { .. } | Source::DailyAt { .. }));
-        def.sources.push(schedule.source());
+            .retain(|s| !matches!(s, Source::Timer { .. } | Source::DailyAt { .. } | Source::Cron { .. }));
+        def.sources.push(source);
         let effects = state.bots.supervisor.step(Event::Define(def), now);
         record(state, effects);
     }
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Schedule {
     EveryMinutes(u64),
     DailyAt {
@@ -216,40 +219,64 @@ pub(crate) enum Schedule {
         minute: u8,
         utc_offset_minutes: i16,
     },
+    Cron {
+        expr: CronExpr,
+        timezone: Timezone,
+        timezone_name: String,
+        concurrency: ConcurrencyPolicy,
+        starting_deadline_seconds: Option<u64>,
+    },
 }
 
 impl Schedule {
-    fn try_from_parts(
-        every_minutes: Option<u64>,
-        daily_at: Option<&str>,
-        utc_offset_minutes: Option<i16>,
-        default_utc_offset_minutes: i16,
-    ) -> Result<Self, &'static str> {
-        match (every_minutes, daily_at) {
-            (Some(_), Some(_)) => Err("Specify either every_minutes or daily_at, not both."),
-            (None, None) => Err("Specify either every_minutes or daily_at."),
-            (Some(minutes), None) => {
-                if !(1..=MAX_INTERVAL_MINUTES).contains(&minutes) {
-                    return Err("every_minutes must be an integer from 1 to 1440.");
-                }
-                Ok(Self::EveryMinutes(minutes))
-            }
-            (None, Some(daily_at)) => {
-                let (hour, minute) = parse_daily_at(daily_at)?;
-                let utc_offset_minutes = utc_offset_minutes.unwrap_or(default_utc_offset_minutes);
-                if !(MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
-                    return Err("utc_offset_minutes must be an integer from -720 to 840.");
-                }
-                Ok(Self::DailyAt {
-                    hour,
-                    minute,
-                    utc_offset_minutes,
-                })
-            }
+    fn try_from_spec(spec: ScheduleSpec<'_>, default_utc_offset_minutes: i16) -> Result<Self, &'static str> {
+        let count = usize::from(spec.every_minutes.is_some())
+            + usize::from(spec.daily_at.is_some())
+            + usize::from(spec.cron.is_some());
+        if count == 0 {
+            return Err("Specify one of every_minutes, daily_at, or cron.");
         }
+        if count > 1 {
+            return Err("Specify only one of every_minutes, daily_at, or cron.");
+        }
+        if let Some(minutes) = spec.every_minutes {
+            if !(1..=MAX_INTERVAL_MINUTES).contains(&minutes) {
+                return Err("every_minutes must be an integer from 1 to 1440.");
+            }
+            return Ok(Self::EveryMinutes(minutes));
+        }
+        if let Some(daily_at) = spec.daily_at {
+            let (hour, minute) = parse_daily_at(daily_at)?;
+            let utc_offset_minutes = spec.utc_offset_minutes.unwrap_or(default_utc_offset_minutes);
+            if !(MIN_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
+                return Err("utc_offset_minutes must be an integer from -720 to 840.");
+            }
+            return Ok(Self::DailyAt {
+                hour,
+                minute,
+                utc_offset_minutes,
+            });
+        }
+        let raw_cron = spec.cron.expect("count == 1");
+        let expr = CronExpr::parse(raw_cron)?;
+        let (timezone, timezone_name) =
+            tz::load_timezone(spec.timezone, spec.utc_offset_minutes, default_utc_offset_minutes)?;
+        let concurrency = spec.concurrency_policy.unwrap_or_default();
+        if let Some(deadline) = spec.starting_deadline_seconds
+            && !(1..=MAX_STARTING_DEADLINE_SECONDS).contains(&deadline)
+        {
+            return Err("starting_deadline_seconds must be an integer from 1 to 86400.");
+        }
+        Ok(Self::Cron {
+            expr,
+            timezone,
+            timezone_name,
+            concurrency,
+            starting_deadline_seconds: spec.starting_deadline_seconds,
+        })
     }
 
-    pub(super) fn source(self) -> Source {
+    pub(super) fn source(&self) -> Source {
         match self {
             Self::EveryMinutes(minutes) => Source::Timer {
                 every_ms: minutes * 60_000,
@@ -259,23 +286,35 @@ impl Schedule {
                 minute,
                 utc_offset_minutes,
             } => Source::DailyAt {
-                minute_of_day_utc: daily_at_minute_utc(hour, minute, utc_offset_minutes),
+                minute_of_day_utc: daily_at_minute_utc(*hour, *minute, *utc_offset_minutes),
+            },
+            Self::Cron {
+                expr,
+                timezone,
+                concurrency,
+                starting_deadline_seconds,
+                ..
+            } => Source::Cron {
+                expr: expr.clone(),
+                timezone: timezone.clone(),
+                concurrency: *concurrency,
+                starting_deadline_seconds: *starting_deadline_seconds,
             },
         }
     }
 
-    pub(super) fn minute_of_day_utc(self) -> Option<u16> {
+    pub(super) fn minute_of_day_utc(&self) -> Option<u16> {
         match self {
-            Self::EveryMinutes(_) => None,
+            Self::EveryMinutes(_) | Self::Cron { .. } => None,
             Self::DailyAt {
                 hour,
                 minute,
                 utc_offset_minutes,
-            } => Some(daily_at_minute_utc(hour, minute, utc_offset_minutes)),
+            } => Some(daily_at_minute_utc(*hour, *minute, *utc_offset_minutes)),
         }
     }
 
-    pub(super) fn describe(self) -> String {
+    pub(super) fn describe(&self) -> String {
         match self {
             Self::EveryMinutes(minutes) => format!("every {minutes} min"),
             Self::DailyAt {
@@ -284,8 +323,11 @@ impl Schedule {
                 utc_offset_minutes,
             } => format!(
                 "daily at {hour:02}:{minute:02} ({})",
-                format_utc_offset(utc_offset_minutes)
+                format_utc_offset(*utc_offset_minutes)
             ),
+            Self::Cron {
+                expr, timezone_name, ..
+            } => format!("cron {} ({timezone_name})", expr.as_str()),
         }
     }
 }
@@ -315,6 +357,14 @@ struct TaskRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     daily_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    concurrency_policy: Option<ConcurrencyPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starting_deadline_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     utc_offset_minutes: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_start: Option<String>,
@@ -329,14 +379,38 @@ struct TaskRecord {
 
 impl From<Task> for TaskRecord {
     fn from(task: Task) -> Self {
-        let (every_minutes, daily_at, schedule_offset) = match task.schedule {
-            Schedule::EveryMinutes(minutes) => (Some(minutes), None, None),
-            Schedule::DailyAt {
-                hour,
-                minute,
-                utc_offset_minutes,
-            } => (None, Some(format!("{hour:02}:{minute:02}")), Some(utc_offset_minutes)),
-        };
+        let (every_minutes, daily_at, cron, timezone, concurrency_policy, starting_deadline_seconds, schedule_offset) =
+            match task.schedule {
+                Schedule::EveryMinutes(minutes) => (Some(minutes), None, None, None, None, None, None),
+                Schedule::DailyAt {
+                    hour,
+                    minute,
+                    utc_offset_minutes,
+                } => (
+                    None,
+                    Some(format!("{hour:02}:{minute:02}")),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(utc_offset_minutes),
+                ),
+                Schedule::Cron {
+                    expr,
+                    timezone_name,
+                    concurrency,
+                    starting_deadline_seconds,
+                    ..
+                } => (
+                    None,
+                    None,
+                    Some(expr.as_str().to_owned()),
+                    Some(timezone_name),
+                    (!concurrency.is_forbid()).then_some(concurrency),
+                    starting_deadline_seconds,
+                    None,
+                ),
+            };
         let utc_offset_minutes = schedule_offset.or_else(|| task.window.map(|w| w.utc_offset_minutes));
         Self {
             key: task.key,
@@ -345,6 +419,10 @@ impl From<Task> for TaskRecord {
             context: task.context,
             every_minutes,
             daily_at,
+            cron,
+            timezone,
+            concurrency_policy,
+            starting_deadline_seconds,
             utc_offset_minutes,
             window_start: task.window.map(ActiveWindow::start_text),
             window_end: task.window.map(ActiveWindow::end_text),
@@ -359,20 +437,19 @@ impl TryFrom<TaskRecord> for Task {
     type Error = &'static str;
 
     fn try_from(record: TaskRecord) -> Result<Self, Self::Error> {
-        let has_window = record.window_start.is_some() || record.window_end.is_some();
-        if record.every_minutes.is_some() && !has_window && record.utc_offset_minutes.is_some() {
-            return Err("utc_offset_minutes requires daily_at or window_start/window_end.");
-        }
-        let schedule = Schedule::try_from_parts(
-            record.every_minutes,
-            record.daily_at.as_deref(),
-            record.utc_offset_minutes,
+        let (schedule, window, _) = parse_schedule_spec(
+            ScheduleSpec {
+                every_minutes: record.every_minutes,
+                daily_at: record.daily_at.as_deref(),
+                cron: record.cron.as_deref(),
+                timezone: record.timezone.as_deref(),
+                utc_offset_minutes: record.utc_offset_minutes,
+                concurrency_policy: record.concurrency_policy,
+                starting_deadline_seconds: record.starting_deadline_seconds,
+                window_start: record.window_start.as_deref(),
+                window_end: record.window_end.as_deref(),
+            },
             0,
-        )?;
-        let window = ActiveWindow::parse(
-            record.window_start.as_deref(),
-            record.window_end.as_deref(),
-            record.utc_offset_minutes.unwrap_or(0),
         )?;
         Ok(Self {
             key: record.key,
@@ -448,26 +525,49 @@ impl Task {
     pub(crate) fn surface_threshold(&self) -> u8 {
         self.surface_threshold
     }
-    pub(crate) fn schedule_fields(&self) -> (Option<u64>, Option<String>, Option<i16>) {
-        match self.schedule {
-            Schedule::EveryMinutes(minutes) => (
-                Some(minutes),
-                None,
-                self.window.map(|w| w.utc_offset_minutes).filter(|offset| *offset != 0),
-            ),
+    pub(crate) fn export_schedule(&self) -> ExportedSchedule {
+        match &self.schedule {
+            Schedule::EveryMinutes(minutes) => ExportedSchedule {
+                every_minutes: Some(*minutes),
+                daily_at: None,
+                cron: None,
+                timezone: None,
+                utc_offset_minutes: self.window.map(|w| w.utc_offset_minutes).filter(|offset| *offset != 0),
+                concurrency_policy: None,
+                starting_deadline_seconds: None,
+            },
             Schedule::DailyAt {
                 hour,
                 minute,
                 utc_offset_minutes,
-            } => (
-                None,
-                Some(format!("{hour:02}:{minute:02}")),
-                (utc_offset_minutes != 0).then_some(utc_offset_minutes),
-            ),
+            } => ExportedSchedule {
+                every_minutes: None,
+                daily_at: Some(format!("{hour:02}:{minute:02}")),
+                cron: None,
+                timezone: None,
+                utc_offset_minutes: (*utc_offset_minutes != 0).then_some(*utc_offset_minutes),
+                concurrency_policy: None,
+                starting_deadline_seconds: None,
+            },
+            Schedule::Cron {
+                expr,
+                timezone_name,
+                concurrency,
+                starting_deadline_seconds,
+                ..
+            } => ExportedSchedule {
+                every_minutes: None,
+                daily_at: None,
+                cron: Some(expr.as_str().to_owned()),
+                timezone: (timezone_name != "UTC").then(|| timezone_name.clone()),
+                utc_offset_minutes: self.window.map(|w| w.utc_offset_minutes).filter(|offset| *offset != 0),
+                concurrency_policy: (!concurrency.is_forbid()).then_some(*concurrency),
+                starting_deadline_seconds: *starting_deadline_seconds,
+            },
         }
     }
-    pub(super) fn schedule(&self) -> Schedule {
-        self.schedule
+    pub(super) fn schedule(&self) -> &Schedule {
+        &self.schedule
     }
     pub(crate) fn window(&self) -> Option<ActiveWindow> {
         self.window
@@ -476,7 +576,7 @@ impl Task {
         self.window.is_none_or(|w| w.contains(now_ms))
     }
     fn matches_request(&self, candidate: &Self, explicit_utc_offset: bool) -> bool {
-        let same_schedule = match (self.schedule, candidate.schedule) {
+        let same_schedule = match (&self.schedule, &candidate.schedule) {
             (
                 Schedule::DailyAt {
                     hour: h1,
@@ -523,6 +623,16 @@ impl Task {
     }
 }
 
+pub(crate) struct ExportedSchedule {
+    pub(crate) every_minutes: Option<u64>,
+    pub(crate) daily_at: Option<String>,
+    pub(crate) cron: Option<String>,
+    pub(crate) timezone: Option<String>,
+    pub(crate) utc_offset_minutes: Option<i16>,
+    pub(crate) concurrency_policy: Option<ConcurrencyPolicy>,
+    pub(crate) starting_deadline_seconds: Option<u64>,
+}
+
 pub(crate) fn schema(name: &str) -> Value {
     if name == CREATE {
         json!({"type":"object","properties":{
@@ -530,12 +640,16 @@ pub(crate) fn schema(name: &str) -> Value {
             "title":{"type":"string","minLength":1,"maxLength":crate::callsigns::MAX_NAME},
             "objective":{"type":"string","minLength":1,"maxLength":TEXT_CHARS,"description":"What the agent should do on each occurrence."},
             "context":{"type":"string","maxLength":TEXT_CHARS,"description":"Standing context for every occurrence, such as a document link or report format."},
-            "every_minutes":{"type":"integer","minimum":1,"maximum":MAX_INTERVAL_MINUTES,"description":"Run on a fixed interval in minutes (mutually exclusive with daily_at)."},
-            "daily_at":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Run once per day at this 24-hour wall-clock time HH:MM (mutually exclusive with every_minutes)."},
-            "utc_offset_minutes":{"type":"integer","minimum":MIN_UTC_OFFSET_MINUTES,"maximum":MAX_UTC_OFFSET_MINUTES,"description":"UTC offset in minutes for daily_at or active window (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset."},
+            "every_minutes":{"type":"integer","minimum":1,"maximum":MAX_INTERVAL_MINUTES,"description":"Run on a fixed interval in minutes (mutually exclusive with daily_at and cron)."},
+            "daily_at":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Run once per day at this 24-hour wall-clock time HH:MM (mutually exclusive with every_minutes and cron)."},
+            "cron":{"type":"string","minLength":1,"maxLength":128,"description":"5-field POSIX cron expression (min hour dom month dow) or @hourly/@daily/@weekly/@monthly (mutually exclusive with every_minutes and daily_at). Spring-forward DST gaps are skipped; fall-back repeats fire once on the first occurrence."},
+            "timezone":{"type":"string","minLength":1,"maxLength":64,"description":"Timezone for cron schedules: UTC, ±HH:MM, or IANA zone (e.g. Australia/Sydney, America/New_York). Mutually exclusive with utc_offset_minutes."},
+            "concurrency_policy":{"type":"string","enum":["forbid","allow"],"description":"Cron concurrency policy: forbid (default, skips new ticks while a prior turn runs) or allow (queues one pending follow-up without interrupting the active turn)."},
+            "starting_deadline_seconds":{"type":"integer","minimum":1,"maximum":MAX_STARTING_DEADLINE_SECONDS,"description":"Optional missed-run start deadline in seconds for cron schedules; overdue occurrences older than this deadline are skipped with reason missed_deadline."},
+            "utc_offset_minutes":{"type":"integer","minimum":MIN_UTC_OFFSET_MINUTES,"maximum":MAX_UTC_OFFSET_MINUTES,"description":"UTC offset in minutes for daily_at, cron, or active window (e.g. 660 for +11:00, -300 for -05:00). Defaults to the node's local UTC offset."},
             "window_start":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Optional local wall-clock start (HH:MM) of an active eligibility window; ticks outside [window_start, window_end) are skipped without using a model slot."},
             "window_end":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Optional local wall-clock end (HH:MM) of an active eligibility window (must be paired with window_start; overnight ranges like 22:00..06:00 are supported)."},
-            "run_now":{"type":"boolean","description":"Whether to queue an immediate first run on creation. Defaults to true for every_minutes and false for daily_at."},
+            "run_now":{"type":"boolean","description":"Whether to queue an immediate first run on creation. Defaults to true for every_minutes and false for daily_at and cron."},
             "genes":{"type":"array","items":{"type":"string"},"maxItems":GENES},
             "priority":{"type":"string","enum":["opportunistic","normal","immediate"]},
             "surface_threshold":{"type":"integer","minimum":0,"maximum":100}},
@@ -543,7 +657,7 @@ pub(crate) fn schema(name: &str) -> Value {
     } else {
         json!({"type":"object","properties":{
             "id":{"type":"string","description":"The scheduled task's chat ID."},
-            "action":{"type":"string","enum":["status","pause","resume","stop"]}},
+            "action":{"type":"string","enum":["status","pause","resume","stop","run_now"]}},
             "required":["id","action"]})
     }
 }
@@ -576,6 +690,30 @@ fn parse_schedule(
                 .ok_or("daily_at must be a 24-hour HH:MM time (00:00 to 23:59).")?,
         ),
     };
+    let cron = match args.get("cron") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str().ok_or("cron must be a 5-field cron expression string.")?),
+    };
+    let timezone = match args.get("timezone") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str().ok_or("timezone must be a timezone string.")?),
+    };
+    let concurrency_policy = match args.get("concurrency_policy") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(ConcurrencyPolicy::parse(
+            value
+                .as_str()
+                .ok_or("concurrency_policy must be 'forbid' or 'allow'.")?,
+        )?),
+    };
+    let starting_deadline_seconds = match args.get("starting_deadline_seconds") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .ok_or("starting_deadline_seconds must be a positive integer.")?,
+        ),
+    };
     let utc_offset_minutes = match args.get("utc_offset_minutes") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -601,12 +739,18 @@ fn parse_schedule(
                 .ok_or("window_end must be a 24-hour HH:MM time (00:00 to 23:59).")?,
         ),
     };
-    parse_schedule_parts(
-        every_minutes,
-        daily_at,
-        utc_offset_minutes,
-        window_start,
-        window_end,
+    parse_schedule_spec(
+        ScheduleSpec {
+            every_minutes,
+            daily_at,
+            cron,
+            timezone,
+            utc_offset_minutes,
+            concurrency_policy,
+            starting_deadline_seconds,
+            window_start,
+            window_end,
+        },
         default_utc_offset_minutes,
     )
 }
@@ -727,10 +871,20 @@ pub(crate) fn manage(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
     identity::authorize(&chat.actor, Action::Task)?;
     let option = match args["action"].as_str() {
         Some("status") => return Ok((summary(state, id, task), Effects::none())),
+        Some("run_now") => {
+            crate::bots::apply_control(state, id, crate::bots::Control::RunNow).map_err(Cow::Borrowed)?;
+            let task = state
+                .chats
+                .iter()
+                .find(|chat| chat.id == id)
+                .and_then(|chat| chat.scheduled_task.as_deref())
+                .expect("the command preserves the scheduled task");
+            return Ok((summary(state, id, task), Effects::wake()));
+        }
         Some("pause") => "/bot pause",
         Some("resume") => "/bot resume",
         Some("stop") => "/bot off",
-        _ => return Err("Choose status, pause, resume or stop.".into()),
+        _ => return Err("Choose status, pause, resume, stop or run_now.".into()),
     };
     let effects = crate::chat::send_queued(state, id, option, SOURCE, tx)?;
     let task = state
@@ -743,14 +897,27 @@ pub(crate) fn manage(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
 }
 
 fn summary(state: &State, id: &str, task: &Task) -> Value {
-    let next_wake_unix = state.bots.supervisor.timer_deadline(&bot(id)).map(|ms| ms / 1000);
+    let bid = bot(id);
+    let now = Now(now_ms());
+    let next_wake_unix = state.bots.supervisor.timer_deadline(&bid).map(|ms| ms / 1000);
+    let next_runs_unix: Vec<u64> = state
+        .bots
+        .supervisor
+        .next_runs(&bid, now, PREVIEW_RUNS)
+        .into_iter()
+        .map(|ms| ms / 1000)
+        .collect();
+    let definition_revision = state.bots.supervisor.definition_revision(&bid);
+    let last_occurrence = state.bots.supervisor.last_occurrence(&bid);
+    let skipped = state.bots.supervisor.skipped_occurrences(&bid);
     let status = status(state, id).unwrap_or_else(|| "stopped".into());
-    let mut out = match task.schedule {
+    let mut out = match &task.schedule {
         Schedule::EveryMinutes(every_minutes) => json!({
             "id": id,
             "key": task.key,
             "every_minutes": every_minutes,
             "next_wake_unix": next_wake_unix,
+            "next_runs_unix": next_runs_unix,
             "status": status,
         }),
         Schedule::DailyAt {
@@ -763,8 +930,38 @@ fn summary(state: &State, id: &str, task: &Task) -> Value {
             "daily_at": format!("{hour:02}:{minute:02}"),
             "utc_offset_minutes": utc_offset_minutes,
             "next_wake_unix": next_wake_unix,
+            "next_runs_unix": next_runs_unix,
             "status": status,
         }),
+        Schedule::Cron {
+            expr,
+            timezone_name,
+            concurrency,
+            starting_deadline_seconds,
+            ..
+        } => {
+            let mut obj = json!({
+                "id": id,
+                "key": task.key,
+                "cron": expr.as_str(),
+                "timezone": timezone_name,
+                "concurrency_policy": concurrency.as_str(),
+                "next_wake_unix": next_wake_unix,
+                "next_runs_unix": next_runs_unix,
+                "definition_revision": definition_revision,
+                "status": status,
+            });
+            if let Some(deadline) = starting_deadline_seconds {
+                obj["starting_deadline_seconds"] = json!(deadline);
+            }
+            if let Some(occ) = last_occurrence {
+                obj["last_occurrence"] = json!(occ);
+            }
+            if !skipped.is_empty() {
+                obj["skipped_occurrences"] = json!(skipped);
+            }
+            obj
+        }
     };
     if let Some(window) = task.window {
         out["window_start"] = json!(window.start_text());

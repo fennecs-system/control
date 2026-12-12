@@ -494,14 +494,24 @@
               "required": ["every_minutes"],
               "properties": {
                 "every_minutes": { "type": "integer" },
-                "daily_at": { "type": "null" }
+                "daily_at": { "type": "null" },
+                "cron": { "type": "null" }
               }
             },
             {
               "required": ["daily_at"],
               "properties": {
                 "daily_at": { "type": "string" },
-                "every_minutes": { "type": "null" }
+                "every_minutes": { "type": "null" },
+                "cron": { "type": "null" }
+              }
+            },
+            {
+              "required": ["cron"],
+              "properties": {
+                "cron": { "type": "string" },
+                "every_minutes": { "type": "null" },
+                "daily_at": { "type": "null" }
               }
             }
           ]
@@ -536,6 +546,10 @@
               {
                 "required": ["daily_at"],
                 "properties": { "daily_at": { "type": "string" } }
+              },
+              {
+                "required": ["cron"],
+                "properties": { "cron": { "type": "string" } }
               },
               {
                 "required": ["window_start"],
@@ -575,18 +589,45 @@
           "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 1440,
-          "description": "Fixed interval cadence in minutes (mutually exclusive with daily_at)."
+          "description": "Fixed interval cadence in minutes (mutually exclusive with daily_at and cron)."
         },
         "daily_at": {
           "type": ["string", "null"],
           "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-          "description": "Daily 24-hour HH:MM wall-clock schedule (mutually exclusive with every_minutes)."
+          "description": "Daily 24-hour HH:MM wall-clock schedule (mutually exclusive with every_minutes and cron)."
+        },
+        "cron": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "5-field POSIX cron expression (minute hour dom month dow) or @hourly/@daily/@weekly/@monthly (mutually exclusive with every_minutes and daily_at). Spring-forward DST gaps are skipped; fall-back repeats fire once on the first occurrence."
+        },
+        "timezone": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Timezone for cron schedules: UTC, ±HH:MM, or an IANA zone (e.g. Australia/Sydney, America/New_York). Mutually exclusive with utc_offset_minutes."
+        },
+        "concurrency_policy": {
+          "type": ["string", "null"],
+          "enum": ["forbid", "allow", null],
+          "description": "Cron concurrency policy: forbid (default, skips overlapping ticks) or allow (queues a pending follow-up without interrupting the active turn)."
+        },
+        "starting_deadline_seconds": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 86400,
+          "description": "Optional missed-run start deadline in seconds for cron schedules; overdue occurrences older than this deadline are skipped."
+        },
+        "run_now": {
+          "type": ["boolean", "null"],
+          "description": "Whether to queue an immediate first run on creation (defaults to true for every_minutes, false for daily_at and cron)."
         },
         "utc_offset_minutes": {
           "type": ["integer", "null"],
           "minimum": -720,
           "maximum": 840,
-          "description": "UTC offset in minutes for daily_at or window_start/window_end (valid only when daily_at or an active window is set)."
+          "description": "UTC offset in minutes for daily_at, cron, or window_start/window_end."
         },
         "window_start": {
           "type": ["string", "null"],
