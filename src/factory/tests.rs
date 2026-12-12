@@ -441,3 +441,306 @@ fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval(
     assert!(state.hooks.lambdas.contains_key("router-proposal"));
     assert_eq!(state.chats.len(), 2);
 }
+
+#[test]
+fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
+    use std::collections::BTreeSet;
+
+    let raw = include_str!("../../docs/factory.schema.json");
+    let schema: Value = serde_json::from_str(raw).expect("valid factory.schema.json");
+    assert_eq!(schema["x-spec"], "control-factory/v1");
+
+    let assert_keys = |obj: &Value, expected: &[&str], label: &str| {
+        let actual: BTreeSet<&str> = obj
+            .as_object()
+            .unwrap_or_else(|| panic!("{label} missing properties object"))
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let want: BTreeSet<&str> = expected.iter().copied().collect();
+        assert_eq!(actual, want, "schema property mismatch for {label}");
+    };
+
+    assert_keys(
+        &schema["properties"],
+        &["lambdas", "policy", "policy_bounds", "defaults", "rooms", "bots"],
+        "Blueprint",
+    );
+    assert_eq!(schema["dependentRequired"]["policy_bounds"], json!(["policy"]));
+
+    let defs = &schema["$defs"];
+    assert_keys(
+        &defs["LambdaSpec"]["properties"],
+        &[
+            "name",
+            "runtime",
+            "code",
+            "timeout_seconds",
+            "memory_mb",
+            "description",
+            "allowed_origins",
+            "secret_headers",
+        ],
+        "LambdaSpec",
+    );
+    assert_keys(
+        &defs["SecretHeader"]["properties"],
+        &["origin", "header", "secret", "prefix"],
+        "SecretHeader",
+    );
+    assert_keys(
+        &defs["DefaultsSpec"]["properties"],
+        &["pre_turn", "post_turn", "signal_room"],
+        "DefaultsSpec",
+    );
+    assert_keys(&defs["RoomSpec"]["properties"], &["name", "notice"], "RoomSpec");
+    assert_keys(
+        &defs["BotSpec"]["properties"],
+        &[
+            "key",
+            "title",
+            "objective",
+            "context",
+            "every_minutes",
+            "daily_at",
+            "utc_offset_minutes",
+            "window_start",
+            "window_end",
+            "model",
+            "pre_turn",
+            "post_turn",
+            "genes",
+            "room",
+            "priority",
+            "surface_threshold",
+        ],
+        "BotSpec",
+    );
+    assert_keys(
+        &defs["SafetyBounds"]["properties"],
+        &[
+            "hard_overflow_pct",
+            "min_compact_cooldown",
+            "min_pinned_turns",
+            "low_budget_pct",
+            "max_stop_refusals",
+        ],
+        "SafetyBounds",
+    );
+    assert_keys(
+        &defs["PolicyBundle"]["properties"],
+        &[
+            "should_compact",
+            "compact_action",
+            "choose_effort",
+            "choose_provider",
+            "stop_check",
+        ],
+        "PolicyBundle",
+    );
+
+    // Check exact numeric bounds match compiled Rust validation constants.
+    let lambda_props = &defs["LambdaSpec"]["properties"];
+    assert_eq!(lambda_props["name"]["pattern"], "^[a-z][a-z0-9_-]{0,63}$");
+    assert_eq!(lambda_props["code"]["maxLength"], crate::lambdas::MAX_CODE_BYTES);
+    assert_eq!(
+        lambda_props["timeout_seconds"]["minimum"],
+        crate::lambdas::MIN_LAMBDA_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        lambda_props["timeout_seconds"]["maximum"],
+        crate::lambdas::MAX_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        lambda_props["memory_mb"]["minimum"],
+        crate::lambdas::MIN_SCRIPT_LAMBDA_MEMORY_MB
+    );
+    assert_eq!(lambda_props["memory_mb"]["maximum"], crate::lambdas::MAX_MEMORY_MB);
+    assert_eq!(
+        defs["LambdaSpec"]["then"]["properties"]["memory_mb"]["minimum"],
+        control_program::MIN_RUST_LAMBDA_MEMORY_MB
+    );
+    assert_eq!(
+        lambda_props["description"]["maxLength"],
+        crate::hooks::MAX_DESCRIPTION_CHARS
+    );
+    assert_eq!(
+        lambda_props["allowed_origins"]["maxItems"],
+        crate::lambdas::MAX_ALLOWED_ORIGINS
+    );
+    assert_eq!(
+        lambda_props["secret_headers"]["maxItems"],
+        crate::lambdas::MAX_SECRET_HEADERS
+    );
+    assert_eq!(
+        defs["BotSpec"]["properties"]["title"]["maxLength"],
+        crate::callsigns::MAX_NAME
+    );
+    // Verify structural relationship rules inside BotSpec.allOf (not just entry count).
+    let bot_all_of = defs["BotSpec"]["allOf"].as_array().expect("BotSpec.allOf");
+    assert_eq!(bot_all_of.len(), 4);
+    assert_eq!(bot_all_of[0]["oneOf"][0]["required"], json!(["every_minutes"]));
+    assert_eq!(bot_all_of[0]["oneOf"][1]["required"], json!(["daily_at"]));
+    assert_eq!(bot_all_of[1]["if"]["required"], json!(["window_start"]));
+    assert_eq!(bot_all_of[1]["then"]["required"], json!(["window_end"]));
+    assert_eq!(bot_all_of[2]["if"]["required"], json!(["window_end"]));
+    assert_eq!(bot_all_of[2]["then"]["required"], json!(["window_start"]));
+    assert_eq!(bot_all_of[3]["if"]["required"], json!(["utc_offset_minutes"]));
+    assert_eq!(bot_all_of[3]["then"]["anyOf"][0]["required"], json!(["daily_at"]));
+    assert_eq!(bot_all_of[3]["then"]["anyOf"][1]["required"], json!(["window_start"]));
+    assert!(
+        defs["DefaultsSpec"]["properties"]["signal_room"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("latest {} posts", crate::hooks::MAX_SIGNAL_POSTS))
+    );
+
+    // Check serialized Rust types match their schema property sets (including nested PolicyBundle hook rules).
+    let serialized_bounds = serde_json::to_value(control_policy::SafetyBounds::default()).unwrap();
+    let bounds_keys: Vec<&str> = serialized_bounds
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_keys(
+        &defs["SafetyBounds"]["properties"],
+        &bounds_keys,
+        "serialized SafetyBounds",
+    );
+
+    let serialized_policy = serde_json::to_value(control_policy::PolicyBundle::default_safe()).unwrap();
+    let policy_keys: Vec<&str> = serialized_policy
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_keys(
+        &defs["PolicyBundle"]["properties"],
+        &policy_keys,
+        "serialized PolicyBundle",
+    );
+    for hook in &policy_keys {
+        let hook_schema = &defs["PolicyBundle"]["properties"][*hook];
+        assert_keys(&hook_schema["properties"], &["rules", "default"], hook);
+        assert_keys(
+            &hook_schema["properties"]["rules"]["items"]["properties"],
+            &["when", "then"],
+            hook,
+        );
+    }
+
+    let serialized_secret = serde_json::to_value(crate::lambdas::SecretHeader {
+        origin: crate::web_access::Origin::try_from("https://api.example.com".to_owned()).unwrap(),
+        header: "Authorization".into(),
+        secret: "k".into(),
+        prefix: "Bearer ".into(),
+    })
+    .unwrap();
+    let secret_keys: Vec<&str> = serialized_secret
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_keys(
+        &defs["SecretHeader"]["properties"],
+        &secret_keys,
+        "serialized SecretHeader",
+    );
+
+    // Verify every serialized variant of Expr (including cmp), CompactAction, ProviderChoice, and StopDecision
+    // matches an object/const branch in its $defs oneOf schema.
+    let assert_matches_one_of = |def_name: &str, samples: Vec<Value>| {
+        let branches = defs[def_name]["oneOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{def_name} missing oneOf"));
+        for sample in samples {
+            let matched = branches.iter().any(|branch| match &sample {
+                Value::String(s) => branch["const"].as_str() == Some(s.as_str()),
+                Value::Object(map) => {
+                    let Some(props) = branch["properties"].as_object() else {
+                        return false;
+                    };
+                    if !(map.len() == props.len() && map.keys().all(|k| props.contains_key(k))) {
+                        return false;
+                    }
+                    let consts_match = props.iter().all(|(k, v)| match v.get("const") {
+                        Some(c) => map.get(k) == Some(c),
+                        None => true,
+                    });
+                    let nested_match = map.iter().all(|(k, val)| {
+                        match (val.as_object(), props[k].get("properties").and_then(Value::as_object)) {
+                            (Some(inner), Some(inner_props)) => {
+                                inner.len() == inner_props.len() && inner.keys().all(|ik| inner_props.contains_key(ik))
+                            }
+                            _ => true,
+                        }
+                    });
+                    consts_match && nested_match
+                }
+                _ => false,
+            });
+            assert!(matched, "{def_name} schema missing serialized variant: {sample}");
+        }
+    };
+
+    assert_matches_one_of(
+        "Expr",
+        vec![
+            serde_json::to_value(control_policy::Expr::True).unwrap(),
+            serde_json::to_value(control_policy::Expr::False).unwrap(),
+            serde_json::to_value(control_policy::Expr::cmp("x", control_policy::CmpOp::Ge, 1)).unwrap(),
+            serde_json::to_value(control_policy::Expr::bool_field("b")).unwrap(),
+            serde_json::to_value(control_policy::Expr::and(vec![control_policy::Expr::True])).unwrap(),
+            serde_json::to_value(control_policy::Expr::or(vec![control_policy::Expr::False])).unwrap(),
+            serde_json::to_value(control_policy::Expr::negate(control_policy::Expr::True)).unwrap(),
+        ],
+    );
+    assert_matches_one_of(
+        "CompactAction",
+        vec![
+            serde_json::to_value(control_policy::CompactAction::KeepRecent { turns: 4 }).unwrap(),
+            serde_json::to_value(control_policy::CompactAction::SummarizeOlder { keep_recent: 4 }).unwrap(),
+            serde_json::to_value(control_policy::CompactAction::DropStaleArtifacts { keep_recent: 4 }).unwrap(),
+            serde_json::to_value(control_policy::CompactAction::NoOp).unwrap(),
+        ],
+    );
+    assert_matches_one_of(
+        "ProviderChoice",
+        vec![
+            serde_json::to_value(control_policy::ProviderChoice::Prefer("codex:gpt-6.1-sol".into())).unwrap(),
+            serde_json::to_value(control_policy::ProviderChoice::Fallback).unwrap(),
+            serde_json::to_value(control_policy::ProviderChoice::CheapestAvailable).unwrap(),
+            serde_json::to_value(control_policy::ProviderChoice::LowestLatency).unwrap(),
+        ],
+    );
+    assert_matches_one_of(
+        "StopDecision",
+        vec![
+            serde_json::to_value(control_policy::StopDecision::AllowStop).unwrap(),
+            serde_json::to_value(control_policy::StopDecision::Continue {
+                reason: "keep going".into(),
+            })
+            .unwrap(),
+        ],
+    );
+
+    // Deserialize and validate every embedded example against Blueprint & validate_blueprint_for.
+    let examples = schema["examples"].as_array().expect("examples array");
+    assert!(examples.len() >= 2);
+    let state = State::default();
+    for (idx, example) in examples.iter().enumerate() {
+        let blueprint: Blueprint = serde_json::from_value(example.clone())
+            .unwrap_or_else(|err| panic!("example[{idx}] failed Blueprint deserialization: {err}"));
+        validate_blueprint_for(&state, &blueprint, true)
+            .unwrap_or_else(|err| panic!("example[{idx}] failed operator validation: {err}"));
+        let has_secrets = blueprint.lambdas.iter().any(|l| !l.secret_headers.is_empty());
+        assert_eq!(
+            validate_blueprint_for(&state, &blueprint, false).is_ok(),
+            !has_secrets,
+            "example[{idx}] worker validation mismatch (has_secrets={has_secrets})"
+        );
+    }
+}
