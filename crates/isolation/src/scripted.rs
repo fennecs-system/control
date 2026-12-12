@@ -95,13 +95,6 @@ fn missing(what: &str) -> io::Error {
 fn labelled(labels: &BTreeMap<String, String>, wanted: &[(String, String)]) -> bool {
     wanted.iter().all(|(name, value)| labels.get(name) == Some(value))
 }
-fn bytes(size: Size) -> u64 {
-    match size {
-        Size::Bytes(bytes) => bytes,
-        Size::Mib(mib) => mib << 20,
-        Size::Gib(gib) => gib << 30,
-    }
-}
 impl Model {
     /// A new container with an engine-shaped ID; a taken name is a conflict.
     pub fn create(mut self, spec: &RunSpec, life: Life) -> io::Result<(Self, ContainerId)> {
@@ -264,7 +257,7 @@ pub fn observed(id: &ContainerId, container: &Container) -> Observed {
         restart: "no".to_owned(),
         cap_drop: Some(vec!["ALL".to_owned()]),
         security_opt: Some(security),
-        memory: spec.limits.memory.map_or(0, bytes),
+        memory: spec.limits.memory.map_or(0, Size::bytes),
         nano_cpus: spec.limits.cpus.map_or(0, |cpus| cpus * 1_000_000_000),
         pids_limit: spec.limits.pids,
         tmpfs: spec
