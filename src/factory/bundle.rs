@@ -257,6 +257,7 @@ fn open_or_create_dir_nofollow(dir: &Path) -> io::Result<OwnedFd> {
     }
     // SAFETY: `open` returned a fresh owned file descriptor.
     let mut cur = unsafe { OwnedFd::from_raw_fd(start_raw) };
+    #[cfg(target_os = "macos")]
     let mut depth = 0usize;
 
     for comp in dir.components() {
@@ -264,7 +265,10 @@ fn open_or_create_dir_nofollow(dir: &Path) -> io::Result<OwnedFd> {
             Component::RootDir | Component::CurDir => {}
             Component::ParentDir => {
                 cur = open_dir_fd_at(&cur, OsStr::new(".."), false)?;
-                depth += 1;
+                #[cfg(target_os = "macos")]
+                {
+                    depth += 1;
+                }
             }
             Component::Prefix(_) => {
                 return Err(io::Error::other("Unsupported path prefix."));
@@ -289,7 +293,10 @@ fn open_or_create_dir_nofollow(dir: &Path) -> io::Result<OwnedFd> {
                         ))
                     })?
                 };
-                depth += 1;
+                #[cfg(target_os = "macos")]
+                {
+                    depth += 1;
+                }
             }
         }
     }
