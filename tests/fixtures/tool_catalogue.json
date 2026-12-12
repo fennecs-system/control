@@ -2695,7 +2695,6 @@
           },
           "memory_mb": {
             "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib).",
-            "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
@@ -2760,7 +2759,7 @@
           },
           "timeout_seconds": {
             "default": 15,
-            "maximum": 60,
+            "description": "Wall-clock timeout in seconds (default 15; default node cap 60 s, configurable via lambda-max-timeout-seconds).",
             "minimum": 1,
             "type": "integer"
           }
@@ -4143,7 +4142,6 @@
             "type": "string"
           },
           "memory_mb": {
-            "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
@@ -4196,7 +4194,6 @@
             "type": "array"
           },
           "timeout_seconds": {
-            "maximum": 60,
             "minimum": 1,
             "type": "integer"
           }
@@ -4772,7 +4769,6 @@
           },
           "memory_mb": {
             "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib).",
-            "maximum": 65536,
             "minimum": 32,
             "type": "integer"
           },
@@ -4803,7 +4799,7 @@
           },
           "timeout_seconds": {
             "default": 15,
-            "maximum": 60,
+            "description": "Wall-clock timeout in seconds (default 15; default node cap 60 s, configurable via lambda-max-timeout-seconds).",
             "minimum": 1,
             "type": "integer"
           }

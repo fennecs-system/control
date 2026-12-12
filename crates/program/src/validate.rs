@@ -1,8 +1,6 @@
 //! Static validation for typed port-graph workflows and runtime splices.
 
-use crate::ir::{
-    MAX_LAMBDA_TIMEOUT_SECONDS, MIN_LAMBDA_TIMEOUT_SECONDS, Node, NodeId, NodeKind, PortSpec, PortType, Program,
-};
+use crate::ir::{MIN_LAMBDA_TIMEOUT_SECONDS, Node, NodeId, NodeKind, PortSpec, PortType, Program};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -580,22 +578,20 @@ pub fn validate_program(program: &Program) -> Result<(), Vec<ValidationError>> {
                         reason: "code_ref must not be empty".to_owned(),
                     });
                 }
-                if !(MIN_LAMBDA_TIMEOUT_SECONDS..=MAX_LAMBDA_TIMEOUT_SECONDS).contains(timeout_seconds) {
+                if *timeout_seconds < MIN_LAMBDA_TIMEOUT_SECONDS {
                     errors.push(ValidationError::InvalidLambda {
                         node: node.id.clone(),
                         reason: format!(
-                            "timeout_seconds ({timeout_seconds}) must be within {MIN_LAMBDA_TIMEOUT_SECONDS}..={MAX_LAMBDA_TIMEOUT_SECONDS}"
+                            "timeout_seconds ({timeout_seconds}) must be at least {MIN_LAMBDA_TIMEOUT_SECONDS}"
                         ),
                     });
                 }
                 let effective_memory_mb = runtime.effective_memory_mb(*memory_mb);
-                let (min_mb, max_mb) = runtime.memory_range_mb();
-                if !(min_mb..=max_mb).contains(&effective_memory_mb) {
+                let min_mb = runtime.min_memory_mb();
+                if effective_memory_mb < min_mb {
                     errors.push(ValidationError::InvalidLambda {
                         node: node.id.clone(),
-                        reason: format!(
-                            "memory_mb ({effective_memory_mb}) must be within {min_mb}..={max_mb} for {runtime:?}"
-                        ),
+                        reason: format!("memory_mb ({effective_memory_mb}) must be at least {min_mb} for {runtime:?}"),
                     });
                 }
                 if let Some(key) = cache_key
