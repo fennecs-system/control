@@ -1362,7 +1362,7 @@ fn parse_lambda_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                     .get(i + 1)
                     .ok_or_else(|| io::Error::other(USAGE))?
                     .parse()
-                    .map_err(|_| io::Error::other("Timeout must be an integer in 1..=60."))?;
+                    .map_err(|_| io::Error::other("Timeout must be a positive integer in seconds."))?;
                 timeout_seconds = Some(v);
                 i += 2;
             }
@@ -1523,7 +1523,7 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
                             .get(i + 1)
                             .ok_or_else(|| io::Error::other(USAGE))?
                             .parse()
-                            .map_err(|_| io::Error::other("Timeout must be an integer in 1..=60."))?;
+                            .map_err(|_| io::Error::other("Timeout must be a positive integer in seconds."))?;
                         map.insert("timeout_seconds".into(), json!(v));
                         i += 2;
                     }

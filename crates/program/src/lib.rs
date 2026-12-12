@@ -12,10 +12,10 @@ pub mod machine;
 pub mod validate;
 
 pub use ir::{
-    DEFAULT_LAMBDA_TIMEOUT_SECONDS, DEFAULT_MAX_LAMBDA_MEMORY_MB, DEFAULT_RUST_LAMBDA_MEMORY_MB,
-    DEFAULT_SCRIPT_LAMBDA_MEMORY_MB, Edge, LambdaRuntime, MAX_LAMBDA_MEMORY_MB, MAX_LAMBDA_TIMEOUT_SECONDS,
-    MIN_LAMBDA_TIMEOUT_SECONDS, MIN_RUST_LAMBDA_MEMORY_MB, MIN_SCRIPT_LAMBDA_MEMORY_MB, Node, NodeId, NodeKind,
-    PortSpec, PortType, Program, ProgramBudget, Verdict,
+    DEFAULT_LAMBDA_TIMEOUT_SECONDS, DEFAULT_MAX_LAMBDA_MEMORY_MB, DEFAULT_MAX_LAMBDA_TIMEOUT_SECONDS,
+    DEFAULT_RUST_LAMBDA_MEMORY_MB, DEFAULT_SCRIPT_LAMBDA_MEMORY_MB, Edge, LambdaRuntime, MIN_LAMBDA_TIMEOUT_SECONDS,
+    MIN_RUST_LAMBDA_MEMORY_MB, MIN_SCRIPT_LAMBDA_MEMORY_MB, Node, NodeId, NodeKind, PortSpec, PortType, Program,
+    ProgramBudget, Verdict,
 };
 pub use machine::{Effect, Event, MemoEntry, NodeStatus, ProgramMachine, ProgramState, ProgramStatus, UnfoldProgress};
 pub use validate::{

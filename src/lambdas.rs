@@ -13,8 +13,8 @@ use control_isolation::{
     Access, Exec, Input as ContainerInput, Isolation, Limits, Mount, Network, RunSpec, Size, Source, Tmpfs, User,
 };
 pub use control_program::{
-    DEFAULT_LAMBDA_TIMEOUT_SECONDS, DEFAULT_MAX_LAMBDA_MEMORY_MB, LambdaRuntime as Runtime, MAX_LAMBDA_MEMORY_MB,
-    MAX_LAMBDA_TIMEOUT_SECONDS, MIN_LAMBDA_TIMEOUT_SECONDS, MIN_SCRIPT_LAMBDA_MEMORY_MB,
+    DEFAULT_LAMBDA_TIMEOUT_SECONDS, DEFAULT_MAX_LAMBDA_MEMORY_MB, DEFAULT_MAX_LAMBDA_TIMEOUT_SECONDS,
+    LambdaRuntime as Runtime, MIN_LAMBDA_TIMEOUT_SECONDS, MIN_SCRIPT_LAMBDA_MEMORY_MB,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,25 +40,26 @@ pub const DEFAULT_LAMBDA_POOL_MEMORY_GIB: u64 = 16;
 pub const MAX_CODE_BYTES: usize = 32 * 1024;
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
 pub const MIN_TIMEOUT_SECONDS: u64 = MIN_LAMBDA_TIMEOUT_SECONDS as u64;
-pub const MAX_TIMEOUT_SECONDS: u64 = MAX_LAMBDA_TIMEOUT_SECONDS as u64;
+pub const DEFAULT_MAX_TIMEOUT_SECONDS: u64 = DEFAULT_MAX_LAMBDA_TIMEOUT_SECONDS as u64;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = DEFAULT_LAMBDA_TIMEOUT_SECONDS as u64;
 pub const MIN_SCRIPT_MEMORY_MB: u64 = MIN_SCRIPT_LAMBDA_MEMORY_MB as u64;
 pub const DEFAULT_MAX_MEMORY_MB: u64 = DEFAULT_MAX_LAMBDA_MEMORY_MB as u64;
-pub const MAX_MEMORY_MB: u64 = MAX_LAMBDA_MEMORY_MB as u64;
 const STDOUT_LIMIT_BYTES: usize = 64 * 1024;
 const STDERR_LIMIT_BYTES: usize = 16 * 1024;
 
 /// Configurable node-wide admission budget for in-flight ephemeral lambdas.
 ///
-/// Defaults keep lambdas lightweight (128 MiB script / 512 MiB rust) while
-/// still allowing occasional larger one-off calculations (up to 12 GiB per call
-/// within a 16 GiB aggregate in-flight pool). Operators on high-RAM hosts can
-/// raise these via `lambda-memory-gib`, `lambda-max-memory-mib`, and
-/// `lambda-max-concurrent` files in the node configuration directory.
+/// Defaults keep lambdas lightweight (128 MiB script / 512 MiB rust, 15 s default
+/// timeout) while allowing larger one-off calculations (up to 12 GiB and 60 s per
+/// call within a 16 GiB aggregate in-flight pool). Operators can configure any
+/// positive host-appropriate caps via `lambda-memory-gib`, `lambda-max-memory-mib`,
+/// `lambda-max-timeout-seconds`, and `lambda-max-concurrent` in the node config
+/// directory — no arbitrary compile-time memory or timeout ceiling is imposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub pool_memory_mb: u64,
     pub max_memory_mb: u64,
+    pub max_timeout_seconds: u64,
     pub max_concurrent: usize,
 }
 
@@ -66,26 +67,33 @@ impl Budget {
     pub const DEFAULT: Self = Self {
         pool_memory_mb: DEFAULT_LAMBDA_POOL_MEMORY_GIB * 1024,
         max_memory_mb: DEFAULT_MAX_MEMORY_MB,
+        max_timeout_seconds: DEFAULT_MAX_TIMEOUT_SECONDS,
         max_concurrent: MAX_CONCURRENT_LAMBDAS,
     };
 
     pub fn from_settings(setting: impl Fn(&str) -> Option<String>) -> Self {
-        let read = |name: &str, range: std::ops::RangeInclusive<u64>| {
+        let read_u64 = |name: &str| {
             setting(name)
                 .and_then(|value| value.trim().parse::<u64>().ok())
-                .filter(|value| range.contains(value))
+                .filter(|&v| v > 0)
         };
-        let pool_memory_mb =
-            read("lambda-memory-gib", 1..=4096).map_or(Self::DEFAULT.pool_memory_mb, |gib| gib.saturating_mul(1024));
-        let max_memory_mb = read("lambda-max-memory-mib", 256..=MAX_MEMORY_MB)
+        let pool_memory_mb = read_u64("lambda-memory-gib")
+            .and_then(|gib| gib.checked_mul(1024))
+            .unwrap_or(Self::DEFAULT.pool_memory_mb);
+        let max_memory_mb = read_u64("lambda-max-memory-mib")
+            .filter(|&v| v >= u64::from(control_program::MIN_RUST_LAMBDA_MEMORY_MB))
             .unwrap_or(Self::DEFAULT.max_memory_mb)
             .min(pool_memory_mb);
-        let max_concurrent = read("lambda-max-concurrent", 1..=64)
+        let max_timeout_seconds = read_u64("lambda-max-timeout-seconds")
+            .filter(|&v| v <= u64::from(u32::MAX))
+            .unwrap_or(Self::DEFAULT.max_timeout_seconds);
+        let max_concurrent = read_u64("lambda-max-concurrent")
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(Self::DEFAULT.max_concurrent);
         Self {
             pool_memory_mb,
             max_memory_mb,
+            max_timeout_seconds,
             max_concurrent,
         }
     }
@@ -189,16 +197,17 @@ impl LambdaRequest {
             )));
         }
         let timeout_seconds = self.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
-        if !(MIN_TIMEOUT_SECONDS..=MAX_TIMEOUT_SECONDS).contains(&timeout_seconds) {
+        if !(MIN_TIMEOUT_SECONDS..=budget.max_timeout_seconds).contains(&timeout_seconds) {
             return Err(io::Error::other(format!(
-                "Lambda timeout_seconds must be within {MIN_TIMEOUT_SECONDS}..={MAX_TIMEOUT_SECONDS}"
+                "Lambda timeout_seconds must be within {MIN_TIMEOUT_SECONDS}..={} (configure lambda-max-timeout-seconds to raise)",
+                budget.max_timeout_seconds
             )));
         }
         let memory_mb = self
             .memory_mb
             .unwrap_or_else(|| u64::from(self.runtime.default_memory_mb()));
         let min_mb = u64::from(self.runtime.min_memory_mb());
-        let max_mb = budget.max_memory_mb.min(MAX_MEMORY_MB);
+        let max_mb = budget.max_memory_mb;
         if !(min_mb..=max_mb).contains(&memory_mb) {
             return Err(io::Error::other(format!(
                 "Lambda memory_mb for runtime '{}' must be within {min_mb}..={max_mb} (configure lambda-max-memory-mib / lambda-memory-gib to raise)",
@@ -328,8 +337,8 @@ fn definition_for(operator: bool) -> Value {
         json!({
             "type": "integer",
             "minimum": MIN_TIMEOUT_SECONDS,
-            "maximum": MAX_TIMEOUT_SECONDS,
-            "default": DEFAULT_TIMEOUT_SECONDS
+            "default": DEFAULT_TIMEOUT_SECONDS,
+            "description": "Wall-clock timeout in seconds (default 15; default node cap 60 s, configurable via lambda-max-timeout-seconds)."
         }),
     );
     properties.insert(
@@ -337,7 +346,6 @@ fn definition_for(operator: bool) -> Value {
         json!({
             "type": "integer",
             "minimum": MIN_SCRIPT_MEMORY_MB,
-            "maximum": MAX_MEMORY_MB,
             "description": "Hard container RAM cap in MiB (defaults to 128 for sh/python/node, 512 for rust; min 32 script / 256 rust; default node cap 12288 MiB within a 16 GiB in-flight pool, configurable via lambda-memory-gib and lambda-max-memory-mib)."
         }),
     );
@@ -753,7 +761,9 @@ pub(crate) fn run_with_isolation_network(
         .as_nanos();
     let seq = LAMBDA_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = format!("control-lambda-{stamp}-{seq}");
-    let deadline = Instant::now() + Duration::from_secs(lambda.timeout_seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(lambda.timeout_seconds))
+        .ok_or_else(|| io::Error::other("Lambda timeout_seconds overflows system clock."))?;
     let broker = match network {
         Some((shared, policy)) if !policy.is_empty() => {
             let tag = format!("{stamp}-{seq}");
@@ -883,8 +893,8 @@ mod tests {
             );
         }
 
-        // Timeout bounds rejected.
-        for bad_timeout in [0, MAX_TIMEOUT_SECONDS + 1] {
+        // Timeout bounds rejected against default node cap (60 s).
+        for bad_timeout in [0, DEFAULT_MAX_TIMEOUT_SECONDS + 1] {
             assert!(
                 LambdaRequest {
                     runtime: Runtime::Sh,
@@ -998,28 +1008,31 @@ mod tests {
     fn budget_reads_configurable_settings_and_clamps_per_lambda_to_pool() {
         assert_eq!(Budget::from_settings(|_| None), Budget::DEFAULT);
 
-        // High-RAM host: 64 GiB pool, 16 GiB per lambda, 16 concurrent.
+        // High-RAM host: 256 GiB pool, 128 GiB per lambda, 1 hour timeout, 32 concurrent (no artificial 64 GiB / 60s ceiling).
         let big = Budget::from_settings(|key| match key {
-            "lambda-memory-gib" => Some("64\n".into()),
-            "lambda-max-memory-mib" => Some("16384".into()),
-            "lambda-max-concurrent" => Some("16".into()),
+            "lambda-memory-gib" => Some("256\n".into()),
+            "lambda-max-memory-mib" => Some("131072".into()),
+            "lambda-max-timeout-seconds" => Some("3600".into()),
+            "lambda-max-concurrent" => Some("32".into()),
             _ => None,
         });
-        assert_eq!(big.pool_memory_mb, 64 * 1024);
-        assert_eq!(big.max_memory_mb, 16_384);
-        assert_eq!(big.max_concurrent, 16);
+        assert_eq!(big.pool_memory_mb, 256 * 1024);
+        assert_eq!(big.max_memory_mb, 131_072);
+        assert_eq!(big.max_timeout_seconds, 3_600);
+        assert_eq!(big.max_concurrent, 32);
 
-        // 12 GiB calc validates cleanly against the raised host budget.
-        let twelve_gib = LambdaRequest {
+        // 128 GiB / 30-minute calc validates cleanly against the raised host budget.
+        let large_job = LambdaRequest {
             runtime: Runtime::Python,
             code: "print(1)".into(),
             input: Value::Null,
-            timeout_seconds: None,
-            memory_mb: Some(12 * 1024),
+            timeout_seconds: Some(1_800),
+            memory_mb: Some(128 * 1024),
         }
         .validate_with_budget(big)
         .unwrap();
-        assert_eq!(twelve_gib.memory_mb, 12 * 1024);
+        assert_eq!(large_job.memory_mb, 128 * 1024);
+        assert_eq!(large_job.timeout_seconds, 1_800);
 
         // Per-lambda cap never exceeds aggregate pool.
         let clamped = Budget::from_settings(|key| match key {
@@ -1030,10 +1043,11 @@ mod tests {
         assert_eq!(clamped.pool_memory_mb, 2048);
         assert_eq!(clamped.max_memory_mb, 2048);
 
-        // Invalid or out-of-range settings keep defaults.
+        // Invalid or non-positive settings keep defaults.
         let invalid = Budget::from_settings(|key| match key {
             "lambda-memory-gib" => Some("0".into()),
-            "lambda-max-memory-mib" => Some("999999".into()),
+            "lambda-max-memory-mib" => Some("64".into()),
+            "lambda-max-timeout-seconds" => Some("0".into()),
             "lambda-max-concurrent" => Some("nope".into()),
             _ => None,
         });
@@ -1046,6 +1060,7 @@ mod tests {
         let budget = Budget {
             pool_memory_mb: 2048,
             max_memory_mb: 1536,
+            max_timeout_seconds: DEFAULT_MAX_TIMEOUT_SECONDS,
             max_concurrent: 2,
         };
 

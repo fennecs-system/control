@@ -103,14 +103,13 @@ pub enum Verdict {
 }
 
 pub const MIN_LAMBDA_TIMEOUT_SECONDS: u32 = 1;
-pub const MAX_LAMBDA_TIMEOUT_SECONDS: u32 = 60;
+pub const DEFAULT_MAX_LAMBDA_TIMEOUT_SECONDS: u32 = 60;
 pub const DEFAULT_LAMBDA_TIMEOUT_SECONDS: u32 = 15;
 pub const MIN_SCRIPT_LAMBDA_MEMORY_MB: u32 = 32;
 pub const DEFAULT_SCRIPT_LAMBDA_MEMORY_MB: u32 = 128;
 pub const MIN_RUST_LAMBDA_MEMORY_MB: u32 = 256;
 pub const DEFAULT_RUST_LAMBDA_MEMORY_MB: u32 = 512;
 pub const DEFAULT_MAX_LAMBDA_MEMORY_MB: u32 = 12_288;
-pub const MAX_LAMBDA_MEMORY_MB: u32 = 65_536;
 
 /// Supported deterministic sandbox runtimes for [`NodeKind::Lambda`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -154,10 +153,6 @@ impl LambdaRuntime {
             Self::Sh | Self::Python | Self::Node => MIN_SCRIPT_LAMBDA_MEMORY_MB,
             Self::Rust => MIN_RUST_LAMBDA_MEMORY_MB,
         }
-    }
-
-    pub const fn memory_range_mb(self) -> (u32, u32) {
-        (self.min_memory_mb(), MAX_LAMBDA_MEMORY_MB)
     }
 
     pub const fn effective_memory_mb(self, requested: Option<u32>) -> u32 {
