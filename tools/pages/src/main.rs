@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-const STATIC_FILES: [&str; 3] = ["index.html", "style.css", ".nojekyll"];
+const STATIC_FILES: [&str; 4] = ["index.html", "style.css", ".nojekyll", "factory.schema.json"];
 
 struct Config {
     catalogue: PathBuf,
@@ -395,6 +395,9 @@ fn short_summary(description: &str) -> String {
 }
 
 fn schema_type(schema: &Value) -> String {
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        return reference.rsplit('/').next().unwrap_or(reference).to_owned();
+    }
     if let Some(t) = schema.get("type") {
         match t {
             Value::String(s) => {
@@ -755,7 +758,7 @@ fn render_html(operator: &[OperatorTool], worker: &[WorkerTool], chat_bridge: &[
         "<body>\n",
         "  <header>\n",
         "    <a class=\"wordmark\" href=\"./\">control<span aria-hidden=\"true\">_</span></a>\n",
-        "    <nav aria-label=\"Main\"><a href=\"./\">Home</a><a href=\"tools.html\">MCP tools</a><a href=\"tools.json\">tools.json</a><a href=\"https://github.com/fennecs-system/control\">Source ↗</a></nav>\n",
+        "    <nav aria-label=\"Main\"><a href=\"./\">Home</a><a href=\"factory.html\">Factory spec</a><a href=\"tools.html\">MCP tools</a><a href=\"tools.json\">tools.json</a><a href=\"https://github.com/fennecs-system/control\">Source ↗</a></nav>\n",
         "  </header>\n",
         "  <main>\n",
         "    <section class=\"intro\" aria-labelledby=\"title\">\n",
@@ -812,11 +815,235 @@ fn render_html(operator: &[OperatorTool], worker: &[WorkerTool], chat_bridge: &[
 
     out.push_str(concat!(
         "  </main>\n",
-        "  <footer><span>control_</span><a href=\"./\">Home</a><a href=\"tools.json\">tools.json</a><a href=\"https://github.com/fennecs-system/control/blob/main/docs/LAMBDAS-AND-HOOKS.md\">Lambdas &amp; Hooks ↗</a><a href=\"https://github.com/fennecs-system/control#readme\">README ↗</a></footer>\n",
+        "  <footer><span>control_</span><a href=\"./\">Home</a><a href=\"factory.html\">Factory spec</a><a href=\"tools.json\">tools.json</a><a href=\"https://github.com/fennecs-system/control/blob/main/docs/LAMBDAS-AND-HOOKS.md\">Lambdas &amp; Hooks ↗</a><a href=\"https://github.com/fennecs-system/control#readme\">README ↗</a></footer>\n",
         "</body>\n",
         "</html>\n",
     ));
     out
+}
+
+fn render_factory_spec_html(schema: &Value) -> io::Result<String> {
+    let spec_id = schema["x-spec"].as_str().unwrap_or("control-factory/v1");
+    let description = schema["description"].as_str().unwrap_or_default();
+    let defs = schema["$defs"]
+        .as_object()
+        .ok_or_else(|| io::Error::other("factory.schema.json missing $defs object"))?;
+    let top_props = schema["properties"]
+        .as_object()
+        .ok_or_else(|| io::Error::other("factory.schema.json missing top-level properties"))?;
+    let examples = schema["examples"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("factory.schema.json missing examples array"))?;
+
+    let mut out = String::with_capacity(64 * 1024);
+    out.push_str(concat!(
+        "<!doctype html>\n",
+        "<html lang=\"en\">\n",
+        "<head>\n",
+        "  <meta charset=\"utf-8\">\n",
+        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+        "  <meta name=\"color-scheme\" content=\"dark\">\n",
+        "  <meta name=\"description\" content=\"Open Factory Spec for Control (control-factory/v1): declarative JSON blueprints for named lambdas, verified harness policy, hooks, rooms, and scheduled bots.\">\n",
+        "  <title>Control · Open Factory Spec</title>\n",
+        "  <link rel=\"stylesheet\" href=\"style.css\">\n",
+        "</head>\n",
+        "<body>\n",
+        "  <header>\n",
+        "    <a class=\"wordmark\" href=\"./\">control<span aria-hidden=\"true\">_</span></a>\n",
+        "    <nav aria-label=\"Main\"><a href=\"./\">Home</a><a href=\"factory.html\">Factory spec</a><a href=\"tools.html\">MCP tools</a><a href=\"factory.schema.json\">factory.schema.json</a><a href=\"https://github.com/fennecs-system/control\">Source ↗</a></nav>\n",
+        "  </header>\n",
+        "  <main>\n",
+        "    <section class=\"intro\" aria-labelledby=\"title\">\n",
+        "      <p class=\"eyebrow\">Open Factory Spec · ",
+    ));
+    push_escaped(&mut out, spec_id);
+    out.push_str(" · JSON Schema Draft 2020-12</p>\n      <h1 id=\"title\">Open Factory Spec</h1>\n      <p>");
+    push_escaped(&mut out, description);
+    out.push_str(concat!(
+        "</p>\n",
+        "      <div class=\"surface-nav\">\n",
+        "        <a class=\"button\" href=\"#schema\">Top-level resources</a>\n",
+        "        <a class=\"button\" href=\"#definitions\">Resource schemas</a>\n",
+        "        <a class=\"button\" href=\"#contracts\">Hook &amp; HTTP contracts</a>\n",
+        "        <a class=\"button\" href=\"#examples\">Examples</a>\n",
+        "        <a class=\"button\" href=\"factory.schema.json\">factory.schema.json</a>\n",
+        "      </div>\n",
+        "      <pre><code># Preview and apply a factory blueprint (operator)\n",
+        "control apply factory.json --dry-run\n",
+        "control apply factory.json\n\n",
+        "# Review agent-proposed factories (control_factory_propose)\n",
+        "control gate list\n",
+        "control gate decide factory PROPOSAL_ID allow</code></pre>\n",
+        "    </section>\n",
+        "    <section class=\"features\" aria-label=\"Core invariants\">\n",
+        "      <article><h2>Policy-free core</h2><p>Schedules, active windows, turn hooks, ephemeral lambdas, and rooms compose cleanly. Quota, pricing, and anti-affinity logic stay in blueprints, not hardcoded in Control.</p></article>\n",
+        "      <article><h2>Vault boundary</h2><p>Containers stay <code>--network none</code> and credential-free. Vault <code>secret_headers</code> are operator-only, injected strictly on the host side, and refused from worker proposals.</p></article>\n",
+        "      <article><h2>Atomic &amp; verified</h2><p>All fields validate before mutation, Tier A <code>policy</code> passes Control's exact TCB safety verifier, and any failure rolls back node state cleanly.</p></article>\n",
+        "    </section>\n",
+        "    <section id=\"schema\" aria-labelledby=\"schema-title\">\n",
+        "      <p class=\"eyebrow\">Root object · additionalProperties: false · max 64 total items · max 256 KiB CLI file</p>\n",
+        "      <h2 id=\"schema-title\">Top-level blueprint resources</h2>\n",
+        "      <p>Apply order is deterministic: <code>lambdas</code> → <code>policy</code> / <code>policy_bounds</code> → <code>defaults</code> → <code>rooms</code> → <code>bots</code>. Re-applying an unchanged blueprint is a no-op.</p>\n",
+    ));
+    render_param_table(&mut out, schema);
+    out.push_str(concat!(
+        "      <h3>Operator vs worker trust boundary</h3>\n",
+        "      <table class=\"param-table\">\n",
+        "        <thead><tr><th>Capability</th><th>Operator (<code>control apply</code> / <code>control_factory_apply</code>)</th><th>Worker (<code>control_factory_propose</code>)</th></tr></thead>\n",
+        "        <tbody>\n",
+        "          <tr><td>Validate &amp; plan (<code>dry_run: true</code>)</td><td>Allowed</td><td>Allowed</td></tr>\n",
+        "          <tr><td>Mutate node state</td><td>Direct atomic apply</td><td>Queues operator gate (<code>kind: &quot;factory&quot;</code>)</td></tr>\n",
+        "          <tr><td>Bind vault <code>secret_headers</code></td><td>Allowed (host-only resolution)</td><td>Refused outright</td></tr>\n",
+        "          <tr><td>Approval path</td><td>Direct</td><td><code>control_gate_decide</code> / <code>control gate decide factory ID allow|deny</code></td></tr>\n",
+        "        </tbody>\n",
+        "      </table>\n",
+        "    </section>\n",
+        "    <section id=\"definitions\" aria-labelledby=\"definitions-title\">\n",
+        "      <p class=\"eyebrow\">Generated from docs/factory.schema.json · verified against Rust Blueprint types</p>\n",
+        "      <h2 id=\"definitions-title\">Resource schemas ($defs)</h2>\n",
+        "      <div class=\"tool-index\">\n",
+        "        <div class=\"tool-index-group\"><span class=\"tool-index-label\">Top-level</span>",
+    ));
+    for key in top_props.keys() {
+        out.push_str("<a href=\"#schema\">");
+        push_escaped(&mut out, key);
+        out.push_str("</a>");
+    }
+    out.push_str("</div>\n        <div class=\"tool-index-group\"><span class=\"tool-index-label\">$defs</span>");
+    for name in defs.keys() {
+        let anchor = anchor_id("def", name);
+        out.push_str("<a href=\"#");
+        push_escaped(&mut out, &anchor);
+        out.push_str("\">");
+        push_escaped(&mut out, name);
+        out.push_str("</a>");
+    }
+    out.push_str("</div>\n      </div>\n");
+
+    let primary_defs = [
+        "LambdaSpec",
+        "SecretHeader",
+        "DefaultsSpec",
+        "RoomSpec",
+        "BotSpec",
+        "PolicyBundle",
+        "SafetyBounds",
+    ];
+    let mut ordered_defs: Vec<&str> = primary_defs
+        .iter()
+        .copied()
+        .filter(|name| defs.contains_key(*name))
+        .collect();
+    for name in defs.keys() {
+        if !ordered_defs.contains(&name.as_str()) {
+            ordered_defs.push(name.as_str());
+        }
+    }
+
+    for name in ordered_defs {
+        let def = &defs[name];
+        let anchor = anchor_id("def", name);
+        let desc = def["description"].as_str().unwrap_or("");
+        let kind = schema_type(def);
+        let is_open = matches!(name, "LambdaSpec" | "BotSpec");
+        out.push_str("      <details class=\"tool-card\" id=\"");
+        push_escaped(&mut out, &anchor);
+        if is_open {
+            out.push_str("\" open>\n");
+        } else {
+            out.push_str("\">\n");
+        }
+        out.push_str("        <summary><div class=\"tool-head\"><span class=\"tool-name\">");
+        push_escaped(&mut out, name);
+        out.push_str("</span><span class=\"tool-badges\"><span class=\"badge badge-accent\">");
+        push_escaped(&mut out, &kind);
+        out.push_str("</span>");
+        if name == "SecretHeader" {
+            out.push_str("<span class=\"badge badge-warn\">operator-only</span>");
+        }
+        if def.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
+            out.push_str("<span class=\"badge badge-read\">strict</span>");
+        }
+        out.push_str("</span></div>");
+        if !desc.is_empty() {
+            out.push_str("<span class=\"tool-summary\">");
+            push_escaped(&mut out, &short_summary(desc));
+            out.push_str("</span>");
+        }
+        out.push_str("</summary>\n        <div class=\"tool-body\">\n");
+        if !desc.is_empty() {
+            out.push_str("          <p>");
+            push_escaped(&mut out, desc);
+            out.push_str("</p>\n");
+        }
+        if def.get("properties").is_some() {
+            render_param_table(&mut out, def);
+        }
+        let raw_json = serde_json::to_string_pretty(def).map_err(io::Error::other)?;
+        out.push_str("          <details class=\"schema-raw\"><summary>Raw JSON Schema</summary><pre><code>");
+        push_escaped(&mut out, &raw_json);
+        out.push_str("</code></pre></details>\n        </div>\n      </details>\n");
+    }
+
+    out.push_str(concat!(
+        "    </section>\n",
+        "    <section id=\"contracts\" aria-labelledby=\"contracts-title\">\n",
+        "      <p class=\"eyebrow\">Runtime contracts</p>\n",
+        "      <h2 id=\"contracts-title\">Turn hooks and host-brokered HTTP</h2>\n",
+        "      <h3>pre_turn hook contract (stdin → stdout)</h3>\n",
+        "      <p>Input JSON includes <code>chat_id</code>, <code>run_id</code>, <code>attempt_index</code>, <code>objective</code>, <code>current_model</code>, <code>role</code>, <code>persona</code>, <code>parent_model</code>, <code>team_models[]</code>, <code>lenses[]</code>, <code>is_bot</code>, <code>retry_count</code>, <code>unix_seconds</code>, <code>local_hour</code>, <code>local_minute</code>, <code>available_models[]</code>, <code>usage</code> (<code>unknown</code>, <code>window_1h_tokens</code>, <code>window_24h_tokens</code>), and <code>signals[]</code> from <code>defaults.signal_room</code>.</p>\n",
+        "      <pre><code>{\n",
+        "  \"model\": \"claude:sonnet\",\n",
+        "  \"note\": \"Optional context prepended to the turn (max 4,000 chars)\",\n",
+        "  \"skip_reason\": null,\n",
+        "  \"defer_seconds\": 120,\n",
+        "  \"defer_reason\": \"Hold turn in Queued without burning a tick\"\n",
+        "}</code></pre>\n",
+        "      <h3>post_turn hook contract (stdin → stdout)</h3>\n",
+        "      <p>Receives turn status, timing, model, reply preview, and token counts; returns optional <code>{\"metrics\": {\"score\": 1.0}, \"note\": \"...\"}</code> (up to 32 finite numeric metrics).</p>\n",
+        "      <h3>Host-brokered lambda HTTP(S) mailbox</h3>\n",
+        "      <p>Containers with <code>allowed_origins</code> stay <code>--network none</code> with <code>--read-only</code> rootfs. Write one newline-terminated JSON request to <code>$CONTROL_HTTP_REQ_FILE</code> (<code>/run/control-http/req.json</code>, kernel-bounded by <code>RLIMIT_FSIZE</code>) and read the host response from read-only <code>$CONTROL_HTTP_RES_DIR/res-&lt;id&gt;.json</code> (<code>/run/control-http/res</code>). Hard caps: 16 requests/run, 1 MiB request body, 2 MiB response body, 3 redirects, public unicast DNS only, exact-origin vault headers stripped on cross-origin redirects.</p>\n",
+        "      <pre><code># Request written to /run/control-http/req.json (newline-terminated)\n",
+        "{\"id\":\"1\",\"method\":\"POST\",\"url\":\"https://api.example.com/v1/ocr\",\"headers\":{},\"body\":\"...\"}\n\n",
+        "# Response written atomically by host to /run/control-http/res/res-1.json\n",
+        "{\"ok\":true,\"status\":200,\"url\":\"https://api.example.com/v1/ocr\",\"headers\":{},\"body\":\"...\",\"truncated\":false}</code></pre>\n",
+        "    </section>\n",
+        "    <section id=\"examples\" aria-labelledby=\"examples-title\">\n",
+        "      <p class=\"eyebrow\">Test-verified examples from factory.schema.json</p>\n",
+        "      <h2 id=\"examples-title\">Complete blueprint examples</h2>\n",
+    ));
+    let labels = [
+        (
+            "Operator blueprint (lambdas + secret_headers + Tier A policy + defaults + room + daily bot)",
+            "Apply directly with control apply factory.json --dry-run / control apply factory.json.",
+        ),
+        (
+            "Worker-proposable blueprint (no secret_headers)",
+            "Valid for control_factory_propose (dry_run=true to validate, dry_run=false to queue operator approval gate).",
+        ),
+    ];
+    for (idx, example) in examples.iter().enumerate() {
+        let (heading, note) = labels
+            .get(idx)
+            .copied()
+            .unwrap_or(("Example blueprint", "Valid against control-factory/v1."));
+        let pretty = serde_json::to_string_pretty(example).map_err(io::Error::other)?;
+        out.push_str("      <h3>");
+        push_escaped(&mut out, heading);
+        out.push_str("</h3>\n      <p>");
+        push_escaped(&mut out, note);
+        out.push_str("</p>\n      <pre><code>");
+        push_escaped(&mut out, &pretty);
+        out.push_str("</code></pre>\n");
+    }
+    out.push_str(concat!(
+        "    </section>\n",
+        "  </main>\n",
+        "  <footer><span>control_</span><a href=\"./\">Home</a><a href=\"tools.html\">MCP tools</a><a href=\"factory.schema.json\">factory.schema.json</a><a href=\"https://github.com/fennecs-system/control/blob/main/docs/FACTORY-SPEC.md\">FACTORY-SPEC.md ↗</a><a href=\"https://github.com/fennecs-system/control#readme\">README ↗</a></footer>\n",
+        "</body>\n",
+        "</html>\n",
+    ));
+    Ok(out)
 }
 
 fn generate_from_catalogue(catalogue: &Value) -> io::Result<(String, String)> {
@@ -833,6 +1060,9 @@ fn build_site(catalogue_path: &Path, static_dir: &Path, out_dir: &Path) -> io::R
     let raw = fs::read_to_string(catalogue_path)?;
     let catalogue: Value = serde_json::from_str(&raw).map_err(io::Error::other)?;
     let (json_text, html_text) = generate_from_catalogue(&catalogue)?;
+    let raw_factory = fs::read_to_string(static_dir.join("factory.schema.json"))?;
+    let factory_schema: Value = serde_json::from_str(&raw_factory).map_err(io::Error::other)?;
+    let factory_html = render_factory_spec_html(&factory_schema)?;
 
     fs::create_dir_all(out_dir)?;
     for file in STATIC_FILES {
@@ -840,6 +1070,7 @@ fn build_site(catalogue_path: &Path, static_dir: &Path, out_dir: &Path) -> io::R
     }
     fs::write(out_dir.join("tools.json"), json_text)?;
     fs::write(out_dir.join("tools.html"), html_text)?;
+    fs::write(out_dir.join("factory.html"), factory_html)?;
     Ok(())
 }
 
@@ -918,8 +1149,27 @@ mod tests {
             &out,
         )
         .unwrap();
-        for file in ["index.html", "style.css", ".nojekyll", "tools.html", "tools.json"] {
+        for file in [
+            "index.html",
+            "style.css",
+            ".nojekyll",
+            "tools.html",
+            "tools.json",
+            "factory.html",
+            "factory.schema.json",
+        ] {
             assert!(out.join(file).is_file(), "Missing generated site file: {file}");
+        }
+        let factory_html = fs::read_to_string(out.join("factory.html")).unwrap();
+        assert!(!factory_html.contains("<script"), "factory.html must stay zero-JS");
+        for section in [
+            "control-factory/v1",
+            "LambdaSpec",
+            "BotSpec",
+            "PolicyBundle",
+            "SecretHeader",
+        ] {
+            assert!(factory_html.contains(section), "factory.html missing {section}");
         }
         let _ = fs::remove_dir_all(&out);
     }

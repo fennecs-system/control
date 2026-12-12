@@ -7,6 +7,7 @@ on:
       - docs/index.html
       - docs/style.css
       - docs/.nojekyll
+      - docs/factory.schema.json
       - tests/fixtures/tool_catalogue.json
       - crates/context/**
       - tools/pages/**
@@ -20,6 +21,7 @@ on:
       - docs/index.html
       - docs/style.css
       - docs/.nojekyll
+      - docs/factory.schema.json
       - tests/fixtures/tool_catalogue.json
       - crates/context/**
       - tools/pages/**

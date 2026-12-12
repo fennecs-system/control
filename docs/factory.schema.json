@@ -1,0 +1,667 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fennecs-system.github.io/control/factory.schema.json",
+  "title": "Control Open Factory Spec (control-factory/v1)",
+  "description": "Declarative JSON blueprint for configuring a Control node's named lambdas, verified harness policy, default turn hooks, rooms, and scheduled bots in one atomic, idempotent apply.",
+  "x-spec": "control-factory/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lambdas": {
+      "type": "array",
+      "description": "Named ephemeral container lambdas registered in node state (usable as pre_turn/post_turn hooks or invoked by name via control_lambda_run). Combined lambdas + rooms + bots <= 64.",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/LambdaSpec" }
+    },
+    "policy": {
+      "$ref": "#/$defs/PolicyBundle",
+      "description": "Optional Tier A loop-free harness policy verified by Control's exact TCB safety prover before admission."
+    },
+    "policy_bounds": {
+      "$ref": "#/$defs/SafetyBounds",
+      "description": "Optional TCB safety thresholds for verifying policy. Requires policy when present; omitting policy_bounds preserves existing node bounds."
+    },
+    "defaults": {
+      "$ref": "#/$defs/DefaultsSpec",
+      "description": "Optional node-wide default pre_turn/post_turn hook lambdas and signal_room injected into PreTurnInput.signals."
+    },
+    "rooms": {
+      "type": "array",
+      "description": "Collaboration rooms to initialize when not yet present. Combined lambdas + rooms + bots <= 64.",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/RoomSpec" }
+    },
+    "bots": {
+      "type": "array",
+      "description": "Scheduled bots keyed by stable key (idempotent create or update of schedule, active window, priority, surface_threshold, room, model, and hooks). Combined lambdas + rooms + bots <= 64.",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/BotSpec" }
+    }
+  },
+  "$defs": {
+    "LambdaRuntime": {
+      "type": "string",
+      "enum": ["sh", "python", "node", "rust"],
+      "description": "Container runtime for the throwaway Nix sandbox (sh and rust run on Lite/Full; python and node require Full)."
+    },
+    "SecretHeader": {
+      "type": "object",
+      "description": "Operator-only host-injected vault secret header bound to one exact allowed origin. Refused outright from worker proposals (control_factory_propose) and never exposed to containers or models.",
+      "additionalProperties": false,
+      "required": ["origin", "header", "secret"],
+      "properties": {
+        "origin": {
+          "type": "string",
+          "pattern": "^https?://[^/\\s]+$",
+          "description": "Exact public HTTP(S) origin matching an entry in allowed_origins."
+        },
+        "header": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "HTTP header name injected on the host side (forbidden: Host, Cookie, Connection, Content-Length, Transfer-Encoding, Upgrade, TE, Trailer, Proxy-*)."
+        },
+        "secret": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Control vault secret name resolved strictly on the host side."
+        },
+        "prefix": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "",
+          "description": "Optional static prefix prepended to the resolved secret value (for example 'Bearer ')."
+        }
+      }
+    },
+    "LambdaSpec": {
+      "type": "object",
+      "description": "Named ephemeral lambda specification. Runs inside a read-only-root, --network none container with zero persistent service memory reservation.",
+      "additionalProperties": false,
+      "required": ["name", "runtime", "code"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+          "description": "Unique stable identifier referenced by defaults, bots, or control_lambda_run named calls."
+        },
+        "runtime": { "$ref": "#/$defs/LambdaRuntime" },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "Inline source code executed with JSON input on stdin and JSON/text output on stdout."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Per-invocation wall-clock timeout in seconds (default 15)."
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 32,
+          "maximum": 16384,
+          "description": "Per-invocation cgroup memory limit in MiB (bounded by node lambda-max-memory-mib)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240,
+          "default": "",
+          "description": "Short summary exposed to workers via control_lambda_run list_named=true."
+        },
+        "allowed_origins": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^https?://[^/\\s]+$"
+          },
+          "default": [],
+          "description": "Public HTTP(S) origins reachable through the host HTTP mailbox broker (/run/control-http/req.json and /run/control-http/res). Loopback, RFC1918, link-local, and private IPv6 destinations are always blocked."
+        },
+        "secret_headers": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/SecretHeader" },
+          "default": [],
+          "description": "Operator-only vault auth headers injected on exact origin matches and stripped on cross-origin redirects."
+        }
+      }
+    },
+    "CmpOp": {
+      "type": "string",
+      "enum": ["lt", "le", "eq", "ne", "ge", "gt"]
+    },
+    "Expr": {
+      "description": "Loop-free boolean predicate over a Tier A hook's typed context fields.",
+      "oneOf": [
+        { "const": "true" },
+        { "const": "false" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cmp"],
+          "properties": {
+            "cmp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "op", "value"],
+              "properties": {
+                "field": { "type": "string", "minLength": 1 },
+                "op": { "$ref": "#/$defs/CmpOp" },
+                "value": { "type": "integer" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bool_field"],
+          "properties": {
+            "bool_field": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["and"],
+          "properties": {
+            "and": { "type": "array", "items": { "$ref": "#/$defs/Expr" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["or"],
+          "properties": {
+            "or": { "type": "array", "items": { "$ref": "#/$defs/Expr" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["not"],
+          "properties": {
+            "not": { "$ref": "#/$defs/Expr" }
+          }
+        }
+      ]
+    },
+    "CompactAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "turns"],
+          "properties": {
+            "action": { "const": "keep_recent" },
+            "turns": { "type": "integer", "minimum": 0, "maximum": 65535 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "keep_recent"],
+          "properties": {
+            "action": { "const": "summarize_older" },
+            "keep_recent": { "type": "integer", "minimum": 0, "maximum": 65535 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "keep_recent"],
+          "properties": {
+            "action": { "const": "drop_stale_artifacts" },
+            "keep_recent": { "type": "integer", "minimum": 0, "maximum": 65535 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {
+            "action": { "const": "no_op" }
+          }
+        }
+      ]
+    },
+    "EffortLevel": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    },
+    "ProviderChoice": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prefer"],
+          "properties": {
+            "prefer": { "type": "string", "minLength": 1 }
+          }
+        },
+        { "const": "fallback" },
+        { "const": "cheapest_available" },
+        { "const": "lowest_latency" }
+      ]
+    },
+    "StopDecision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["decision"],
+          "properties": {
+            "decision": { "const": "allow_stop" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["decision", "reason"],
+          "properties": {
+            "decision": { "const": "continue" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "PolicyBundle": {
+      "type": "object",
+      "description": "Tier A formally verified harness policy bundle ('Control eBPF'). Must satisfy all 5 TCB safety invariants (NoContextOverflow, NoCompactionThrash, PreservePinnedEvidence, OperatorBudgetCeiling, BoundedStopRefusals).",
+      "additionalProperties": false,
+      "required": ["should_compact", "compact_action", "choose_effort", "choose_provider", "stop_check"],
+      "properties": {
+        "should_compact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["default"],
+          "properties": {
+            "rules": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["when", "then"],
+                "properties": {
+                  "when": { "$ref": "#/$defs/Expr" },
+                  "then": { "type": "boolean" }
+                }
+              }
+            },
+            "default": { "type": "boolean" }
+          }
+        },
+        "compact_action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["default"],
+          "properties": {
+            "rules": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["when", "then"],
+                "properties": {
+                  "when": { "$ref": "#/$defs/Expr" },
+                  "then": { "$ref": "#/$defs/CompactAction" }
+                }
+              }
+            },
+            "default": { "$ref": "#/$defs/CompactAction" }
+          }
+        },
+        "choose_effort": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["default"],
+          "properties": {
+            "rules": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["when", "then"],
+                "properties": {
+                  "when": { "$ref": "#/$defs/Expr" },
+                  "then": { "$ref": "#/$defs/EffortLevel" }
+                }
+              }
+            },
+            "default": { "$ref": "#/$defs/EffortLevel" }
+          }
+        },
+        "choose_provider": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["default"],
+          "properties": {
+            "rules": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["when", "then"],
+                "properties": {
+                  "when": { "$ref": "#/$defs/Expr" },
+                  "then": { "$ref": "#/$defs/ProviderChoice" }
+                }
+              }
+            },
+            "default": { "$ref": "#/$defs/ProviderChoice" }
+          }
+        },
+        "stop_check": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["default"],
+          "properties": {
+            "rules": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["when", "then"],
+                "properties": {
+                  "when": { "$ref": "#/$defs/Expr" },
+                  "then": { "$ref": "#/$defs/StopDecision" }
+                }
+              }
+            },
+            "default": { "$ref": "#/$defs/StopDecision" }
+          }
+        }
+      }
+    },
+    "SafetyBounds": {
+      "type": "object",
+      "description": "Operator TCB thresholds enforced by the exact Tier A safety verifier.",
+      "additionalProperties": false,
+      "required": [
+        "hard_overflow_pct",
+        "min_compact_cooldown",
+        "min_pinned_turns",
+        "low_budget_pct",
+        "max_stop_refusals"
+      ],
+      "properties": {
+        "hard_overflow_pct": { "type": "integer", "minimum": 0, "maximum": 100, "default": 90 },
+        "min_compact_cooldown": { "type": "integer", "minimum": 0, "default": 2 },
+        "min_pinned_turns": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 4 },
+        "low_budget_pct": { "type": "integer", "minimum": 0, "maximum": 100, "default": 15 },
+        "max_stop_refusals": { "type": "integer", "minimum": 0, "default": 3 }
+      }
+    },
+    "DefaultsSpec": {
+      "type": "object",
+      "description": "Node-wide hook defaults applied to any chat without its own per-chat hook binding.",
+      "additionalProperties": false,
+      "properties": {
+        "pre_turn": {
+          "type": ["string", "null"],
+          "description": "Named lambda executed before turns (may return model, note, skip_reason, or defer_seconds/defer_reason)."
+        },
+        "post_turn": {
+          "type": ["string", "null"],
+          "description": "Named lambda executed after turns (may return up to 32 finite numeric metrics and a note)."
+        },
+        "signal_room": {
+          "type": ["string", "null"],
+          "description": "Valid room name ('general', 'engineering', 'research', or '<channel>/<chat_id>') whose latest 16 posts are injected into PreTurnInput.signals."
+        }
+      }
+    },
+    "RoomSpec": {
+      "type": "object",
+      "description": "Collaboration room initialized with an optional opening notice if not yet present.",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Room name ('general', 'engineering', 'research', or '<channel>/<chat_id>')."
+        },
+        "notice": {
+          "type": ["string", "null"],
+          "maxLength": 2000,
+          "description": "Optional initial post written only when creating the room."
+        }
+      }
+    },
+    "Priority": {
+      "type": "string",
+      "enum": ["opportunistic", "normal", "immediate"],
+      "default": "normal",
+      "description": "Bot scheduling priority under slot pressure."
+    },
+    "BotSpec": {
+      "type": "object",
+      "description": "Scheduled persistent bot specification. Specify exactly one of every_minutes or daily_at.",
+      "additionalProperties": false,
+      "required": ["key", "title", "objective"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Unique stable identifier for idempotent create/update."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "Human-readable bot title."
+        },
+        "objective": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Primary prompt delivered on each scheduled occurrence."
+        },
+        "context": {
+          "type": "string",
+          "maxLength": 4000,
+          "default": "",
+          "description": "Optional standing context appended to every occurrence."
+        },
+        "every_minutes": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 1440,
+          "description": "Fixed interval cadence in minutes (mutually exclusive with daily_at)."
+        },
+        "daily_at": {
+          "type": ["string", "null"],
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Daily 24-hour HH:MM wall-clock schedule (mutually exclusive with every_minutes)."
+        },
+        "utc_offset_minutes": {
+          "type": ["integer", "null"],
+          "minimum": -720,
+          "maximum": 840,
+          "description": "UTC offset in minutes for daily_at or window_start/window_end (valid only when daily_at or an active window is set)."
+        },
+        "window_start": {
+          "type": ["string", "null"],
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Active window start (HH:MM). Must be paired with window_end and differ from it; supports daytime and overnight spans. Timer-only wakes outside the window settle without spending a model slot."
+        },
+        "window_end": {
+          "type": ["string", "null"],
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Active window end (HH:MM). Must be paired with window_start."
+        },
+        "model": {
+          "type": ["string", "null"],
+          "description": "Optional model selector (for example 'codex:gpt-6.1-sol', 'claude:sonnet', or 'codex+work:gpt-6.1-sol')."
+        },
+        "pre_turn": {
+          "type": ["string", "null"],
+          "description": "Optional named lambda bound as this bot's pre_turn hook (overrides node defaults.pre_turn)."
+        },
+        "post_turn": {
+          "type": ["string", "null"],
+          "description": "Optional named lambda bound as this bot's post_turn hook (overrides node defaults.post_turn)."
+        },
+        "genes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "default": [],
+          "description": "Lens (gene) IDs selected for this bot's chat."
+        },
+        "room": {
+          "type": ["string", "null"],
+          "description": "Optional room linked to this bot ('general', 'engineering', 'research', or '<channel>/<chat_id>')."
+        },
+        "priority": { "$ref": "#/$defs/Priority" },
+        "surface_threshold": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 0,
+          "description": "Minimum surfacing threshold (0-100) for bot notifications."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "lambdas": [
+        {
+          "name": "quota-and-antiaffinity",
+          "runtime": "sh",
+          "code": "cat >/dev/null; echo '{\"model\":\"codex:gpt-6.1-sol\"}'",
+          "timeout_seconds": 10,
+          "memory_mb": 64,
+          "description": "Route turns using usage, signals, and team_models"
+        },
+        {
+          "name": "ocr-ingest",
+          "runtime": "python",
+          "code": "import json, sys; print(json.dumps({'ok': True, 'received': json.load(sys.stdin)}))",
+          "timeout_seconds": 30,
+          "memory_mb": 128,
+          "description": "Host-brokered OCR API ingest with vault auth header",
+          "allowed_origins": ["https://api.example.com"],
+          "secret_headers": [
+            {
+              "origin": "https://api.example.com",
+              "header": "Authorization",
+              "secret": "ocr-api-key",
+              "prefix": "Bearer "
+            }
+          ]
+        }
+      ],
+      "policy": {
+        "should_compact": {
+          "rules": [
+            {
+              "when": { "cmp": { "field": "context_used_pct", "op": "ge", "value": 90 } },
+              "then": true
+            }
+          ],
+          "default": false
+        },
+        "compact_action": {
+          "rules": [],
+          "default": { "action": "summarize_older", "keep_recent": 4 }
+        },
+        "choose_effort": {
+          "rules": [
+            {
+              "when": { "cmp": { "field": "budget_remaining_pct", "op": "le", "value": 15 } },
+              "then": "low"
+            }
+          ],
+          "default": "medium"
+        },
+        "choose_provider": {
+          "rules": [
+            {
+              "when": { "bool_field": "primary_cooling" },
+              "then": "fallback"
+            }
+          ],
+          "default": { "prefer": "codex:gpt-6.1-sol" }
+        },
+        "stop_check": {
+          "rules": [
+            {
+              "when": { "cmp": { "field": "consecutive_stop_refusals", "op": "ge", "value": 3 } },
+              "then": { "decision": "allow_stop" }
+            }
+          ],
+          "default": { "decision": "allow_stop" }
+        }
+      },
+      "policy_bounds": {
+        "hard_overflow_pct": 90,
+        "min_compact_cooldown": 2,
+        "min_pinned_turns": 4,
+        "low_budget_pct": 15,
+        "max_stop_refusals": 3
+      },
+      "defaults": {
+        "pre_turn": "quota-and-antiaffinity",
+        "signal_room": "engineering"
+      },
+      "rooms": [
+        { "name": "engineering/desk", "notice": "Factory desk initialized." }
+      ],
+      "bots": [
+        {
+          "key": "morning-brief",
+          "title": "Morning Brief",
+          "objective": "Run ocr-ingest on queued sources and post a structured summary.",
+          "daily_at": "08:30",
+          "utc_offset_minutes": 660,
+          "window_start": "08:00",
+          "window_end": "22:00",
+          "model": "codex:gpt-6.1-sol",
+          "pre_turn": "quota-and-antiaffinity",
+          "room": "engineering/desk",
+          "priority": "normal",
+          "surface_threshold": 20
+        }
+      ]
+    },
+    {
+      "lambdas": [
+        {
+          "name": "worker-router",
+          "runtime": "sh",
+          "code": "cat >/dev/null; echo '{\"defer_seconds\":30,\"defer_reason\":\"waiting for off-peak\"}'",
+          "description": "Defer turns when quota signal requests a hold"
+        }
+      ],
+      "bots": [
+        {
+          "key": "hourly-check",
+          "title": "Hourly Check",
+          "objective": "Inspect open claims and post blockers.",
+          "every_minutes": 60,
+          "utc_offset_minutes": 660,
+          "window_start": "09:00",
+          "window_end": "18:00",
+          "pre_turn": "worker-router",
+          "priority": "opportunistic",
+          "surface_threshold": 50
+        }
+      ]
+    }
+  ]
+}

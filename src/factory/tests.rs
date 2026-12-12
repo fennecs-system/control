@@ -441,3 +441,35 @@ fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval(
     assert!(state.hooks.lambdas.contains_key("router-proposal"));
     assert_eq!(state.chats.len(), 2);
 }
+
+#[test]
+fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
+    let raw = include_str!("../../docs/factory.schema.json");
+    let schema: Value = serde_json::from_str(raw).expect("valid factory.schema.json");
+    assert_eq!(schema["x-spec"], "control-factory/v1");
+    let props = schema["properties"].as_object().expect("root properties");
+    let expected_keys: std::collections::BTreeSet<&str> =
+        ["lambdas", "policy", "policy_bounds", "defaults", "rooms", "bots"]
+            .into_iter()
+            .collect();
+    let actual_keys: std::collections::BTreeSet<&str> = props.keys().map(String::as_str).collect();
+    assert_eq!(actual_keys, expected_keys);
+
+    let examples = schema["examples"].as_array().expect("examples array");
+    assert!(examples.len() >= 2);
+
+    let state = State::default();
+    // Example 0: full operator factory (includes secret_headers, Tier A policy + bounds, defaults, rooms, bots).
+    let op_blueprint: Blueprint =
+        serde_json::from_value(examples[0].clone()).expect("operator example deserializes into Blueprint");
+    validate_blueprint_for(&state, &op_blueprint, true).expect("operator example validates");
+    assert!(
+        validate_blueprint_for(&state, &op_blueprint, false).is_err(),
+        "operator example with secret_headers must fail worker validation"
+    );
+
+    // Example 1: worker-proposable factory (no secret_headers).
+    let worker_blueprint: Blueprint =
+        serde_json::from_value(examples[1].clone()).expect("worker example deserializes into Blueprint");
+    validate_blueprint_for(&state, &worker_blueprint, false).expect("worker example validates");
+}
