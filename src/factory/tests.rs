@@ -1065,7 +1065,31 @@ fn cron_bot_in_factory_blueprint_applies_exports_and_previews_next_runs() {
     )
     .unwrap();
     let _: crate::bots::scheduled::Task = serde_json::from_value(task_json).unwrap();
+    // UTC cron bot WITH a nonzero active window offset preserves explicit "UTC" on export.
+    let bp_utc_window = json!({
+        "bots": [
+            {
+                "key": "utc-cron-window",
+                "title": "UtcWin",
+                "objective": "Run UTC cron in local window",
+                "cron": "0 9 * * *",
+                "timezone": "UTC",
+                "window_start": "09:00",
+                "window_end": "17:00",
+                "utc_offset_minutes": 600
+            }
+        ]
+    });
+    let _ = apply(&mut state, &json!({"blueprint": bp_utc_window}), tx).unwrap();
     let exported_all = export(&state).unwrap();
+    let utc_bot = exported_all["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["key"] == "utc-cron-window")
+        .unwrap();
+    assert_eq!(utc_bot["timezone"], "UTC");
+    assert_eq!(utc_bot["utc_offset_minutes"], 600);
     let re_plan_all = plan_only(&state, &json!({"blueprint": exported_all})).unwrap();
     assert!(
         re_plan_all["actions"]
