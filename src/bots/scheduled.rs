@@ -259,8 +259,15 @@ impl Schedule {
         }
         let raw_cron = spec.cron.expect("count == 1");
         let expr = CronExpr::parse(raw_cron)?;
-        let (timezone, timezone_name) =
-            tz::load_timezone(spec.timezone, spec.utc_offset_minutes, default_utc_offset_minutes)?;
+        let has_window = spec.window_start.is_some() || spec.window_end.is_some();
+        // When both a cron `timezone` and an active window's `utc_offset_minutes` are set,
+        // `timezone` governs the cron schedule and `utc_offset_minutes` governs the window.
+        let cron_offset = if spec.timezone.is_some() && has_window {
+            None
+        } else {
+            spec.utc_offset_minutes
+        };
+        let (timezone, timezone_name) = tz::load_timezone(spec.timezone, cron_offset, default_utc_offset_minutes)?;
         let concurrency = spec.concurrency_policy.unwrap_or_default();
         if let Some(deadline) = spec.starting_deadline_seconds
             && !(1..=MAX_STARTING_DEADLINE_SECONDS).contains(&deadline)

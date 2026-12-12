@@ -518,6 +518,10 @@ struct Bot<I> {
     /// Bounded recent skipped cron occurrences with reasons.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "VecDeque::is_empty"))]
     skipped: VecDeque<SkippedOccurrence>,
+    /// Optional deadline `(scheduled_ms, deadline_ms)` for a queued cron `Reason::Timer`
+    /// waiting behind an active turn under `ConcurrencyPolicy::Allow`, rechecked at dispatch.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pending_cron_deadline: Option<(u64, u64)>,
 }
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -865,6 +869,7 @@ impl<I: Info> Supervisor<I> {
                     definition_revision: 1,
                     last_occurrence: None,
                     skipped: VecDeque::new(),
+                    pending_cron_deadline: None,
                 };
                 self.bots.insert(bot.definition.bot.clone(), bot);
             }
@@ -1043,8 +1048,8 @@ impl<I: Info> Supervisor<I> {
                     .cron_source()
                     .map(|(e, t, c, d)| (e.clone(), t.clone(), c, d))
                 {
-                    let (latest_opt, older_skipped) = expr.latest_due_in(&tz, due, now);
-                    if older_skipped > 0 {
+                    let (latest_opt, had_older_skipped) = expr.latest_due_in(&tz, due, now);
+                    if had_older_skipped {
                         record_skip(&mut bot.skipped, due, now, SkipReason::CoalescedOlder);
                     }
                     if let Some(latest_due) = latest_opt {
@@ -1052,8 +1057,9 @@ impl<I: Info> Supervisor<I> {
                             definition_revision: bot.definition_revision.max(1),
                             scheduled_ms: latest_due,
                         };
-                        let missed_deadline = deadline_secs
-                            .is_some_and(|secs| now.saturating_sub(latest_due) > secs.saturating_mul(1_000));
+                        let deadline_ms =
+                            deadline_secs.map(|secs| latest_due.saturating_add(secs.saturating_mul(1_000)));
+                        let missed_deadline = deadline_ms.is_some_and(|dl| now > dl);
                         if missed_deadline {
                             record_skip(&mut bot.skipped, latest_due, now, SkipReason::MissedDeadline);
                         } else if bot.last_occurrence == Some(occ) {
@@ -1062,6 +1068,7 @@ impl<I: Info> Supervisor<I> {
                             record_skip(&mut bot.skipped, latest_due, now, SkipReason::ConcurrencyForbid);
                         } else if bot.wait.is_none() {
                             bot.last_occurrence = Some(occ);
+                            bot.pending_cron_deadline = deadline_ms.map(|dl| (latest_due, dl));
                             bot.accept(None, Reason::Timer);
                         }
                     }
@@ -1080,6 +1087,19 @@ impl<I: Info> Supervisor<I> {
         // Three-tier scan avoids heap allocation/sorting per tick while preserving BotId order within each priority.
         for tier in [Priority::Immediate, Priority::Normal, Priority::Opportunistic] {
             for (id, bot) in self.bots.iter_mut().filter(|(_, bot)| bot.definition.priority == tier) {
+                // Drop any queued cron Reason::Timer whose starting_deadline_seconds expired
+                // while waiting behind an active turn or cooldown.
+                if let Some((scheduled_ms, deadline_ms)) = bot.pending_cron_deadline
+                    && now > deadline_ms
+                    && bot.turn.is_none()
+                {
+                    bot.pending_cron_deadline = None;
+                    let before_len = bot.pending.len();
+                    bot.pending.retain(|r| !matches!(r, Reason::Timer));
+                    if bot.pending.len() < before_len {
+                        record_skip(&mut bot.skipped, scheduled_ms, now, SkipReason::MissedDeadline);
+                    }
+                }
                 let Some(ready) = bot.ready_at(now) else {
                     if bot.waking()
                         && bot.turn.is_none()
@@ -1116,6 +1136,7 @@ impl<I: Info> Supervisor<I> {
                     bot.turns.push_back(now);
                     bot.exhausted = false;
                     let mut reasons = std::mem::take(&mut bot.pending);
+                    bot.pending_cron_deadline = None;
                     bot.idle = if reasons.iter().all(|reason| matches!(reason, Reason::Timer)) {
                         bot.idle.saturating_add(1).min(3)
                     } else {

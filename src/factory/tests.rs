@@ -1031,4 +1031,47 @@ fn cron_bot_in_factory_blueprint_applies_exports_and_previews_next_runs() {
     let bot_entry = &listed["bots"][0];
     assert_eq!(bot_entry["next_runs_unix"].as_array().unwrap().len(), 5);
     assert_eq!(bot_entry["definition_revision"], 1);
+
+    // Cron bot WITH an active window (nonzero utc_offset_minutes + timezone) round-trips
+    // cleanly through both Task serde persistence and factory::export / plan_only.
+    let bp_window = json!({
+        "bots": [
+            {
+                "key": "cron-with-window",
+                "title": "Windowed",
+                "objective": "Run during window",
+                "cron": "*/15 * * * *",
+                "timezone": "+10:00",
+                "window_start": "09:00",
+                "window_end": "17:00",
+                "utc_offset_minutes": 600
+            }
+        ]
+    });
+    let _ = apply(&mut state, &json!({"blueprint": bp_window}), tx).unwrap();
+    let task_json = serde_json::to_value(
+        state
+            .chats
+            .iter()
+            .find(|c| {
+                c.scheduled_task
+                    .as_deref()
+                    .is_some_and(|t| t.key() == "cron-with-window")
+            })
+            .unwrap()
+            .scheduled_task
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let _: crate::bots::scheduled::Task = serde_json::from_value(task_json).unwrap();
+    let exported_all = export(&state).unwrap();
+    let re_plan_all = plan_only(&state, &json!({"blueprint": exported_all})).unwrap();
+    assert!(
+        re_plan_all["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["action"] == "unchanged")
+    );
 }
