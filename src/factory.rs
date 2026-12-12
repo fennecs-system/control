@@ -1499,6 +1499,109 @@ fn apply_inner(
 
     let result: Result<Effects, Cow<'static, str>> = (|| {
         let mut effects = Effects::none();
+        if prune {
+            // Prune unlisted resources BEFORE upserting new lambdas so replacing
+            // lambdas when the registry is at MAX_NAMED_LAMBDAS capacity succeeds.
+            let wanted_bots: HashSet<&str> = blueprint.bots.iter().map(|b| b.key.as_str()).collect();
+            let wanted_lambdas: HashSet<&str> = blueprint.lambdas.iter().map(|l| l.name.as_str()).collect();
+            let to_prune: Vec<String> = state
+                .chats
+                .iter()
+                .filter(|c| {
+                    c.scheduled_task
+                        .as_deref()
+                        .is_some_and(|t| !wanted_bots.contains(t.key()))
+                })
+                .map(|c| c.id.clone())
+                .collect();
+            for chat_id in to_prune {
+                teardown_scheduled_bot(state, &chat_id)?;
+                effects = effects.and(Effects::wake());
+            }
+            // Clear stale hook references on kept scheduled bots that point to unlisted lambdas.
+            let kept_bot_ids: Vec<String> = state
+                .chats
+                .iter()
+                .filter(|c| {
+                    c.scheduled_task
+                        .as_deref()
+                        .is_some_and(|t| wanted_bots.contains(t.key()))
+                })
+                .map(|c| c.id.clone())
+                .collect();
+            for chat_id in kept_bot_ids {
+                let Some(hooks) = state
+                    .chats
+                    .iter()
+                    .find(|c| c.id == chat_id)
+                    .and_then(|c| c.hooks.as_ref())
+                else {
+                    continue;
+                };
+                let mut clear_bot_hooks = serde_json::Map::new();
+                if hooks
+                    .pre_turn
+                    .as_deref()
+                    .is_some_and(|name| !wanted_lambdas.contains(name))
+                {
+                    clear_bot_hooks.insert("pre_turn".into(), Value::Null);
+                }
+                if hooks
+                    .post_turn
+                    .as_deref()
+                    .is_some_and(|name| !wanted_lambdas.contains(name))
+                {
+                    clear_bot_hooks.insert("post_turn".into(), Value::Null);
+                }
+                if !clear_bot_hooks.is_empty() {
+                    clear_bot_hooks.insert("id".into(), json!(chat_id));
+                    let (_, e) = crate::hooks::chat_hooks_set(state, &Value::Object(clear_bot_hooks))?;
+                    effects = effects.and(e);
+                }
+            }
+            let want_pre = blueprint.defaults.as_ref().and_then(|d| d.pre_turn.as_ref());
+            let want_post = blueprint.defaults.as_ref().and_then(|d| d.post_turn.as_ref());
+            let want_room = blueprint.defaults.as_ref().and_then(|d| d.signal_room.as_ref());
+            let mut clear_map = serde_json::Map::new();
+            if state
+                .hooks
+                .default_pre_turn
+                .as_deref()
+                .is_some_and(|cur| want_pre.is_none() || !wanted_lambdas.contains(cur))
+            {
+                clear_map.insert("pre_turn".into(), Value::Null);
+            }
+            if state
+                .hooks
+                .default_post_turn
+                .as_deref()
+                .is_some_and(|cur| want_post.is_none() || !wanted_lambdas.contains(cur))
+            {
+                clear_map.insert("post_turn".into(), Value::Null);
+            }
+            if want_room.is_none() && state.hooks.signal_room.is_some() {
+                clear_map.insert("signal_room".into(), Value::Null);
+            }
+            if !clear_map.is_empty() {
+                let (_, e) = crate::hooks::defaults_set(state, &Value::Object(clear_map))?;
+                effects = effects.and(e);
+            }
+            if blueprint.policy.is_none() && state.hooks.policy.is_some() {
+                let (_, e) = crate::hooks::policy_set(state, &json!({"policy": null}))?;
+                effects = effects.and(e);
+            }
+            let unlisted_lambdas: Vec<String> = state
+                .hooks
+                .lambdas
+                .keys()
+                .filter(|name| !wanted_lambdas.contains(name.as_str()))
+                .cloned()
+                .collect();
+            for name in unlisted_lambdas {
+                let (_, e) = crate::hooks::lambda_set(state, &json!({"name": name}))?;
+                effects = effects.and(e);
+            }
+        }
         for lambda in &blueprint.lambdas {
             let mut body = json!({
                 "name": lambda.name,
@@ -1694,56 +1797,6 @@ fn apply_inner(
                     }
                 }
                 let (_, e) = crate::hooks::chat_hooks_set(state, &Value::Object(hmap))?;
-                effects = effects.and(e);
-            }
-        }
-        if prune {
-            let wanted_bots: HashSet<&str> = blueprint.bots.iter().map(|b| b.key.as_str()).collect();
-            let to_prune: Vec<String> = state
-                .chats
-                .iter()
-                .filter(|c| {
-                    c.scheduled_task
-                        .as_deref()
-                        .is_some_and(|t| !wanted_bots.contains(t.key()))
-                })
-                .map(|c| c.id.clone())
-                .collect();
-            for chat_id in to_prune {
-                teardown_scheduled_bot(state, &chat_id)?;
-                effects = effects.and(Effects::wake());
-            }
-            let want_pre = blueprint.defaults.as_ref().and_then(|d| d.pre_turn.as_ref());
-            let want_post = blueprint.defaults.as_ref().and_then(|d| d.post_turn.as_ref());
-            let want_room = blueprint.defaults.as_ref().and_then(|d| d.signal_room.as_ref());
-            let mut clear_map = serde_json::Map::new();
-            if want_pre.is_none() && state.hooks.default_pre_turn.is_some() {
-                clear_map.insert("pre_turn".into(), Value::Null);
-            }
-            if want_post.is_none() && state.hooks.default_post_turn.is_some() {
-                clear_map.insert("post_turn".into(), Value::Null);
-            }
-            if want_room.is_none() && state.hooks.signal_room.is_some() {
-                clear_map.insert("signal_room".into(), Value::Null);
-            }
-            if !clear_map.is_empty() {
-                let (_, e) = crate::hooks::defaults_set(state, &Value::Object(clear_map))?;
-                effects = effects.and(e);
-            }
-            if blueprint.policy.is_none() && state.hooks.policy.is_some() {
-                let (_, e) = crate::hooks::policy_set(state, &json!({"policy": null}))?;
-                effects = effects.and(e);
-            }
-            let wanted_lambdas: HashSet<&str> = blueprint.lambdas.iter().map(|l| l.name.as_str()).collect();
-            let unlisted_lambdas: Vec<String> = state
-                .hooks
-                .lambdas
-                .keys()
-                .filter(|name| !wanted_lambdas.contains(name.as_str()))
-                .cloned()
-                .collect();
-            for name in unlisted_lambdas {
-                let (_, e) = crate::hooks::lambda_set(state, &json!({"name": name}))?;
                 effects = effects.and(e);
             }
         }

@@ -910,3 +910,74 @@ fn factory_export_round_trips_idempotently_and_destroy_and_prune_work_atomically
             .any(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == "news-worker"))
     );
 }
+
+#[test]
+fn prune_replaces_lambdas_at_full_capacity_and_checkpoint_restores_abandoned_claims() {
+    let mut state = State::default();
+    let tx = crate::application::runs::Tx::at(1_700_000_000_000);
+
+    // Fill the lambda registry to MAX_NAMED_LAMBDAS (64).
+    for i in 0..crate::hooks::MAX_NAMED_LAMBDAS {
+        let name = format!("old_{i:02}");
+        let _ = crate::hooks::lambda_set(
+            &mut state,
+            &json!({"name": name, "runtime": "sh", "code": "echo old\n"}),
+        )
+        .unwrap();
+    }
+    assert_eq!(state.hooks.lambdas.len(), crate::hooks::MAX_NAMED_LAMBDAS);
+
+    // Prune all 64 old lambdas and install a brand-new lambda in one atomic apply.
+    let replacement = json!({
+        "lambdas": [
+            {"name": "fresh_only", "runtime": "sh", "code": "echo fresh\n"}
+        ],
+        "bots": [
+            {
+                "key": "claimer",
+                "title": "Claimer",
+                "objective": "Hold a claim",
+                "every_minutes": 30,
+                "room": "general"
+            }
+        ]
+    });
+    let _ = apply(&mut state, &json!({"blueprint": replacement, "prune": true}), tx).unwrap();
+    assert_eq!(state.hooks.lambdas.len(), 1);
+    assert!(state.hooks.lambdas.contains_key("fresh_only"));
+
+    // Give the bot a room claim, capture a chat::Checkpoint (as session_http::staged does),
+    // run destroy (which abandons the claim and bumps claim_seq), then restore to simulate save failure.
+    let bot_chat_id = state
+        .chats
+        .iter()
+        .find(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == "claimer"))
+        .unwrap()
+        .id
+        .clone();
+    crate::rooms::claims::call(
+        &mut state,
+        &bot_chat_id,
+        "general",
+        &json!({"key": "work-item", "action": "acquire", "note": "holding item"}),
+    )
+    .unwrap();
+    let claim_seq_before = state.collective.claim_seq;
+    let claims_before = state.collective.claims.clone();
+
+    let targets: HashSet<&str> = [bot_chat_id.as_str()].into_iter().collect();
+    let checkpoint = crate::chat::Checkpoint::capture(&state, &targets);
+    let _ = destroy(&mut state, &json!({"blueprint": replacement}), tx).unwrap();
+    assert_ne!(state.collective.claim_seq, claim_seq_before);
+
+    checkpoint.restore(&mut state);
+    assert_eq!(state.collective.claim_seq, claim_seq_before);
+    assert_eq!(*state.collective.claims, *claims_before);
+    assert!(state.hooks.lambdas.contains_key("fresh_only"));
+    assert!(
+        state
+            .chats
+            .iter()
+            .any(|c| c.scheduled_task.as_deref().is_some_and(|t| t.key() == "claimer"))
+    );
+}

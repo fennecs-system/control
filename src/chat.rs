@@ -2353,6 +2353,9 @@ pub(crate) struct Checkpoint {
     notice: String,
     posts: usize,
     watches: Part<Vec<crate::rooms::Watch>>,
+    /// Shared, not copied: bot stop abandons claims and advances claim_seq.
+    claims: Part<Vec<Part<crate::rooms::claims::Claim>>>,
+    claim_seq: u64,
     /// Shared, not copied: `/services stop` and `control.services.stop`
     /// change services, which the caller saves with the reply.
     services: Part<Vec<crate::services::Service>>,
@@ -2396,6 +2399,8 @@ impl Checkpoint {
             notice: state.runtime.notice.clone(),
             posts: state.collective.posts.len(),
             watches: state.collective.room_watches.clone(),
+            claims: state.collective.claims.clone(),
+            claim_seq: state.collective.claim_seq,
             services: state.services.clone(),
             grants: state.grants.clone(),
             web_grants: state.web_grants.clone(),
@@ -2433,6 +2438,8 @@ impl Checkpoint {
             }
         }
         state.collective.room_watches = self.watches;
+        state.collective.claims = self.claims;
+        state.collective.claim_seq = self.claim_seq;
         state.services = self.services;
         state.grants = self.grants;
         state.web_grants = self.web_grants;
