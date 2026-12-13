@@ -883,3 +883,25 @@ fn prune_stale_watches_never_evicts_live_chats_and_fails_closed_at_capacity() {
         assert!(state.collective.room_watches.iter().any(|w| w.chat == *chat));
     }
 }
+
+#[test]
+fn listener_and_one_shot_wakes_follow_the_writer() {
+    for listening in [false, true] {
+        let (mut state, run) = fixture();
+        if listening {
+            let chat = state.chats[0].id.clone();
+            listen(&mut state, &chat, true).unwrap();
+        } else {
+            watch(&mut state, &run, true);
+        }
+        state.runtime.runs[0].status = RunStatus::Completed;
+        post(&mut state, "research", "Decision needed", None);
+        let store = crate::Store::new(state);
+        let staged = store
+            .staged_with(crate::rooms::reconcile_staged, crate::store::scripted::durable)
+            .unwrap();
+        let mut woke = false;
+        staged.wait_with(|| woke = true).unwrap().unwrap();
+        assert!(woke);
+    }
+}
