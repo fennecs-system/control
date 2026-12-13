@@ -2530,3 +2530,71 @@ fn full_capacity_still_runs_all_reconcilers_in_order() {
         .unwrap();
     pass.wait().unwrap();
 }
+
+#[test]
+fn hook_routing_rechecks_capacity_and_cooldown_without_replaying_the_hook() {
+    let mut state = State::default();
+    state.runtime.execution.max_parallel_runs = 2;
+    state.runtime.accounts = crate::accounts::Store::parse(
+        br#"{"accounts":[{"backend":"codex","name":"second","kind":"subscription","cap":1}]}"#,
+    )
+    .unwrap();
+    for objective in ["occupy", "redirect"] {
+        let chat = crate::chat::create(&mut state);
+        crate::chat::send(&mut state, &chat, objective, "test").unwrap();
+    }
+    let router = serde_json::json!({"name":"router","runtime":"sh","code":"echo '{}'"});
+    let _ = crate::hooks::lambda_set(&mut state, &router).unwrap();
+    let _ = crate::hooks::defaults_set(&mut state, &serde_json::json!({"pre_turn":"router"})).unwrap();
+    let requested = state.runtime.runs[1].target.clone();
+    let target = crate::providers::Target {
+        backend: crate::backend::Backend::Codex,
+        account: crate::accounts::AccountName::try_from("second").unwrap(),
+        model: Some("routed".into()),
+    };
+    state.runtime.runs[0].target = target.clone();
+    state.runtime.runs[0].status = RunStatus::Running;
+    assert_eq!(checkpoint_next(&mut state, |_| Ok(())), Some(1));
+    let id = state.runtime.runs[1].id().as_str().to_owned();
+    let mut attempt = state.runtime.runs[1].attempts[0].clone();
+    assert!(crate::hooks::plan_pre_turn(&state, &id, &attempt, 1).is_some());
+    attempt.pre_turn_note = Some("carry once".into());
+    let route = || Requeue::Route(target.clone());
+    let refused = requeue_pre_turn(&mut state, &id, &attempt, route(), |_| {
+        Err(std::io::Error::other("full"))
+    });
+    assert_eq!(refused, Requeued::Refused);
+    assert_eq!(state.runtime.runs[1].target, requested);
+    assert_eq!(state.runtime.runs[1].status, RunStatus::Running);
+    let saved = requeue_pre_turn(&mut state, &id, &attempt, route(), |_| Ok(()));
+    assert_eq!(saved, Requeued::Saved);
+    let run = &state.runtime.runs[1];
+    assert_eq!(run.reroute.as_ref().unwrap().requested, requested);
+    assert_eq!(run.target, target);
+    assert!(run.attempts.is_empty());
+    assert_eq!(crate::scheduler::next_in(&state), None);
+    state.runtime.runs[0].status = RunStatus::Completed;
+    let now = crate::providers::accounts::now();
+    state.runtime.account_status = state.runtime.account_status.ended(
+        target.backend,
+        &target.account,
+        now,
+        crate::accounts::Ended::Limited(None),
+        now,
+    );
+    assert_eq!(crate::scheduler::next_in(&state), None);
+    state.runtime.account_status = Default::default();
+    assert_eq!(checkpoint_next(&mut state, |_| Ok(())), Some(1));
+    let live = &state.runtime.runs[1].attempts[0];
+    assert_eq!(live.account, target.account);
+    assert_eq!(live.model, "routed");
+    assert_eq!(live.pre_turn_note.as_deref(), Some("carry once"));
+    assert!(crate::hooks::plan_pre_turn(&state, &id, live, 1).is_none());
+    state.runtime.runs[1].status = RunStatus::Failed;
+    state.runtime.retry(&id);
+    assert_eq!(state.runtime.runs[1].target, requested);
+    assert!(state.runtime.runs[1].reroute.is_none());
+    assert_eq!(checkpoint_next(&mut state, |_| Ok(())), Some(1));
+    let retry = &state.runtime.runs[1].attempts[1];
+    assert!(crate::hooks::plan_pre_turn(&state, &id, retry, 2).is_some());
+}

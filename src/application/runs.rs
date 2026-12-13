@@ -121,6 +121,17 @@ impl From<control_agent::Status> for RunStatus {
         }
     }
 }
+/// A changed hook target goes back through admission. Keep the decision for
+/// this attempt so waiting for capacity or restarting cannot replay the hook.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Reroute {
+    pub requested: crate::providers::Target,
+    pub attempt: usize,
+    pub effort: Option<control_policy::EffortLevel>,
+    pub note: Option<String>,
+    pub activity: Vec<crate::usage::Activity>,
+}
+
 /// A run as saved. Code uses [`Run`], which remembers its saved form between
 /// saves (see `history::Cached`); finished runs then cost a copy, not a
 /// re-serialization.
@@ -160,6 +171,8 @@ pub struct Record {
     pub hold_until: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reroute: Option<Box<Reroute>>,
     #[serde(default)]
     pub context: crate::history::Spilled<Option<control_context::Resolved>>,
     #[serde(default)]
@@ -234,6 +247,7 @@ impl Submission {
             queue_order,
             hold_until: None,
             hold_reason: None,
+            reroute: None,
             context: None.into(),
             lenses: None,
             chat_id: None,
