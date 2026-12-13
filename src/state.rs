@@ -47,6 +47,9 @@ pub(crate) struct State {
     /// Agent-proposed declarative factory blueprints waiting for operator approval.
     #[serde(default, skip_serializing_if = "is_empty")]
     pub(crate) factory_proposals: Part<Vec<crate::factory::Proposal>>,
+    /// Durable typed port-graph workflow programs (`crates/program`).
+    #[serde(default, skip_serializing_if = "no_programs")]
+    pub(crate) programs: Part<crate::programs::Programs>,
 }
 
 fn is_empty<T>(items: &Part<Vec<T>>) -> bool {
@@ -57,6 +60,9 @@ fn no_grants(grants: &Part<crate::grants::Records>) -> bool {
 }
 fn no_hooks(hooks: &Part<crate::hooks::Registry>) -> bool {
     hooks.is_empty()
+}
+fn no_programs(programs: &Part<crate::programs::Programs>) -> bool {
+    programs.is_empty()
 }
 impl State {
     pub(crate) fn initial() -> Self {

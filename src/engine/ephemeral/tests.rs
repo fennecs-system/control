@@ -11,6 +11,7 @@ fn spec(input: &[u8], deadline: Duration, stderr_bytes: Option<usize>) -> Spec {
         stderr_bytes,
         unavailable: "Could not start the test tool",
         abort: None,
+        cancel: None,
     }
 }
 fn shell(script: &str) -> impl FnOnce(Streams) -> io::Result<Child> {

@@ -281,11 +281,53 @@ trait HttpTransport {
 
 struct LiveTransport<'a> {
     spawner: &'a Spawner,
+    stop: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl LiveTransport<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+}
+
+fn check_cancelled(stop: Option<&AtomicBool>, cancel: Option<&AtomicBool>) -> io::Result<()> {
+    if stop.is_some_and(|f| f.load(Ordering::Acquire)) || cancel.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return Err(io::Error::other("Lambda HTTP request cancelled."));
+    }
+    Ok(())
 }
 
 impl HttpTransport for LiveTransport<'_> {
     fn resolve(&self, url: &Url) -> io::Result<Vec<SocketAddr>> {
-        resolve(self.spawner, url)
+        if self.is_cancelled() {
+            return Err(io::Error::other("Lambda HTTP request cancelled."));
+        }
+        let spawner = self.spawner.clone();
+        let target = url.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let _ = self
+            .spawner
+            .spawn(Kind::Job, Some("lambda-http-dns".into()), move || {
+                let _ = tx.send(resolve(&spawner, &target));
+            })
+            .map_err(|_| io::Error::other("Could not start DNS resolver."))?;
+        let deadline = Instant::now() + PER_REQUEST_TIMEOUT;
+        loop {
+            if self.is_cancelled() {
+                return Err(io::Error::other("Lambda HTTP request cancelled."));
+            }
+            match rx.recv_timeout(POLL_INTERVAL) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(io::Error::other("DNS resolution timed out."));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("DNS resolver disconnected."));
+                }
+            }
+        }
     }
 
     fn send(
@@ -297,58 +339,102 @@ impl HttpTransport for LiveTransport<'_> {
         body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> io::Result<TransportReply> {
-        let host = url
-            .host_str()
-            .ok_or_else(|| io::Error::other("Missing host"))?
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .timeout(timeout)
-            .resolve_to_addrs(host, resolved)
-            .build()
-            .map_err(|_| io::Error::other("Could not configure HTTP client"))?;
-        let mut req = client.request(method.clone(), url.clone()).headers(headers.clone());
-        if let Some(payload) = body {
-            req = req.body(payload);
+        if self.is_cancelled() {
+            return Err(io::Error::other("Lambda HTTP request cancelled."));
         }
-        let mut response = req
-            .send()
-            .map_err(|_| io::Error::other("Outbound HTTP request failed"))?;
-        let status = response.status().as_u16();
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let mut resp_headers = BTreeMap::new();
-        for (name, value) in response.headers() {
-            let key = name.as_str().to_ascii_lowercase();
-            if key == "set-cookie" {
-                continue;
+        let method = method.clone();
+        let url = url.clone();
+        let resolved = resolved.to_vec();
+        let headers = headers.clone();
+        let stop = Arc::clone(&self.stop);
+        let cancel = self.cancel.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let _ = self
+            .spawner
+            .spawn(Kind::Job, Some("lambda-http-send".into()), move || {
+                let outcome = (|| -> io::Result<TransportReply> {
+                    check_cancelled(Some(&stop), cancel.as_deref())?;
+                    let host = url
+                        .host_str()
+                        .ok_or_else(|| io::Error::other("Missing host"))?
+                        .trim_start_matches('[')
+                        .trim_end_matches(']');
+                    let client = Client::builder()
+                        .no_proxy()
+                        .redirect(Policy::none())
+                        .timeout(timeout)
+                        .resolve_to_addrs(host, &resolved)
+                        .build()
+                        .map_err(|_| io::Error::other("Could not configure HTTP client"))?;
+                    let mut req = client.request(method, url).headers(headers);
+                    if let Some(payload) = body {
+                        req = req.body(payload);
+                    }
+                    let mut response = req
+                        .send()
+                        .map_err(|_| io::Error::other("Outbound HTTP request failed"))?;
+                    check_cancelled(Some(&stop), cancel.as_deref())?;
+                    let status = response.status().as_u16();
+                    let location = response
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let mut resp_headers = BTreeMap::new();
+                    for (name, value) in response.headers() {
+                        let key = name.as_str().to_ascii_lowercase();
+                        if key == "set-cookie" {
+                            continue;
+                        }
+                        if let Ok(text) = value.to_str() {
+                            resp_headers.insert(key, text.to_owned());
+                        }
+                    }
+                    let mut bytes = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let mut limited = response.by_ref().take(MAX_RESPONSE_BODY_BYTES as u64 + 1);
+                    loop {
+                        check_cancelled(Some(&stop), cancel.as_deref())?;
+                        let n = limited
+                            .read(&mut chunk)
+                            .map_err(|_| io::Error::other("Could not read HTTP response body"))?;
+                        if n == 0 {
+                            break;
+                        }
+                        bytes.extend_from_slice(&chunk[..n]);
+                    }
+                    let truncated = bytes.len() > MAX_RESPONSE_BODY_BYTES;
+                    if truncated {
+                        bytes.truncate(MAX_RESPONSE_BODY_BYTES);
+                    }
+                    Ok(TransportReply {
+                        status,
+                        headers: resp_headers,
+                        location,
+                        body: bytes,
+                        truncated,
+                    })
+                })();
+                let _ = tx.send(outcome);
+            })
+            .map_err(|_| io::Error::other("Could not start outbound HTTP worker."))?;
+
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.is_cancelled() {
+                return Err(io::Error::other("Lambda HTTP request cancelled."));
             }
-            if let Ok(text) = value.to_str() {
-                resp_headers.insert(key, text.to_owned());
+            match rx.recv_timeout(POLL_INTERVAL) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(io::Error::other("Lambda HTTP request timed out."));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("Outbound HTTP request worker disconnected."));
+                }
             }
         }
-        let mut bytes = Vec::new();
-        response
-            .by_ref()
-            .take(MAX_RESPONSE_BODY_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| io::Error::other("Could not read HTTP response body"))?;
-        let truncated = bytes.len() > MAX_RESPONSE_BODY_BYTES;
-        if truncated {
-            bytes.truncate(MAX_RESPONSE_BODY_BYTES);
-        }
-        Ok(TransportReply {
-            status,
-            headers: resp_headers,
-            location,
-            body: bytes,
-            truncated,
-        })
     }
 }
 
@@ -393,6 +479,7 @@ fn parse_method(raw: &str) -> io::Result<Method> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_wire_request(
     policy: &NetworkPolicy,
     transport: &impl HttpTransport,
@@ -400,13 +487,25 @@ fn execute_wire_request(
     origin_authorized: &(impl Fn(&Origin) -> io::Result<()> + ?Sized),
     request: WireRequest,
     deadline: Instant,
+    stop: Option<&AtomicBool>,
+    cancel: Option<&AtomicBool>,
 ) -> WireResponse {
-    match execute_wire_request_inner(policy, transport, secret_lookup, origin_authorized, request, deadline) {
+    match execute_wire_request_inner(
+        policy,
+        transport,
+        secret_lookup,
+        origin_authorized,
+        request,
+        deadline,
+        stop,
+        cancel,
+    ) {
         Ok(reply) => reply,
         Err(err) => WireResponse::error(err.to_string()),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_wire_request_inner(
     policy: &NetworkPolicy,
     transport: &impl HttpTransport,
@@ -414,7 +513,10 @@ fn execute_wire_request_inner(
     origin_authorized: &(impl Fn(&Origin) -> io::Result<()> + ?Sized),
     request: WireRequest,
     deadline: Instant,
+    stop: Option<&AtomicBool>,
+    cancel: Option<&AtomicBool>,
 ) -> io::Result<WireResponse> {
+    check_cancelled(stop, cancel)?;
     let mut method = parse_method(&request.method)?;
     let mut body = match (request.body, request.body_base64) {
         (Some(_), Some(_)) => {
@@ -444,6 +546,7 @@ fn execute_wire_request_inner(
     let mut url = checked_url(&request.url)?;
     let initial_origin = checked_public_origin(&url)?;
     for hop in 0..=MAX_REDIRECT_HOPS {
+        check_cancelled(stop, cancel)?;
         let origin = checked_public_origin(&url)?;
         let cross_origin = origin != initial_origin;
         if !policy.allows_origin(&origin) {
@@ -454,6 +557,7 @@ fn execute_wire_request_inner(
         }
         origin_authorized(&origin)?;
         let resolved = addresses(&url, transport.resolve(&url)?)?;
+        check_cancelled(stop, cancel)?;
         origin_authorized(&origin)?;
 
         // Build per-hop headers: container headers first (filtered), then exact-origin host vault headers.
@@ -495,6 +599,7 @@ fn execute_wire_request_inner(
             .ok_or_else(|| io::Error::other("Lambda HTTP request timed out."))?
             .min(PER_REQUEST_TIMEOUT);
         let reply = transport.send(&method, &url, &resolved, &header_map, body.clone(), remaining)?;
+        check_cancelled(stop, cancel)?;
         origin_authorized(&origin)?;
 
         if matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
@@ -606,6 +711,8 @@ fn process_request_file<T: HttpTransport>(
     lookup: &dyn Fn(&str) -> io::Result<String>,
     origin_auth: &dyn Fn(&Origin) -> io::Result<()>,
     deadline: Instant,
+    stop: Option<&AtomicBool>,
+    cancel: Option<&AtomicBool>,
     processed: &mut usize,
     seen_ids: &mut HashSet<String>,
     last_invalid: &mut Option<Vec<u8>>,
@@ -669,7 +776,10 @@ fn process_request_file<T: HttpTransport>(
     }
     *processed += 1;
     seen_ids.insert(id.clone());
-    let response = execute_wire_request(policy, transport, lookup, origin_auth, req, deadline);
+    let response = execute_wire_request(policy, transport, lookup, origin_auth, req, deadline, stop, cancel);
+    if check_cancelled(stop, cancel).is_err() {
+        return false;
+    }
     *response_seq = response_seq.wrapping_add(1);
     let _ = write_response_atomic(res_dir, &id, *response_seq, &response);
     false
@@ -703,7 +813,10 @@ pub(crate) struct HttpBroker {
     req_file: PathBuf,
     res_dir: PathBuf,
     stop: Arc<AtomicBool>,
-    abort: Arc<AtomicBool>,
+    /// Internal abort flag raised ONLY by broker policy violations (quota or
+    /// oversized request file). Kept distinct from caller `cancel` so a broker
+    /// failure is recorded as `LambdaFailed` rather than skipped as cancelled.
+    broker_abort: Arc<AtomicBool>,
     handle: Option<Task<()>>,
 }
 
@@ -714,6 +827,7 @@ impl HttpBroker {
         policy: NetworkPolicy,
         deadline: Instant,
         tag: &str,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> io::Result<Self> {
         let root = std::env::temp_dir().join(format!("control-lambda-http-{tag}"));
         let req_file = root.join("req.json");
@@ -732,9 +846,10 @@ impl HttpBroker {
         fs::set_permissions(&res_dir, fs::Permissions::from_mode(0o755))?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let abort = Arc::new(AtomicBool::new(false));
+        let broker_abort = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
-        let abort_thread = Arc::clone(&abort);
+        let broker_abort_thread = Arc::clone(&broker_abort);
+        let cancel_thread = cancel;
         let req_thread = req_file.clone();
         let res_thread = res_dir.clone();
         let spawner_thread = spawner.clone();
@@ -743,6 +858,8 @@ impl HttpBroker {
             .spawn(Kind::Job, Some(format!("lambda-http-{tag}")), move || {
                 let transport = LiveTransport {
                     spawner: &spawner_thread,
+                    stop: Arc::clone(&stop_thread),
+                    cancel: cancel_thread.clone(),
                 };
                 let lookup = |name: &str| read_vault_secret(shared.as_ref(), name);
                 let origin_auth =
@@ -751,7 +868,8 @@ impl HttpBroker {
                 let mut seen_ids = HashSet::new();
                 let mut last_invalid = None;
                 let mut response_seq = 0u64;
-                while !stop_thread.load(Ordering::Relaxed) && Instant::now() < deadline {
+                while check_cancelled(Some(&stop_thread), cancel_thread.as_deref()).is_ok() && Instant::now() < deadline
+                {
                     if process_request_file(
                         &req_thread,
                         &res_thread,
@@ -760,12 +878,14 @@ impl HttpBroker {
                         &lookup,
                         &origin_auth,
                         deadline,
+                        Some(&stop_thread),
+                        cancel_thread.as_deref(),
                         &mut processed,
                         &mut seen_ids,
                         &mut last_invalid,
                         &mut response_seq,
                     ) {
-                        abort_thread.store(true, Ordering::Relaxed);
+                        broker_abort_thread.store(true, Ordering::Release);
                         break;
                     }
                     thread::sleep(POLL_INTERVAL);
@@ -778,9 +898,13 @@ impl HttpBroker {
             req_file,
             res_dir,
             stop,
-            abort,
+            broker_abort,
             handle: Some(handle),
         })
+    }
+
+    pub(crate) fn abort_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.broker_abort)
     }
 
     pub(crate) fn host_req_file(&self) -> &Path {
@@ -789,10 +913,6 @@ impl HttpBroker {
 
     pub(crate) fn host_res_dir(&self) -> &Path {
         &self.res_dir
-    }
-
-    pub(crate) fn abort_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.abort)
     }
 }
 
@@ -945,6 +1065,8 @@ mod tests {
                 body_base64: None,
             },
             Instant::now() + Duration::from_secs(10),
+            None,
+            None,
         );
         assert!(resp.ok, "{resp:?}");
         assert_eq!(resp.status, Some(200));
@@ -978,6 +1100,8 @@ mod tests {
                 body_base64: None,
             },
             Instant::now() + Duration::from_secs(10),
+            None,
+            None,
         );
         assert!(!resp.ok);
         assert!(
@@ -1003,6 +1127,8 @@ mod tests {
                 body_base64: None,
             },
             Instant::now() + Duration::from_secs(10),
+            None,
+            None,
         );
         assert!(!resp.ok);
         assert!(resp.error.as_deref().unwrap().contains("public unicast"));
@@ -1033,6 +1159,8 @@ mod tests {
                 body_base64: None,
             },
             Instant::now() + Duration::from_secs(10),
+            None,
+            None,
         );
         assert!(!revoked.ok);
         assert!(revoked.error.as_deref().unwrap().contains("no longer active"));
@@ -1072,6 +1200,8 @@ mod tests {
             &|_| Ok(String::new()),
             &|_| Ok(()),
             Instant::now() + Duration::from_secs(10),
+            None,
+            None,
             &mut processed,
             &mut seen_ids,
             &mut last_invalid,
@@ -1082,5 +1212,90 @@ mod tests {
         assert_eq!(written.len(), 1);
         assert!(res_dir.join("res-over-limit.json").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancellation_stops_redirect_chain_and_broker_abort_preserves_external_cancel() {
+        let policy = NetworkPolicy::validate(&["https://api.example.com".into()], vec![]).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        struct CancellingTransport {
+            cancel: Arc<AtomicBool>,
+            calls: RefCell<usize>,
+        }
+        impl HttpTransport for CancellingTransport {
+            fn resolve(&self, _url: &Url) -> io::Result<Vec<SocketAddr>> {
+                Ok(vec!["93.184.216.34:443".parse().unwrap()])
+            }
+            fn send(
+                &self,
+                _method: &Method,
+                _url: &Url,
+                _resolved: &[SocketAddr],
+                _headers: &HeaderMap,
+                _body: Option<Vec<u8>>,
+                _timeout: Duration,
+            ) -> io::Result<TransportReply> {
+                *self.calls.borrow_mut() += 1;
+                // Simulate external cancellation arriving during hop 1.
+                self.cancel.store(true, Ordering::Release);
+                Ok(TransportReply {
+                    status: 302,
+                    headers: BTreeMap::new(),
+                    location: Some("https://api.example.com/hop-2".into()),
+                    body: Vec::new(),
+                    truncated: false,
+                })
+            }
+        }
+        let transport = CancellingTransport {
+            cancel: Arc::clone(&cancel),
+            calls: RefCell::new(0),
+        };
+        let resp = execute_wire_request(
+            &policy,
+            &transport,
+            &|_| Ok(String::new()),
+            &|_| Ok(()),
+            WireRequest {
+                id: "c1".into(),
+                method: "GET".into(),
+                url: "https://api.example.com/hop-1".into(),
+                headers: BTreeMap::new(),
+                body: None,
+                body_base64: None,
+            },
+            Instant::now() + Duration::from_secs(10),
+            None,
+            Some(&cancel),
+        );
+        assert!(!resp.ok);
+        assert!(resp.error.as_deref().unwrap().contains("cancelled"));
+        assert_eq!(*transport.calls.borrow(), 1, "redirect hop 2 must never execute");
+
+        // Broker-triggered abort (oversized request file) sets broker_abort WITHOUT mutating external cancel.
+        let external_cancel = Arc::new(AtomicBool::new(false));
+        let broker = HttpBroker::start(
+            &crate::test_support::threads(),
+            None,
+            policy,
+            Instant::now() + Duration::from_secs(5),
+            &format!("cancel-sep-{}", std::process::id()),
+            Some(Arc::clone(&external_cancel)),
+        )
+        .unwrap();
+        let broker_abort = broker.abort_flag();
+        fs::write(broker.host_req_file(), vec![b'x'; MAX_REQUEST_FILE_BYTES + 1]).unwrap();
+        let wait_until = Instant::now() + Duration::from_secs(2);
+        while !broker_abort.load(Ordering::Acquire) && Instant::now() < wait_until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            broker_abort.load(Ordering::Acquire),
+            "broker must raise its own abort flag"
+        );
+        assert!(
+            !external_cancel.load(Ordering::Acquire),
+            "broker violation must never mutate external workflow cancel flag"
+        );
     }
 }

@@ -97,7 +97,7 @@ fn entry(definition: Value) -> Entry {
 }
 fn session_definitions() -> Vec<Value> {
     use crate::bots::scheduled::{CREATE, MANAGE, schema};
-    json!({
+    let mut defs = json!({
         "tools": [
             {
                 "name": "control_chats_list",
@@ -468,7 +468,9 @@ fn session_definitions() -> Vec<Value> {
     })["tools"]
         .as_array()
         .unwrap()
-        .clone()
+        .clone();
+    defs.extend(crate::programs::definitions());
+    defs
 }
 fn factory_export_definition() -> Value {
     json!({

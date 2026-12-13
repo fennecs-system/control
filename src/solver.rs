@@ -484,6 +484,7 @@ fn run(
             stderr_bytes: Some(STDERR_BYTES),
             unavailable: "Could not start the container engine for the solver",
             abort: None,
+            cancel: None,
         },
     )?;
     Ok(Raw {

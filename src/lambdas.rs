@@ -753,6 +753,20 @@ pub(crate) fn run_with_isolation_network(
     lambda: ValidatedLambda,
     network: Option<(Option<Store>, NetworkPolicy)>,
 ) -> io::Result<LambdaResult> {
+    run_with_isolation_network_abort(spawner, isolation, image, lambda, network, None)
+}
+
+pub(crate) fn run_with_isolation_network_abort(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    image: &str,
+    lambda: ValidatedLambda,
+    network: Option<(Option<Store>, NetworkPolicy)>,
+    external_abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> io::Result<LambdaResult> {
+    if external_abort.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(io::Error::other("Lambda cancelled before start."));
+    }
     let profile = Profile::inspect(isolation, image)?;
     if !supported_by(lambda.runtime, profile) {
         return Err(io::Error::other(format!(
@@ -774,7 +788,14 @@ pub(crate) fn run_with_isolation_network(
     let broker = match network {
         Some((shared, policy)) if !policy.is_empty() => {
             let tag = format!("{stamp}-{seq}");
-            let broker = http_broker::HttpBroker::start(spawner, shared, policy.clone(), deadline, &tag)?;
+            let broker = http_broker::HttpBroker::start(
+                spawner,
+                shared,
+                policy.clone(),
+                deadline,
+                &tag,
+                external_abort.clone(),
+            )?;
             Some((broker, policy))
         }
         _ => None,
@@ -797,6 +818,7 @@ pub(crate) fn run_with_isolation_network(
             stderr_bytes: Some(STDERR_LIMIT_BYTES),
             unavailable: "Could not start the ephemeral lambda container",
             abort,
+            cancel: external_abort,
         },
     )?;
     drop(broker);
