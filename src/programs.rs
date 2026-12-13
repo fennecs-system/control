@@ -47,6 +47,7 @@ impl Programs {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProgramRecord {
     pub(crate) machine: ProgramMachine,
+    lambda_pins: LambdaPins,
     pub(crate) created_unix: u64,
     pub(crate) updated_unix: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -239,7 +240,36 @@ fn check_runtime(
     Ok(())
 }
 
-fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<(), Cow<'static, str>> {
+type LambdaPins = BTreeMap<String, [u8; 32]>;
+
+/// Commit to executable configuration and grant references, never resolved secret values.
+fn lambda_digest(named: &crate::hooks::NamedLambda) -> Result<[u8; 32], &'static str> {
+    let bytes = serde_json::to_vec(&(
+        named.runtime,
+        &named.code,
+        named.timeout_seconds,
+        named.memory_mb,
+        &named.allowed_origins,
+        &named.secret_headers,
+    ))
+    .map_err(|_| "Could not encode workflow lambda.")?;
+    let mut digest = [0; 32];
+    digest.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref());
+    Ok(digest)
+}
+
+fn verify_pin(expected: Option<&[u8; 32]>, named: &crate::hooks::NamedLambda) -> Result<(), String> {
+    if expected != Some(&lambda_digest(named)?) {
+        return Err(format!(
+            "Workflow lambda '{}' changed or is unpinned. Resubmit the program.",
+            named.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<LambdaPins, Cow<'static, str>> {
+    let mut pins = LambdaPins::new();
     for node in &program.nodes {
         if let NodeKind::Lambda {
             runtime,
@@ -256,6 +286,9 @@ fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<(), Cow
                 )));
             };
             check_runtime(&node.id.0, code_ref, *runtime, named)?;
+            if !pins.contains_key(code_ref) {
+                pins.insert(code_ref.clone(), lambda_digest(named)?);
+            }
             // Validate effective timeout & memory against the node's configurable budget.
             crate::lambdas::LambdaRequest {
                 runtime: *runtime,
@@ -268,7 +301,7 @@ fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<(), Cow
             .map_err(|err| Cow::Owned(format!("Program lambda node '{}': {err}", node.id)))?;
         }
     }
-    Ok(())
+    Ok(pins)
 }
 
 /// Read-only dry-run validation for `control_program_submit` (`dry_run=true`).
@@ -379,7 +412,7 @@ pub(crate) fn submit(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
             format_validation_errors(&errs)
         ))
     })?;
-    validate_lambdas_in_state(state, &program)?;
+    let lambda_pins = validate_lambdas_in_state(state, &program)?;
 
     let id = program.id.clone();
     if state.programs.records.contains_key(&id) {
@@ -418,6 +451,7 @@ pub(crate) fn submit(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
     let now_unix = tx.unix_ms() / 1_000;
     let record = ProgramRecord {
         machine,
+        lambda_pins,
         created_unix: now_unix,
         updated_unix: now_unix,
         pending_lambdas: Vec::new(),
@@ -498,7 +532,14 @@ pub(crate) fn control(state: &mut State, args: &Value, tx: Tx) -> Result<(Value,
                 .ok_or(Cow::Borrowed("Splice requires a subprogram object."))?;
             let subprogram: Program = serde_json::from_value(raw_sub.clone())
                 .map_err(|err| Cow::Owned(format!("Invalid splice subprogram: {err}")))?;
-            validate_lambdas_in_state(state, &subprogram)?;
+            let pins = validate_lambdas_in_state(state, &subprogram)?;
+            let existing = &state.programs.records[&id].lambda_pins;
+            if pins
+                .iter()
+                .any(|(name, pin)| existing.get(name).is_some_and(|old| old != pin))
+            {
+                return Err(Cow::Borrowed("Splice would replace a pinned workflow lambda."));
+            }
             state.programs.records[&id]
                 .machine
                 .validate_live_splice(&NodeId(slot.to_owned()), &subprogram)
@@ -512,7 +553,9 @@ pub(crate) fn control(state: &mut State, args: &Value, tx: Tx) -> Result<(Value,
                 },
                 tx,
             )?;
-            let detail = record_detail(&state.programs.records[&id]);
+            let record = state.programs.records.get_mut(&id).expect("validated program");
+            record.lambda_pins.extend(pins);
+            let detail = record_detail(record);
             Ok((detail, effects.and(Effects::wake())))
         }
         "signal" => {
@@ -873,7 +916,7 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
         tasks.push(Start::service(Some(thread_name), move || {
             // Read input and definition together after claiming. Ordinary scans only copy keys.
             let (prog_id, node, dispatch_id) = &claim.key;
-            let live = store.read(|state| {
+            let live = store.read_seen(|state| {
                 let record = state.programs.records.get(prog_id)?;
                 if record.machine.state().status != ProgramStatus::Running {
                     return None;
@@ -882,15 +925,18 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
                     .pending_lambdas
                     .iter()
                     .find(|p| p.node == *node && p.dispatch_id == *dispatch_id)?;
-                Some((pending.clone(), state.hooks.lambdas.get(&pending.code_ref).cloned()))
+                let pin = record.lambda_pins.get(&pending.code_ref).copied();
+                let named = state.hooks.lambdas.get(&pending.code_ref).cloned();
+                Some((pending.clone(), named, pin))
             });
-            let Ok(Some((pending, named))) = live else {
+            let Ok((Some((pending, named, pin)), seen)) = live else {
                 return;
             };
-            if claim.abort.load(Ordering::SeqCst) {
+            if !seen.wait_durable() || claim.abort.load(Ordering::SeqCst) {
                 return;
             }
-            let outcome = execute_pending_lambda(&sp, &store, &pending, named.as_ref(), Arc::clone(&claim.abort));
+            let abort = Arc::clone(&claim.abort);
+            let outcome = execute_pending_lambda(&sp, &store, &pending, named.as_ref(), pin.as_ref(), abort);
             if claim.abort.load(Ordering::SeqCst) {
                 return;
             }
@@ -944,10 +990,12 @@ fn execute_pending_lambda(
     shared: &Store,
     pending: &PendingLambda,
     named: Option<&crate::hooks::NamedLambda>,
+    pin: Option<&[u8; 32]>,
     abort: Arc<AtomicBool>,
 ) -> Result<(Value, Verdict), String> {
     let named = named.ok_or_else(|| format!("Named lambda '{}' no longer exists.", pending.code_ref))?;
     check_runtime(&pending.node, &pending.code_ref, pending.runtime, named)?;
+    verify_pin(pin, named)?;
     let image = crate::runtime::worker_image()
         .ok_or_else(|| "No pinned worker image configured for workflow lambda execution.".to_owned())?;
     let validated = crate::lambdas::LambdaRequest {
@@ -1147,6 +1195,17 @@ mod tests {
         assert_eq!(pending.code_ref, "score_py");
 
         let mut replacement = state.hooks.lambdas["score_py"].clone();
+        let serialized = serde_json::to_vec(&state.programs.records["wf-demo"]).unwrap();
+        let restored: ProgramRecord = serde_json::from_slice(&serialized).unwrap();
+        let pin = restored.lambda_pins.get("score_py");
+        verify_pin(pin, &replacement).unwrap();
+        assert!(verify_pin(None, &replacement).is_err());
+        replacement.code.push_str("\nprint(1)");
+        assert!(verify_pin(pin, &replacement).is_err());
+        replacement = state.hooks.lambdas["score_py"].clone();
+        let origin = crate::web_access::Origin::try_from("https://example.com".to_owned()).unwrap();
+        replacement.allowed_origins.push(origin);
+        assert!(verify_pin(pin, &replacement).is_err());
         replacement.runtime = LambdaRuntime::Sh;
         assert!(check_runtime(&pending.node, &pending.code_ref, pending.runtime, &replacement).is_err());
 
