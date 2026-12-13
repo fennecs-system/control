@@ -37,7 +37,7 @@ pub struct Runtime {
     /// same transaction as the attempt that reported it. Absent when none.
     #[serde(default, skip_serializing_if = "crate::accounts::Status::is_empty")]
     pub account_status: crate::accounts::Status<crate::backend::Backend>,
-    // Read old checkpoints for migration; new configuration belongs in the home directory.
+    // Detect retired checkpoint settings so a missing model.json cannot silently reroute work.
     #[serde(skip_serializing)]
     pub model: Option<String>,
     /// Every run, in creation order. Saves leave out runs kept in archive

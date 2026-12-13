@@ -113,6 +113,12 @@ overwriting existing files; `control config path` prints the directory.
 `--source-root PATH` sets the improvement source and `--provider codex|claude|grok|antigravity`
 initializes a fresh model library; both preserve existing choices.
 
+Hosted defaults must be listed in the `models` array in `model.json`. Control
+no longer infers a library from a checkpoint or installed worker images.
+If your old file contains only a default, stop the node, move that file aside
+and run `control config init --provider codex` with your chosen provider.
+Restore any custom models in the web UI before starting new work.
+
 | Location or setting | Purpose |
 | --- | --- |
 | `~/.config/control/` | Default configuration directory. |

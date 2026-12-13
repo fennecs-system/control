@@ -11,8 +11,7 @@ pub enum Backend {
     Claude,
     Grok,
     Antigravity,
-    /// An operator-configured private inference endpoint, named by its text
-    /// model ID. Text generation is available; agent turns are not yet.
+    /// An operator-configured endpoint. Agent turns require declared tool support.
     Local,
 }
 impl Backend {

@@ -253,12 +253,7 @@ pub fn load_settings(runtime: &mut crate::runtime::Runtime) -> std::io::Result<V
         .join("model.json");
     match std::fs::read(&path) {
         Ok(bytes) => {
-            let settings: Settings = serde_json::from_slice(&bytes)
-                .map_err(|_| std::io::Error::other("Invalid model.json configuration"))?;
-            let installed: Vec<_> = crate::backend::Backend::hosted()
-                .filter(|b| b.image().is_some())
-                .collect();
-            let mut settings = migrate(settings, &installed)?;
+            let mut settings = parse_settings(&bytes)?;
             let renamed = merge_duplicates(&mut settings.text_models, &mut settings.compaction);
             validate_text(&settings.text_models, &settings.compaction)?;
             if settings.backend == crate::backend::Backend::Local {
@@ -280,23 +275,10 @@ pub fn load_settings(runtime: &mut crate::runtime::Runtime) -> std::io::Result<V
             Ok(renamed)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(model) = &runtime.model {
-                if !crate::usage::valid_model(model) {
-                    return Err(std::io::Error::other("Invalid legacy model configuration"));
-                }
-                // Preserve an old default before the next checkpoint omits it.
-                let bytes = serde_json::to_vec_pretty(&Settings {
-                    models: vec![Model {
-                        backend: crate::backend::Backend::Codex,
-                        model: model.clone(),
-                        ..Default::default()
-                    }],
-                    backend: crate::backend::Backend::Codex,
-                    model: model.clone(),
-                    ..Default::default()
-                })
-                .map_err(std::io::Error::other)?;
-                crate::config::write_private("model.json", &bytes)?;
+            if runtime.model.is_some() {
+                return Err(std::io::Error::other(
+                    "Retired checkpoint model. Run control config init --provider PROVIDER to create model.json.",
+                ));
             }
             Ok(Vec::new())
         }
@@ -304,32 +286,16 @@ pub fn load_settings(runtime: &mut crate::runtime::Runtime) -> std::io::Result<V
     }
 }
 
-fn migrate(mut settings: Settings, installed: &[crate::backend::Backend]) -> std::io::Result<Settings> {
+fn parse_settings(bytes: &[u8]) -> std::io::Result<Settings> {
+    let mut settings: Settings =
+        serde_json::from_slice(bytes).map_err(|_| std::io::Error::other("Invalid model.json configuration"))?;
     // A library with one entry needs no separate selection. Multiple entries do:
     // never guess over an explicit choice or silently reroute an invalid selection.
     if settings.model.is_empty() && settings.models.len() == 1 {
         settings.backend = settings.models[0].backend;
         settings.model = settings.models[0].model.clone();
     }
-    let selected = Model {
-        backend: settings.backend,
-        model: settings.model.clone(),
-        ..Default::default()
-    };
-    let local = selected.backend == crate::backend::Backend::Local;
-    if settings.models.is_empty() && !local {
-        settings.models.push(selected.clone());
-        // Older settings retained only the selection. Seed other installed backends.
-        for &backend in installed {
-            if backend != selected.backend {
-                settings.models.push(Model {
-                    backend,
-                    model: backend.default_model(),
-                    ..Default::default()
-                });
-            }
-        }
-    }
+    let selected = Model::captured(settings.backend, settings.model.clone());
     validate_models(&settings.models, &selected)?;
     Ok(settings)
 }
