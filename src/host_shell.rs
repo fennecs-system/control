@@ -233,8 +233,9 @@ pub(crate) fn shell_container_with_mounts(
     Ok(spec.args(["bash", "-c", command]))
 }
 
+pub const NAME: &str = "control_workspace_run";
 pub fn definition() -> Value {
-    json!({"name":"control_workspace_run","description":"Run a short shell command in this task's offline Nix workspace. Use rg/fd, read and edit project files, and run Rust tools. No credentials, Control host files or network. 25 second deadline; bounded output. Use control_workspace_start/status/cancel for longer commands and build environments. Commands may change task files.","inputSchema":{"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":16000}},"required":["command"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}})
+    json!({"name":NAME,"description":"Run a short shell command in this task's offline Nix workspace. Use rg/fd, read and edit project files, and run Rust tools. No credentials, Control host files or network. 25 second deadline; bounded output. Use control_workspace_start/status/cancel for longer commands and build environments. Commands may change task files.","inputSchema":{"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":16000}},"required":["command"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}})
 }
 
 pub fn claim(workspace: &Path, nonce: &str) -> io::Result<()> {

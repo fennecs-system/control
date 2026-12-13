@@ -109,7 +109,7 @@ fn table() -> HashMap<&'static str, Entry> {
         ),
         ("control_usage_stats", entry(Fence::Design, Handler::Read(&USAGE_STATS))),
         (
-            "control_workspace_run",
+            crate::host_shell::NAME,
             entry(Fence::Design, Handler::External(&WORKSPACE_RUN)),
         ),
         ("control_web_fetch", entry(Fence::Design, Handler::External(&WEB_FETCH))),
@@ -128,18 +128,10 @@ fn table() -> HashMap<&'static str, Entry> {
             entry(Fence::Design, Handler::Pure(browser_capture)),
         ),
     ];
-    let knowledge = [
-        "control_knowledge_search",
-        "control_knowledge_read",
-        "control_knowledge_lookup",
-        "control_knowledge_list",
-        "control_knowledge_proposals",
-        "control_knowledge_propose",
-        "control_knowledge_folders",
-        "control_knowledge_folder_create",
-        "control_knowledge_move",
-    ]
-    .map(|name| (name, entry(Fence::Design, Handler::Write(knowledge))));
+    let knowledge = crate::tool_registry::entries()
+        .iter()
+        .filter(|e| crate::knowledge_tools::known(e.name()))
+        .map(|e| (e.name(), entry(Fence::Design, Handler::Write(knowledge))));
     let families = crate::tool_registry::attempt_families().iter().flat_map(|&family| {
         family
             .names()

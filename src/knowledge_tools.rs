@@ -277,11 +277,11 @@ pub(crate) fn schema(name: &str) -> Value {
         .expect("known knowledge tool")["inputSchema"]
         .clone()
 }
-pub fn worker_definitions() -> Vec<Value> {
-    definitions()
-        .into_iter()
-        .filter(|d| d["name"].as_str().and_then(Tool::of).is_some_and(Tool::worker))
-        .collect()
+pub fn worker_definitions() -> impl Iterator<Item = Value> {
+    crate::tool_registry::entries()
+        .iter()
+        .filter(|e| Tool::of(e.name()).is_some_and(Tool::worker))
+        .map(|e| e.definition.clone())
 }
 /// The knowledge tools that only read.
 pub fn reads(name: &str) -> bool {

@@ -1,5 +1,4 @@
-//! The dispatch table against the if-chain it replaced: every name resolves
-//! to the same handler family and passes the same fences in the same place.
+//! Worker catalogue, handler, fence and durability contracts.
 use super::*;
 use crate::store::scripted::{Disk, quick, stage};
 use control_journal::writer::Writer;
@@ -39,71 +38,33 @@ fn universe() -> Vec<String> {
     names.dedup();
     names
 }
-/// The previous dispatcher's name tests, in its order: which fence class a
-/// name passed and whether anything answered it.
-fn legacy(name: &str) -> Option<Fence> {
-    if name == "control_guidance" || name == deferred::SEARCH {
-        return Some(Fence::Open);
-    }
-    if matches!(
-        name,
-        "control_agent_spawn_status" | "control_agent_spawn_cancel" | "control_agent_spawn" | "control_design_ask"
-    ) {
-        return Some(Fence::Delegation);
-    }
-    if name == "control_agent_spawn_blocking" {
-        return Some(Fence::Standing);
-    }
-    let answered = crate::knowledge_tools::known(name)
-        || crate::tool_registry::attempt_tools(name).is_some()
-        || matches!(
-            name,
-            "control_github_open_pr"
-                | "control_preview_start"
-                | "control_preview_stop"
-                | "control_project_request"
-                | "control_factory_propose"
-                | "control_agent_result"
-                | "control_workspace_run"
-        )
-        || name == crate::model_calls::tool::NAME
-        || crate::toolbox::known(name)
-        || matches!(
-            name,
-            "control_web_fetch"
-                | "control_browser_capture"
-                | "control_google_doc"
-                | "control_google_sheet"
-                | "control_channels_list"
-                | "control_channel_post"
-                | "control_usage_stats"
-        )
-        || [
-            "control_room_list",
-            "control_room_read",
-            "control_room_post",
-            "control_room_watch",
-            "control_room_notifications",
-            "control_room_ack",
-            "control_room_claim",
-            "control_room_plan",
-        ]
-        .contains(&name);
-    answered.then_some(Fence::Design)
-}
-
 #[test]
-fn every_name_resolves_as_the_if_chain_did() {
+fn worker_catalogue_has_handlers_and_enforces_fences() {
     let not_allowed = table::lookup("control_nonexistent");
+    let workers = crate::tool_registry::worker_definitions(true)
+        .into_iter()
+        .chain(crate::rooms::worker_definitions(false))
+        .chain([crate::host_shell::definition()])
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect::<std::collections::HashSet<_>>();
     for name in universe() {
         let entry = table::lookup(&name);
-        match legacy(&name) {
-            None => assert!(std::ptr::eq(entry, not_allowed), "{name} must not be answered"),
-            Some(fence) => {
-                assert!(!std::ptr::eq(entry, not_allowed), "{name} lost its handler");
-                assert_eq!(entry.fence, fence, "{name}");
-            }
-        }
+        // The knowledge broker handles its own worker subset, including refusals.
+        let handled = workers.contains(&name)
+            || name == deferred::SEARCH
+            || crate::tool_registry::attempt_tools(&name).is_some()
+            || crate::knowledge_tools::known(&name);
+        assert_eq!(!std::ptr::eq(entry, not_allowed), handled, "{name}");
+        let fence = match name.as_str() {
+            "control_guidance" | deferred::SEARCH => Fence::Open,
+            "control_agent_spawn_blocking" => Fence::Standing,
+            "control_agent_spawn_status"
+            | "control_agent_spawn_cancel"
+            | "control_agent_spawn"
+            | "control_design_ask" => Fence::Delegation,
+            _ => Fence::Design,
+        };
+        assert_eq!(entry.fence, fence, "{name}");
         // Families are found by name exactly as `attempt_tools` finds them,
         // except guidance, which the table answers first as a read.
         match (&entry.handler, crate::tool_registry::attempt_tools(&name)) {
