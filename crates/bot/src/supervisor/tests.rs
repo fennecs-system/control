@@ -1311,7 +1311,13 @@ fn daily_at_wakes_on_wall_clock_without_drift_and_defers_behind_active_turn() {
     // Exact wall-clock wake: fires a scheduled occurrence and arms tomorrow's exact wall-clock minute.
     let fired = s.step(Event::Tick, Now(first_due));
     let (_, turn1, reasons) = turns(&fired)[0];
-    assert_eq!(reasons, &[R::Timer]);
+    let scheduled = |scheduled_ms| {
+        R::Scheduled(OccurrenceId {
+            definition_revision: 1,
+            scheduled_ms,
+        })
+    };
+    assert_eq!(reasons, &[scheduled(first_due)]);
     assert_eq!(s.status(&bot("daily")), Some(Status::WaitingTurn));
     assert_eq!(s.timer_deadline(&bot("daily")), Some(second_due));
 
@@ -1333,7 +1339,7 @@ fn daily_at_wakes_on_wall_clock_without_drift_and_defers_behind_active_turn() {
     // Completing the active turn after cooldown dispatches the deferred daily turn.
     let resumed = s.step(done("daily", active), Now(second_due + 2_000));
     let (_, turn3, reasons3) = turns(&resumed)[0];
-    assert_eq!(reasons3, &[R::Timer]);
+    assert_eq!(reasons3, &[scheduled(second_due)]);
     assert_eq!(s.timer_deadline(&bot("daily")), Some(third_due));
     s.step(done("daily", turn3), Now(second_due + 10_000));
     assert_eq!(s.next_deadline(Now(second_due + 10_000)), Some(Now(third_due)));
