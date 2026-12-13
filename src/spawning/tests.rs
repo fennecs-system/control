@@ -5,6 +5,9 @@ use crate::{
     identity::{Action, Actor},
     usage::Attempt,
 };
+fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
+    super::reconcile(state, save)
+}
 pub(super) fn active() -> (State, String) {
     let mut s = State::default();
     let chat = chat::create(&mut s);

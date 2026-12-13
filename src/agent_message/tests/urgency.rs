@@ -165,10 +165,24 @@ fn an_unattended_descendant_gets_one_digest_turn_after_the_bound() {
     // A failed checkpoint leaves the digest pending and the state unchanged.
     let before = serde_json::to_vec(&state).unwrap();
     let mut save = |_: &mut State| Err(std::io::Error::other("disk full"));
-    assert!(crate::agent_message::digest::reconcile(&mut state, sent + 31_000, &mut save).is_err());
+    let due = sent + 31_000;
+    assert!(crate::agent_message::digest::reconcile(&mut state, due, &mut save, |_| panic!("early wake")).is_err());
     assert_eq!(serde_json::to_vec(&state).unwrap(), before);
 
-    crate::bots::reconcile_at_ms(&mut state, sent + 31_000).unwrap();
+    let store = crate::Store::new(state);
+    let staged = store
+        .staged_with(
+            |state, stage| {
+                let (mut save, hold) = stage.split();
+                crate::agent_message::digest::reconcile(state, due, &mut save, hold)
+            },
+            crate::store::scripted::durable,
+        )
+        .unwrap();
+    let mut woke = false;
+    staged.wait_with(|| woke = true).unwrap().unwrap();
+    assert!(woke);
+    let mut state = store.into_state().unwrap();
     let digest = state
         .runtime
         .runs

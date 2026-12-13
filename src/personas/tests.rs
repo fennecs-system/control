@@ -244,6 +244,7 @@ fn behaviours_apply_on_spawn_through_existing_primitives() {
         ..Default::default()
     });
     state.personas.validate().unwrap();
+    let before = serde_json::to_vec(&state).unwrap();
     let refused = crate::spawning::request(
         &mut state,
         &id,
@@ -253,11 +254,7 @@ fn behaviours_apply_on_spawn_through_existing_primitives() {
         |_| Err(io::Error::other("disk")),
     );
     assert!(refused.is_err());
-    assert_eq!(
-        crate::bots::pending_json(&state, &chat),
-        json!([]),
-        "a refused batch files no bot request"
-    );
+    assert_eq!(serde_json::to_vec(&state).unwrap(), before);
     spawn(
         &mut state,
         &id,

@@ -105,6 +105,7 @@ pub(crate) fn reconcile(
     state: &mut State,
     now_ms: u64,
     save: &mut impl FnMut(&mut State) -> std::io::Result<()>,
+    after: impl FnOnce(Effects),
 ) -> Result<(), &'static str> {
     let overdue = overdue(state, now_ms);
     if overdue.is_empty() {
@@ -116,7 +117,7 @@ pub(crate) fn reconcile(
         .iter()
         .map(|session| (session.messages.len(), session.revision))
         .collect::<Vec<_>>();
-    let (delivered, effects) = deliver(state, now_ms, crate::store::legacy_tx());
+    let (delivered, effects) = deliver(state, now_ms, Tx::at(crate::ids::stamp()));
     // After delivery a carried message has a later turn, so it is no longer awaited.
     let retired = overdue
         .into_iter()
@@ -129,9 +130,8 @@ pub(crate) fn reconcile(
         effects.forgo();
         return Ok(());
     }
-    let saved = save(state);
-    crate::store::perform(effects.after_held_save(&saved));
-    if saved.is_err() {
+    if save(state).is_err() {
+        effects.forgo();
         state.runtime.runs.truncate(runs);
         state.runtime.notice = notice;
         for (session, (messages, revision)) in state.chats.iter_mut().zip(chats) {
@@ -143,6 +143,7 @@ pub(crate) fn reconcile(
         }
         return Err("Could not save agent message digests; they remain pending.");
     }
+    after(effects);
     Ok(())
 }
 /// Completes queued message turns whose message the recipient's attempt was

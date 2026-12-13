@@ -1953,6 +1953,21 @@ fn failed_design_answer_checkpoint_restores_question_and_does_not_resume() {
     assert_eq!(state.runtime.runs.len(), 2);
 }
 #[test]
+fn first_message_wake_belongs_to_the_staged_save() {
+    let store = crate::Store::new(State::default());
+    let staged = store
+        .staged_with(
+            |state, stage| handle_with(state, stage, "POST", "/dms", "none", "", b"message=hello"),
+            crate::store::scripted::durable,
+        )
+        .unwrap();
+    let mut woke = false;
+    let response = staged.wait_with(|| woke = true).unwrap().unwrap().into_bytes();
+    assert!(response.starts_with(b"HTTP/1.1 303"));
+    assert!(woke);
+}
+
+#[test]
 fn rejected_first_message_creates_no_chat_and_keeps_the_escaped_draft() {
     let mut state = State::default();
     let response = handle(

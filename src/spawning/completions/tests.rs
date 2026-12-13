@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::RunStatus;
 /// The completion stage over every parent, as `spawning::reconcile` runs it.
-fn reconcile(state: &mut State, save: impl FnOnce(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
+fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
     let parents = super::super::parents(&state.runtime.runs);
     super::reconcile(state, &parents, save)
 }
@@ -37,7 +37,17 @@ fn parent_chat_remains_available_and_completion_uses_current_workspace() {
     let before = serde_json::to_vec(&state).unwrap();
     assert!(reconcile(&mut state, |_| Err(std::io::Error::other("disk full"))).is_err());
     assert_eq!(serde_json::to_vec(&state).unwrap(), before);
-    reconcile(&mut state, |_| Ok(())).unwrap();
+    let store = crate::Store::new(state);
+    let staged = store
+        .staged_with(
+            |s, stage| crate::spawning::reconcile(s, stage),
+            crate::store::scripted::durable,
+        )
+        .unwrap();
+    let mut woke = false;
+    staged.wait_with(|| woke = true).unwrap().unwrap();
+    assert!(woke, "completion wake must travel with the staged save");
+    let state = store.into_state().unwrap();
     assert_eq!(state.runtime.runs.len(), 4);
     let callback = &state.runtime.runs[3];
     assert_eq!(callback.kind, RunKind::AgentCompletion);

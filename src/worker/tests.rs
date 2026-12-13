@@ -1567,7 +1567,7 @@ fn failed_discord_design_answer_restores_question_and_delivery_checkpoint() {
             &mut state,
             &id,
             "fixture-answer".into(),
-            |state| crate::chat::send(state, &id, "2", "test").map_err(crate::chat::fixed),
+            |state, tx| crate::chat::send_queued(state, &id, "2", "test", tx).map_err(crate::chat::fixed),
             |_: &mut State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
@@ -1578,7 +1578,7 @@ fn failed_discord_design_answer_restores_question_and_delivery_checkpoint() {
             &mut state,
             &id,
             "fixture-answer".into(),
-            |state| crate::chat::send(state, &id, "2", "test").map_err(crate::chat::fixed),
+            |state, tx| crate::chat::send_queued(state, &id, "2", "test", tx).map_err(crate::chat::fixed),
             |_: &mut State| Ok(())
         )
         .is_ok()
@@ -1599,7 +1599,7 @@ fn failed_discord_bot_commands_leave_no_bot_or_inbox() {
             &mut state,
             &id,
             "fixture-bot".into(),
-            |state| crate::chat::send(state, &id, "/bot on", "test").map_err(crate::chat::fixed),
+            |state, tx| crate::chat::send_queued(state, &id, "/bot on", "test", tx).map_err(crate::chat::fixed),
             |_: &mut State| Err(std::io::Error::other("disk full"))
         )
         .is_err()
@@ -1611,7 +1611,7 @@ fn failed_discord_bot_commands_leave_no_bot_or_inbox() {
             &mut state,
             &id,
             "fixture-bot".into(),
-            |state| crate::chat::send(state, &id, "/bot on", "test").map_err(crate::chat::fixed),
+            |state, tx| crate::chat::send_queued(state, &id, "/bot on", "test", tx).map_err(crate::chat::fixed),
             |_: &mut State| Ok(())
         )
         .is_ok()
@@ -1746,7 +1746,7 @@ fn failed_discord_cancel_checkpoint_preserves_run_and_retryable_delivery() {
                 &mut state,
                 &id,
                 "fixture-message".into(),
-                |state| crate::chat::send(state, &id, "/cancel", "test").map_err(crate::chat::fixed),
+                |state, tx| crate::chat::send_queued(state, &id, "/cancel", "test", tx).map_err(crate::chat::fixed),
                 |_: &mut State| Err(std::io::Error::other("disk full"))
             )
             .is_err()
@@ -1757,7 +1757,7 @@ fn failed_discord_cancel_checkpoint_preserves_run_and_retryable_delivery() {
                 &mut state,
                 &id,
                 "fixture-message".into(),
-                |state| crate::chat::send(state, &id, "/cancel", "test").map_err(crate::chat::fixed),
+                |state, tx| crate::chat::send_queued(state, &id, "/cancel", "test", tx).map_err(crate::chat::fixed),
                 |_: &mut State| Ok(())
             )
             .is_ok()
@@ -2597,4 +2597,24 @@ fn hook_routing_rechecks_capacity_and_cooldown_without_replaying_the_hook() {
     assert_eq!(checkpoint_next(&mut state, |_| Ok(())), Some(1));
     let retry = &state.runtime.runs[1].attempts[1];
     assert!(crate::hooks::plan_pre_turn(&state, &id, retry, 2).is_some());
+}
+
+#[test]
+fn a_visible_discord_receipt_cannot_consume_the_inbox_after_writer_failure() {
+    use crate::store::scripted::{Disk, quick, stage};
+    let store = Store::new(State::default());
+    let writer =
+        control_journal::writer::Writer::new(&crate::test_support::threads(), Disk::failing(usize::MAX), quick);
+    let pending = store
+        .staged_with(
+            |state, stage| {
+                state.discord_seen.push("fixture".into());
+                stage.save(state).unwrap();
+            },
+            stage(&writer),
+        )
+        .unwrap();
+    assert!(pending.wait().is_err());
+    assert_eq!(*store.guard().unwrap().discord_seen, ["fixture"]);
+    assert!(durable_discord_receipts(&store).unwrap().is_none());
 }

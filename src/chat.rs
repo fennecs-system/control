@@ -530,10 +530,9 @@ pub fn create(state: &mut State) -> String {
     id
 }
 /// A Discord message, as a send; the caller saves, then releases the wake.
-pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Result<Effects, &'static str> {
+pub fn receive(state: &mut State, id: &str, incoming: &discord::Incoming, tx: Tx) -> Result<Effects, &'static str> {
     let actor = incoming.actor();
     identity::authorize(&actor, incoming.action)?;
-    let id = crate::design::discord_chat(state, incoming);
     if state.chats.iter().any(|s| s.id == id && s.actor != actor) {
         return Err("Chat identity mismatch.");
     }
@@ -557,7 +556,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
                 room: None,
                 lens: None,
                 revision: 0,
-                id: id.clone(),
+                id: id.to_owned(),
                 actor,
                 title: "Discord chat".into(),
                 name: None,
@@ -576,7 +575,7 @@ pub fn receive(state: &mut State, incoming: &discord::Incoming, tx: Tx) -> Resul
     } else {
         incoming.objective.clone()
     };
-    send_queued(state, &id, &text, &format!("discord:{}", incoming.message_id), tx).map_err(fixed)
+    send_queued(state, id, &text, &format!("discord:{}", incoming.message_id), tx).map_err(fixed)
 }
 /// A send refusal as fixed text, for callers that only carry fixed text (the
 /// Discord inbox). Only a refused model selection is generated text.

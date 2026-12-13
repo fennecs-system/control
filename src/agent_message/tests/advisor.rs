@@ -1,6 +1,7 @@
 //! Advisor notes: the one extra effect of an approved read-only judge bot. They
 //! go to the member a fact is about, or to the lead's steering chat.
 use super::*;
+use crate::application::effects::Effects;
 use crate::runtime::RunStatus;
 
 /// The lead's task tree, linked to a room, with a builder and an advisor
@@ -124,7 +125,7 @@ fn an_observer_note_reports_back_to_an_idle_lead_as_a_turn_at_once() {
         "the idle lead is owed a turn"
     );
     let sent_ms = state.agent_messages.last().unwrap().at_ms;
-    crate::agent_message::digest::reconcile(&mut state, sent_ms, &mut |_| Ok(())).unwrap();
+    crate::agent_message::digest::reconcile(&mut state, sent_ms, &mut |_| Ok(()), Effects::forgo).unwrap();
     let reports = state
         .runtime
         .runs
@@ -144,7 +145,7 @@ fn an_observer_note_reports_back_to_an_idle_lead_as_a_turn_at_once() {
         reports[0].objective
     );
     // Delivered once.
-    crate::agent_message::digest::reconcile(&mut state, sent_ms + 1_000_000, &mut |_| Ok(())).unwrap();
+    crate::agent_message::digest::reconcile(&mut state, sent_ms + 1_000_000, &mut |_| Ok(()), Effects::forgo).unwrap();
     assert_eq!(
         state
             .runtime
@@ -190,7 +191,7 @@ fn an_advisor_notes_the_member_a_fact_is_about_without_the_lead() {
     );
     // An idle member is woken by the note at once, as a lead is.
     let sent_ms = state.agent_messages.last().unwrap().at_ms;
-    crate::agent_message::digest::reconcile(&mut state, sent_ms, &mut |_| Ok(())).unwrap();
+    crate::agent_message::digest::reconcile(&mut state, sent_ms, &mut |_| Ok(()), Effects::forgo).unwrap();
     let report = state
         .runtime
         .runs

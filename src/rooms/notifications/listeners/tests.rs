@@ -9,6 +9,13 @@ fn listen_fixture() -> (State, String) {
     state.runtime.runs[0].status = RunStatus::Completed;
     (state, chat)
 }
+fn reconcile(
+    state: &mut State,
+    now: u64,
+    save: &mut impl FnMut(&mut State) -> std::io::Result<()>,
+) -> Result<(), &'static str> {
+    super::reconcile(state, Tx::at(now * 1_000_000_000), save, Effects::forgo)
+}
 fn tick(state: &mut State, now: u64) {
     reconcile(state, now, &mut |_| Ok(())).unwrap();
 }

@@ -489,7 +489,7 @@ pub(super) fn reconcile_with_wake_at(
     state: &mut State,
     now: u64,
     mut save: impl FnMut(&mut State) -> std::io::Result<()>,
-    after: impl FnOnce(Effects),
+    mut after: impl FnMut(Effects),
 ) -> Result<(), &'static str> {
     // Salience debounces end on this pass (at least every two seconds) even
     // when their routine has gone quiet.
@@ -497,7 +497,7 @@ pub(super) fn reconcile_with_wake_at(
         w.release(now);
     }
     crate::agent_message::digest::settle(state, &mut save)?;
-    crate::agent_message::digest::reconcile(state, now, &mut save)?;
+    crate::agent_message::digest::reconcile(state, now, &mut save, &mut after)?;
     let peers = peer_events(state)
         .into_iter()
         .map(|(chat, cursor, info)| (chat.to_owned(), cursor, info))
@@ -822,12 +822,14 @@ pub(super) fn reconcile_with_wake_at(
     let mut queued = false;
     let mut effects = Effects::none();
     let requests = std::mem::take(&mut state.bots.requests);
+    let mut tx = None;
     for request in requests {
         if !state.bots.supervisor.eligible(&request.bot, &request.turn) {
             queued = true;
             continue;
         }
-        match queue(state, &request, crate::store::legacy_tx()) {
+        let tx = *tx.get_or_insert_with(|| Tx::at(crate::ids::stamp()));
+        match queue(state, &request, tx) {
             Ok(more) => {
                 queued = true;
                 effects = effects.and(more);
