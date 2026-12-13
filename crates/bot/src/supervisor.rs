@@ -356,13 +356,16 @@ impl Definition {
     }
     /// Preview the next `count` scheduled UTC timestamps strictly after `now`.
     pub fn next_runs(&self, now: u64, count: usize) -> Vec<u64> {
+        self.preview(now, count, None)
+    }
+    fn preview(&self, now: u64, count: usize, mut first: Option<u64>) -> Vec<u64> {
         if let Some((expr, tz, _, _)) = self.cron_source() {
             return expr.next_runs(tz, now, count);
         }
         let mut out = Vec::with_capacity(count);
         let mut cursor = now;
         for _ in 0..count {
-            let Some(next) = self.next_timer(cursor) else {
+            let Some(next) = first.take().or_else(|| self.next_timer(cursor)) else {
                 break;
             };
             out.push(next);
@@ -739,9 +742,12 @@ impl<I: Info> Supervisor<I> {
     }
     /// Preview the next `count` scheduled UTC fire timestamps for `bot`.
     pub fn next_runs(&self, bot: &BotId, now: Now, count: usize) -> Vec<u64> {
-        self.bots
-            .get(bot)
-            .map_or_else(Vec::new, |bot| bot.definition.next_runs(now.0, count))
+        let Some(bot) = self.bots.get(bot) else {
+            return Vec::new();
+        };
+        // Reading an armed interval must not restart it at the time of the query.
+        let first = bot.timer_due.filter(|&due| due > now.0);
+        bot.definition.preview(now.0, count, first)
     }
     /// Monotonic schedule definition revision for `bot`.
     pub fn definition_revision(&self, bot: &BotId) -> Option<u64> {
