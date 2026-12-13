@@ -76,9 +76,7 @@ fn wakes(armed: bool, wake_mode: WakeMode) -> &'static str {
         (true, _) => {
             "The next salient notification, policy-selected line, exit or source gap wakes this chat once, after the current turn. Keep working while useful independent actions remain; yield when genuinely waiting rather than busy-polling."
         }
-        (false, _) => {
-            "Salient notifications, policy-selected lines, exits and source gaps already wake this chat."
-        }
+        (false, _) => "Salient notifications, policy-selected lines, exits and source gaps already wake this chat.",
     }
 }
 

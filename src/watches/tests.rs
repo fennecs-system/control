@@ -317,7 +317,10 @@ fn saved_watch_requires_explicit_wake_settings() {
         incomplete.as_object_mut().unwrap().remove(key);
         assert!(serde_json::from_value::<Watch>(incomplete).is_err(), "{key}");
     }
-    assert_eq!(serde_json::from_value::<Watch>(saved).unwrap().suppressed_notifications, 0);
+    assert_eq!(
+        serde_json::from_value::<Watch>(saved).unwrap().suppressed_notifications,
+        0
+    );
 }
 
 #[test]

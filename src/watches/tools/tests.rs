@@ -7,7 +7,10 @@ impl WatchOps for Recorder {
     fn watch(&self, _: &AttemptRef<'_>, call: WatchCall) -> io::Result<Value> {
         let call = match call {
             WatchCall::Start {
-                name, permanent, wake_mode, ..
+                name,
+                permanent,
+                wake_mode,
+                ..
             } => format!("start {name} {permanent} {wake_mode:?}"),
             WatchCall::Events { watch_id, after, .. } => format!("events {watch_id} {after:?}"),
             WatchCall::Status { watch_id } => format!("status {watch_id:?}"),
