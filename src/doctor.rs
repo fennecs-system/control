@@ -72,6 +72,7 @@ pub fn run(spawner: &control_effect::spawn::Spawner, json_output: bool) -> io::R
         crate::config::node_id().is_ok(),
         "run control config init or inspect the node-id file",
     );
+    #[cfg(feature = "standard")]
     check(
         "embedded UI",
         crate::web_assets::ready(),

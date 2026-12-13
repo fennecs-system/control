@@ -3,6 +3,10 @@
 //! grammar both apply. Credential loading belongs only to the bridge.
 use control_identity::{Action, DiscordId};
 use serde::{Deserialize, Serialize};
+
+/// Shared vault entry name. The bridge owns credential loading.
+pub const DISCORD_TOKEN_SECRET: &str = "discord-bot-token";
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Incoming {

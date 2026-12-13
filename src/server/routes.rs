@@ -184,7 +184,7 @@ pub(crate) fn admit_with(request: &Request<'_>, access: &access::Access, policy:
             &mut answer,
             "404 Not Found",
             "text/plain",
-            b"Control backend is running in headless API mode. Connect with `control tui`, `control mcp`, or CLI commands (omit `--headless` to use `control web`).\n",
+            b"Control backend is running in headless API mode. Connect with `control tui`, `control mcp`, or CLI commands from a standard build.\n",
             "",
             control_http::Policy::Page,
         );

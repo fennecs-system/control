@@ -699,3 +699,12 @@ fn program_cli_parser_maps_status_cancel_signal_and_remove() {
     assert!(parse_program_command(&words(&["submit"])).is_err());
     assert!(parse_program_command(&words(&["remove"])).is_err());
 }
+
+#[test]
+fn server_distribution_controls_default_route_policy() {
+    let args = words(&["--listen", "127.0.0.1:8080"]);
+    let (_, policy) = parse_serve_command(&args, false).unwrap();
+    assert_eq!(policy.headless, !cfg!(feature = "standard"));
+    #[cfg(not(feature = "standard"))]
+    assert!(crate::web_assets::ASSETS.is_empty());
+}

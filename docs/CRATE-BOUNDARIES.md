@@ -200,9 +200,9 @@ the server depends on leaf crates, and the binary composes the server with the
 clients as subcommands. `tests/crate_boundaries.rs` checks this with `cargo
 metadata`.
 
-The `tui` feature is on by default and is the optional dependency on
-`control-tui`; `--no-default-features` builds a server without terminal code or
-its dependencies. The terminal and CLI call typed `/mcp` client operations for
+The default `standard` feature bundles the TUI, Discord bridge and browser assets.
+`--no-default-features` selects the API-only server with the same model adapters.
+The terminal and CLI call typed `/mcp` client operations for
 port decisions, project approval, knowledge review, bot management, room claims,
 runs and limits; `control-client` uses `/mcp` exclusively with no HTML-form POST
 routes. The Rust/WASM package under `web/` is the browser client, and

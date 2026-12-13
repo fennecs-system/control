@@ -102,5 +102,8 @@ or starting services. The build vendors both Cargo lockfiles, builds the UI
 offline in its own derivation and runs the workspace tests. Images build separately, for example `nix build .#worker-image`; setup
 loads and pins them.
 
-`nix build .#control-server` builds the same web/MCP server without the `tui`
-feature or terminal dependencies.
+`nix build .#control-server` produces one API-only `control` binary. It skips
+the Trunk build, embedded WASM, TUI and Discord bridge. `control serve` uses
+the existing headless route policy automatically. Connect over MCP or use a
+standard client. The server keeps all model adapters, shared view types and
+operator integrations so existing model and grant configurations still load.

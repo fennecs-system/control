@@ -5,8 +5,8 @@ edition.workspace = true
 default-run = "control"
 
 [features]
-default = ["tui"]
-tui = ["dep:control-tui"]
+default = ["standard"]
+standard = ["dep:control-tui", "dep:control-discord"]
 # Test builds only (enabled through the self dev-dependency below): node
 # directories never resolve to the operator's real home locations.
 test-isolation = ["control-config/test-isolation"]
@@ -14,7 +14,12 @@ test-isolation = ["control-config/test-isolation"]
 [[bin]]
 name = "control-harness"
 path = "src/bin/control-harness.rs"
-required-features = ["tui"]
+required-features = ["standard"]
+
+[[bin]]
+name = "control-discord"
+path = "src/bin/control-discord.rs"
+required-features = ["standard"]
 
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
@@ -37,7 +42,7 @@ control-ingress = { path = "crates/ingress" }
 control-protocol = { path = "crates/protocol" }
 control-client = { path = "crates/client" }
 control-web = { path = "crates/web" }
-control-discord = { path = "crates/discord" }
+control-discord = { path = "crates/discord", optional = true }
 control-isolation = { path = "crates/isolation" }
 control-agent = { path = "crates/agent" }
 control-codex = { path = "crates/codex" }
