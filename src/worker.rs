@@ -190,7 +190,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                                 s.runtime.notice = "Could not record deliveries; they will be retried.".into();
                             }
                             let reconciles: [Reconcile; 5] = [
-                                |s, stage| crate::delegation::reconcile(s, |s| stage.save(s)),
+                                |s, stage| crate::delegation::reconcile(s, stage),
                                 |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
                                 |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
                                 crate::bots::reconcile_staged,

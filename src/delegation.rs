@@ -401,7 +401,7 @@ pub(crate) fn request_with_save(
 
 /// One transaction per pass. Re-running after a crash cannot create another
 /// child/continuation because their IDs are saved with the state transition.
-pub fn reconcile(state: &mut State, save: impl FnOnce(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
+pub(crate) fn reconcile(state: &mut State, mut save: impl crate::store::Save) -> Result<(), &'static str> {
     let Some(index) = state.runtime.runs.iter().position(|r| {
         r.status == RunStatus::Waiting
             && r.delegation.as_ref().is_some_and(|d| match d.state() {
@@ -430,16 +430,14 @@ pub fn reconcile(state: &mut State, save: impl FnOnce(&mut State) -> std::io::Re
         }
         state.runtime.notice = notice;
     };
-    let effects = match advance(state, index, crate::store::legacy_tx()) {
+    let effects = match advance(state, index, Tx::at(crate::ids::stamp())) {
         Ok(effects) => effects,
         Err(error) => {
             restore(state);
             return Err(error);
         }
     };
-    let saved = save(state);
-    crate::store::perform(effects.after_held_save(&saved));
-    if saved.is_err() {
+    if save.save_then(state, effects).is_err() {
         restore(state);
         return Err("Could not persist delegation transition; no work was dispatched.");
     }

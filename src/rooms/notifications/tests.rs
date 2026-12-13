@@ -501,13 +501,13 @@ fn watch_survives_real_delegation_and_design_continuations_without_rearming() {
         child: None,
         continuation: None,
     }));
-    crate::delegation::reconcile(&mut state, |_| Ok(())).unwrap();
+    crate::delegation::reconcile(&mut state, |_: &mut crate::State| Ok(())).unwrap();
     post(&mut state, "research", "Assign the next task", None);
     reconcile(&mut state, |_| panic!("child is still working")).unwrap();
     assert!(state.collective.room_watches[0].wake.is_some());
     state.runtime.runs[1].status = RunStatus::Completed;
     state.runtime.runs[1].result = "Verified source".into();
-    crate::delegation::reconcile(&mut state, |_| Ok(())).unwrap();
+    crate::delegation::reconcile(&mut state, |_: &mut crate::State| Ok(())).unwrap();
     assert_eq!(state.runtime.runs[0].status, RunStatus::Continued);
     let resumed = state.runtime.runs.len() - 1;
     reconcile(&mut state, |_| panic!("parent continuation is queued")).unwrap();

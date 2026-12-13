@@ -115,7 +115,7 @@ fn worker_inherits_current_improve_snapshot_without_sharing_publication() {
     pause(&mut s, Role::Worker);
     let parent = s.runtime.runs[0].id().as_str().to_owned();
     assert!(crate::scheduler::next(&s.runtime).is_none());
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 2);
     let child = &s.runtime.runs[1];
     assert_eq!(child.action, Action::Improve);
@@ -124,7 +124,7 @@ fn worker_inherits_current_improve_snapshot_without_sharing_publication() {
     assert_eq!(s.chats[1].improve_workspace.as_deref(), Some("immutable-paused-source"));
     assert_eq!(s.chats[0].improve_workspace.as_deref(), Some("published-improve"));
     assert_eq!(crate::scheduler::next(&s.runtime), Some(1));
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 2);
     // Save/restore the waiting parent and queued child, then collect failure.
     let models = s.runtime.models.clone();
@@ -132,7 +132,7 @@ fn worker_inherits_current_improve_snapshot_without_sharing_publication() {
     s.runtime.models = models;
     s.runtime.runs[1].status = RunStatus::Interrupted;
     s.runtime.runs[1].result = "Engine restarted; inspect retained diagnostics".into();
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 3);
     assert_eq!(s.runtime.runs[0].status, RunStatus::Continued);
     assert_eq!(s.runtime.runs[2].action, Action::Improve);
@@ -146,7 +146,7 @@ fn worker_inherits_current_improve_snapshot_without_sharing_publication() {
             .unwrap()
             .contains("Engine restarted")
     );
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 3);
 }
 #[test]
@@ -156,7 +156,7 @@ fn judge_inherits_captured_model_and_has_task_ceiling() {
         serde_json::from_value(json!([{"backend":"codex","model":"other-dev"},{"backend":"claude","model":"sonnet"}]))
             .unwrap();
     pause(&mut s, Role::Judge);
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     let child = &s.runtime.runs[1];
     assert!(is_judge(child));
     assert_eq!(child.target.backend, Backend::Codex);
@@ -189,12 +189,12 @@ fn all_children_keep_parent_selection_and_failures_resume_the_parent() {
                 Backend::Codex
             };
             s.runtime.model = Some("changed-default".into());
-            reconcile(&mut s, |_| Ok(())).unwrap();
+            reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
             assert_eq!(s.runtime.runs[1].target.backend, backend);
             assert_eq!(s.runtime.runs[1].target.model.as_deref(), Some("captured-parent-model"));
             s.runtime.runs[1].status = RunStatus::Failed;
             s.runtime.runs[1].result = "Synthetic authentication failure; refresh the parent provider login".into();
-            reconcile(&mut s, |_| Ok(())).unwrap();
+            reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
             assert_eq!(s.runtime.runs[0].status, RunStatus::Continued);
             let resumed = &s.runtime.runs[2];
             assert_eq!(resumed.target.backend, backend);
@@ -253,6 +253,26 @@ fn denied_identity_mismatched_actor_depth_and_total_budget_are_enforced() {
     );
 }
 #[test]
+fn staged_delegation_retries_a_refused_save_without_duplicating_the_child() {
+    use crate::store::{Store, scripted};
+    let mut state = active(Action::Task);
+    pause(&mut state, Role::Worker);
+    let store = Store::new(state);
+    let pass = |state: &mut State, stage: &mut crate::store::Stage<'_>| reconcile(state, stage);
+    let failed = store.staged_with(pass, scripted::refused).unwrap();
+    let result = failed.wait_with(|| panic!("refused save woke worker")).unwrap();
+    assert!(result.is_err());
+    assert_eq!(store.read(|s| s.runtime.runs.len()).unwrap(), 1);
+    for expected in [true, false] {
+        let staged = store.staged_with(pass, scripted::durable).unwrap();
+        let mut woke = false;
+        staged.wait_with(|| woke = true).unwrap().unwrap();
+        assert_eq!(woke, expected);
+        assert_eq!(store.read(|s| s.runtime.runs.len()).unwrap(), 2);
+    }
+}
+
+#[test]
 fn request_and_transition_failures_rollback_without_duplicate_children() {
     let mut s = active(Action::Task);
     let id = s.runtime.runs[0].id().as_str().to_owned();
@@ -265,16 +285,16 @@ fn request_and_transition_failures_rollback_without_duplicate_children() {
     assert!(s.runtime.runs[0].delegation.is_none());
     pause(&mut s, Role::Worker);
     assert!(request_with_save(&mut s, &id, "nonce", input(Role::Worker), |_| Ok(())).is_err()); // no longer active
-    assert!(reconcile(&mut s, |_| Err(std::io::Error::other("disk full"))).is_err());
+    assert!(reconcile(&mut s, |_: &mut State| Err(std::io::Error::other("disk full"))).is_err());
     assert_eq!(s.chats.len(), 1);
     assert_eq!(s.runtime.runs.len(), 1);
     assert!(s.runtime.runs[0].delegation.as_ref().unwrap().child.is_none());
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     s.runtime.runs[1].status = RunStatus::Failed;
-    assert!(reconcile(&mut s, |_| Err(std::io::Error::other("disk full"))).is_err());
+    assert!(reconcile(&mut s, |_: &mut State| Err(std::io::Error::other("disk full"))).is_err());
     assert_eq!(s.runtime.runs.len(), 2);
     assert_eq!(s.runtime.runs[0].status, RunStatus::Waiting);
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 3);
 }
 #[test]
@@ -291,7 +311,7 @@ fn project_child_captures_full_checkpoint_and_cancellation_cascades() {
     s.runtime.runs[0].attempts[0].project_base = Some("project-before".into());
     pause(&mut s, Role::Worker);
     s.runtime.runs[0].attempts[0].project_checkpoint = Some("project-paused".into());
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(
         s.chats[1].project.as_ref().unwrap().head.as_deref(),
         Some("project-paused")
@@ -304,14 +324,14 @@ fn project_child_captures_full_checkpoint_and_cancellation_cascades() {
     rollback.restore(&mut s.runtime);
     assert_eq!(serde_json::to_vec(&s).unwrap(), before);
     crate::lifecycle::request_cancel(&mut s.runtime, &id, &Actor::LocalOperator).unwrap();
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs.len(), 2);
 }
 #[test]
 fn child_question_is_answerable_from_parent_but_not_unrelated_chat() {
     let mut state = active(Action::Task);
     pause(&mut state, Role::Worker);
-    reconcile(&mut state, |_| Ok(())).unwrap();
+    reconcile(&mut state, |_: &mut State| Ok(())).unwrap();
     let parent_chat = state.runtime.runs[0].chat_id.clone().unwrap();
     let child_chat = state.runtime.runs[1].chat_id.clone().unwrap();
     let child = &mut state.runtime.runs[1];
@@ -376,7 +396,7 @@ fn persistent_resources_follow_real_delegation_and_return_to_parent() {
     service.resource.owner.chat = state.runtime.runs[0].chat_id.clone().unwrap().try_into().unwrap();
     state.services.push(service);
     pause(&mut state, Role::Worker);
-    reconcile(&mut state, |_| Ok(())).unwrap();
+    reconcile(&mut state, |_: &mut State| Ok(())).unwrap();
     let node = state.services[0].resource.owner.node.clone();
     assert!(crate::services::direct(
         &state.services[0],
@@ -388,7 +408,7 @@ fn persistent_resources_follow_real_delegation_and_return_to_parent() {
     created.resource.owner.chat = state.runtime.runs[1].chat_id.clone().unwrap().try_into().unwrap();
     state.services.push(created);
     state.runtime.runs[1].status = RunStatus::Completed;
-    reconcile(&mut state, |_| Ok(())).unwrap();
+    reconcile(&mut state, |_: &mut State| Ok(())).unwrap();
     let parent = state.runtime.runs.last().unwrap();
     assert_eq!(parent.chat_id, state.runtime.runs[0].chat_id);
     assert!(crate::services::direct(&state.services[1], &node, parent));
@@ -398,7 +418,7 @@ fn parent_waits_for_child_design_and_delegation_continuations() {
     for design in [true, false] {
         let mut s = active(Action::Task);
         pause(&mut s, Role::Worker);
-        reconcile(&mut s, |_| Ok(())).unwrap();
+        reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
         let mut next = s.runtime.runs[1].clone();
         next = next.clone().with_id(format!("{}-continuation", next.id()));
         next.kind = RunKind::DesignAnswer;
@@ -427,12 +447,12 @@ fn parent_waits_for_child_design_and_delegation_continuations() {
             s.runtime.runs[1].delegation = Some(delegated);
         }
         s.runtime.runs.push(next);
-        reconcile(&mut s, |_| Ok(())).unwrap();
+        reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
         assert_eq!(s.runtime.runs.len(), 3);
         assert_eq!(s.runtime.runs[0].status, RunStatus::Waiting);
         s.runtime.runs[2].status = RunStatus::Completed;
         s.runtime.runs[2].result = "Final child evidence after continuation".into();
-        reconcile(&mut s, |_| Ok(())).unwrap();
+        reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
         assert_eq!(s.runtime.runs.len(), 4);
         assert!(
             s.runtime.runs[3]
@@ -463,7 +483,7 @@ fn changed_workspace_blocks_continuation_and_pending_same_chat_stays_queued() {
     s.runtime.runs[1].chat_id = Some(chat);
     assert_eq!(crate::scheduler::next(&s.runtime), None);
     s.chats[0].improve_workspace = Some("different-head".into());
-    reconcile(&mut s, |_| Ok(())).unwrap();
+    reconcile(&mut s, |_: &mut State| Ok(())).unwrap();
     assert_eq!(s.runtime.runs[0].status, RunStatus::Blocked);
     assert_eq!(s.runtime.runs.len(), 2);
     assert_eq!(crate::scheduler::next(&s.runtime), Some(1));
