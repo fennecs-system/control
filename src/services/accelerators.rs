@@ -74,6 +74,9 @@ fn probe_host() -> AcceleratorInventory {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut devices = Vec::new();
+    #[cfg(not(target_os = "macos"))]
+    let note = None;
+    #[cfg(target_os = "macos")]
     let mut note = None;
 
     if let Some(output) = run_bounded(
