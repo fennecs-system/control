@@ -628,26 +628,50 @@ pub(crate) fn control(state: &mut State, args: &Value, tx: Tx) -> Result<(Value,
 // ---------------------------------------------------------------------------
 
 fn step_program(state: &mut State, id: &str, event: Event, tx: Tx) -> Result<Effects, Cow<'static, str>> {
+    use control_effect::machine::Machine;
     let now = Now(tx.unix_ms());
     let planned_effects = {
         let Some(record) = state.programs.records.get_mut(id) else {
             return Err(Cow::Borrowed("Workflow program not found."));
         };
         record.updated_unix = tx.unix_ms() / 1_000;
-        record.machine.step_effects(event, now)
+        let mut plans = record.machine.step(event, now);
+        // A later transition in this same step may have cancelled an earlier dispatch.
+        let live = record.machine.state();
+        plans.retain(|plan| match &plan.effect {
+            Effect::DispatchTurn { node, dispatch_id, .. } => {
+                live.active_turn_dispatches.get(node) == Some(dispatch_id)
+            }
+            Effect::DispatchLambda { node, dispatch_id, .. } => {
+                live.active_lambda_dispatches.get(node) == Some(dispatch_id)
+            }
+            _ => true,
+        });
+        plans
     };
-    apply_program_effects(state, id, planned_effects, tx)
+    apply_program_effects(state, id, planned_effects, tx, |plan| {
+        matches!(plan.effect, Effect::DispatchLambda { .. }).then(Effects::wake)
+    })
 }
 
+type Plan = control_effect::machine::Planned<String, Effect>;
+
+/// Observe each live plan in machine order before interpreting it. Hooks only
+/// return work for the existing durable outbox. They cannot consume a plan,
+/// replace its dispatch identity or suppress mandatory cancellation.
 fn apply_program_effects(
     state: &mut State,
     id: &str,
-    effects_list: Vec<Effect>,
+    plans: Vec<Plan>,
     tx: Tx,
+    mut before: impl FnMut(&Plan) -> Option<Effects>,
 ) -> Result<Effects, Cow<'static, str>> {
     let mut host_effects = Effects::none();
-    for eff in effects_list {
-        match eff {
+    for plan in plans {
+        if let Some(extra) = before(&plan) {
+            host_effects = host_effects.and(extra);
+        }
+        match plan.effect {
             Effect::StartGanglion { node, watch_ref } => {
                 let cursor = state.collective.posts.len();
                 if let Some(record) = state.programs.records.get_mut(id) {
@@ -768,7 +792,6 @@ fn apply_program_effects(
                         memory_mb: Some(memory_mb),
                     });
                 }
-                host_effects = host_effects.and(Effects::wake());
             }
             Effect::CancelLambda { node } => {
                 if let Some(record) = state.programs.records.get_mut(id) {
@@ -1104,6 +1127,44 @@ fn extract_verdict(val: Value) -> (Value, Verdict) {
 mod tests {
     use super::*;
     use control_program::{Edge, Node, PortSpec, PortType, ProgramBudget};
+
+    #[test]
+    fn interception_observes_dispatch_and_cancellation_in_order_and_holds_effects() {
+        use control_effect::machine::{Durability, Stamp};
+        let node = NodeId::new("review");
+        let plans = [
+            Effect::DispatchLambda {
+                node: node.clone(),
+                dispatch_id: 7,
+                runtime: LambdaRuntime::Sh,
+                code_ref: "check".into(),
+                input: Value::Null,
+                timeout_seconds: 5,
+                memory_mb: 128,
+            },
+            Effect::CancelLambda { node },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, effect)| Plan {
+            stamp: Stamp {
+                resource: "example".into(),
+                generation: 1,
+                revision: i as u64 + 1,
+            },
+            durability: [Durability::Intent, Durability::None][i],
+            effect,
+        })
+        .collect();
+        let mut revisions = Vec::new();
+        let effects = apply_program_effects(&mut State::default(), "example", plans, Tx::at(1), |plan| {
+            revisions.push(plan.stamp.revision);
+            (plan.durability == Durability::Intent).then(Effects::wake)
+        })
+        .unwrap();
+        assert_eq!(revisions, [1, 2]);
+        assert!(!effects.after_held_save(&Err::<(), _>("refused")).wake);
+    }
 
     #[test]
     fn program_submit_reconciles_turn_and_lambda_and_ganglion_end_to_end() {
