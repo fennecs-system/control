@@ -698,7 +698,11 @@ fn timers_wake_idle_bots_and_set_the_next_deadline() {
         s.step(Event::Tick, Now(11_000)).is_empty(),
         "a running turn defers the timer"
     );
-    assert_eq!(turns(&s.step(done("scout", turn), Now(11_500)))[0].2, [Reason::Timer]);
+    let scheduled = Reason::Scheduled(OccurrenceId {
+        definition_revision: 1,
+        scheduled_ms: 11_000,
+    });
+    assert_eq!(turns(&s.step(done("scout", turn), Now(11_500)))[0].2, [scheduled]);
     assert_eq!(s.next_deadline(Now(11_500)), Some(Now(16_000)));
 }
 
@@ -1304,10 +1308,16 @@ fn daily_at_wakes_on_wall_clock_without_drift_and_defers_behind_active_turn() {
     assert!(s.step(Event::Tick, Now(first_due - 1)).is_empty());
     assert_eq!(s.timer_deadline(&bot("daily")), Some(first_due));
 
-    // Exact wall-clock wake: fires Reason::Timer and arms tomorrow's exact wall-clock minute.
+    // Exact wall-clock wake: fires a scheduled occurrence and arms tomorrow's exact wall-clock minute.
     let fired = s.step(Event::Tick, Now(first_due));
     let (_, turn1, reasons) = turns(&fired)[0];
-    assert_eq!(reasons, &[R::Timer]);
+    let scheduled = |scheduled_ms| {
+        R::Scheduled(OccurrenceId {
+            definition_revision: 1,
+            scheduled_ms,
+        })
+    };
+    assert_eq!(reasons, &[scheduled(first_due)]);
     assert_eq!(s.status(&bot("daily")), Some(Status::WaitingTurn));
     assert_eq!(s.timer_deadline(&bot("daily")), Some(second_due));
 
@@ -1329,7 +1339,7 @@ fn daily_at_wakes_on_wall_clock_without_drift_and_defers_behind_active_turn() {
     // Completing the active turn after cooldown dispatches the deferred daily turn.
     let resumed = s.step(done("daily", active), Now(second_due + 2_000));
     let (_, turn3, reasons3) = turns(&resumed)[0];
-    assert_eq!(reasons3, &[R::Timer]);
+    assert_eq!(reasons3, &[scheduled(second_due)]);
     assert_eq!(s.timer_deadline(&bot("daily")), Some(third_due));
     s.step(done("daily", turn3), Now(second_due + 10_000));
     assert_eq!(s.next_deadline(Now(second_due + 10_000)), Some(Now(third_due)));

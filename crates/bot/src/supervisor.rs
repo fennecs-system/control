@@ -102,7 +102,7 @@ impl ConcurrencyPolicy {
     }
 }
 
-/// Stable identifier for one scheduled cron occurrence. Persisted so restarts
+/// Stable identifier for one scheduled occurrence. Persisted so restarts
 /// never submit the same occurrence twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -440,7 +440,9 @@ pub enum Reason<I> {
         through: u64,
         info: I,
     },
+    /// A wait deadline expired without a scheduled occurrence.
     Timer,
+    Scheduled(OccurrenceId),
     Continue,
     /// More distinct messages arrived than a turn carries. Dropped messages are
     /// acknowledged, not replayed: the bot resynchronises from these topics.
@@ -448,6 +450,12 @@ pub enum Reason<I> {
         dropped: u64,
         topics: Vec<Topic>,
     },
+}
+
+impl<I> Reason<I> {
+    pub fn is_timer(&self) -> bool {
+        matches!(self, Self::Timer | Self::Scheduled(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -521,7 +529,7 @@ struct Bot<I> {
     /// Bounded recent skipped cron occurrences with reasons.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "VecDeque::is_empty"))]
     skipped: VecDeque<SkippedOccurrence>,
-    /// Optional deadline `(scheduled_ms, deadline_ms)` for a queued cron `Reason::Timer`
+    /// Optional deadline `(scheduled_ms, deadline_ms)` for a queued cron occurrence
     /// waiting behind an active turn under `ConcurrencyPolicy::Allow`, rechecked at dispatch.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     pending_cron_deadline: Option<(u64, u64)>,
@@ -580,7 +588,15 @@ impl<I: Info> Bot<I> {
                 }
                 _ => false,
             }),
-            Reason::Timer => self.pending.contains(&Reason::Timer),
+            Reason::Timer => self.pending.iter().any(Reason::is_timer),
+            Reason::Scheduled(occ) => {
+                // A due schedule supersedes a simultaneous wait timeout or older pending tick.
+                if let Some(timer) = self.pending.iter_mut().find(|r| r.is_timer()) {
+                    *timer = Reason::Scheduled(*occ);
+                    return true;
+                }
+                false
+            }
             Reason::Continue => self.pending.contains(&Reason::Continue),
             Reason::Overflow { .. } => false,
         }
@@ -704,7 +720,7 @@ impl<I: Info> Supervisor<I> {
                 || bot.pending.iter().any(|reason| match reason {
                     Reason::Info { topic: pending, .. } => pending == topic,
                     Reason::Overflow { topics, .. } => topics.contains(topic),
-                    Reason::Timer | Reason::Continue => false,
+                    Reason::Timer | Reason::Scheduled(_) | Reason::Continue => false,
                 })
         })
     }
@@ -930,7 +946,7 @@ impl<I: Info> Supervisor<I> {
                     // An explicit dependency wait supersedes idle check-ins,
                     // including timers accumulated during the active turn.
                     bot.pending
-                        .retain(|reason| !matches!(reason, Reason::Continue | Reason::Timer));
+                        .retain(|reason| !matches!(reason, Reason::Continue) && !reason.is_timer());
                     // Evidence admitted before the wait releases it at once,
                     // so registering a wait late never loses its wake.
                     let wait = Wait { topics, until };
@@ -1075,13 +1091,17 @@ impl<I: Info> Supervisor<I> {
                         } else if bot.wait.is_none() {
                             bot.last_occurrence = Some(occ);
                             bot.pending_cron_deadline = deadline_ms.map(|dl| (latest_due, dl));
-                            bot.accept(None, Reason::Timer);
+                            bot.accept(None, Reason::Scheduled(occ));
                         }
                     }
                     bot.timer_due = bot.definition.next_timer(now);
                 } else {
                     if bot.wait.is_none() {
-                        bot.accept(None, Reason::Timer);
+                        let occ = OccurrenceId {
+                            definition_revision: bot.definition_revision.max(1),
+                            scheduled_ms: due,
+                        };
+                        bot.accept(None, Reason::Scheduled(occ));
                     }
                     bot.timer_due = bot.definition.next_timer(now);
                 }
@@ -1093,7 +1113,7 @@ impl<I: Info> Supervisor<I> {
         // Three-tier scan avoids heap allocation/sorting per tick while preserving BotId order within each priority.
         for tier in [Priority::Immediate, Priority::Normal, Priority::Opportunistic] {
             for (id, bot) in self.bots.iter_mut().filter(|(_, bot)| bot.definition.priority == tier) {
-                // Drop any queued cron Reason::Timer whose starting_deadline_seconds expired
+                // Drop any queued cron occurrence whose starting_deadline_seconds expired
                 // while waiting behind an active turn or cooldown.
                 if let Some((scheduled_ms, deadline_ms)) = bot.pending_cron_deadline
                     && now > deadline_ms
@@ -1101,7 +1121,7 @@ impl<I: Info> Supervisor<I> {
                 {
                     bot.pending_cron_deadline = None;
                     let before_len = bot.pending.len();
-                    bot.pending.retain(|r| !matches!(r, Reason::Timer));
+                    bot.pending.retain(|r| !r.is_timer());
                     if bot.pending.len() < before_len {
                         record_skip(&mut bot.skipped, scheduled_ms, now, SkipReason::MissedDeadline);
                     }
@@ -1143,7 +1163,7 @@ impl<I: Info> Supervisor<I> {
                     bot.exhausted = false;
                     let mut reasons = std::mem::take(&mut bot.pending);
                     bot.pending_cron_deadline = None;
-                    bot.idle = if reasons.iter().all(|reason| matches!(reason, Reason::Timer)) {
+                    bot.idle = if reasons.iter().all(Reason::is_timer) {
                         bot.idle.saturating_add(1).min(3)
                     } else {
                         0
@@ -1161,7 +1181,7 @@ impl<I: Info> Supervisor<I> {
                         .flat_map(|reason| match reason {
                             Reason::Info { topic, .. } => std::slice::from_ref(topic),
                             Reason::Overflow { topics, .. } => topics.as_slice(),
-                            Reason::Timer | Reason::Continue => &[],
+                            Reason::Timer | Reason::Scheduled(_) | Reason::Continue => &[],
                         })
                         .cloned()
                         .collect();

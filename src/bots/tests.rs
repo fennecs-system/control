@@ -2205,7 +2205,8 @@ fn scheduled_bot_recovers_one_initial_turn_and_honours_its_interval_after_a_wait
     assert_eq!(repeat.kind, RunKind::BotWake);
     assert_eq!(repeat.chat_id.as_deref(), Some(id));
     assert!(repeat.objective.contains("Use the tracking document"));
-    assert_eq!(repeat.bot_turn.as_ref().unwrap().reasons, [Reason::Timer]);
+    assert!(repeat.objective.contains("1970-01-01 00:01:01.000 UTC (occ 1:61000)"));
+    assert!(!repeat.objective.contains("continue the original goal"));
     reconcile_at(&mut resumed, 63_000, |_| Ok(())).unwrap();
     assert_eq!(resumed.runtime.runs.len(), 2);
 }

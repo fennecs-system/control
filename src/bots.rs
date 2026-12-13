@@ -287,6 +287,9 @@ pub struct Turn {
     /// Typed trigger provenance; text descriptions are presentation only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<Reason>,
+    /// The queue-time occurrence label survives later schedule edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<String>,
     /// A successfully published report whose session omitted its handoff.
     /// This reference carries evidence, never additional authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,11 +305,12 @@ struct Request {
     reasons: Vec<Reason>,
 }
 impl Request {
-    fn turn(&self, recovery: Option<String>) -> Turn {
+    fn turn(&self, recovery: Option<String>, occurrence: Option<String>) -> Turn {
         Turn {
             bot: self.bot.0.clone(),
             turn: self.turn.0,
             reasons: self.reasons.clone(),
+            occurrence,
             recovery,
         }
     }

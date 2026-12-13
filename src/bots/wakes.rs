@@ -106,7 +106,7 @@ pub(super) fn pending_watch_events(state: &State) -> bool {
         .any(|w| w.lines > 0 || w.pending_notifications() > 0 || !w.exits.is_empty() || w.gap.is_some())
 }
 
-pub(super) fn describe(state: &State, reasons: &[Reason]) -> String {
+pub(super) fn describe(state: &State, reasons: &[Reason], occurrence: Option<&str>) -> String {
     let name = |id: &str| {
         state
             .watches
@@ -114,7 +114,10 @@ pub(super) fn describe(state: &State, reasons: &[Reason]) -> String {
             .find(|w| w.id == id)
             .map_or(id.to_owned(), |w| format!("{} ({id})", w.name))
     };
-    reasons.iter().map(|reason| match reason {
+    let events = reasons
+        .iter()
+        .filter(|r| occurrence.is_none() || !matches!(r, Reason::Scheduled(_)));
+    let descriptions = events.map(|reason| match reason {
         Reason::Info { topic, info: Message::Post, .. } => format!("new messages in room #{}", topic.name),
         Reason::Info { info: Message::Peer, .. } => "urgent targeted peer coordination (in this conversation)".into(),
         Reason::Info { info: Message::Retained, .. } => "unread non-urgent peer messages".into(),
@@ -139,15 +142,21 @@ pub(super) fn describe(state: &State, reasons: &[Reason]) -> String {
             if *gave_up { "; it restarted too often and was retired" } else { "" },
         ),
         Reason::Info { topic, info: Message::Gap { after, through }, .. } => format!("watch {} has missing source events after {after} through {through}; inspect the service and retained evidence before acting", name(&topic.name)),
-        Reason::Timer => "your scheduled check-in".into(),
+        Reason::Timer | Reason::Scheduled(_) => "your scheduled check-in".into(),
         Reason::Continue => "unfinished runnable work from your committed checkpoint".into(),
         Reason::Overflow { dropped, topics } => format!("{dropped} more events than fit; re-read {} source(s) directly", topics.len()),
-    }).collect::<Vec<_>>().join("; ")
+    });
+    occurrence
+        .map(str::to_owned)
+        .into_iter()
+        .chain(descriptions)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A bot wake's objective. Only a wake by room posts lists them, so only that
 /// wake says not to re-read them.
-pub(super) fn objective(woke: &str, recovery: Option<&str>, posts: bool) -> String {
+pub(super) fn objective(woke: &str, recovery: Option<&str>, posts: bool, scheduled: bool) -> String {
     let woke = woke.chars().take(400).collect::<String>();
     let recovery = recovery.map_or(String::new(), |note| {
         format!(" {}", note.chars().take(RECOVERY_NOTE).collect::<String>())
@@ -157,7 +166,11 @@ pub(super) fn objective(woke: &str, recovery: Option<&str>, posts: bool) -> Stri
     } else {
         ""
     };
-    format!("Bot wake: continue the original goal in this active session.{listed} Triggered by: {woke}.{recovery}")
+    if scheduled {
+        format!("Bot wake: {woke}{listed}{recovery}")
+    } else {
+        format!("Bot wake: continue the original goal in this active session.{listed} Triggered by: {woke}.{recovery}")
+    }
 }
 /// Whether new room posts are among the wake reasons.
 pub(super) fn posts(reasons: &[Reason]) -> bool {
