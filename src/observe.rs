@@ -75,10 +75,6 @@ pub(crate) struct Declaration {
     max_bytes: usize,
     refresh_seconds: u64,
     timeout_seconds: u64,
-    /// Accepted from declarations saved before every tool result carried the
-    /// observation; no longer written or used.
-    #[serde(default, rename = "exec_results", skip_serializing)]
-    _exec_results: bool,
 }
 /// The latest value of a chat's source, in memory only.
 #[derive(Clone, Debug)]
@@ -154,7 +150,6 @@ pub(crate) fn seed(observations: &mut Observations, chat: &str, text: Option<&st
             max_bytes: MIN_BYTES,
             refresh_seconds: DEFAULT_REFRESH_SECONDS,
             timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
-            _exec_results: false,
         },
     );
     observations.latest.insert(
@@ -668,9 +663,6 @@ struct Input {
     max_bytes: Option<usize>,
     refresh_seconds: Option<u64>,
     timeout_seconds: Option<u64>,
-    /// Accepted and ignored: every tool result now carries the observation.
-    #[serde(default, rename = "exec_results")]
-    _exec_results: bool,
     #[serde(default)]
     clear: bool,
 }
@@ -782,7 +774,6 @@ fn set_with(
                     max_bytes,
                     refresh_seconds,
                     timeout_seconds,
-                    _exec_results: false,
                 })
             }
             None => None,
@@ -907,7 +898,6 @@ pub(crate) fn declare_watch(state: &mut State, chat: &str, watch: &str) {
             max_bytes: 2048,
             refresh_seconds: 10,
             timeout_seconds: 5,
-            _exec_results: false,
         },
     );
 }
