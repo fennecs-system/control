@@ -194,7 +194,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                                 |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
                                 |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
                                 crate::bots::reconcile_staged,
-                                |s, stage| crate::programs::reconcile(s, |s| stage.save(s)),
+                                |s, stage| crate::programs::reconcile(s, stage),
                             ];
                             if reconcile_at_capacity(s, stage, workers.handles.len(), reconciles) {
                                 return Pass::Idle;

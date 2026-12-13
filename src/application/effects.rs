@@ -13,6 +13,7 @@ use control_journal::writer::Durable;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Effects {
     wake: bool,
+    aborts: Vec<crate::programs::LambdaAbort>,
     spools: Vec<String>,
     deployments: Vec<(String, crate::inference::DeploySpec)>,
     vault_unlocks: Vec<(String, Option<String>)>,
@@ -23,6 +24,7 @@ pub(crate) struct Effects {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Released {
     pub(crate) wake: bool,
+    pub(crate) aborts: Vec<crate::programs::LambdaAbort>,
     /// Watches whose spool files go.
     pub(crate) spools: Vec<String>,
     /// Operator-approved local model deployments to start once durable.
@@ -46,44 +48,40 @@ impl Effects {
     pub(crate) fn wake() -> Self {
         Self {
             wake: true,
-            spools: Vec::new(),
-            deployments: Vec::new(),
-            vault_unlocks: Vec::new(),
+            ..Self::default()
         }
     }
     /// The spool files of `watches`, whose records the save deletes: they
     /// go only once that deletion is durable.
     pub(crate) fn discard(watches: Vec<String>) -> Self {
         Self {
-            wake: false,
             spools: watches,
-            deployments: Vec::new(),
-            vault_unlocks: Vec::new(),
+            ..Self::default()
         }
     }
     /// Starts an operator-approved local model deployment once the grant is durable.
     pub(crate) fn deploy_local_model(chat: String, spec: crate::inference::DeploySpec) -> Self {
         Self {
-            wake: false,
-            spools: Vec::new(),
             deployments: vec![(chat, spec)],
-            vault_unlocks: Vec::new(),
+            ..Self::default()
         }
     }
     /// Triggers an operator-approved Standard vault unlock off the state lock once durable.
     pub(crate) fn unlock_vault(chat: String, secret: Option<String>) -> Self {
         Self {
-            wake: false,
-            spools: Vec::new(),
-            deployments: Vec::new(),
             vault_unlocks: vec![(chat, secret)],
+            ..Self::default()
         }
+    }
+    pub(crate) fn abort_lambda(&mut self, abort: crate::programs::LambdaAbort) {
+        self.aborts.push(abort);
     }
     /// Both sets, for an operation that queued several things.
     pub(crate) fn and(self, other: impl Into<Self>) -> Self {
         let other = other.into();
         Self {
             wake: self.wake || other.wake,
+            aborts: self.aborts.into_iter().chain(other.aborts).collect(),
             spools: self.spools.into_iter().chain(other.spools).collect(),
             deployments: self.deployments.into_iter().chain(other.deployments).collect(),
             vault_unlocks: self.vault_unlocks.into_iter().chain(other.vault_unlocks).collect(),
@@ -93,6 +91,7 @@ impl Effects {
     pub(crate) fn release(self, _: &Durable) -> Released {
         Released {
             wake: self.wake,
+            aborts: self.aborts,
             spools: self.spools,
             deployments: self.deployments,
             vault_unlocks: self.vault_unlocks,
@@ -105,6 +104,7 @@ impl Effects {
         let held = saved.is_ok();
         Released {
             wake: self.wake && held,
+            aborts: if held { self.aborts } else { Vec::new() },
             spools: if held { self.spools } else { Vec::new() },
             deployments: if held { self.deployments } else { Vec::new() },
             vault_unlocks: if held { self.vault_unlocks } else { Vec::new() },

@@ -13,7 +13,7 @@ use crate::State;
 use crate::application::{effects::Effects, runs::Tx};
 use crate::identity::{self, Action, Actor};
 use crate::runtime::RunStatus;
-use crate::store::Store;
+use crate::store::{Save, Store};
 use control_effect::machine::Now;
 use control_effect::spawn::{Spawner, Start};
 use control_program::{
@@ -128,15 +128,39 @@ impl Drop for ClaimGuard {
     }
 }
 
-fn abort_in_flight_lambdas(prog_id: &str, node: Option<&str>) {
-    let guard = in_flight_lambdas()
+/// Capture the original claim, even if a program later reuses this dispatch key.
+#[derive(Debug)]
+pub(crate) struct LambdaAbort(Arc<AtomicBool>);
+
+impl PartialEq for LambdaAbort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for LambdaAbort {}
+
+impl LambdaAbort {
+    pub(crate) fn perform(self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn cancel_pending(id: &str, pending: &mut Vec<PendingLambda>, node: Option<&str>, effects: &mut Effects) {
+    if pending.is_empty() {
+        return;
+    }
+    let claims = in_flight_lambdas()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for ((p, n, _), flag) in guard.iter() {
-        if p == prog_id && node.is_none_or(|target| n == target) {
-            flag.store(true, Ordering::SeqCst);
+    pending.retain(|p| {
+        if node.is_some_and(|n| n != p.node) {
+            return true;
         }
-    }
+        if let Some(flag) = claims.get(&(id.to_owned(), p.node.clone(), p.dispatch_id)) {
+            effects.abort_lambda(LambdaAbort(Arc::clone(flag)));
+        }
+        false
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -538,6 +562,17 @@ pub(crate) fn control(state: &mut State, args: &Value, tx: Tx) -> Result<(Value,
             if matches!(status, ProgramStatus::Running | ProgramStatus::Idle) {
                 return Err(Cow::Borrowed("Cancel a running workflow program before removing it."));
             }
+            // A new program with the same id may reuse node and dispatch numbers.
+            if in_flight_lambdas()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .any(|(program, _, _)| program == &id)
+            {
+                return Err(Cow::Borrowed(
+                    "Wait for workflow lambdas to stop before removing the program.",
+                ));
+            }
             state.programs.records.remove(&id);
             Ok((json!({"ok": true, "id": id, "removed": true}), Effects::none()))
         }
@@ -694,9 +729,8 @@ fn apply_program_effects(
             }
             Effect::CancelLambda { node } => {
                 if let Some(record) = state.programs.records.get_mut(id) {
-                    record.pending_lambdas.retain(|p| p.node != node.0);
+                    cancel_pending(id, &mut record.pending_lambdas, Some(&node.0), &mut host_effects);
                 }
-                abort_in_flight_lambdas(id, Some(&node.0));
             }
             Effect::EmitOutput { node, value } => {
                 if let Some(record) = state.programs.records.get_mut(id) {
@@ -705,10 +739,9 @@ fn apply_program_effects(
             }
             Effect::ProgramCompleted { .. } | Effect::ProgramFailed { .. } => {
                 if let Some(record) = state.programs.records.get_mut(id) {
-                    record.pending_lambdas.clear();
+                    cancel_pending(id, &mut record.pending_lambdas, None, &mut host_effects);
                     record.active_ganglia.clear();
                 }
-                abort_in_flight_lambdas(id, None);
             }
         }
     }
@@ -720,10 +753,7 @@ fn apply_program_effects(
 // ---------------------------------------------------------------------------
 
 /// Reconcile active program turns and room-backed ganglia inside `worker.rs`.
-pub(crate) fn reconcile(
-    state: &mut State,
-    mut save: impl FnMut(&mut State) -> std::io::Result<()>,
-) -> Result<(), &'static str> {
+pub(crate) fn reconcile(state: &mut State, mut save: impl Save) -> Result<(), &'static str> {
     if state.programs.is_empty() {
         return Ok(());
     }
@@ -783,7 +813,7 @@ pub(crate) fn reconcile(
                     },
                 },
             };
-            if step_program(state, &id, event, tx).is_err() || save(state).is_err() {
+            if !step_program(state, &id, event, tx).is_ok_and(|effects| save.save_then(state, effects).is_ok()) {
                 *state = before;
                 save_error = true;
             }
@@ -830,7 +860,7 @@ pub(crate) fn reconcile(
                 node: NodeId(node),
                 payload,
             };
-            if step_program(state, &id, event, tx).is_err() || save(state).is_err() {
+            if !step_program(state, &id, event, tx).is_ok_and(|effects| save.save_then(state, effects).is_ok()) {
                 *state = before;
                 save_error = true;
             }
@@ -894,7 +924,7 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
             if claim.abort.load(Ordering::SeqCst) {
                 return;
             }
-            let staged = store.staged(|state, stage| {
+            let staged = store.staged(|state, mut stage| {
                 let tx = Tx::at(crate::ids::stamp());
                 let before = state.clone();
                 if let Some(record) = state.programs.records.get_mut(prog_id) {
@@ -903,11 +933,11 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
                         .iter()
                         .position(|p| p.node == pending.node && p.dispatch_id == pending.dispatch_id);
                     let Some(pos) = had else {
-                        return false;
+                        return;
                     };
                     record.pending_lambdas.remove(pos);
                 } else {
-                    return false;
+                    return;
                 }
                 let event = match &outcome {
                     Ok((output, verdict)) => Event::LambdaCompleted {
@@ -922,17 +952,14 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
                         error: error.clone(),
                     },
                 };
-                if step_program(state, prog_id, event, tx).is_ok() && stage.save(state).is_ok() {
-                    true
-                } else {
+                let saved = step_program(state, prog_id, event, tx)
+                    .is_ok_and(|effects| stage.save_then(state, effects.and(Effects::wake())).is_ok());
+                if !saved {
                     *state = before;
-                    false
                 }
             });
-            if let Ok(wait) = staged
-                && wait.wait().is_ok_and(|ok| ok)
-            {
-                crate::worker::wake();
+            if let Ok(wait) = staged {
+                let _ = wait.wait();
             }
         }));
     }
@@ -1132,7 +1159,7 @@ mod tests {
             &json!({"room": "general", "message": "new alert"}),
         )
         .unwrap();
-        reconcile(&mut state, |_| Ok(())).unwrap();
+        reconcile(&mut state, |_: &mut State| Ok(())).unwrap();
         let record = &state.programs.records["wf-demo"];
         assert_eq!(record.created_unix, 1_700_000_000);
         assert!(record.updated_unix >= record.created_unix);
@@ -1145,6 +1172,20 @@ mod tests {
             .pending_lambdas
             .remove(0);
         assert_eq!(pending.code_ref, "score_py");
+        let key = ("wf-demo".to_owned(), pending.node.clone(), pending.dispatch_id);
+        let guard = ClaimGuard::try_claim(key.clone()).unwrap();
+        let mut aborts = Effects::none();
+        let mut intents = vec![pending.clone()];
+        cancel_pending("wf-demo", &mut intents, Some("score"), &mut aborts);
+        assert!(intents.is_empty());
+        assert!(!guard.abort.load(Ordering::SeqCst));
+        let original = guard.abort.clone();
+        drop(guard);
+        let replacement = ClaimGuard::try_claim(key).unwrap();
+        crate::store::perform(aborts.after_held_save(&Ok::<_, ()>(())));
+        assert!(original.load(Ordering::SeqCst));
+        assert!(!replacement.abort.load(Ordering::SeqCst));
+        drop(replacement);
 
         let mut replacement = state.hooks.lambdas["score_py"].clone();
         replacement.runtime = LambdaRuntime::Sh;
@@ -1182,13 +1223,17 @@ mod tests {
         run.status = RunStatus::Completed;
         run.result = r#"{"verdict":"done","output":"approved"}"#.into();
 
-        reconcile(&mut state, |_| Ok(())).unwrap();
+        reconcile(&mut state, |_: &mut State| Ok(())).unwrap();
         let detail = status_read(&state, &json!({"id": "wf-demo"})).unwrap();
         assert_eq!(detail["status"], "completed");
         assert_eq!(detail["outputs"]["review"], "approved");
 
-        // Terminal program can be cleanly removed.
-        let (removed, _) = control(&mut state, &json!({"id": "wf-demo", "action": "remove"}), tx).unwrap();
+        // Do not reuse a workflow id while a completion could still arrive.
+        let guard = ClaimGuard::try_claim(("wf-demo".into(), "score".into(), 7)).unwrap();
+        let remove = json!({"id": "wf-demo", "action": "remove"});
+        assert!(control(&mut state, &remove, tx).is_err());
+        drop(guard);
+        let (removed, _) = control(&mut state, &remove, tx).unwrap();
         assert_eq!(removed["removed"], true);
         assert!(state.programs.is_empty());
     }
@@ -1199,7 +1244,15 @@ mod tests {
         let guard = ClaimGuard::try_claim(key.clone()).expect("first claim succeeds");
         assert!(ClaimGuard::try_claim(key.clone()).is_none());
         assert!(!guard.abort.load(Ordering::SeqCst));
-        abort_in_flight_lambdas("wf-cancel", Some("step"));
+        let mut effects = Effects::none();
+        effects.abort_lambda(LambdaAbort(guard.abort.clone()));
+        crate::store::perform(effects.after_held_save(&Err::<(), _>("refused")));
+        assert!(!guard.abort.load(Ordering::SeqCst));
+        let mut effects = Effects::none();
+        effects.abort_lambda(LambdaAbort(guard.abort.clone()));
+        let released = effects.after_held_save(&Ok::<_, ()>(()));
+        assert!(!guard.abort.load(Ordering::SeqCst));
+        crate::store::perform(released);
         assert!(guard.abort.load(Ordering::SeqCst));
         drop(guard);
         // After Drop (simulating spawn rejection, panic, or completion), key is immediately re-claimable.
