@@ -636,6 +636,7 @@ fn raw_memory_and_cpu_requests_enforce_bounds_and_reject_mixing_with_shape() {
             time,
             crate::worker_profile::Profile::Lite,
             &capacity,
+            None,
             |_| Ok(()),
         )
     };
@@ -689,6 +690,7 @@ fn gpu_grants_require_allowlist_explicit_operator_approval_exclusive_lease_and_v
             time,
             crate::worker_profile::Profile::Lite,
             cap,
+            None,
             |_| Ok(()),
         )
     };
@@ -750,4 +752,46 @@ fn gpu_grants_require_allowlist_explicit_operator_approval_exclusive_lease_and_v
     assert!(verify(svc, &obs).is_err());
     obs.gpu_devices.clear();
     assert!(verify(svc, &obs).is_err());
+
+    // 7. NVIDIA index/UUID alias exclusivity: nvidia:0 and nvidia:GPU-<uuid> map to the same physical GPU.
+    let uuid = "GPU-11112222-3333-4444-5555-666677778888";
+    let mixed_cap = Capacity {
+        gpu_devices: vec!["nvidia:0".into(), format!("nvidia:{uuid}")],
+        ..Capacity::default()
+    };
+    let uuid_grant = control_isolation::GpuGrant::Nvidia {
+        device_ids: vec![uuid.into()],
+    };
+    // Without host inventory, mixing numeric indices and UUIDs fails closed.
+    let no_inv_err = admit_gpu_within(&state.services, &uuid_grant, &mixed_cap, None)
+        .unwrap_err()
+        .to_string();
+    assert!(no_inv_err.contains("without host GPU inventory"), "{no_inv_err}");
+    // With host inventory mapping nvidia:0 -> GPU-1111..., requesting the UUID alias collides with live nvidia:0!
+    let inventory = accelerators::AcceleratorInventory {
+        probed_unix: time,
+        devices: vec![accelerators::AcceleratorDevice {
+            id: "nvidia:0".into(),
+            vendor: "nvidia".into(),
+            name: "NVIDIA RTX 4090".into(),
+            uuid: Some(uuid.into()),
+            memory_total_mib: Some(24564),
+            memory_used_mib: Some(0),
+            utilization_pct: Some(0),
+            container_attachable: true,
+        }],
+        note: None,
+    };
+    let alias_conflict = admit_gpu_within(&state.services, &uuid_grant, &mixed_cap, Some(&inventory))
+        .unwrap_err()
+        .to_string();
+    assert!(alias_conflict.contains("already allocated"), "{alias_conflict}");
+    // A single grant referencing both nvidia:0 and its own UUID alias is also rejected.
+    let self_alias = control_isolation::GpuGrant::Nvidia {
+        device_ids: vec!["0".into(), uuid.into()],
+    };
+    let self_err = admit_gpu_within(&[], &self_alias, &mixed_cap, Some(&inventory))
+        .unwrap_err()
+        .to_string();
+    assert!(self_err.contains("same physical device"), "{self_err}");
 }

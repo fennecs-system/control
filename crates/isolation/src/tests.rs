@@ -169,6 +169,20 @@ fn a_private_tmpfs_is_owned_and_mode_0700() {
 
 #[test]
 fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
+    let single_nvidia = RunSpec {
+        name: "gpu-single".into(),
+        image: "img".into(),
+        limits: Limits {
+            gpu: Some(GpuGrant::Nvidia {
+                device_ids: vec!["0".into()],
+            }),
+            ..Limits::default()
+        },
+        ..RunSpec::default()
+    };
+    let single_args = Docker::create_arguments(&single_nvidia).unwrap();
+    assert!(single_args.windows(2).any(|w| w == ["--gpus", "device=0"]));
+
     let nvidia = RunSpec {
         name: "gpu-svc".into(),
         image: "img".into(),
@@ -181,7 +195,10 @@ fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
         ..RunSpec::default()
     };
     let args = Docker::create_arguments(&nvidia).unwrap();
-    assert!(args.windows(2).any(|w| w == ["--gpus", "device=0,GPU-1234abcd-5678"]));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--gpus", "\"device=0,GPU-1234abcd-5678\""])
+    );
     assert!(args.contains(&"--cap-drop=ALL".to_owned()));
     assert!(args.contains(&"--security-opt=no-new-privileges".to_owned()));
     assert!(

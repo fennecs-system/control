@@ -91,6 +91,8 @@ struct DeviceMappingRecord {
     path_on_host: String,
     #[serde(default)]
     path_in_container: String,
+    #[serde(default)]
+    cgroup_permissions: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -195,11 +197,15 @@ fn parse_gpu_devices(
     for dev in devices.unwrap_or_default() {
         if let Some(rest) = dev.path_on_host.strip_prefix("/dev/dri/renderD")
             && dev.path_on_host == dev.path_in_container
+            && dev.cgroup_permissions == "rw"
             && rest.parse::<u16>().is_ok_and(|n| (128..=255).contains(&n))
         {
             out.push(format!("drm:renderD{rest}"));
         } else if !dev.path_on_host.is_empty() || !dev.path_in_container.is_empty() {
-            out.push(format!("device:{}:{}", dev.path_on_host, dev.path_in_container));
+            out.push(format!(
+                "device:{}:{}:{}",
+                dev.path_on_host, dev.path_in_container, dev.cgroup_permissions
+            ));
         }
     }
     out.sort();

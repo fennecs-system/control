@@ -296,12 +296,42 @@ pub(super) fn gpu_in_use(services: &[Service]) -> Vec<String> {
     used
 }
 
+fn is_nvidia_numeric(selector: &str) -> bool {
+    selector
+        .strip_prefix("nvidia:")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_nvidia_uuid(selector: &str) -> bool {
+    selector
+        .strip_prefix("nvidia:")
+        .is_some_and(|id| id.starts_with("GPU-"))
+}
+
+/// Resolves a canonical GPU selector (`nvidia:0`, `nvidia:GPU-...`, or `drm:renderD128`)
+/// to its stable physical identity using host accelerator inventory when available.
+/// Returns `None` if an NVIDIA numeric index cannot be resolved while UUID aliases exist.
+fn resolve_physical_gpu_id(selector: &str, inventory: Option<&accelerators::AcceleratorInventory>) -> Option<String> {
+    if is_nvidia_numeric(selector) {
+        if let Some(inv) = inventory
+            && let Some(dev) = inv.devices.iter().find(|d| d.id == selector)
+            && let Some(uuid) = &dev.uuid
+        {
+            return Some(format!("nvidia:{uuid}"));
+        }
+        return None;
+    }
+    Some(selector.to_owned())
+}
+
 /// Validates a GPU grant against the node's opt-in `service-gpu-devices` allowlist
-/// and exclusive per-device leases held by live services.
+/// and exclusive per-device leases held by live services, resolving NVIDIA index/UUID
+/// aliases to physical device identity so aliases can never bypass exclusivity.
 pub(super) fn admit_gpu_within(
     services: &[Service],
     gpu: &control_isolation::GpuGrant,
     capacity: &Capacity,
+    inventory: Option<&accelerators::AcceleratorInventory>,
 ) -> io::Result<Vec<String>> {
     gpu.validate().map_err(fail)?;
     let requested = gpu.canonical_devices();
@@ -312,6 +342,45 @@ pub(super) fn admit_gpu_within(
             )));
         }
     }
+
+    // Detect mixed NVIDIA numeric-index and UUID selectors across allowlist,
+    // request, and live services; require physical UUID resolution whenever both
+    // selector styles are present so aliases cannot reserve the same GPU twice.
+    let mut has_numeric =
+        capacity.gpu_devices.iter().any(|d| is_nvidia_numeric(d)) || requested.iter().any(|d| is_nvidia_numeric(d));
+    let mut has_uuid =
+        capacity.gpu_devices.iter().any(|d| is_nvidia_uuid(d)) || requested.iter().any(|d| is_nvidia_uuid(d));
+    for service in services {
+        if service.resource.phase.reserves_capacity()
+            && let Some(existing) = &service.gpu
+        {
+            for dev in existing.canonical_devices() {
+                has_numeric |= is_nvidia_numeric(&dev);
+                has_uuid |= is_nvidia_uuid(&dev);
+            }
+        }
+    }
+    let mixed_nvidia = has_numeric && has_uuid;
+
+    let mut requested_physical: Vec<(&str, String)> = Vec::with_capacity(requested.len());
+    for device in &requested {
+        let physical = match resolve_physical_gpu_id(device, inventory) {
+            Some(id) => id,
+            None if mixed_nvidia => {
+                return Err(fail(format!(
+                    "Cannot guarantee exclusive GPU accounting for {device} when NVIDIA indices and UUIDs are mixed without host GPU inventory; configure one selector style in service-gpu-devices."
+                )));
+            }
+            None => device.clone(),
+        };
+        if requested_physical.iter().any(|(_, seen)| seen == &physical) {
+            return Err(fail(format!(
+                "GPU grant references the same physical device ({physical}) multiple times."
+            )));
+        }
+        requested_physical.push((device.as_str(), physical));
+    }
+
     for service in services {
         if !service.resource.phase.reserves_capacity() {
             continue;
@@ -319,14 +388,25 @@ pub(super) fn admit_gpu_within(
         let Some(existing) = &service.gpu else {
             continue;
         };
-        let held = existing.canonical_devices();
-        for device in &requested {
-            if held.iter().any(|h| h == device) {
-                return Err(fail(format!(
-                    "GPU device {device} is already allocated to live service {} ({}); stop that service and wait for Stopped before requesting it.",
-                    service.resource.id.as_str(),
-                    service.phase_name()
-                )));
+        for held_sel in existing.canonical_devices() {
+            let held_physical = match resolve_physical_gpu_id(&held_sel, inventory) {
+                Some(id) => id,
+                None if mixed_nvidia => {
+                    return Err(fail(format!(
+                        "Cannot verify exclusive GPU ownership against live service {} ({held_sel}) without host GPU inventory.",
+                        service.resource.id.as_str()
+                    )));
+                }
+                None => held_sel.clone(),
+            };
+            for (req_sel, req_physical) in &requested_physical {
+                if held_physical == *req_physical {
+                    return Err(fail(format!(
+                        "GPU device {req_sel} (physical {req_physical}) is already allocated to live service {} ({}); stop that service and wait for Stopped before requesting it.",
+                        service.resource.id.as_str(),
+                        service.phase_name()
+                    )));
+                }
             }
         }
     }

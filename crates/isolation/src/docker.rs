@@ -112,7 +112,16 @@ fn arguments(mode: Mode, spec: &RunSpec) -> io::Result<Vec<String>> {
         Some(grant) => {
             grant.validate().map_err(io::Error::other)?;
             match grant {
-                crate::GpuGrant::Nvidia { device_ids } => pair("--gpus", &format!("device={}", device_ids.join(","))),
+                crate::GpuGrant::Nvidia { device_ids } => {
+                    // Docker parses `--gpus` as Go CSV: multiple devices require literal
+                    // CSV quoting (`"device=0,1"`) so the comma stays inside the `device` field.
+                    let value = if device_ids.len() == 1 {
+                        format!("device={}", device_ids[0])
+                    } else {
+                        format!("\"device={}\"", device_ids.join(","))
+                    };
+                    pair("--gpus", &value)
+                }
                 crate::GpuGrant::DrmRender { render_nodes } => render_nodes
                     .iter()
                     .flat_map(|n| pair("--device", &format!("/dev/dri/renderD{n}:/dev/dri/renderD{n}:rw")))

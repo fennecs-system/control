@@ -579,6 +579,8 @@ fn start(shared: &Store, run: &str, generation: &str, nonce: &str, node: NodeId,
     }
     let profile = crate::worker_profile::Profile::inspect(isolation, image.as_str())?;
     quota_supported(&input, || isolation.disk_quota())?;
+    // Read host accelerator inventory strictly outside the Store lock when admitting a GPU grant.
+    let gpu_inventory = input.gpu.as_ref().map(|_| accelerators::inventory());
     shared
         .staged(|s, stage| -> io::Result<Value> {
             // Revalidate the captured image after the engine query outside the state lock.
@@ -591,13 +593,15 @@ fn start(shared: &Store, run: &str, generation: &str, nonce: &str, node: NodeId,
             {
                 return Err(fail("Captured service image changed"));
             }
-            admit_profile(
+            admit_profile_with_capacity(
                 s,
                 Request { run, generation, nonce },
                 input,
                 node,
                 now(),
                 profile,
+                &compute::capacity(),
+                gpu_inventory.as_ref(),
                 |s| stage.save(s),
             )
         })?
@@ -638,6 +642,7 @@ fn admit(
         save,
     )
 }
+#[cfg(test)]
 fn admit_profile(
     s: &mut State,
     request: Request<'_>,
@@ -647,7 +652,7 @@ fn admit_profile(
     profile: crate::worker_profile::Profile,
     save: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> io::Result<Value> {
-    admit_profile_with_capacity(s, request, input, node, time, profile, &compute::capacity(), save)
+    admit_profile_with_capacity(s, request, input, node, time, profile, &compute::capacity(), None, save)
 }
 #[allow(clippy::too_many_arguments)]
 fn admit_profile_with_capacity(
@@ -658,6 +663,7 @@ fn admit_profile_with_capacity(
     time: u64,
     profile: crate::worker_profile::Profile,
     capacity: &compute::Capacity,
+    gpu_inventory: Option<&accelerators::AcceleratorInventory>,
     save: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> io::Result<Value> {
     let Request { run, generation, nonce } = request;
@@ -728,7 +734,7 @@ fn admit_profile_with_capacity(
     }
     compute::admit_reservation(&s.services, reservation, limits, capacity)?;
     if let Some(gpu) = &input.gpu {
-        let requested_devices = compute::admit_gpu_within(&s.services, gpu, capacity)?;
+        let requested_devices = compute::admit_gpu_within(&s.services, gpu, capacity, gpu_inventory)?;
         let chat_key = control_grants::Chat(chat.to_owned());
         let grants_before = s.grants.clone();
         let request_id = control_grants::RequestId(format!("g-{}", crate::ids::stamp()));

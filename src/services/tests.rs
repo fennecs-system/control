@@ -165,17 +165,28 @@ fn observed_from(spec: &RunSpec, id: &str) -> control_isolation::Observed {
     let storage = pairs("--storage-opt", '=');
     let mut gpu_devices = Vec::new();
     for value in values("--gpus") {
-        if let Some(ids) = value.strip_prefix("device=") {
+        let unquoted = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(&value);
+        if let Some(ids) = unquoted.strip_prefix("device=") {
             for id in ids.split(',').filter(|s| !s.is_empty()) {
                 gpu_devices.push(format!("nvidia:{id}"));
             }
         }
     }
     for value in values("--device") {
-        if let Some(host_path) = value.split(':').next()
-            && let Some(node) = host_path.strip_prefix("/dev/dri/renderD")
+        let mut parts = value.split(':');
+        let host = parts.next().unwrap_or_default();
+        let container = parts.next().unwrap_or_default();
+        let perms = parts.next().unwrap_or_default();
+        if let Some(node) = host.strip_prefix("/dev/dri/renderD")
+            && host == container
+            && perms == "rw"
         {
             gpu_devices.push(format!("drm:renderD{node}"));
+        } else {
+            gpu_devices.push(format!("device:{host}:{container}:{perms}"));
         }
     }
     gpu_devices.sort();
