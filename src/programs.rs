@@ -223,6 +223,22 @@ pub(crate) fn definitions() -> Vec<Value> {
 // Validation & Read Operations
 // ---------------------------------------------------------------------------
 
+fn check_runtime(
+    node: &str,
+    code_ref: &str,
+    expected: LambdaRuntime,
+    named: &crate::hooks::NamedLambda,
+) -> Result<(), String> {
+    if named.runtime != expected {
+        return Err(format!(
+            "Program node '{node}' expects runtime '{}', but named lambda '{code_ref}' uses '{}'.",
+            expected.as_str(),
+            named.runtime.as_str()
+        ));
+    }
+    Ok(())
+}
+
 fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<(), Cow<'static, str>> {
     for node in &program.nodes {
         if let NodeKind::Lambda {
@@ -239,14 +255,7 @@ fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<(), Cow
                     node.id
                 )));
             };
-            if named.runtime != *runtime {
-                return Err(Cow::Owned(format!(
-                    "Program node '{}' expects runtime '{}', but named lambda '{code_ref}' uses '{}'.",
-                    node.id,
-                    runtime.as_str(),
-                    named.runtime.as_str()
-                )));
-            }
+            check_runtime(&node.id.0, code_ref, *runtime, named)?;
             // Validate effective timeout & memory against the node's configurable budget.
             crate::lambdas::LambdaRequest {
                 runtime: *runtime,
@@ -846,8 +855,7 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
                 continue;
             }
             for pending in &record.pending_lambdas {
-                let named = state.hooks.lambdas.get(&pending.code_ref).cloned();
-                jobs.push((prog_id.clone(), pending.clone(), named));
+                jobs.push((prog_id.clone(), pending.node.clone(), pending.dispatch_id));
             }
         }
         jobs
@@ -855,47 +863,41 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
         return Vec::new();
     };
     let mut tasks = Vec::new();
-    for (prog_id, pending, _) in pending_jobs {
-        let key = (prog_id.clone(), pending.node.clone(), pending.dispatch_id);
+    for key in pending_jobs {
         let Some(claim) = ClaimGuard::try_claim(key) else {
             continue;
         };
         let store = shared.clone();
         let sp = spawner.clone();
-        let thread_name = format!("wf-lambda-{}-{}", pending.node, pending.dispatch_id);
+        let thread_name = format!("wf-lambda-{}-{}", claim.key.1, claim.key.2);
         tasks.push(Start::service(Some(thread_name), move || {
-            // Keep RAII `claim` alive until completion recording finishes (or on panic/drop).
-            let _claim = claim;
-            // Revalidate intent liveness after claiming so a stale snapshot never launches
-            // an already-completed or cancelled dispatch.
+            // Read input and definition together after claiming. Ordinary scans only copy keys.
+            let (prog_id, node, dispatch_id) = &claim.key;
             let live = store.read(|state| {
-                let record = state.programs.records.get(&prog_id)?;
+                let record = state.programs.records.get(prog_id)?;
                 if record.machine.state().status != ProgramStatus::Running {
                     return None;
                 }
-                let still_pending = record
+                let pending = record
                     .pending_lambdas
                     .iter()
-                    .any(|p| p.node == pending.node && p.dispatch_id == pending.dispatch_id);
-                if !still_pending {
-                    return None;
-                }
-                Some(state.hooks.lambdas.get(&pending.code_ref).cloned())
+                    .find(|p| p.node == *node && p.dispatch_id == *dispatch_id)?;
+                Some((pending.clone(), state.hooks.lambdas.get(&pending.code_ref).cloned()))
             });
-            let Ok(Some(named)) = live else {
+            let Ok(Some((pending, named))) = live else {
                 return;
             };
-            if _claim.abort.load(Ordering::SeqCst) {
+            if claim.abort.load(Ordering::SeqCst) {
                 return;
             }
-            let outcome = execute_pending_lambda(&sp, &store, &pending, named.as_ref(), Arc::clone(&_claim.abort));
-            if _claim.abort.load(Ordering::SeqCst) {
+            let outcome = execute_pending_lambda(&sp, &store, &pending, named.as_ref(), Arc::clone(&claim.abort));
+            if claim.abort.load(Ordering::SeqCst) {
                 return;
             }
             let staged = store.staged(|state, stage| {
                 let tx = Tx::at(crate::ids::stamp());
                 let before = state.clone();
-                if let Some(record) = state.programs.records.get_mut(&prog_id) {
+                if let Some(record) = state.programs.records.get_mut(prog_id) {
                     let had = record
                         .pending_lambdas
                         .iter()
@@ -920,7 +922,7 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
                         error: error.clone(),
                     },
                 };
-                if step_program(state, &prog_id, event, tx).is_ok() && stage.save(state).is_ok() {
+                if step_program(state, prog_id, event, tx).is_ok() && stage.save(state).is_ok() {
                     true
                 } else {
                     *state = before;
@@ -945,6 +947,7 @@ fn execute_pending_lambda(
     abort: Arc<AtomicBool>,
 ) -> Result<(Value, Verdict), String> {
     let named = named.ok_or_else(|| format!("Named lambda '{}' no longer exists.", pending.code_ref))?;
+    check_runtime(&pending.node, &pending.code_ref, pending.runtime, named)?;
     let image = crate::runtime::worker_image()
         .ok_or_else(|| "No pinned worker image configured for workflow lambda execution.".to_owned())?;
     let validated = crate::lambdas::LambdaRequest {
@@ -1142,6 +1145,10 @@ mod tests {
             .pending_lambdas
             .remove(0);
         assert_eq!(pending.code_ref, "score_py");
+
+        let mut replacement = state.hooks.lambdas["score_py"].clone();
+        replacement.runtime = LambdaRuntime::Sh;
+        assert!(check_runtime(&pending.node, &pending.code_ref, pending.runtime, &replacement).is_err());
 
         // Completing the lambda dispatches the downstream Turn node.
         let _ = step_program(
