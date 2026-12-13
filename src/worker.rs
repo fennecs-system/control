@@ -191,7 +191,7 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                             }
                             let reconciles: [Reconcile; 5] = [
                                 |s, stage| crate::delegation::reconcile(s, stage),
-                                |s, stage| crate::rooms::reconcile(s, |s| stage.save(s)),
+                                crate::rooms::reconcile_staged,
                                 |s, stage| crate::spawning::reconcile(s, |s| stage.save(s)),
                                 crate::bots::reconcile_staged,
                                 |s, stage| crate::programs::reconcile(s, stage),
