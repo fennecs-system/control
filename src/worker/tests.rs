@@ -2603,7 +2603,8 @@ fn hook_routing_rechecks_capacity_and_cooldown_without_replaying_the_hook() {
 fn a_visible_discord_receipt_cannot_consume_the_inbox_after_writer_failure() {
     use crate::store::scripted::{Disk, quick, stage};
     let store = Store::new(State::default());
-    let writer = control_journal::writer::Writer::new(&crate::test_support::threads(), Disk::failing(usize::MAX), quick);
+    let writer =
+        control_journal::writer::Writer::new(&crate::test_support::threads(), Disk::failing(usize::MAX), quick);
     let pending = store
         .staged_with(
             |state, stage| {
