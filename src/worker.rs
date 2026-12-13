@@ -1,3 +1,4 @@
+use crate::application::{effects::Effects, runs::Tx};
 use crate::identity::{self, Action, Actor, Workspace};
 use crate::runtime::RunStatus;
 use crate::store::{Stage, Staged, Store};
@@ -1382,9 +1383,12 @@ fn ingest_discord(state: &Store, notified: &mut std::collections::HashSet<String
         return Ok(());
     };
     let mut entries: Vec<_> = entries.flatten().collect();
-    let seen: std::collections::HashSet<String> = state
-        .read(|s| s.discord_seen.iter().cloned().collect())
-        .map_err(|_| ())?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let Some(seen) = durable_discord_receipts(state)? else {
+        return Ok(());
+    };
     entries.sort_by_key(|entry| {
         entry
             .path()
@@ -1395,15 +1399,6 @@ fn ingest_discord(state: &Store, notified: &mut std::collections::HashSet<String
     });
     for entry in entries {
         let path = entry.path();
-        if path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|id| seen.contains(id))
-        {
-            // Written again after a crash before the bridge saved its cursor: already consumed.
-            let _ = fs::remove_file(&path);
-            continue;
-        }
         if path.extension().and_then(|s| s.to_str()) != Some("json") || entry.file_type().is_ok_and(|t| t.is_symlink())
         {
             continue;
@@ -1417,18 +1412,14 @@ fn ingest_discord(state: &Store, notified: &mut std::collections::HashSet<String
         let Ok(message) = serde_json::from_slice::<crate::discord::Incoming>(&bytes) else {
             continue;
         };
-        if !message.direct {
-            continue;
-        }
-        let valid = if message.direct {
-            crate::discord::direct_command(&message.objective).is_some()
-        } else {
-            crate::discord::command(&format!("!control {}", message.objective)).is_some()
-        };
-        if !valid {
-            continue;
-        }
         let message_id = message.message_id.to_string();
+        if seen.contains(&message_id) {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        if !message.direct || crate::discord::direct_command(&message.objective).is_none() {
+            continue;
+        }
         // Decided and staged under the lock; the inbox file is consumed and
         // the sender told only once the change is durable.
         let ingest = state
@@ -1437,14 +1428,15 @@ fn ingest_discord(state: &Store, notified: &mut std::collections::HashSet<String
                     return Ingest::Stopping;
                 }
                 if s.discord_seen.contains(&message_id) {
-                    return Ingest::Consumed;
+                    // Arrived since the snapshot. The next pass checks durability.
+                    return Ingest::Kept;
                 }
                 let id = crate::design::discord_chat(s, &message);
                 let ingested = receive_with_save(
                     s,
                     &id,
                     message_id.clone(),
-                    |s| crate::chat::receive(s, &message, crate::store::legacy_tx()),
+                    |s, tx| crate::chat::receive(s, &id, &message, tx),
                     &mut *stage,
                 );
                 // A shutdown refusal is transient: leave the message for the next process.
@@ -1503,7 +1495,7 @@ enum Ingest {
     Consumed,
     /// Storage refused the task; its file stays for the next pass.
     NotSaved,
-    /// Storage refused recording a refusal; its file stays for the next pass.
+    /// No confirmed receipt yet. Leave the file for the next pass.
     Kept,
     /// The queue is full: the sender is told once and the file stays.
     Full(&'static str),
@@ -1521,18 +1513,25 @@ fn notify_discord(message: &crate::discord::Incoming, text: &str) {
         let _ = fs::rename(&temporary, directory.join(format!("{}.json", message.message_id)));
     }
 }
-fn receive_with_save<E: Into<crate::application::effects::Effects>>(
+/// A visible receipt can still be waiting on a failed writer. Until it is
+/// durable, the inbox file is the only replayable copy after a restart.
+fn durable_discord_receipts(state: &Store) -> Result<Option<std::collections::HashSet<String>>, ()> {
+    let (receipts, seen) = state.read_seen(|s| s.discord_seen.clone()).map_err(|_| ())?;
+    Ok(seen.wait_durable().then(|| receipts.iter().cloned().collect()))
+}
+
+fn receive_with_save(
     state: &mut State,
     id: &str,
     message_id: String,
-    receive: impl FnOnce(&mut State) -> Result<E, &'static str>,
+    receive: impl FnOnce(&mut State, Tx) -> Result<Effects, &'static str>,
     mut save: impl crate::store::Save,
 ) -> Result<(), &'static str> {
     let checkpoint = crate::chat::Checkpoint::capture(state, &std::iter::once(id).collect());
     let seen = state.discord_seen.len();
-    let result = receive(state).and_then(|effects| {
+    let result = receive(state, Tx::at(crate::ids::stamp())).and_then(|effects| {
         state.discord_seen.push(message_id);
-        save.save_then(state, effects.into())
+        save.save_then(state, effects)
             .map_err(|_| "Could not persist Discord task.")
     });
     if result.is_err() {
