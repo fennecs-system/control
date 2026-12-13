@@ -3,6 +3,8 @@
 pub(crate) use control_agent::{Agent, TextCall};
 use serde::{Deserialize, Serialize};
 
+type Command = fn(control_agent::Command<'_>) -> std::io::Result<()>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
@@ -21,14 +23,27 @@ impl Backend {
         Self::ALL.into_iter().filter(|backend| backend.default_capable())
     }
     /// The only dispatch from the persisted tag to a backend.
-    pub(crate) fn agent(self) -> &'static dyn Agent {
+    fn registration(self) -> (&'static dyn Agent, Option<Command>) {
         match self {
-            Self::Codex => &control_codex::Codex,
-            Self::Claude => &control_claude::Claude,
-            Self::Grok => &control_grok::Grok,
-            Self::Antigravity => &control_antigravity::Antigravity,
-            Self::Local => &control_local::Local,
+            Self::Codex => (&control_codex::Codex, Some(control_codex::command)),
+            Self::Claude => (&control_claude::Claude, Some(control_claude::command)),
+            Self::Grok => (&control_grok::Grok, Some(control_grok::command)),
+            Self::Antigravity => (&control_antigravity::Antigravity, Some(control_antigravity::command)),
+            Self::Local => (&control_local::Local, None),
         }
+    }
+    pub(crate) fn agent(self) -> &'static dyn Agent {
+        self.registration().0
+    }
+    pub(crate) fn has_cli(self) -> bool {
+        self.registration().1.is_some()
+    }
+    pub(crate) fn uses_endpoint(self) -> bool {
+        matches!(self, Self::Local)
+    }
+    pub(crate) fn command(id: &str) -> Option<(Self, Command)> {
+        let backend = Self::named(id)?;
+        Some((backend, backend.registration().1?))
     }
     pub(crate) fn named(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|backend| backend.id() == id)

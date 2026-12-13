@@ -1952,8 +1952,8 @@ fn execute(
     if !attempt.review_only {
         let advisory = publish_workspace(attempt, &workspace, id, bridge).map_err(|e| {
             failed(&format!(
-                "{} could not be published: {e} The previous checkpoint is unchanged.",
-                outputs(attempt.backend)
+                "{} outputs could not be published: {e} The previous checkpoint is unchanged.",
+                attempt.backend.agent().name()
             ))
         })?;
         if let Some(advisory) = advisory {
@@ -2030,18 +2030,6 @@ fn accounts(bridge: Option<(&Store, &str)>) -> std::io::Result<crate::accounts::
         None => crate::providers::accounts::read(),
     }
 }
-/// What a failed publication calls the turn's files. Wording difference: Codex's
-/// predates the other backends (docs/CRATE-BOUNDARIES.md).
-fn outputs(backend: crate::backend::Backend) -> String {
-    match backend {
-        crate::backend::Backend::Codex => "Worker outputs".into(),
-        crate::backend::Backend::Local => "Local agent outputs".into(),
-        crate::backend::Backend::Claude | crate::backend::Backend::Grok | crate::backend::Backend::Antigravity => {
-            format!("{} outputs", backend.agent().name())
-        }
-    }
-}
-
 /// Exercise the real worker path without printing account information or model output.
 pub fn check(spawner: &Spawner) -> std::io::Result<()> {
     let id = format!(
