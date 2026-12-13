@@ -15,6 +15,6 @@ fn windows_are_bounded_and_stale_cursors_return_to_latest() {
     assert_eq!(following(25, Some(19), 10), 20..25);
     assert_eq!(following(25, Some(24), 10), 25..25, "past the end is empty");
     assert_eq!(following(25, Some(usize::MAX), 10), 25..25);
-    let html = controls("/?view=runs", Some("r &x"), None);
-    assert!(html.contains("view=runs&amp;newer=r+%26x"));
+    let html = controls("/bots/history?expand=1", Some("r &x"), None);
+    assert!(html.contains("expand=1&amp;newer=r+%26x"));
 }

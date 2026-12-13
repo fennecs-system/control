@@ -994,20 +994,9 @@ pub(crate) fn handle_with(
 ) -> Option<crate::server::routes::Response> {
     use crate::server::routes::Response;
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if method == "GET" && path == "/" && crate::fields(query).get("view").is_some_and(|v| v == "evolution") {
-        return Some(Response::built(
-            "303 See Other",
-            "text/plain",
-            b"",
-            "Location: /dms?improve=1\r\n",
-            control_http::Policy::Embedded,
-        ));
-    }
     if path == crate::history_view::PATH && method == "GET" {
-        // Older history URLs redirect here (`url_names::history`). The client
-        // loads a DM's turns when its row opens. The server serves this and
-        // the turns before taking the lock; a caller holding state gets the
-        // same bytes.
+        // The server serves history and turns before taking the lock.
+        // A caller holding state gets the same bytes.
         let filter = crate::history_view::Filter::from(&crate::fields(query));
         return Some(
             crate::history_view::HISTORY

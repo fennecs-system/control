@@ -20,8 +20,7 @@ pub(crate) mod tree;
 pub(crate) mod turn;
 pub use recall::Tools;
 pub use surgery::{Edits, Op, edit, regenerate};
-/// The Memory Tree page for a DM (its earlier `compaction` address redirects
-/// here; see `url_names`).
+/// The Memory Tree page for a DM.
 pub(crate) fn memory_url(chat: &str) -> String {
     format!("{}/memory", crate::url_names::dm(chat))
 }

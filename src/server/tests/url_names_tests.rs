@@ -1,6 +1,4 @@
-//! User-facing URL names through the whole request handler: current names
-//! serve, legacy names redirect permanently with their tail and query, and
-//! rendered pages only link to current names.
+//! Canonical links and retired paths through the whole request handler.
 use super::*;
 use crate::server::socket::handle;
 use std::{
@@ -73,108 +71,28 @@ fn fixture() -> (Store, String) {
 }
 
 #[test]
-fn legacy_urls_redirect_permanently_with_tail_and_query() {
+fn retired_paths_do_not_redirect_or_accept_writes() {
     let (state, id) = fixture();
-    for (method, old, new) in [
-        ("GET", format!("/chat/{id}"), format!("/dm/{id}")),
-        (
-            "GET",
-            format!("/chat/{id}/transcript?after=3"),
-            format!("/dm/{id}/transcript?after=3"),
-        ),
-        (
-            "GET",
-            format!("/chat/{id}/context?run=r-1&attempt=2"),
-            format!("/dm/{id}/context?run=r-1&attempt=2"),
-        ),
-        (
-            "GET",
-            format!("/chat/{id}/compaction/read?node=4"),
-            format!("/dm/{id}/compaction/read?node=4"),
-        ),
-        ("GET", format!("/chat/{id}/compaction"), format!("/dm/{id}/memory")),
-        (
-            "GET",
-            format!("/dm/{id}/compaction?block=0.2"),
-            format!("/dm/{id}/memory?block=0.2"),
-        ),
-        ("GET", "/chats?new=1".to_owned(), "/dms?new=1".to_owned()),
-        ("GET", "/chats".to_owned(), "/dms".to_owned()),
-        (
-            "GET",
-            "/lenses?id=engineering".to_owned(),
-            "/dna?id=engineering".to_owned(),
-        ),
-        ("GET", "/lenses/export".to_owned(), "/dna/export".to_owned()),
-        ("HEAD", "/lenses".to_owned(), "/dna".to_owned()),
-    ] {
-        let response = request(&state, method, &old, "");
-        assert_eq!(
-            status_and_location(&response),
-            ("301 Moved Permanently", Some(new.as_str())),
-            "{method} {old}"
-        );
+    for path in ["/chats", "/lenses", "/bots/history/runs", &format!("/chat/{id}")] {
+        let response = request(&state, "GET", path, "");
+        assert_eq!(status_and_location(&response), ("404 Not Found", None), "{path}");
     }
-    for (old, new) in [
-        (format!("/chat/{id}/messages"), format!("/dm/{id}/messages")),
-        (format!("/chat/{id}/project"), format!("/dm/{id}/project")),
-        (format!("/chat/{id}/lenses"), format!("/dm/{id}/lenses")),
-        ("/chats".to_owned(), "/dms".to_owned()),
-        ("/chat".to_owned(), "/dms".to_owned()),
-        ("/lenses/save?from=form".to_owned(), "/dna/save?from=form".to_owned()),
-    ] {
-        let response = request(&state, "POST", &old, "message=hello");
-        assert_eq!(
-            status_and_location(&response),
-            ("308 Permanent Redirect", Some(new.as_str())),
-            "POST {old}"
-        );
+    for path in ["/chat", "/lenses/save", "/unknown", &format!("/chat/{id}/messages")] {
+        let response = request(&state, "POST", path, "message=hello");
+        assert_eq!(status_and_location(&response), ("404 Not Found", None), "{path}");
     }
-    // Earlier history pages open the one History page with an equivalent filter.
-    for (old, new) in [
-        ("/chats/history".to_owned(), "/bots/history".to_owned()),
-        (
-            format!("/chats/history?older={id}&x=1"),
-            format!("/bots/history?older={id}"),
-        ),
-        ("/bots/history/runs".to_owned(), "/bots/history?expand=1".to_owned()),
-        (
-            "/bots/history/runs?older=r-1".to_owned(),
-            "/bots/history?expand=1".to_owned(),
-        ),
-    ] {
-        let response = request(&state, "GET", &old, "");
-        assert_eq!(
-            status_and_location(&response),
-            ("301 Moved Permanently", Some(new.as_str())),
-            "GET {old}"
-        );
-    }
-    assert_eq!(
-        status_and_location(&request(&state, "GET", "/?view=runs", "")).1,
-        Some("/bots/history?expand=1")
-    );
-    // The old gene-library view goes to its page.
-    assert_eq!(
-        status_and_location(&request(&state, "GET", "/?view=lenses", "")).1,
-        Some("/dna")
-    );
 }
 
 #[test]
-fn root_lands_on_a_new_dm_and_the_retired_overview_on_usage() {
+fn root_lands_on_a_new_dm_and_retired_queries_do_not_redirect() {
     let (state, _) = fixture();
-    for (target, expected) in [
-        ("/", "/dms?new=1"),
-        ("/?view=hub", "/?view=monitor"),
-        ("/?view=overview", "/?view=monitor"),
-    ] {
+    for target in ["/", "/?lens=research"] {
         let response = request(&state, "GET", target, "");
-        assert_eq!(
-            status_and_location(&response),
-            ("303 See Other", Some(expected)),
-            "{target}: {response}"
-        );
+        assert_eq!(status_and_location(&response), ("303 See Other", Some("/dms?new=1")));
+    }
+    for view in ["session", "evolution", "hub", "overview", "runs", "lenses"] {
+        let response = request(&state, "GET", &format!("/?view={view}&channel=..%2Ftools%0D%0A"), "");
+        assert_eq!(status_and_location(&response).1, None, "{view}");
     }
 }
 #[test]
@@ -211,8 +129,9 @@ fn current_names_serve_and_pages_link_only_to_current_names() {
         );
         for link in links {
             let path = link.split(['?', '#']).next().unwrap();
-            assert_eq!(url_names::renamed(path), None, "{page} links to legacy {link}");
-            assert!(url_names::history(path, "").is_none(), "{page} links to legacy {link}");
+            let root = path.split('/').nth(1).unwrap_or_default();
+            assert!(!matches!(root, "chat" | "chats" | "lenses"), "{page} links to {link}");
+            assert_ne!(path, "/bots/history/runs");
         }
     }
     let dm = request(&state, "GET", &format!("/dm/{id}"), "");

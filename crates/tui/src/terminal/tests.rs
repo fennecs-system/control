@@ -177,7 +177,7 @@ fn folder_prompt_stays_at_the_live_tail_and_tracks_replaced_requests() {
         detail: json!({
             "project":{"request":"p-current","path":"/node/current","name":"current","pending":true,"grant":"previous-grant","message_index":2,"mounts":[{"name":"approved","message_index":0}]},
             "messages":[
-                {"text":"/open /node/approved","reply":"Review and approve folder access: /chat/c-fixture/project"},
+                {"text":"/open /node/approved","reply":"Review and approve folder access: /dm/c-fixture/project"},
                 {"text":"/open /node/replaced","reply":"Review and approve folder access: /dm/c-fixture/project"},
                 {"text":"/open /node/current","reply":"Review and approve folder access: /dm/c-fixture/project"},
                 {"text":"A later message","reply":"Latest response"},
@@ -196,7 +196,7 @@ fn folder_prompt_stays_at_the_live_tail_and_tracks_replaced_requests() {
         transcript.find("Latest response").unwrap()
             < transcript.find("Folder access requested · /node/current").unwrap()
     );
-    assert!(!transcript.contains("/dm/c-fixture/project") && !transcript.contains("/chat/c-fixture/project"));
+    assert!(!transcript.contains("/dm/c-fixture/project"));
     app.detail["project"]["pending"] = json!(false);
     assert!(!app.transcript().to_string().contains("/trust"));
 }
@@ -1986,7 +1986,7 @@ fn live_room_tools_connect_worker_chat_and_ui() {
     let room_page = format!("/?view=rooms&channel={thread}");
     for (path, expected) in [
         (room_page.as_str(), "ROOM_CEDAR"),
-        ("/?view=lenses", "Context and tool"),
+        ("/dna", "Context and tool"),
         ("/?view=editor", "Scratchpad"),
     ] {
         let page = hive

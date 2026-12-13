@@ -39,38 +39,6 @@ fn socket_writes_release_state_even_when_the_client_stalls_or_disconnects() {
 }
 
 #[test]
-fn legacy_session_view_redirects_to_the_canonical_chat_page() {
-    let mut state = State::default();
-    let id = chat::create(&mut state);
-    let location = |query: &str| legacy_session_location(&state, &fields(query));
-    assert_eq!(
-        location(&format!("view=session&channel={id}")),
-        Some(format!("/dm/{id}"))
-    );
-    assert_eq!(location("view=session&channel=c-missing").as_deref(), Some("/dms"));
-    assert_eq!(
-        location("view=session&channel=..%2F..%2Ftools%0D%0ASet-Cookie%3A%20x").as_deref(),
-        Some("/dms")
-    );
-    assert_eq!(location("view=session").as_deref(), Some("/dms"));
-    assert_eq!(
-        location(&format!("view=runs&channel={id}")).as_deref(),
-        Some("/bots/history?expand=1"),
-        "run history is Bots / History with turns listed"
-    );
-    assert_eq!(location(&format!("view=agents&channel={id}")), None);
-    assert_eq!(
-        location("view=lenses").as_deref(),
-        Some("/dna"),
-        "the gene library is the DNA page"
-    );
-    assert_eq!(
-        location("").as_deref(),
-        Some("/dms?new=1"),
-        "the landing view is a new DM"
-    );
-}
-#[test]
 fn public_root_never_reflects_query_html_and_bodies_need_a_valid_length() {
     let state = State::default();
     for view in INTERNAL_VIEWS {
@@ -127,14 +95,7 @@ fn encoded_maximum_chat_messages_fit_their_transport_limits() {
         "%F0%9F%A6%8A".repeat(control_context::limits::CHAT_MESSAGE_CHARS)
     );
     assert_eq!(fields(&form)["message"], text);
-    // Legacy names are admitted like their new names so their 308 can carry the body.
-    for target in [
-        "/dms",
-        "/dms?new=1",
-        "/dm/c-test/messages",
-        "/chats",
-        "/chat/c-test/messages",
-    ] {
+    for target in ["/dms", "/dms?new=1", "/dm/c-test/messages"] {
         assert!(form.len() < body_limit(target));
     }
     let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_chat_send","arguments":{"id":"c-test","message":text}}}).to_string();
@@ -144,7 +105,7 @@ fn encoded_maximum_chat_messages_fit_their_transport_limits() {
     assert_eq!(body_limit("/knowledge/save"), 512 * 1024);
     assert_eq!(body_limit("/save"), 512 * 1024);
     assert_eq!(body_limit("/dna/save"), 512 * 1024);
-    assert_eq!(body_limit("/lenses/save"), 512 * 1024);
+    assert_eq!(body_limit("/lenses/save"), 32768);
     assert_eq!(body_limit("/dm/invalid/path/messages"), 32768);
 }
 #[test]
@@ -153,7 +114,7 @@ fn only_the_bots_page_loads_the_client_for_its_canvas() {
     let (page, policy) = public_page(&state, &fields("view=agents"), "none");
     assert_eq!(policy, control_http::Policy::Client);
     assert_eq!(page.matches("/tool-window/chat-bootstrap.js").count(), 1);
-    for query in ["", "view=hub", "view=rooms"] {
+    for query in ["", "view=monitor", "view=rooms"] {
         let (page, policy) = public_page(&state, &fields(query), "none");
         assert_eq!(policy, control_http::Policy::Page, "{query}");
         assert!(!page.contains("<script"), "{query}");

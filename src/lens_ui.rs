@@ -46,11 +46,9 @@ pub fn return_to(value: &str) -> &str {
     }
     if value == "/"
         || value == "/dms"
-        || value == "/chats"
         || value == "/knowledge"
         || value.starts_with("/knowledge?")
         || value.starts_with("/?")
-        // A form rendered before the rename may still name `/chat/ID`; its redirect follows.
         || crate::url_names::dm_route(value).is_some_and(crate::chat::valid_id)
     {
         value

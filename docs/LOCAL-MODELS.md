@@ -311,8 +311,7 @@ applies.
 
 ### Inspect and recall
 
-**Memory Tree** in a DM (`/dm/ID/memory`; the older `/dm/ID/compaction` and
-`/chat/ID/compaction` redirect there), or `/compact` in the TUI, shows the history the next turn
+**Memory Tree** in a DM (`/dm/ID/memory`), or `/compact` in the TUI, shows the history the next turn
 starts from as a diagram: older ranges folded into aligned summary blocks
 (level L covers 2^L entries) above the journal positions they cover, and the
 newest entries verbatim. Each block's tooltip gives its range, level, token
