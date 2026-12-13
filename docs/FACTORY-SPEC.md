@@ -126,9 +126,24 @@ control gate decide factory PROPOSAL_ID allow
 control gate decide factory PROPOSAL_ID deny
 ```
 
+## Choosing the context lifetime
+
+For independent reviews or coding assignments, submit a workflow with a
+`Turn` node using `control program submit FILE`. Each dispatch creates a new
+chat with an empty workspace reference. Pass the patch, repository reference
+or other task data explicitly in the prompt and input ports. The role names
+the work and does not grant access. A retry of an existing run is still the
+same task. A cache hit can return a prior result without creating a turn.
+
+A scheduled bot in a Factory blueprint keeps one chat across wakes. Its
+assignment, working notes, workspace and selected progress or failure evidence
+can carry forward. Routine wake chatter is omitted from the task view.
+Use this for ongoing coordination. For an independent reviewer, send only the
+current task to a fresh workflow turn. Retained chat records remain on the node.
+
 ## Repo / directory bundle layout
 
-A git repository or folder can keep lambda source files and Tier A policies as regular files alongside `factory.json` (or `control-factory.json`):
+Clone a remote repository first. `control apply` takes a local path. A git repository or folder can keep lambda source files and Tier A policies as regular files alongside `factory.json` (or `control-factory.json`):
 
 ```text
 my-factory/
