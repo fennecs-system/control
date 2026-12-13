@@ -334,7 +334,9 @@ fn session_definitions() -> Vec<Value> {
                     }
                 }
             },
+            factory_export_definition(),
             factory_apply_definition(),
+            factory_destroy_definition(),
             {
                 "name": "control_requests_list",
                 "description": concat!(
@@ -468,6 +470,20 @@ fn session_definitions() -> Vec<Value> {
         .unwrap()
         .clone()
 }
+fn factory_export_definition() -> Value {
+    json!({
+        "name": "control_factory_export",
+        "description": concat!(
+            "Export the live node's declarative factory resources (named lambdas, Tier A policy/policy_bounds, ",
+            "node hook defaults, custom/referenced rooms, and scheduled bots) as a round-trippable ",
+            "control-factory/v1 blueprint JSON object. Vault secret values are never exported."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {}
+        }
+    })
+}
 fn factory_apply_definition() -> Value {
     json!({
         "name": "control_factory_apply",
@@ -475,7 +491,38 @@ fn factory_apply_definition() -> Value {
             "Plan or idempotently apply a declarative factory blueprint of named lambdas (including allowed_origins ",
             "and operator-only secret_headers), Tier A policy/policy_bounds, node hook defaults, rooms, and ",
             "scheduled bots (every_minutes or daily_at, window_start/window_end, model, pre_turn/post_turn, ",
-            "priority, surface_threshold). Pass dry_run=true to preview."
+            "priority, surface_threshold). Pass dry_run=true to preview and prune=true to remove unlisted ",
+            "factory resources."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dry_run": {"type": "boolean", "default": false},
+                "prune": {"type": "boolean", "default": false},
+                "blueprint": {
+                    "type": "object",
+                    "properties": {
+                        "lambdas": {"type": "array", "items": {"type": "object"}},
+                        "policy": {"type": "object"},
+                        "policy_bounds": {"type": "object"},
+                        "defaults": {"type": "object"},
+                        "rooms": {"type": "array", "items": {"type": "object"}},
+                        "bots": {"type": "array", "items": {"type": "object"}}
+                    }
+                }
+            },
+            "required": ["blueprint"]
+        }
+    })
+}
+fn factory_destroy_definition() -> Value {
+    json!({
+        "name": "control_factory_destroy",
+        "description": concat!(
+            "Plan or atomically tear down the factory resources declared in a control-factory/v1 blueprint ",
+            "(stops and unschedules declared bots, clears matching hook defaults and Tier A policy, and deletes ",
+            "declared named lambdas when unreferenced elsewhere; rooms are append-only and retained). Pass ",
+            "dry_run=true to preview."
         ),
         "inputSchema": {
             "type": "object",

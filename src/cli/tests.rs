@@ -622,3 +622,48 @@ fn github_issues_cli_parsers_map_to_control_github_read() {
     assert!(parse_github_issue_command(&words(&["0"])).is_err());
     assert!(parse_github_issue_command(&words(&["503", "--page", "2"])).is_err());
 }
+
+#[test]
+fn factory_and_apply_cli_parsers_support_bundles_prune_export_and_destroy() {
+    assert_eq!(
+        parse_apply_command(&words(&["./my-factory"])).unwrap(),
+        ("./my-factory", false, false)
+    );
+    assert_eq!(
+        parse_apply_command(&words(&["./my-factory", "--dry-run", "--prune"])).unwrap(),
+        ("./my-factory", true, true)
+    );
+    assert!(parse_apply_command(&words(&[])).is_err());
+
+    assert_eq!(
+        parse_factory_command(&words(&["export"])).unwrap(),
+        FactoryCommand::Export { out: None, dir: None }
+    );
+    assert_eq!(
+        parse_factory_command(&words(&["export", "--dir", "./out"])).unwrap(),
+        FactoryCommand::Export {
+            out: None,
+            dir: Some("./out")
+        }
+    );
+    assert_eq!(
+        parse_factory_command(&words(&["export", "--out", "factory.json"])).unwrap(),
+        FactoryCommand::Export {
+            out: Some("factory.json"),
+            dir: None
+        }
+    );
+    assert!(parse_factory_command(&words(&["export", "--out", "a.json", "--dir", "./b"])).is_err());
+    assert_eq!(
+        parse_factory_command(&words(&["destroy", "./my-factory", "--dry-run"])).unwrap(),
+        FactoryCommand::Destroy {
+            path: "./my-factory",
+            dry_run: true
+        }
+    );
+    assert_eq!(
+        parse_factory_command(&words(&["graph", "--search", "news"])).unwrap(),
+        FactoryCommand::Graph { search: Some("news") }
+    );
+    assert!(parse_factory_command(&words(&["destroy"])).is_err());
+}

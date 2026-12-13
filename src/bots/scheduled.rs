@@ -430,6 +430,42 @@ impl Task {
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+    pub(crate) fn objective(&self) -> &str {
+        &self.objective
+    }
+    pub(crate) fn context(&self) -> &str {
+        &self.context
+    }
+    pub(crate) fn genes(&self) -> &[String] {
+        &self.genes
+    }
+    pub(crate) fn priority(&self) -> Priority {
+        self.priority
+    }
+    pub(crate) fn surface_threshold(&self) -> u8 {
+        self.surface_threshold
+    }
+    pub(crate) fn schedule_fields(&self) -> (Option<u64>, Option<String>, Option<i16>) {
+        match self.schedule {
+            Schedule::EveryMinutes(minutes) => (
+                Some(minutes),
+                None,
+                self.window.map(|w| w.utc_offset_minutes).filter(|offset| *offset != 0),
+            ),
+            Schedule::DailyAt {
+                hour,
+                minute,
+                utc_offset_minutes,
+            } => (
+                None,
+                Some(format!("{hour:02}:{minute:02}")),
+                (utc_offset_minutes != 0).then_some(utc_offset_minutes),
+            ),
+        }
+    }
     pub(super) fn schedule(&self) -> Schedule {
         self.schedule
     }
