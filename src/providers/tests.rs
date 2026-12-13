@@ -83,11 +83,7 @@ fn fresh_claude_setup_selects_sonnet_and_reruns_preserve_the_library() {
     initialize_in(&directory, Backend::Claude).unwrap();
     let path = directory.join("model.json");
     let original = std::fs::read(&path).unwrap();
-    let settings = migrate(
-        serde_json::from_slice(&original).unwrap(),
-        &[Backend::Codex, Backend::Claude],
-    )
-    .unwrap();
+    let settings = parse_settings(&original).unwrap();
     assert_eq!(settings.backend, Backend::Claude);
     assert_eq!(settings.model, "sonnet");
     assert_eq!(
@@ -112,18 +108,15 @@ fn fresh_claude_setup_selects_sonnet_and_reruns_preserve_the_library() {
 #[test]
 fn sole_configured_model_is_selected_without_an_explicit_default() {
     use crate::backend::Backend;
-    let settings = migrate(
-        serde_json::from_str(r#"{"models":[{"backend":"claude","model":"sonnet"}]}"#).unwrap(),
-        &[Backend::Codex, Backend::Claude],
-    )
-    .unwrap();
+    let library = br#"{"models":[{"backend":"claude","model":"sonnet"}]}"#;
+    let settings = parse_settings(library).unwrap();
     assert_eq!(settings.backend, Backend::Claude);
     assert_eq!(settings.model, "sonnet");
     assert_eq!(settings.models.len(), 1);
     let ambiguous = r#"{"models":[{"backend":"claude","model":"sonnet"},{"backend":"claude","model":"opus"}]}"#;
-    assert!(migrate(serde_json::from_str(ambiguous).unwrap(), &[]).is_err());
+    assert!(parse_settings(ambiguous.as_bytes()).is_err());
     let explicit_wrong = r#"{"models":[{"backend":"claude","model":"sonnet"}],"backend":"codex","model":"custom"}"#;
-    assert!(migrate(serde_json::from_str(explicit_wrong).unwrap(), &[]).is_err());
+    assert!(parse_settings(explicit_wrong.as_bytes()).is_err());
 }
 #[test]
 fn one_add_form_offers_every_hosted_backend_with_its_default_as_an_example() {
@@ -214,27 +207,22 @@ fn init_options_are_explicit_and_reject_invalid_or_repeated_flags() {
     }
 }
 #[test]
-fn legacy_selection_migrates_and_saved_libraries_roundtrip_without_reseeding() {
+fn hosted_defaults_require_a_library_and_round_trip_without_reseeding() {
     use crate::backend::Backend;
-    let old: Settings = serde_json::from_str(r#"{"model":"custom-codex"}"#).unwrap();
-    let mut settings = migrate(old, &[Backend::Codex, Backend::Claude]).unwrap();
-    assert_eq!(settings.backend, Backend::Codex);
-    assert_eq!(settings.model, "custom-codex");
-    assert_eq!(settings.models.len(), 2);
-    settings.models[1].model = "custom-claude".into();
-    let reloaded = migrate(
-        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap(),
-        &[Backend::Codex, Backend::Claude],
-    )
-    .unwrap();
-    assert_eq!(reloaded.models, settings.models);
-    let invalid = Settings {
-        backend: Backend::Claude,
-        model: "not-in-list".into(),
-        models: settings.models,
+    assert!(parse_settings(br#"{"model":"custom-codex"}"#).is_err());
+    let settings = Settings {
+        backend: Backend::Codex,
+        model: "custom-codex".into(),
+        models: vec![
+            Model::captured(Backend::Codex, "custom-codex".into()),
+            Model::captured(Backend::Claude, "custom-claude".into()),
+        ],
         ..Default::default()
     };
-    assert!(migrate(invalid, &[]).is_err());
+    let reloaded = parse_settings(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(reloaded.models, settings.models);
+    assert_eq!(reloaded.backend, settings.backend);
+    assert_eq!(reloaded.model, settings.model);
 }
 #[test]
 fn adding_selecting_and_editing_keep_the_library_and_selection_separate() {
@@ -636,7 +624,7 @@ fn agent_models_group_hosted_and_local_and_summary_only_entries_sit_apart() {
     );
     assert!(row(&Page::of(&state.runtime).render(), "qwen-agent").contains("class='model-default'>New chats"));
     // The saved settings load back: a local default is checked against its endpoint.
-    let settings = migrate(serde_json::from_slice(&saved).unwrap(), &[]).unwrap();
+    let settings = parse_settings(&saved).unwrap();
     assert!(local_default(
         &settings.text_models,
         &Model::captured(settings.backend, settings.model.clone())
