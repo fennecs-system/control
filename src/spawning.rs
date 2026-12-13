@@ -290,7 +290,7 @@ pub fn request_with(
     generation: &str,
     nonce: &str,
     mut input: Input,
-    mut save: impl crate::store::Save,
+    save: impl crate::store::Save,
 ) -> Result<Value, std::borrow::Cow<'static, str>> {
     if input.objectives.is_empty()
         || input
@@ -467,13 +467,6 @@ pub fn request_with(
     // Children join the team room: this chat's link, else its lead's.
     let room = crate::rooms::team_room(state, &parent.id);
     let design = parent.design_context.clone();
-    let before = (state.chats.len(), state.runtime.runs.len());
-    let previous_notice = state.runtime.notice.clone();
-    // A persona's wake behaviours file bot requests; a refused batch files none.
-    let previous_bots = bundle
-        .as_ref()
-        .filter(|b| !b.behaviours.is_empty())
-        .map(|_| state.bots.clone());
     let seed = Seed {
         resource_grants: if judge {
             Vec::new()
@@ -493,44 +486,25 @@ pub fn request_with(
         design,
         persona: bundle.map(Box::new),
     };
-    let result = (|| {
-        let batch = Batch {
-            generation: generation.into(),
-            nonce: nonce.into(),
-            input,
-            children: Vec::new(),
-            seed: Some(seed),
-            cancelled: false,
-            notify: true,
-            completions: Vec::new(),
-        };
-        state.runtime.runs[index].spawns.push(batch);
-        let batch_index = state.runtime.runs[index].spawns.len() - 1;
-        let effects = match materialize(state, index, batch_index, crate::store::legacy_tx()) {
-            Ok(effects) => effects,
-            Err(message) => {
-                state.runtime.runs[index].spawns.pop();
-                return Err(message);
-            }
-        };
-        if save.save_then(state, effects).is_err() {
-            state.runtime.runs[index].spawns.pop();
-            return Err("Could not persist spawned agents; no child was admitted.");
-        }
-        let batch = &state.runtime.runs[index].spawns[batch_index];
-        let mut value = batch.summary(state);
-        value["batch"] = json!(batch.id(id));
-        Ok(value)
-    })();
-    if result.is_err() {
-        state.chats.truncate(before.0);
-        state.runtime.runs.truncate(before.1);
-        state.runtime.notice = previous_notice;
-        if let Some(bots) = previous_bots {
-            state.bots = bots;
-        }
+    let batch_index = state.runtime.runs[index].spawns.len();
+    state.runtime.runs[index].spawns.push(Batch {
+        generation: generation.into(),
+        nonce: nonce.into(),
+        input,
+        children: Vec::new(),
+        seed: Some(seed),
+        cancelled: false,
+        notify: true,
+        completions: Vec::new(),
+    });
+    if let Err(message) = admit_batch(state, index, batch_index, save) {
+        state.runtime.runs[index].spawns.pop();
+        return Err(message.into());
     }
-    result.map_err(Into::into)
+    let batch = &state.runtime.runs[index].spawns[batch_index];
+    let mut value = batch.summary(state);
+    value["batch"] = json!(batch.id(id));
+    Ok(value)
 }
 
 /// Queues the batch's pending children; returns the wake to release once
@@ -754,75 +728,78 @@ fn cancel_owned(state: &mut State, index: usize, batch_index: usize, selected: &
     state.runtime.runs[index].spawns[batch_index].cancelled = true;
 }
 
-fn transact_batch(
+fn admit_batch(
     state: &mut State,
     index: usize,
     batch_index: usize,
-    cancel: bool,
     mut save: impl crate::store::Save,
 ) -> Result<(), &'static str> {
+    let batch = &state.runtime.runs[index].spawns[batch_index];
+    let children = batch.children.len();
     let sizes = (state.runtime.runs.len(), state.chats.len());
-    let children = state.runtime.runs[index].spawns[batch_index].children.len();
-    let cancelled = state.runtime.runs[index].spawns[batch_index].cancelled;
     let notice = state.runtime.notice.clone();
-    let ids = if cancel {
-        owned_ids(state, index, batch_index)
-    } else {
-        std::collections::HashSet::new()
-    };
-    let flags = if cancel {
-        state
-            .runtime
-            .runs
-            .iter()
-            .enumerate()
-            .filter(|(_, run)| ids.contains(run.id().as_str()))
-            .flat_map(|(run_index, run)| {
-                run.spawns
-                    .iter()
-                    .enumerate()
-                    .map(move |(batch_index, batch)| (run_index, batch_index, batch.cancelled))
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let statuses =
-        cancel.then(|| runtime::RunStatusCheckpoint::capture(&state.runtime, |run| ids.contains(run.id().as_str())));
-    let result = if cancel {
-        cancel_owned(state, index, batch_index, &ids);
-        Ok(Effects::none())
-    } else {
-        materialize(state, index, batch_index, crate::store::legacy_tx())
-    };
-    let saved = match result {
-        Ok(effects) => save
-            .save_then(state, effects)
-            .map_err(|_| "Could not persist spawn backlog transition; no work dispatched."),
-        Err(message) => Err(message),
-    };
-    if let Err(message) = saved {
+    // Persona approvals also bump the requesting chat, including on later backlog passes.
+    let approvals = batch.seed.as_ref().and_then(|seed| {
+        seed.persona.as_ref().filter(|p| !p.behaviours.is_empty())?;
+        let parent = state.chats.iter().position(|chat| chat.id == seed.parent_chat)?;
+        Some((state.bots.clone(), parent, state.chats[parent].revision))
+    });
+    let tx = Tx::at(crate::ids::stamp());
+    let result = materialize(state, index, batch_index, tx).and_then(|effects| {
+        save.save_then(state, effects)
+            .map_err(|_| "Could not persist spawned agents; no child was admitted.")
+    });
+    if result.is_err() {
         state.runtime.runs.truncate(sizes.0);
         state.chats.truncate(sizes.1);
         state.runtime.runs[index].spawns[batch_index]
             .children
             .truncate(children);
-        state.runtime.runs[index].spawns[batch_index].cancelled = cancelled;
+        state.runtime.notice = notice;
+        if let Some((bots, parent, revision)) = approvals {
+            state.bots = bots;
+            state.chats[parent].revision = revision;
+        }
+    }
+    result
+}
+
+fn cancel_batch(
+    state: &mut State,
+    index: usize,
+    batch_index: usize,
+    mut save: impl crate::store::Save,
+) -> Result<(), &'static str> {
+    let ids = owned_ids(state, index, batch_index);
+    let flags = state
+        .runtime
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(_, run)| ids.contains(run.id().as_str()))
+        .flat_map(|(run_index, run)| {
+            run.spawns
+                .iter()
+                .enumerate()
+                .map(move |(batch_index, batch)| (run_index, batch_index, batch.cancelled))
+        })
+        .collect::<Vec<_>>();
+    let statuses = runtime::RunStatusCheckpoint::capture(&state.runtime, |run| ids.contains(run.id().as_str()));
+    cancel_owned(state, index, batch_index, &ids);
+    if save.save(state).is_err() {
+        state.runtime.runs[index].spawns[batch_index].cancelled = false;
         for (run_index, batch_index, cancelled) in flags {
             state.runtime.runs[run_index].spawns[batch_index].cancelled = cancelled;
         }
-        if let Some(statuses) = statuses {
-            statuses.restore(&mut state.runtime);
-        }
-        state.runtime.notice = notice;
-        return Err(message);
+        statuses.restore(&mut state.runtime);
+        return Err("Could not persist spawn backlog transition; no work dispatched.");
     }
     Ok(())
 }
 
 /// Called at the existing dispatch boundary; queue capacity and model slots stay
 /// separate. One bounded batch transaction per pass, with no external effects.
-pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
+pub fn reconcile(state: &mut State, save: impl crate::store::Save) -> Result<(), &'static str> {
     // Most retained runs never spawned: find the parents in one pass and let
     // both stages walk only those.
     let parents = parents(&state.runtime.runs);
@@ -842,10 +819,10 @@ pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Res
             }
         })
     });
-    if let Some((index, batch_index, cancel)) = candidate {
-        transact_batch(state, index, batch_index, cancel, save)
-    } else {
-        completions::reconcile(state, &parents, save)
+    match candidate {
+        Some((index, batch, true)) => cancel_batch(state, index, batch, save),
+        Some((index, batch, false)) => admit_batch(state, index, batch, save),
+        None => completions::reconcile(state, &parents, save),
     }
 }
 
@@ -909,7 +886,7 @@ pub fn manage(
     match name {
         "control_agent_spawn_cancel" => {
             if !state.runtime.runs[index].spawns[batch_index].cancelled {
-                transact_batch(state, index, batch_index, true, save)?;
+                cancel_batch(state, index, batch_index, save)?;
             }
         }
         "control_agent_spawn_status" => {}
