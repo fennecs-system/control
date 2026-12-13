@@ -32,7 +32,8 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Allow both release binaries to link on a cold cache.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
