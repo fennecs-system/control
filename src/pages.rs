@@ -538,7 +538,7 @@ pub(crate) fn legacy_session_location(state: &State, query: &HashMap<String, Str
     };
     match view.as_str() {
         "hub" | "overview" => Some("/?view=monitor".to_owned()),
-        "runs" => url_names::history("/bots/history/runs", ""),
+        "runs" => Some("/bots/history?expand=1".to_owned()),
         "lenses" => Some("/dna".to_owned()),
         "personas" => Some("/personas".to_owned()),
         "secrets" => Some("/secrets".to_owned()),

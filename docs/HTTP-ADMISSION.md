@@ -21,8 +21,7 @@ Admitted requests have:
 - a 64 KiB header limit;
 - per-route body limits: 512 KiB for `/save`, `/dna/save` and
   `/knowledge/save`; 256 KiB for `/dms`, `/mcp` and DM messages; 32 KiB
-  otherwise. Legacy paths (`/lenses/save`, `/chats`, `/chat/ID/messages`) get
-  their new name's limit before being answered with a 308 redirect.
+  otherwise. Unknown POST paths return 404 without saving changes.
 
 Reads check for shutdown between chunks, so a client trickling bytes cannot delay
 cancellation. Live updates send a heartbeat every 15 seconds and stop on

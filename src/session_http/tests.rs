@@ -167,19 +167,13 @@ fn fifteen_turn_conversations_workload() {
     );
 }
 #[test]
-fn memory_tree_has_one_address_and_the_old_ones_are_renamed() {
+fn memory_tree_has_one_address() {
     let mut state = crate::State::default();
     let id = crate::chat::create(&mut state);
     let get = |state: &mut crate::State, path: &str| {
         let response = handle(state, "GET", path, "none", "", &[]).unwrap().into_bytes();
         String::from_utf8(response).unwrap()
     };
-    for old in [format!("/chat/{id}/compaction"), format!("/dm/{id}/compaction")] {
-        assert_eq!(
-            crate::url_names::renamed(&old),
-            Some(crate::compaction::memory_url(&id))
-        );
-    }
     assert_eq!(crate::compaction::memory_url(&id), format!("/dm/{id}/memory"));
     let page = get(&mut state, &crate::compaction::memory_url(&id));
     assert!(page.starts_with("HTTP/1.1 200 OK"));
@@ -1269,8 +1263,7 @@ fn browser_fixture(case: BrowserCase) {
             .unwrap()
             .len()
     };
-    // "Show turns", where the old run history redirects (the fixture server
-    // does not redirect; `url_names` tests cover that), lists every DM's turns.
+    // "Show turns" lists every DM's turns.
     b.post("/url", json!({"url":format!("{server}/bots/history?expand=1")}));
     b.wait("History run 54");
     assert_eq!(

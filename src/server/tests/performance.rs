@@ -535,7 +535,6 @@ fn history_page() {
         let dm = state.chats[0].id.clone();
         let targets = [
             ("history_page", "/bots/history".to_owned()),
-            ("history_runs", "/bots/history/runs".to_owned()),
             ("history_failed", "/bots/history?status=failed".to_owned()),
             ("history_expand", "/bots/history?expand=1".to_owned()),
             ("history_search", "/bots/history?q=tunnel+9".to_owned()),

@@ -12,13 +12,10 @@ fields, tool names and APIs (`control.chat.lenses`, `control.lenses.*`) keep
 the `lens` name. Likewise a 1:1 conversation with an agent is shown as a **DM**
 (distinct from **Rooms**), while APIs stay `control.chat.*`.
 
-User-facing URLs follow the visible names: the library is at `/dna`, the DM
-list at `/dms` and a DM at `/dm/ID` (with sub-pages such as
-`/dm/ID/transcript`, `/dm/ID/project` and `/dm/ID/compaction`). The earlier
-`/lenses[/...]`, `/chats[/...]`, `/chat` and `/chat/ID[/...]` paths, and
-`/?view=lenses`, keep working: reads get a 301 and other methods a 308 to the
-new path with the same tail and query, so bookmarks, sent Discord links and
-forms rendered before the rename still work.
+The library is at `/dna`, the DM list at `/dms` and each DM at `/dm/ID`.
+Use `/dm/ID/transcript`, `/dm/ID/project` and `/dm/ID/memory` for its subpages.
+Update old bookmarks and clients that use `/lenses`, `/chat` or `/chats`.
+History lives at `/bots/history`. Append `?expand=1` to list turns.
 
 Use **DNA** to create and edit genes and to inspect their effective
 instructions. Select genes in a DM's gene picker, through `control.chat.lenses`,

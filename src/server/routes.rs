@@ -8,7 +8,7 @@ use crate::{
     permissions_page, personas, ports, posts, previews, projects, providers, public_page_with, rooms, services,
     session_http,
     store::{Stage, Staged, Store},
-    stylesheet, tools_http, url_names, web_access, web_assets,
+    stylesheet, tools_http, web_access, web_assets,
 };
 use control_effect::spawn::{Spawner, Start};
 use std::io::Write;
@@ -237,12 +237,8 @@ pub(crate) fn admit_with(request: &Request<'_>, access: &access::Access, policy:
     Admission::Body(length)
 }
 
-/// Limits follow the current path, so a legacy path redirected with its body
-/// (`/chat/ID/messages` → `/dm/ID/messages`) is admitted like its new name.
 pub(crate) fn body_limit(target: &str) -> usize {
     let path = target.split('?').next().unwrap_or(target);
-    let renamed = url_names::renamed(path);
-    let path = renamed.as_deref().unwrap_or(path);
     if path == "/secrets/value" {
         control_secrets::VALUE_LIMIT
     } else if path == "/secrets" {
@@ -339,18 +335,6 @@ pub(crate) fn respond(
     let Request { header, method, target } = *request;
     let sidebar = Sidebar::of(header);
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if let Some((status, location)) = url_names::redirect(method, path, query) {
-        let mut out = Vec::new();
-        let _ = control_http::respond(
-            &mut out,
-            status,
-            "text/plain",
-            b"",
-            &format!("Location: {location}\r\n"),
-            control_http::Policy::Page,
-        );
-        return Response::Built(out);
-    }
     // First, so a sealed render path (admitted without the cookie) reaches
     // only this route.
     if method == "GET"
@@ -674,7 +658,6 @@ pub(crate) fn respond(
             let f = fields(&String::from_utf8_lossy(body));
             let field = |key: &str| f.get(key).map(String::as_str).unwrap_or("");
             let location = match path {
-                // POST /chat and /improve are handled by session_http.
                 "/propose" => {
                     state.collective.propose_claim(
                         field("claim"),
@@ -709,7 +692,17 @@ pub(crate) fn respond(
                     rooms::claims::operator_action(state, &f);
                     "/?view=rooms"
                 }
-                _ => "/",
+                _ => {
+                    let _ = control_http::respond(
+                        stream,
+                        "404 Not Found",
+                        "text/plain",
+                        b"Not found",
+                        "",
+                        control_http::Policy::Page,
+                    );
+                    return;
+                }
             };
             let thread_location = (path == "/room-claim-release")
                 .then(|| f.get("channel"))

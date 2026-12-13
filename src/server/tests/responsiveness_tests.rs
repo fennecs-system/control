@@ -127,14 +127,7 @@ fn encoded_maximum_chat_messages_fit_their_transport_limits() {
         "%F0%9F%A6%8A".repeat(control_context::limits::CHAT_MESSAGE_CHARS)
     );
     assert_eq!(fields(&form)["message"], text);
-    // Legacy names are admitted like their new names so their 308 can carry the body.
-    for target in [
-        "/dms",
-        "/dms?new=1",
-        "/dm/c-test/messages",
-        "/chats",
-        "/chat/c-test/messages",
-    ] {
+    for target in ["/dms", "/dms?new=1", "/dm/c-test/messages"] {
         assert!(form.len() < body_limit(target));
     }
     let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"control_chat_send","arguments":{"id":"c-test","message":text}}}).to_string();
@@ -144,7 +137,7 @@ fn encoded_maximum_chat_messages_fit_their_transport_limits() {
     assert_eq!(body_limit("/knowledge/save"), 512 * 1024);
     assert_eq!(body_limit("/save"), 512 * 1024);
     assert_eq!(body_limit("/dna/save"), 512 * 1024);
-    assert_eq!(body_limit("/lenses/save"), 512 * 1024);
+    assert_eq!(body_limit("/lenses/save"), 32768);
     assert_eq!(body_limit("/dm/invalid/path/messages"), 32768);
 }
 #[test]
