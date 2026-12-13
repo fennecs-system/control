@@ -119,6 +119,9 @@ pub(crate) enum Access {
     },
     /// One public HTTP(S) origin approved for read-only web fetch.
     WebOrigin { origin: crate::web_access::Origin },
+    /// Explicit non-privileged host GPU device grant for container services
+    /// (canonical IDs such as `nvidia:0` or `drm:renderD128`).
+    Gpu { devices: Vec<String> },
 }
 impl Subject for Access {
     fn kind(&self) -> &'static str {
@@ -141,6 +144,7 @@ impl Subject for Access {
                 ..
             } => "Vault unlock (guarded)",
             Self::WebOrigin { .. } => "Web origin",
+            Self::Gpu { .. } => "GPU device",
         }
     }
     fn subject(&self) -> String {
@@ -166,6 +170,7 @@ impl Subject for Access {
             Self::VaultUnlock { secret: Some(name), .. } => name.clone(),
             Self::VaultUnlock { tier, secret: None, .. } => format!("{} tier", tier.label()),
             Self::WebOrigin { origin } => origin.as_str().to_owned(),
+            Self::Gpu { devices } => devices.join(", "),
         }
     }
     fn detail(&self) -> String {
@@ -186,6 +191,7 @@ impl Subject for Access {
             }
             Self::VaultUnlock { reason, .. } => bounded_detail(reason),
             Self::WebOrigin { .. } => "read-only web fetch".into(),
+            Self::Gpu { .. } => "non-privileged container GPU grant".into(),
         }
     }
     fn covered_by(&self, granted: &Self) -> bool {
@@ -198,6 +204,9 @@ impl Subject for Access {
                 },
             ) => file == has && allowed.permits(*mode),
             (Self::WebOrigin { origin: a }, Self::WebOrigin { origin: b }) => a == b,
+            (Self::Gpu { devices: want }, Self::Gpu { devices: granted }) => {
+                !want.is_empty() && want.iter().all(|device| granted.contains(device))
+            }
             // Local model deployments and vault unlock prompts are explicit
             // one-shot host actions: a prior approval never silently covers a
             // future request.
@@ -235,6 +244,10 @@ impl Access {
             Self::WebOrigin { origin } => GateResource::Grant {
                 capability: "web_origin:read".to_owned(),
                 target: origin.as_str().to_owned(),
+            },
+            Self::Gpu { devices } => GateResource::Grant {
+                capability: "service:gpu".to_owned(),
+                target: devices.join(","),
             },
         }
     }
@@ -336,6 +349,10 @@ pub(crate) enum Approved {
         chat: String,
         origin: crate::web_access::Origin,
     },
+    Gpu {
+        chat: String,
+        devices: Vec<String>,
+    },
 }
 
 /// `/grant allow ID` or `/grant deny ID`, typed (or pressed) by the operator
@@ -390,12 +407,17 @@ pub(crate) fn decide(
             chat: request.chat.0.clone(),
             origin: origin.clone(),
         },
+        (Decision::Allow, Access::Gpu { devices }) => Approved::Gpu {
+            chat: request.chat.0.clone(),
+            devices: devices.clone(),
+        },
         _ => Approved::None,
     };
     let reply = match (decision, &request.subject, &approved) {
         (Decision::Allow, _, Approved::LocalModel { .. }) => "Granted. Deploying local model in the background.",
         (Decision::Allow, _, Approved::VaultUnlock { .. }) => "Granted. Unlocking Standard vault tier...",
         (Decision::Allow, _, Approved::WebOrigin { .. }) => "Granted. Origin approved for read-only web fetch.",
+        (Decision::Allow, _, Approved::Gpu { .. }) => "Granted. GPU device access approved for this chat.",
         (
             Decision::Allow,
             Access::VaultUnlock {

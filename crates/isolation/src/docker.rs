@@ -107,6 +107,28 @@ fn arguments(mode: Mode, spec: &RunSpec) -> io::Result<Vec<String>> {
         .collect::<io::Result<Vec<_>>>()?;
     let seccomp = spec.seccomp.as_deref().map(path).transpose()?;
     let limits = &spec.limits;
+    let gpu_args = match &limits.gpu {
+        None => Vec::new(),
+        Some(grant) => {
+            grant.validate().map_err(io::Error::other)?;
+            match grant {
+                crate::GpuGrant::Nvidia { device_ids } => {
+                    // Docker parses `--gpus` as Go CSV: multiple devices require literal
+                    // CSV quoting (`"device=0,1"`) so the comma stays inside the `device` field.
+                    let value = if device_ids.len() == 1 {
+                        format!("device={}", device_ids[0])
+                    } else {
+                        format!("\"device={}\"", device_ids.join(","))
+                    };
+                    pair("--gpus", &value)
+                }
+                crate::GpuGrant::DrmRender { render_nodes } => render_nodes
+                    .iter()
+                    .flat_map(|n| pair("--device", &format!("/dev/dri/renderD{n}:/dev/dri/renderD{n}:rw")))
+                    .collect(),
+            }
+        }
+    };
     Ok([
         match mode {
             Mode::Attached | Mode::Detached => words(["run"]),
@@ -146,6 +168,7 @@ fn arguments(mode: Mode, spec: &RunSpec) -> io::Result<Vec<String>> {
                 pair("--ulimit", &format!("fsize={bytes}:{bytes}"))
             })
             .unwrap_or_default(),
+        gpu_args,
         logs(&spec.logs),
         spec.tmpfs.iter().flat_map(|fs| pair("--tmpfs", &tmpfs(fs))).collect(),
         spec.disk

@@ -37,6 +37,9 @@ fn input(command: &str) -> Input {
         lease_seconds: 60,
         storage_limit_mb: None,
         shape: None,
+        memory_mb: None,
+        cpus: None,
+        gpu: None,
         reservation: None,
     }
 }
@@ -95,6 +98,11 @@ pub(super) fn inspection(s: &Service, id: &str) -> Inspection {
             .unwrap_or_default(),
         tmpfs: tmpfs(s),
         storage_opts: Some(s.storage.options()),
+        gpu_devices: s
+            .gpu
+            .as_ref()
+            .map(control_isolation::GpuGrant::canonical_devices)
+            .unwrap_or_default(),
         entrypoint: vec!["control-service-runner".into()],
         command: vec![
             s.resource.lease.expires().to_string(),
@@ -155,6 +163,34 @@ fn observed_from(spec: &RunSpec, id: &str) -> control_isolation::Observed {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let storage = pairs("--storage-opt", '=');
+    let mut gpu_devices = Vec::new();
+    for value in values("--gpus") {
+        let unquoted = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(&value);
+        if let Some(ids) = unquoted.strip_prefix("device=") {
+            for id in ids.split(',').filter(|s| !s.is_empty()) {
+                gpu_devices.push(format!("nvidia:{id}"));
+            }
+        }
+    }
+    for value in values("--device") {
+        let mut parts = value.split(':');
+        let host = parts.next().unwrap_or_default();
+        let container = parts.next().unwrap_or_default();
+        let perms = parts.next().unwrap_or_default();
+        if let Some(node) = host.strip_prefix("/dev/dri/renderD")
+            && host == container
+            && perms == "rw"
+        {
+            gpu_devices.push(format!("drm:renderD{node}"));
+        } else {
+            gpu_devices.push(format!("device:{host}:{container}:{perms}"));
+        }
+    }
+    gpu_devices.sort();
+    gpu_devices.dedup();
     control_isolation::Observed {
         id: id.into(),
         name: format!("/{}", spec.name),
@@ -182,6 +218,7 @@ fn observed_from(spec: &RunSpec, id: &str) -> control_isolation::Observed {
         pids_limit: spec.limits.pids,
         tmpfs: pairs("--tmpfs", ':'),
         storage_opt: (!storage.is_empty()).then_some(storage),
+        gpu_devices,
         mounts: spec
             .mounts
             .iter()
@@ -1575,7 +1612,32 @@ fn live_service_survives_server_restart_and_expires_without_control() {
     fs::set_permissions(state_dir.join("node-id"), fs::Permissions::from_mode(0o600)).unwrap();
     let (mut s, run, _, time) = fixture();
     let profile = crate::worker_profile::Profile::inspect(crate::engine::isolation(), &image).unwrap();
-    let value=admit_profile(&mut s,Request{run:&run,generation:"attempt-a",nonce:"live"},Input{command:"printf durable > /workspace/counter; if (exec 3<> /proc/1/mem) 2>/dev/null; then exit 41; fi; kill -STOP 1 2>/dev/null || true; echo ready; sleep 60".to_owned().try_into().unwrap(),lease_seconds:20,storage_limit_mb:None,shape:None,reservation:None},node.clone().try_into().unwrap(),time,profile,|_|Ok(())).unwrap();
+    let value = admit_profile(
+        &mut s,
+        Request {
+            run: &run,
+            generation: "attempt-a",
+            nonce: "live",
+        },
+        Input {
+            command: "printf durable > /workspace/counter; if (exec 3<> /proc/1/mem) 2>/dev/null; then exit 41; fi; kill -STOP 1 2>/dev/null || true; echo ready; sleep 60"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            lease_seconds: 20,
+            storage_limit_mb: None,
+            shape: None,
+            memory_mb: None,
+            cpus: None,
+            gpu: None,
+            reservation: None,
+        },
+        node.clone().try_into().unwrap(),
+        time,
+        profile,
+        |_| Ok(()),
+    )
+    .unwrap();
     assert!(value["service_id"].is_string());
     s.services[0].resource.image = image.try_into().unwrap();
     let _workspace = WorkspaceCleanup::of(&s.services[0]);
@@ -1728,7 +1790,7 @@ fn live_service_survives_server_restart_and_expires_without_control() {
 /// Default Lite services the default node compute budget admits (CPU bound:
 /// 8 CPUs x2 oversubscription at one CPU each). No fixed service count applies.
 fn default_slots() -> usize {
-    let capacity = compute::Capacity::DEFAULT;
+    let capacity = compute::Capacity::default();
     let each = compute::limits(None, crate::worker_profile::Profile::Lite);
     usize::try_from((capacity.admitted_cpus() / each.cpus).min(capacity.memory_bytes / each.memory_bytes)).unwrap()
 }

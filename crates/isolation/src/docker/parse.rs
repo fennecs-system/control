@@ -70,6 +70,29 @@ struct HostConfig {
     pids_limit: Option<u64>,
     tmpfs: Option<BTreeMap<String, String>>,
     storage_opt: Option<BTreeMap<String, String>>,
+    device_requests: Option<Vec<DeviceRequestRecord>>,
+    devices: Option<Vec<DeviceMappingRecord>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DeviceRequestRecord {
+    #[serde(default)]
+    driver: String,
+    #[serde(default)]
+    count: i64,
+    #[serde(rename = "DeviceIDs")]
+    device_ids: Option<Vec<String>>,
+    capabilities: Option<Vec<Vec<String>>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DeviceMappingRecord {
+    #[serde(default)]
+    path_on_host: String,
+    #[serde(default)]
+    path_in_container: String,
+    #[serde(default)]
+    cgroup_permissions: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -142,7 +165,52 @@ fn observed(record: Container) -> io::Result<Observed> {
                 .map(|(port, bindings)| (port, !bindings.is_null()))
                 .collect()
         }),
+        gpu_devices: parse_gpu_devices(host.device_requests, host.devices),
     })
+}
+
+fn parse_gpu_devices(
+    requests: Option<Vec<DeviceRequestRecord>>,
+    devices: Option<Vec<DeviceMappingRecord>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for req in requests.unwrap_or_default() {
+        let is_gpu = req.driver.eq_ignore_ascii_case("nvidia")
+            || req
+                .capabilities
+                .as_deref()
+                .is_some_and(|groups| groups.iter().any(|g| g.iter().any(|c| c == "gpu")));
+        if !is_gpu {
+            out.push(format!("request:{}", req.driver));
+            continue;
+        }
+        match req.device_ids {
+            Some(ids) if !ids.is_empty() => {
+                for id in ids {
+                    out.push(format!("nvidia:{id}"));
+                }
+            }
+            _ if req.count != 0 => out.push("nvidia:all".into()),
+            _ => {}
+        }
+    }
+    for dev in devices.unwrap_or_default() {
+        if let Some(rest) = dev.path_on_host.strip_prefix("/dev/dri/renderD")
+            && dev.path_on_host == dev.path_in_container
+            && dev.cgroup_permissions == "rw"
+            && rest.parse::<u16>().is_ok_and(|n| (128..=255).contains(&n))
+        {
+            out.push(format!("drm:renderD{rest}"));
+        } else if !dev.path_on_host.is_empty() || !dev.path_in_container.is_empty() {
+            out.push(format!(
+                "device:{}:{}:{}",
+                dev.path_on_host, dev.path_in_container, dev.cgroup_permissions
+            ));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 fn mount(record: MountRecord) -> ObservedMount {
     let kind = match record.kind.as_str() {

@@ -198,6 +198,139 @@ impl Tmpfs {
         }
     }
 }
+/// Maximum GPU devices attachable to a single container via an explicit grant.
+pub const MAX_GPU_DEVICES: usize = 8;
+
+/// Explicit, non-privileged GPU device grant for a container.
+///
+/// Never grants `--privileged` or arbitrary `/dev` passthrough:
+/// - `Nvidia`: attaches only exact validated device indices or UUIDs via `--gpus device=<ids>`.
+/// - `DrmRender`: attaches only exact Linux DRM render nodes `/dev/dri/renderD<128..=255>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "vendor", rename_all = "snake_case")]
+pub enum GpuGrant {
+    Nvidia { device_ids: Vec<String> },
+    DrmRender { render_nodes: Vec<u16> },
+}
+
+impl GpuGrant {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Nvidia { device_ids } => {
+                if device_ids.is_empty() || device_ids.len() > MAX_GPU_DEVICES {
+                    return Err("Nvidia GPU grant requires 1–8 explicit device IDs.");
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for id in device_ids {
+                    if !valid_nvidia_device_id(id) {
+                        return Err("Nvidia GPU device ID must be a numeric index (0..9999) or GPU-<hex-uuid>.");
+                    }
+                    if !seen.insert(id.as_str()) {
+                        return Err("Nvidia GPU grant contains duplicate device IDs.");
+                    }
+                }
+                Ok(())
+            }
+            Self::DrmRender { render_nodes } => {
+                if render_nodes.is_empty() || render_nodes.len() > MAX_GPU_DEVICES {
+                    return Err("DRM render GPU grant requires 1–8 explicit renderD nodes.");
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for &node in render_nodes {
+                    if !(128..=255).contains(&node) {
+                        return Err("DRM render node number must be between 128 and 255 (/dev/dri/renderD128..255).");
+                    }
+                    if !seen.insert(node) {
+                        return Err("DRM render GPU grant contains duplicate render nodes.");
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Nvidia { device_ids } => device_ids.len(),
+            Self::DrmRender { render_nodes } => render_nodes.len(),
+        }
+    }
+
+    /// Canonical sorted device identifiers (`"nvidia:<id>"` or `"drm:renderD<N>"`)
+    /// used for capacity accounting, approval grants, and `Observed` drift verification.
+    pub fn canonical_devices(&self) -> Vec<String> {
+        let mut out: Vec<String> = match self {
+            Self::Nvidia { device_ids } => device_ids.iter().map(|id| format!("nvidia:{id}")).collect(),
+            Self::DrmRender { render_nodes } => render_nodes.iter().map(|n| format!("drm:renderD{n}")).collect(),
+        };
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Parse a validated canonical device list (`"nvidia:<id>"` or `"drm:renderD<N>"`)
+    /// into a homogeneous [`GpuGrant`].
+    pub fn parse_canonical_devices(devices: &[String]) -> Result<Self, &'static str> {
+        if devices.is_empty() || devices.len() > MAX_GPU_DEVICES {
+            return Err("GPU grant requires 1–8 canonical device IDs (e.g. nvidia:0 or drm:renderD128).");
+        }
+        let mut nvidia = Vec::new();
+        let mut drm = Vec::new();
+        for raw in devices {
+            let trimmed = raw.trim();
+            if let Some(id) = trimmed.strip_prefix("nvidia:") {
+                nvidia.push(id.to_owned());
+            } else if let Some(rest) = trimmed.strip_prefix("drm:renderD") {
+                let node: u16 = rest
+                    .parse()
+                    .map_err(|_| "DRM device ID must be drm:renderD<128..=255>.")?;
+                drm.push(node);
+            } else {
+                return Err("GPU device ID must start with 'nvidia:' or 'drm:renderD'.");
+            }
+        }
+        if !nvidia.is_empty() && !drm.is_empty() {
+            return Err("A single GPU grant cannot mix nvidia and drm devices.");
+        }
+        let grant = if !nvidia.is_empty() {
+            nvidia.sort();
+            Self::Nvidia { device_ids: nvidia }
+        } else {
+            drm.sort_unstable();
+            Self::DrmRender { render_nodes: drm }
+        };
+        grant.validate()?;
+        Ok(grant)
+    }
+}
+
+pub fn valid_nvidia_device_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 {
+        return false;
+    }
+    // Canonical numeric index without leading zeros (`0`, `1`, ..., `9999`).
+    if id == "0" || (!id.starts_with('0') && id.len() <= 4 && id.bytes().all(|b| b.is_ascii_digit())) {
+        return true;
+    }
+    // Exact full lowercase canonical NVIDIA UUID (`GPU-8-4-4-4-12`); shortened
+    // prefixes and mixed-case variants are rejected so aliases cannot bypass
+    // exclusive per-device accounting.
+    if let Some(rest) = id.strip_prefix("GPU-") {
+        let mut parts = rest.split('-');
+        let expected = [8usize, 4, 4, 4, 12];
+        for len in expected {
+            let Some(part) = parts.next() else {
+                return false;
+            };
+            if part.len() != len || !part.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return false;
+            }
+        }
+        return parts.next().is_none();
+    }
+    false
+}
+
 /// Resource bounds; `None` leaves the engine default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
@@ -208,6 +341,9 @@ pub struct Limits {
     pub cpus: Option<u64>,
     /// Per-file write size limit (`RLIMIT_FSIZE`, `--ulimit fsize=N:N`).
     pub file_size: Option<Size>,
+    /// Optional explicit non-privileged GPU device grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuGrant>,
 }
 /// Whether `/proc` keeps the engine's masked paths. `Unmasked` lets an inner
 /// sandbox mount its own proc; no capability is granted with it.

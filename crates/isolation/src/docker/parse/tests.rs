@@ -183,3 +183,24 @@ fn stats_and_processes_parse_engine_output() {
     );
     assert_eq!(top("PID USER COMMAND\n5 502\n")[0].command, "");
 }
+
+#[test]
+fn drm_device_cgroup_permissions_drift_is_detected() {
+    let make = |perms: &str| {
+        container(
+            &format!(
+                r#","Devices":[{{"PathOnHost":"/dev/dri/renderD128","PathInContainer":"/dev/dri/renderD128","CgroupPermissions":"{perms}"}}]"#
+            ),
+            "[]",
+            "{}",
+        )
+    };
+    let ok = inspection(&make("rw")).unwrap();
+    assert_eq!(ok[0].gpu_devices, vec!["drm:renderD128".to_owned()]);
+    let drift = inspection(&make("rwm")).unwrap();
+    assert_eq!(
+        drift[0].gpu_devices,
+        vec!["device:/dev/dri/renderD128:/dev/dri/renderD128:rwm".to_owned()]
+    );
+    assert_ne!(drift[0].gpu_devices, vec!["drm:renderD128".to_owned()]);
+}

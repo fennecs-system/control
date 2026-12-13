@@ -61,7 +61,7 @@ struct Parsed {
     rest: Vec<String>,
 }
 const SWITCHES: [&str; 6] = ["rm", "interactive", "tty", "read-only", "init", "detach"];
-const LISTS: [&str; 8] = [
+const LISTS: [&str; 9] = [
     "label",
     "tmpfs",
     "mount",
@@ -70,8 +70,9 @@ const LISTS: [&str; 8] = [
     "log-opt",
     "storage-opt",
     "cap-drop",
+    "device",
 ];
-const SCALARS: [&str; 12] = [
+const SCALARS: [&str; 13] = [
     "name",
     "user",
     "workdir",
@@ -80,6 +81,7 @@ const SCALARS: [&str; 12] = [
     "memory",
     "memory-swap",
     "cpus",
+    "gpus",
     "log-driver",
     "entrypoint",
     "restart",
