@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -870,99 +870,6 @@ pub(crate) fn with_vault_secret<T>(
     use_secret: impl FnOnce(&control_secrets::Secret) -> io::Result<T>,
 ) -> io::Result<T> {
     secrets.with_secret(name, use_secret)
-}
-
-/// Validates that a vault-stored SSH key looks like a PEM/OpenSSH private key
-/// and never exceeds 64 KiB.
-pub(crate) fn validate_ssh_private_key(bytes: &[u8]) -> Result<(), &'static str> {
-    if bytes.is_empty() || bytes.len() > 64 * 1024 {
-        return Err("SSH private key must be between 1 byte and 64 KiB.");
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| "SSH private key must be UTF-8 text.")?;
-    let trimmed = text.trim();
-    if trimmed.starts_with("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") && trimmed.contains("-----END ") {
-        Ok(())
-    } else {
-        Err("Expected a PEM/OpenSSH private key block (-----BEGIN ... PRIVATE KEY-----).")
-    }
-}
-
-/// Ephemeral `0600` key file inside a `0700` temp dir; overwritten with zeros
-/// and unlinked on `Drop` so vault SSH keys never linger on disk.
-pub(crate) struct EphemeralSshKey {
-    dir: PathBuf,
-    path: PathBuf,
-    len: usize,
-}
-
-impl EphemeralSshKey {
-    pub(crate) fn materialize(bytes: &[u8]) -> io::Result<Self> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        validate_ssh_private_key(bytes).map_err(io::Error::other)?;
-        // Normalize browser `<textarea>` CRLF line endings so OpenSSH parses keys cleanly.
-        let mut normalized = zeroize::Zeroizing::new(Vec::with_capacity(bytes.len() + 1));
-        for &b in bytes {
-            if b != b'\r' {
-                normalized.push(b);
-            }
-        }
-        if !normalized.ends_with(b"\n") {
-            normalized.push(b'\n');
-        }
-        let len = normalized.len();
-        let mut nonce = [0u8; 16];
-        fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
-        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-        let parent = crate::config::state("ssh-ephemeral").unwrap_or_else(|_| std::env::temp_dir());
-        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&parent);
-        let dir = parent.join(format!("k-{suffix}"));
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join("id");
-        // Construct the guard before writing so `Drop` always scrubs/unlinks on partial failure.
-        let guard = Self {
-            dir,
-            path: path.clone(),
-            len,
-        };
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)?;
-        file.write_all(&normalized)?;
-        file.sync_all()?;
-        Ok(guard)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for EphemeralSshKey {
-    fn drop(&mut self) {
-        if let Ok(mut file) = fs::OpenOptions::new().write(true).open(&self.path) {
-            let zeros = vec![0u8; self.len];
-            let _ = file.write_all(&zeros);
-            let _ = file.sync_all();
-        }
-        let _ = fs::remove_file(&self.path);
-        let _ = fs::remove_dir(&self.dir);
-    }
-}
-
-/// Runs a trusted host Git operation with a vault-stored SSH private key
-/// materialized only for the duration of `run` and zeroized on drop.
-/// Releases `NodeSecrets` lock and zeroizes the in-memory `Secret` BEFORE invoking `run`.
-#[allow(dead_code)]
-pub(crate) fn with_vault_ssh_key<T>(
-    secrets: &crate::node_secrets::NodeSecrets,
-    name: &control_secrets::SecretName,
-    run: impl FnOnce(&Path) -> io::Result<T>,
-) -> io::Result<T> {
-    let key = with_vault_secret(secrets, name, |secret| EphemeralSshKey::materialize(secret.expose()))?;
-    run(key.path())
 }
 
 struct Rest {
