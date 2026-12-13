@@ -7,8 +7,8 @@ impl WatchOps for Recorder {
     fn watch(&self, _: &AttemptRef<'_>, call: WatchCall) -> io::Result<Value> {
         let call = match call {
             WatchCall::Start {
-                name, permanent, wake, ..
-            } => format!("start {name} {permanent} {wake}"),
+                name, permanent, wake_mode, ..
+            } => format!("start {name} {permanent} {wake_mode:?}"),
             WatchCall::Events { watch_id, after, .. } => format!("events {watch_id} {after:?}"),
             WatchCall::Status { watch_id } => format!("status {watch_id:?}"),
             WatchCall::Stop { watch_id } => format!("stop {watch_id}"),
@@ -41,12 +41,12 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
         ("control_watch_stop", json!({"watch_id":"w-1"})),
         (
             "control_watch_start",
-            json!({"service_id":"svc","name":"ready","command":"tail -F log","wake":true}),
+            json!({"service_id":"svc","name":"ready","command":"tail -F log","wake":"all"}),
         ),
         ("control_watch_wake", json!({})),
         (
             "control_watch_start",
-            json!({"service_id":"svc","name":"quiet","command":"ls","wake":false}),
+            json!({"service_id":"svc","name":"quiet","command":"ls","wake":"exit_only"}),
         ),
     ] {
         run(&host, &attempt, name, &args).unwrap();
@@ -54,14 +54,14 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
     assert_eq!(
         *host.0.lock().unwrap(),
         [
-            "start chat true true",
-            "start once false true",
+            "start chat true Terminal",
+            "start once false Terminal",
             "events w-1 Some(4)",
             "status None",
             "stop w-1",
-            "start ready true true",
+            "start ready true All",
             "wake",
-            "start quiet true false"
+            "start quiet true ExitOnly"
         ]
     );
     assert!(
@@ -135,7 +135,10 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
     let unknown = decode("control_watch_start", &json!({"service_id":"svc","name":"prices","command":"feed","notifications":true,"salience":{"rules":[[{"kind":"summarise"}]]}})).err().unwrap();
     assert!(unknown.to_string().contains("summarise"), "{unknown}");
 
-    // Typed wake salience modes: terminal (default), exit_only, all, plus boolean compatibility.
+    for wake in [json!(true), json!(false), Value::Null] {
+        let args = json!({"service_id":"svc","name":"job","command":"run","wake":wake});
+        assert!(decode("control_watch_start", &args).is_err());
+    }
     assert!(matches!(
         decode(
             "control_watch_start",
@@ -143,7 +146,6 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
         )
         .unwrap(),
         WatchCall::Start {
-            wake: true,
             wake_mode: WakeMode::ExitOnly,
             wake_policy: WakePolicy::ExitOnly {},
             ..
@@ -156,7 +158,6 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
         )
         .unwrap(),
         WatchCall::Start {
-            wake: true,
             wake_mode: WakeMode::Terminal,
             wake_policy: WakePolicy::ExitOnly {},
             ..
@@ -169,7 +170,6 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
         )
         .unwrap(),
         WatchCall::Start {
-            wake: true,
             wake_mode: WakeMode::Terminal,
             wake_policy: WakePolicy::ExitOnly {},
             ..
@@ -182,7 +182,6 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
         )
         .unwrap(),
         WatchCall::Start {
-            wake: true,
             wake_mode: WakeMode::All,
             wake_policy: WakePolicy::ExitOnly {},
             ..
@@ -195,7 +194,6 @@ fn watch_tools_decode_typed_calls_against_only_their_capability() {
         )
         .unwrap(),
         WatchCall::Start {
-            wake: true,
             wake_mode: WakeMode::All,
             wake_policy: WakePolicy::AnyLine {},
             ..
@@ -258,14 +256,8 @@ fn watch_descriptions_present_routines_and_keep_their_limits() {
         Some(8)
     );
     let wake_schema = &definitions[0]["inputSchema"]["properties"]["wake"];
-    assert_eq!(
-        wake_schema["oneOf"],
-        json!([
-            {"type": "string", "enum": ["terminal", "exit_only", "all"]},
-            {"type": "boolean"}
-        ]),
-        "wake schema advertises both typed string modes and legacy boolean compatibility"
-    );
+    assert_eq!(wake_schema["type"], "string");
+    assert_eq!(wake_schema["enum"], json!(["terminal", "exit_only", "all"]));
     assert_eq!(wake_schema["default"], json!("terminal"));
     let events = description("control_watch_events");
     assert!(events.starts_with("Read events from your routines:"));

@@ -65,22 +65,19 @@ fn runner(service: &crate::services::Service, arguments: &[&str], input: &str) -
     }
 }
 
-fn wakes(armed: bool, bot: bool, wake_mode: WakeMode) -> &'static str {
-    match (armed, bot, wake_mode) {
-        (true, _, WakeMode::ExitOnly) => {
+fn wakes(armed: bool, wake_mode: WakeMode) -> &'static str {
+    match (armed, wake_mode) {
+        (true, WakeMode::ExitOnly) => {
             "Only process exits or source gaps wake this chat once, after the current turn; stdout/stderr and notifications stay logged without waking."
         }
-        (false, true, WakeMode::ExitOnly) => {
+        (false, WakeMode::ExitOnly) => {
             "Only process exits and source gaps wake this chat; stdout/stderr and notifications stay logged without waking."
         }
-        (true, _, _) => {
+        (true, _) => {
             "The next salient notification, policy-selected line, exit or source gap wakes this chat once, after the current turn. Keep working while useful independent actions remain; yield when genuinely waiting rather than busy-polling."
         }
-        (false, true, _) => {
+        (false, _) => {
             "Salient notifications, policy-selected lines, exits and source gaps already wake this chat."
-        }
-        (false, false, _) => {
-            "This chat is not a bot, so this routine will not wake it: for ongoing work request persistence with control_bot_request {} so every event wakes you; otherwise pass wake=\"terminal\" or call control_watch_wake to be woken once, or read events with control_watch_events."
         }
     }
 }
@@ -178,7 +175,6 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
             name,
             command,
             permanent,
-            wake,
             wake_mode,
             wake_policy,
             notifications,
@@ -282,28 +278,23 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
             };
             let summary = watch.brief();
             // Answered, and the retired watches' spools discarded, once durable.
-            let staged = shared.staged(|state, mut stage| -> io::Result<(bool, bool)> {
+            let staged = shared.staged(|state, mut stage| -> io::Result<bool> {
                 let finished = {
                     let State { watches, bots, .. } = &mut *state;
                     retire(watches, &chat, |id| bots.retains_watch(id))
                 };
                 state.watches.push(watch);
-                let bots = wake.then(|| state.bots.clone());
+                let bots = state.bots.clone();
                 let notice = state.runtime.notice.clone();
                 let pending = Pending::capture(&state.watches, &chat);
                 let discard = Effects::discard(finished.iter().map(|old| old.id.clone()).collect());
-                let saved = if wake {
-                    crate::bots::arm(state, &chat).map_err(fail)
-                } else {
-                    Ok(false)
-                }
-                .and_then(|armed| stage.save_then(state, discard).map(|()| armed));
+                let saved = crate::bots::arm(state, &chat)
+                    .map_err(fail)
+                    .and_then(|armed| stage.save_then(state, discard).map(|()| armed));
                 match saved {
-                    Ok(armed) => Ok((armed, crate::bots::defined(state, &chat))),
+                    Ok(armed) => Ok(armed),
                     Err(error) => {
-                        if let Some(bots) = bots {
-                            state.bots = bots;
-                        }
+                        state.bots = bots;
                         state.runtime.notice = notice;
                         state.watches.retain(|watch| watch.id != id);
                         state.watches.extend(finished);
@@ -312,7 +303,7 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                     }
                 }
             })?;
-            let (armed, bot) = match staged.wait()? {
+            let armed = match staged.wait()? {
                 Ok(answer) => answer,
                 Err(error) => {
                     let _ = runner(&service, &["watch-rm", &id], "");
@@ -320,13 +311,13 @@ pub(super) fn execute(shared: &Store, attempt: &AttemptRef<'_>, call: WatchCall)
                 }
             };
             let mut value = summary;
-            value["wakes"] = json!(wakes(armed, bot, wake_mode));
+            value["wakes"] = json!(wakes(armed, wake_mode));
             Ok(value)
         }
         WatchCall::Wake => shared
             .staged(|state, stage| {
                 let armed = arm_saved(state, &chat, |state| stage.save(state))?;
-                Ok(json!({"armed":armed,"wakes":wakes(armed, true, WakeMode::Terminal)}))
+                Ok(json!({"armed":armed,"wakes":wakes(armed, WakeMode::Terminal)}))
             })?
             .wait()?,
         WatchCall::Status { watch_id } => shared.read(|state| {

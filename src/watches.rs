@@ -86,11 +86,8 @@ pub struct Watch {
     pub permanent: bool,
     pub command: String,
     pub stopped: bool,
-    #[serde(default)]
     pub wake_mode: WakeMode,
-    #[serde(default)]
     pub wake_policy: WakePolicy,
-    #[serde(default)]
     pub notification_channel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<Box<Notifications>>,

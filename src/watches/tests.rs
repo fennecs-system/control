@@ -110,15 +110,6 @@ fn selection_survives_restart_without_moving_evidence_or_selected_cursor() {
         (1, Some(2), 1)
     );
     assert!(!restored.active());
-
-    let mut legacy = serde_json::to_value(watch).unwrap();
-    for key in ["wake_policy", "wake_seq", "gap", "created_by"] {
-        legacy.as_object_mut().unwrap().remove(key);
-    }
-    let mut legacy: Watch = serde_json::from_value(legacy).unwrap();
-    assert_eq!(legacy.wake_policy, WakePolicy::AnyLine {});
-    legacy.observe_for_test(4, None);
-    assert_eq!(legacy.lines, 2, "old state retains any-line behavior");
 }
 
 #[test]
@@ -272,7 +263,7 @@ fn filtered_notifications_stay_readable_without_waking_and_survive_restart() {
     // Every notification remains in the readable event view.
     let spooled = frames.into_iter().map(|frame| (frame, false)).collect::<Vec<_>>();
     assert_eq!(select_page(spooled, 0, 51, false, 200).events.len(), 51);
-    // Unfiltered and legacy watches keep waking on every notification.
+    // Unfiltered watches in all mode keep waking on every notification.
     let mut plain = Watch {
         notification_channel: true,
         ..self::watch()
@@ -319,14 +310,14 @@ fn start_and_stop_return_a_brief_while_status_keeps_provenance() {
 }
 
 #[test]
-fn watch_serde_backwards_compatibility_defaults_wake_mode_and_suppressed_count() {
-    let mut legacy = serde_json::to_value(watch()).unwrap();
-    for key in ["wake_mode", "suppressed_notifications"] {
-        legacy.as_object_mut().unwrap().remove(key);
+fn saved_watch_requires_explicit_wake_settings() {
+    let saved = serde_json::to_value(watch()).unwrap();
+    for key in ["wake_mode", "wake_policy", "notification_channel"] {
+        let mut incomplete = saved.clone();
+        incomplete.as_object_mut().unwrap().remove(key);
+        assert!(serde_json::from_value::<Watch>(incomplete).is_err(), "{key}");
     }
-    let restored: Watch = serde_json::from_value(legacy).unwrap();
-    assert_eq!(restored.wake_mode, WakeMode::Terminal);
-    assert_eq!(restored.suppressed_notifications, 0);
+    assert_eq!(serde_json::from_value::<Watch>(saved).unwrap().suppressed_notifications, 0);
 }
 
 #[test]
