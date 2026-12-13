@@ -55,9 +55,10 @@ fn worker_catalogue_has_handlers_and_enforces_fences() {
         let fence = match name.as_str() {
             "control_guidance" | deferred::SEARCH => Fence::Open,
             "control_agent_spawn_blocking" => Fence::Standing,
-            "control_agent_spawn_status" | "control_agent_spawn_cancel" | "control_agent_spawn" | "control_design_ask" => {
-                Fence::Delegation
-            }
+            "control_agent_spawn_status"
+            | "control_agent_spawn_cancel"
+            | "control_agent_spawn"
+            | "control_design_ask" => Fence::Delegation,
             _ => Fence::Design,
         };
         assert_eq!(entry.fence, fence, "{name}");
