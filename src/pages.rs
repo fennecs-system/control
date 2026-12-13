@@ -3,7 +3,7 @@
 use crate::server::routes::Response;
 use crate::{
     Read, Reply, State, accounts, bots, chat, collective, design, graveyard, knowledge, lens_library, lens_ui,
-    navigation, permissions_page, personas, providers, rooms, runtime, tool_catalog, url_names, usage, web_assets,
+    navigation, permissions_page, personas, providers, rooms, runtime, tool_catalog, usage, web_assets,
 };
 use std::collections::HashMap;
 
@@ -306,8 +306,7 @@ pub(crate) const BOTS_PAGE: Read<BotsPage, (bots::Page, String, Sidebar, navigat
         policy: control_http::Policy::Client,
     },
 };
-/// `GET /` other than the Bots page: an operator page, or a redirect from an
-/// older address. Served by [`OPERATOR_PAGES`].
+/// An operator page or the new DM landing redirect, served by [`OPERATOR_PAGES`].
 pub(crate) struct OperatorPage {
     query: HashMap<String, String>,
     /// The lens the request names (`lens_ui::requested`).
@@ -341,10 +340,7 @@ impl OperatorPage {
     }
 }
 pub(crate) enum Operator {
-    /// `/?view=evolution` predates `/dms?improve=1`.
-    Improve,
-    /// An older address (`legacy_session_location`).
-    Moved { location: String, cookie: String },
+    NewDm { cookie: String },
     Page {
         view: String,
         content: Box<Content>,
@@ -400,16 +396,13 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
                unlocked,
                sidebar,
            }| {
-        if query.get("view").is_some_and(|view| view == "evolution") {
-            return Operator::Improve;
-        }
         let cookie = if query.contains_key("lens") {
             lens_ui::cookie(lens_ui::known(&state.lens_library, &lens))
         } else {
             String::new()
         };
-        if let Some(location) = legacy_session_location(state, &query) {
-            return Operator::Moved { location, cookie };
+        if !query.contains_key("view") {
+            return Operator::NewDm { cookie };
         }
         // Query values are untrusted, so internal HTML-carrying views fall back to Usage.
         let view = match query.get("view").map(String::as_str) {
@@ -464,18 +457,11 @@ pub(crate) const OPERATOR_PAGES: Read<OperatorPage, Operator> = Read {
         }
     },
     render: |operator| match operator {
-        Operator::Improve => Reply {
+        Operator::NewDm { cookie } => Reply {
             status: "303 See Other",
             mime: "text/plain",
             body: String::new(),
-            extra: "Location: /dms?improve=1\r\n".to_owned(),
-            policy: control_http::Policy::Embedded,
-        },
-        Operator::Moved { location, cookie } => Reply {
-            status: "303 See Other",
-            mime: "text/plain",
-            body: String::new(),
-            extra: format!("Location: {location}\r\n{cookie}"),
+            extra: format!("Location: /dms?new=1\r\n{cookie}"),
             policy: control_http::Policy::Page,
         },
         Operator::Page {
@@ -528,31 +514,6 @@ pub(crate) fn public_page_with(
         (page, control_http::Policy::Page)
     }
 }
-/// `/?view=session` predates `/dm/{id}`; send it to the page that renders chat state.
-/// `/?view=runs` predates Bots / History and opens it with every DM's turns.
-/// `/?view=lenses` predates the DNA page at `/dna`.
-/// `/` lands on a new DM; the retired Overview (`/?view=hub`) moved to Usage.
-pub(crate) fn legacy_session_location(state: &State, query: &HashMap<String, String>) -> Option<String> {
-    let Some(view) = query.get("view") else {
-        return Some("/dms?new=1".to_owned());
-    };
-    match view.as_str() {
-        "hub" | "overview" => Some("/?view=monitor".to_owned()),
-        "runs" => Some("/bots/history?expand=1".to_owned()),
-        "lenses" => Some("/dna".to_owned()),
-        "personas" => Some("/personas".to_owned()),
-        "secrets" => Some("/secrets".to_owned()),
-        "discord-access" => Some("/discord?tab=dms".to_owned()),
-        "session" => Some(
-            query
-                .get("channel")
-                .filter(|id| chat::valid_id(id) && chat::viewable(&state.chats, id).is_ok())
-                .map_or_else(|| "/dms".to_owned(), |id| url_names::dm(id)),
-        ),
-        _ => None,
-    }
-}
-
 /// The response for one of the server's stylesheets, if `path` names one.
 pub(crate) fn stylesheet(path: &str) -> Option<Response> {
     let body = match path {

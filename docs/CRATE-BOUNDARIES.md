@@ -29,7 +29,7 @@ generic invariant that existing interfaces cannot express.
 | `control-identity` | Actors, actions, roles, the Discord access policy, DM bindings and the authorization check. Depends only on `control-config`. |
 | `control-delivery` | The delivery feed for frontends: the `Delivery` record the server appends to `history/_outbox.jsonl` (also the record history keeps), the cursor-based reader the Discord bridge follows and the statuses clients treat as delivered. |
 | `control-diff` | Bounded, deterministic unified-diff snapshots and previews and their line classes, used by the server, the terminal and Discord. |
-| `control-url-names` | User-facing URL names (`/dm/ID`, `/dms`, `/dna`, history pages) and the permanent redirects from earlier names. |
+| `control-url-names` | Canonical DM link formatting and parsing for the server, web UI and TUI. |
 | `control-ingress` | The inbound message contract between the Discord bridge and the server: the `discord-inbox/` record (`Incoming`), DM chat ids and links, and the `!control` / `/improve` command grammar both apply. |
 | `control-protocol` | Pure shared wire/protocol vocabulary between server and clients: operator decision types and command parsing (`operator`), chat navigation and slash-command catalogues (`chats`), and channel settings/dates (`channel`). Depends only on `control-config` and `control-context`; no HTTP transport or server state. |
 | `control-client` | The HTTP/MCP client (`Hive`) supporting loopback, opt-in private LAN (`--allow-lan`), and verified HTTPS (`rustls`), typed operator MCP operations (zero HTML-form POST backdoors), the remote SSE live-update follower, and re-exports of `control-protocol`. Talks to the server only over HTTP/MCP and node files. |

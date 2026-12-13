@@ -988,11 +988,6 @@ fn operator_pages_match_their_pinned_bytes() {
         ("view_nodes", "/?view=nodes", ""),
         ("view_manage", "/?view=manage", ""),
         ("view_root", "/", ""),
-        ("view_hub", "/?view=hub", ""),
-        ("view_runs", "/?view=runs", ""),
-        ("view_session", "/?view=session&channel=c-100-0", ""),
-        ("view_session_missing", "/?view=session&channel=c-100-9", ""),
-        ("view_evolution", "/?view=evolution", ""),
     ]
     .map(|(name, target, cookie)| (name, "GET", target, cookie, ""));
     assert_pinned(changed(&state, &pages));

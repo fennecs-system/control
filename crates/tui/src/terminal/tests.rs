@@ -1986,7 +1986,7 @@ fn live_room_tools_connect_worker_chat_and_ui() {
     let room_page = format!("/?view=rooms&channel={thread}");
     for (path, expected) in [
         (room_page.as_str(), "ROOM_CEDAR"),
-        ("/?view=lenses", "Context and tool"),
+        ("/dna", "Context and tool"),
         ("/?view=editor", "Scratchpad"),
     ] {
         let page = hive

@@ -3,7 +3,7 @@
 //! these functions return and interprets [`Admission::Events`].
 use crate::{
     State, access, artifacts, bots, browser_ui, channel_settings, chat, compaction, error_page, fields, github,
-    graveyard, history_view, knowledge, legacy_session_location, lens_library, lens_ui, mcp_http,
+    graveyard, history_view, knowledge, lens_library, lens_ui, mcp_http,
     pages::{BOTS_PAGE, BotsPage, OPERATOR_PAGES, OperatorPage, Sidebar},
     permissions_page, personas, ports, posts, previews, projects, providers, public_page_with, rooms, services,
     session_http,
@@ -728,12 +728,12 @@ pub(crate) fn respond(
                 String::new(),
                 format!("Location: {location}\r\n"),
             )
-        } else if let Some(location) = (path == "/").then(|| legacy_session_location(state, &query)).flatten() {
+        } else if path == "/" && !query.contains_key("view") {
             (
                 "303 See Other",
                 "text/plain",
                 String::new(),
-                format!("Location: {location}\r\n"),
+                "Location: /dms?new=1\r\n".to_owned(),
             )
         } else if path == "/" {
             let page;

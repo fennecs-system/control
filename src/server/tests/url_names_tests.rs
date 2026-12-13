@@ -84,19 +84,15 @@ fn retired_paths_do_not_redirect_or_accept_writes() {
 }
 
 #[test]
-fn root_lands_on_a_new_dm_and_the_retired_overview_on_usage() {
+fn root_lands_on_a_new_dm_and_retired_queries_do_not_redirect() {
     let (state, _) = fixture();
-    for (target, expected) in [
-        ("/", "/dms?new=1"),
-        ("/?view=hub", "/?view=monitor"),
-        ("/?view=overview", "/?view=monitor"),
-    ] {
+    for target in ["/", "/?lens=research"] {
         let response = request(&state, "GET", target, "");
-        assert_eq!(
-            status_and_location(&response),
-            ("303 See Other", Some(expected)),
-            "{target}: {response}"
-        );
+        assert_eq!(status_and_location(&response), ("303 See Other", Some("/dms?new=1")));
+    }
+    for view in ["session", "evolution", "hub", "overview", "runs", "lenses"] {
+        let response = request(&state, "GET", &format!("/?view={view}&channel=..%2Ftools%0D%0A"), "");
+        assert_eq!(status_and_location(&response).1, None, "{view}");
     }
 }
 #[test]

@@ -109,21 +109,9 @@ fn sidebar_puts_tools_before_dna_and_has_no_overview() {
     assert_eq!(nav.matches("<a href=").count(), 8);
 }
 #[test]
-fn landing_is_a_new_dm_and_overview_urls_move_to_usage() {
+fn landing_is_a_new_dm() {
     let mut state = crate::State::default();
     crate::chat::create(&mut state);
-    let location = |query: &str| crate::legacy_session_location(&state, &crate::fields(query));
-    assert_eq!(
-        location("").as_deref(),
-        Some("/dms?new=1"),
-        "/ lands on the new-DM composer"
-    );
-    assert_eq!(location("lens=research").as_deref(), Some("/dms?new=1"));
-    assert_eq!(location("view=hub").as_deref(), Some("/?view=monitor"));
-    assert_eq!(location("view=overview").as_deref(), Some("/?view=monitor"));
-    assert_eq!(location("view=discord-access").as_deref(), Some("/discord?tab=dms"));
-    assert_eq!(location("view=secrets").as_deref(), Some("/secrets"));
-    assert_eq!(location("view=monitor"), None);
     let response = crate::session_http::handle(&mut state, "GET", "/dms?new=1", "none", "", &[])
         .unwrap()
         .into_bytes();

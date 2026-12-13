@@ -703,7 +703,11 @@ fn browser_fixture(case: BrowserCase) {
                         *run.result=format!("{}\n\n{}",run.objective.replace("Prompt","Response"),"A retained paragraph exercises a longer conversation, including **formatted text**, `code`, and evidence without navigating the composer.\n\n".repeat(32));
                     }
                 }
-            } else if let Some(query) = path.strip_prefix("/?") {
+            } else if let Some(query) = match path.as_str() {
+                "/personas" => Some("view=personas"),
+                "/dna" => Some("view=lenses"),
+                _ => path.strip_prefix("/?"),
+            } {
                 let html = crate::pages::public_render(&served.guard().unwrap(), &crate::fields(query), "none");
                 let _ = control_http::respond(
                     &mut stream,
@@ -939,8 +943,8 @@ fn browser_fixture(case: BrowserCase) {
             "/?view=agents",
             "/bots/history",
             "/?view=tools",
-            "/?view=personas",
-            "/?view=lenses",
+            "/personas",
+            "/dna",
             "/?view=monitor",
         ] {
             b.post("/url", json!({"url":format!("{server}{path}")}));
@@ -2151,10 +2155,7 @@ fn operator_mcp_envelopes_are_pinned() {
     );
 }
 
-/// Every header of the chat routes' three response kinds (a redirect, a plain
-/// refusal and a page that loads the client), so a change to how they respond
-/// cannot move a byte. Bodies pass through unchanged; the two short ones are
-/// pinned too.
+/// Pin headers for plain refusals and pages that load the chat client.
 #[test]
 fn chat_route_response_bytes_are_pinned() {
     const SECURITY: &str = "Cache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n";
@@ -2167,12 +2168,6 @@ fn chat_route_response_bytes_are_pinned() {
             .into_bytes();
         String::from_utf8(response).unwrap()
     };
-    assert_eq!(
-        get("/?view=evolution"),
-        format!(
-            "HTTP/1.1 303 See Other\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n{SECURITY}{EMBEDDED}location: /dms?improve=1\r\n\r\n"
-        )
-    );
     assert_eq!(
         get("/dm/..."),
         format!(
