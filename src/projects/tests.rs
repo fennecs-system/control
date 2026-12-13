@@ -153,7 +153,7 @@ fn slash_open_and_mcp_repository_sources_use_project_approval() {
         &id,
         "/open --new scratch",
         "website",
-        crate::store::legacy_tx(),
+        crate::application::runs::Tx::at(crate::ids::stamp()),
     )
     .unwrap();
     assert_eq!(effects, Effects::none());
@@ -2123,4 +2123,20 @@ fn folder_and_request_error_alerts_use_darker_purple_palette() {
         "{rendered}"
     );
     assert!(!rendered.contains("style="), "zero inline styles allowed: {rendered}");
+}
+
+#[test]
+fn refused_project_form_restores_the_chat_and_allows_retry() {
+    let fixture = Fixture::new();
+    let mut state = State::default();
+    let id = crate::chat::create(&mut state);
+    let before = serde_json::to_vec(&state).unwrap();
+    let shared = Store::new(state);
+    let page = format!("/dm/{id}/project");
+    let body = format!("response=json&name=demo&path={}", fixture.source().display());
+    let post = |save| exchange(&shared, "POST", &page, "", &body, save);
+    assert!(post(refused).contains("Could not save project request"));
+    assert_eq!(serde_json::to_vec(&*shared.guard().unwrap()).unwrap(), before);
+    assert!(post(durable).starts_with("HTTP/1.1 200"));
+    assert_eq!(shared.guard().unwrap().chats[0].messages.len(), 1);
 }

@@ -2630,7 +2630,7 @@ fn a_woken_bot_never_lands_on_an_api_key_through_the_default_but_keeps_an_operat
             turn: TurnId(1),
             reasons: Vec::new(),
         };
-        queue(state, &request, crate::store::legacy_tx())
+        queue(state, &request, Tx::at(1_000_000_000))
     };
     let mut chosen = crate::providers::Model::captured(crate::backend::Backend::Codex, "gpt-6.1-sol".into());
     state.chats[0].model = Some(chosen.clone());

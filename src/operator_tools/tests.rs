@@ -860,3 +860,23 @@ fn gates_list_fails_closed_for_bot_requests_with_missing_or_unauthorized_request
         "must fail closed for missing/unauthorized requester: {listed}"
     );
 }
+
+#[test]
+fn refused_parent_answer_restores_the_child_transcript_and_waiting_run() {
+    let (mut state, child) = crate::design::tests::paused();
+    let root = crate::chat::create(&mut state);
+    state.chats.iter_mut().find(|s| s.id == child).unwrap().parent_chat = Some(root.clone());
+    let request = state.runtime.runs[0].question.as_ref().unwrap().id.to_string();
+    let before = serde_json::to_vec(&state).unwrap();
+    let store = Store::new(state);
+    let error = gate_decide_with_save(
+        &store,
+        &crate::test_support::threads(),
+        &json!({"kind": "question", "chat": root, "request": request, "answer": "1"}),
+        &mut Vec::new(),
+        crate::store::scripted::refused,
+    )
+    .unwrap_err();
+    assert_eq!(error, "Could not save decision.");
+    assert_eq!(serde_json::to_vec(&*store.guard().unwrap()).unwrap(), before);
+}

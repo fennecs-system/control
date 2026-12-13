@@ -28,6 +28,7 @@ pub struct Watch {
     listener: Option<listeners::Listener>,
 }
 use crate::application::room_notifications::{self as operation, Wake};
+use crate::application::{effects::Effects, runs::Tx};
 mod driver;
 
 pub(super) fn definitions(mutable: bool) -> Vec<Value> {
@@ -390,11 +391,22 @@ pub(crate) fn listening(state: &State, chat: &str) -> bool {
         .any(|watch| watch.chat == chat && watch.listener.as_ref().is_some_and(|listener| !listener.paused()))
 }
 
+#[cfg(test)]
+pub fn reconcile(state: &mut State, save: impl FnMut(&mut State) -> std::io::Result<()>) -> Result<(), &'static str> {
+    reconcile_with(state, save, Effects::forgo)
+}
+
+pub(crate) fn reconcile_staged(state: &mut State, stage: &mut crate::store::Stage<'_>) -> Result<(), &'static str> {
+    let (save, hold) = stage.split();
+    reconcile_with(state, save, hold)
+}
+
 /// Runs in the existing supervisor. Planning borrows history once; only armed
 /// watches are considered. No additional scheduler, thread, timer or model loop.
-pub fn reconcile(
+fn reconcile_with(
     state: &mut State,
     mut save: impl FnMut(&mut State) -> std::io::Result<()>,
+    mut hold: impl FnMut(Effects),
 ) -> Result<(), &'static str> {
     if state
         .collective
@@ -402,11 +414,7 @@ pub fn reconcile(
         .iter()
         .any(|watch| watch.listener.as_ref().is_some_and(|listener| !listener.paused()))
     {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| "System clock precedes Unix epoch.")?
-            .as_secs();
-        listeners::reconcile(state, now, &mut save)?;
+        listeners::reconcile(state, Tx::at(crate::ids::stamp()), &mut save, &mut hold)?;
     }
     if !state.collective.room_watches.iter().any(|watch| watch.wake.is_some()) {
         return Ok(());
@@ -457,22 +465,18 @@ pub fn reconcile(
                 let grants =
                     crate::services::grants(crate::services::ServiceAuthority::of(state), &state.runtime.runs[from]);
                 let target = state.chats.iter().position(|chat| chat.id == watch.chat).unwrap();
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos();
                 operation::queue(
                     &state.runtime.runs,
                     origin,
                     target,
                     &watch.chat,
                     &watch.room,
-                    format!("{stamp:x}-{}", state.runtime.runs.len()),
+                    format!("{:x}-{}", crate::ids::stamp(), state.runtime.runs.len()),
                     grants,
                 )?
             }
         };
-        driver::publish(state, index, change, &mut save, crate::worker::wake)?;
+        driver::publish(state, index, change, &mut save, || hold(Effects::wake()))?;
     }
     Ok(())
 }

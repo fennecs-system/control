@@ -52,7 +52,7 @@ fn ready<'a>(state: &'a State, parent: &runtime::Run, batch: &Batch) -> Result<V
 pub(super) fn reconcile(
     state: &mut State,
     parents: &[usize],
-    save: impl FnOnce(&mut State) -> std::io::Result<()>,
+    mut save: impl crate::store::Save,
 ) -> Result<(), &'static str> {
     let mut authorize = identity::authorizer();
     let mut candidate = None;
@@ -180,7 +180,7 @@ pub(super) fn reconcile(
         objective,
         RunKind::AgentCompletion,
         "agent-completion",
-        crate::store::legacy_tx(),
+        Tx::at(crate::ids::stamp()),
     )?;
     let response = run.id().to_string();
     let batch = &mut state.runtime.runs[index].spawns[batch_index];
@@ -197,9 +197,7 @@ pub(super) fn reconcile(
         reply: String::new(),
     });
     session.revision = session.revision.saturating_add(1);
-    let saved = save(state);
-    crate::store::perform(effects.after_held_save(&saved));
-    if saved.is_err() {
+    if save.save_then(state, effects).is_err() {
         state.runtime.runs.truncate(runs_len);
         state.runtime.runs[index].spawns[batch_index]
             .completions

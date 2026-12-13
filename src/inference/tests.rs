@@ -112,7 +112,7 @@ fn conversational_model_deploy_gates_on_operator_approval_then_registers_endpoin
             crate::chat::send_applied(
                 s,
                 &json!({"id": chat, "message": format!("/grant allow {request_id}")}),
-                crate::store::legacy_tx(),
+                crate::application::runs::Tx::at(crate::ids::stamp()),
             )
             .unwrap()
         })

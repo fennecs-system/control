@@ -194,7 +194,7 @@ fn send_message(
     fields: &std::collections::HashMap<String, String>,
     mut save: impl crate::store::Save,
 ) -> crate::server::routes::Response {
-    let reply = match send_change(state, id, lens, header, fields, crate::store::legacy_tx()) {
+    let reply = match send_change(state, id, lens, header, fields, Tx::at(crate::ids::stamp())) {
         Sent::Answered(reply) => reply,
         Sent::Changed {
             answer,
@@ -349,12 +349,11 @@ fn change(
     arguments: &Value,
     save: &mut impl crate::store::Save,
 ) -> Result<Value, std::borrow::Cow<'static, str>> {
-    let tx = crate::store::legacy_tx();
     saved_under_lock(
         state,
         name,
         arguments,
-        |state| tool_change(state, name, arguments, tx),
+        |state, tx| tool_change(state, name, arguments, tx),
         save,
     )
 }
@@ -371,7 +370,7 @@ fn change_lenses(
         state,
         "control_chat_lenses",
         &arguments,
-        |state| {
+        |state, _| {
             chat::set_lenses(state, &arguments)
                 .map(|_| ((), Effects::none()))
                 .map_err(Into::into)
@@ -419,7 +418,7 @@ fn reorder_queue(
         state,
         "control_chat_queue",
         &arguments,
-        |state| {
+        |state, _| {
             chat::reorder_queue(state, id, &request)
                 .map(|order| (order, Effects::none()))
                 .map_err(Into::into)
@@ -434,12 +433,11 @@ pub(crate) fn send_with_tail(
     arguments: &Value,
     mut save: impl crate::store::Save,
 ) -> Result<chat::Tail, std::borrow::Cow<'static, str>> {
-    let tx = crate::store::legacy_tx();
     saved_under_lock(
         state,
         "control_chat_send",
         arguments,
-        |state| {
+        |state, tx| {
             let effects = chat::send_applied(state, arguments, tx)?;
             Ok((chat::Tail::of(state, chat::chat_id(arguments)?)?, effects))
         },
@@ -452,10 +450,11 @@ fn saved_under_lock<T>(
     state: &mut State,
     name: &str,
     arguments: &Value,
-    apply: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
+    apply: impl FnOnce(&mut State, Tx) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
     save: &mut impl crate::store::Save,
 ) -> Result<T, std::borrow::Cow<'static, str>> {
-    let (value, effects, checkpoint) = staged(state, name, arguments, apply)?;
+    let tx = Tx::at(crate::ids::stamp());
+    let (value, effects, checkpoint) = staged(state, name, arguments, |state| apply(state, tx))?;
     if save.save_then(state, effects).is_err() {
         checkpoint.restore(state);
         return Err(SAVE_FAILED.into());
@@ -500,7 +499,7 @@ fn tool_change(
     } else if name == "control_knowledge_save" {
         crate::operator_tools::knowledge_save(state, arguments).map_err(Into::into)
     } else if name == "control_run_cancel" {
-        crate::operator_tools::run_cancel(state, arguments)
+        crate::operator_tools::run_cancel(state, arguments, tx)
     } else if name == "control_run_retry" {
         crate::operator_tools::run_retry(state, arguments).map_err(Into::into)
     } else if name == "control_limits_set" {
@@ -599,27 +598,6 @@ fn staged<T>(
         }
     }
 }
-/// Apply `operation` and checkpoint once; any failure restores chats, runs and posts together.
-fn transact<T>(
-    state: &mut State,
-    operation: impl FnOnce(&mut State) -> Result<(T, Effects), std::borrow::Cow<'static, str>>,
-    mut save: impl crate::store::Save,
-) -> Result<T, std::borrow::Cow<'static, str>> {
-    let checkpoint = chat::Checkpoint::capture(state, &std::collections::HashSet::new());
-    let (value, effects) = match operation(state) {
-        Ok(applied) => applied,
-        Err(error) => {
-            checkpoint.restore(state);
-            return Err(error);
-        }
-    };
-    if save.save_then(state, effects).is_err() {
-        checkpoint.restore(state);
-        return Err(SAVE_FAILED.into());
-    }
-    Ok(value)
-}
-
 const OPERATOR: control_mcp::Server = control_mcp::Server {
     name: "control",
     version: env!("CARGO_PKG_VERSION"),
@@ -1062,10 +1040,11 @@ pub(crate) fn handle_with(
             .get(if path == "/improve" { "objective" } else { "message" })
             .filter(|text| !text.trim().is_empty());
         // Create and first message commit together, so a rejected message leaves no empty chat.
-        let result = transact(
+        let result = saved_under_lock(
             state,
-            |state| {
-                let tx = crate::store::legacy_tx();
+            "control_chat_create",
+            &arguments,
+            |state, tx| {
                 let id = chat::create_from(state, &arguments)?;
                 let effects = match text {
                     Some(text) => chat::send_applied(state, &json!({"id":id,"message":text}), tx)?,
@@ -1073,7 +1052,7 @@ pub(crate) fn handle_with(
                 };
                 Ok((id, effects))
             },
-            |state: &mut State| save.save(state),
+            &mut save,
         );
         let response = match result {
             Ok(id) => Response::built(
@@ -1126,7 +1105,7 @@ pub(crate) fn handle_with(
     }
     let response = if method == "POST" && operation == "lenses" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
-        match change_lenses(state, id, &fields, |state: &mut State| save.save(state)) {
+        match change_lenses(state, id, &fields, save) {
             Ok(_) => Response::built(
                 "303 See Other",
                 "text/plain",
@@ -1147,7 +1126,7 @@ pub(crate) fn handle_with(
     } else if method == "POST" && operation == "queue" {
         let fields = crate::fields(&String::from_utf8_lossy(body));
         let wants_json = accepts_json(header) || fields.get("response").is_some_and(|v| v == "json");
-        match reorder_queue(state, id, &fields, |state: &mut State| save.save(state)) {
+        match reorder_queue(state, id, &fields, save) {
             Ok(order) if wants_json => Response::built(
                 "200 OK",
                 "application/json",

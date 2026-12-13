@@ -257,7 +257,7 @@ fn locked_standard_stages_deduplicated_grant_surfaces_to_clients_and_unlocks_off
             crate::chat::send_applied(
                 state,
                 &json!({"id": chat, "message": format!("/grant allow {request_id}")}),
-                crate::store::legacy_tx(),
+                crate::application::runs::Tx::at(crate::ids::stamp()),
             )
             .unwrap()
         })
@@ -347,7 +347,7 @@ fn guarded_approval_and_denial_never_trigger_unlock_or_cache_session() {
             crate::chat::send_applied(
                 state,
                 &json!({"id": chat, "message": format!("/grant allow {guarded_id}")}),
-                crate::store::legacy_tx(),
+                crate::application::runs::Tx::at(crate::ids::stamp()),
             )
             .unwrap()
         })
@@ -379,7 +379,7 @@ fn guarded_approval_and_denial_never_trigger_unlock_or_cache_session() {
             crate::chat::send_applied(
                 state,
                 &json!({"id": chat, "message": format!("/grant deny {standard_id}")}),
-                crate::store::legacy_tx(),
+                crate::application::runs::Tx::at(crate::ids::stamp()),
             )
             .unwrap()
         })

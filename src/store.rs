@@ -545,14 +545,7 @@ impl<T> Staged<T> {
     }
 }
 
-/// The clock reading for a change a legacy driver saves under the lock: the
-/// read its old `enqueue_for` made, moved out of the logic to the driver.
-pub(crate) fn legacy_tx() -> Tx {
-    Tx::at(crate::ids::stamp())
-}
-
-/// Performs released effects for a legacy driver, after its save under the
-/// lock returned (`Effects::after_held_save`).
+/// Release effects for a synchronous save completed under the lock.
 pub(crate) fn perform(released: Released) {
     perform_with(released, None, crate::worker::wake);
 }

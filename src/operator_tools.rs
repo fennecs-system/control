@@ -6,8 +6,8 @@
 //! read); every write tool validates inputs and persists through the store's
 //! save/checkpoint path.
 use crate::State;
-use crate::application::effects::Effects;
-use crate::store::{Save, Store};
+use crate::application::{effects::Effects, runs::Tx};
+use crate::store::{Applied, Commit, Store};
 use control_effect::spawn::{Spawner, Start};
 use control_knowledge::{
     EdgeKind, Kind, Note,
@@ -909,14 +909,67 @@ pub(crate) fn gate_decide_unlocked(
     gate_decide_with_save(shared, spawner, arguments, effects, crate::storage::submit)
 }
 
+type Submit = fn(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>;
+
+fn commit_decision<T, U: FnOnce(&mut State)>(
+    shared: &Store,
+    save: Submit,
+    failed: &str,
+    checkpoint: impl FnOnce(&State) -> U,
+    decide: impl FnOnce(&mut State, Tx) -> Result<(T, Effects), String>,
+) -> Result<T, String> {
+    let outcome = shared
+        .commit_with(
+            |state, tx| {
+                let undo = checkpoint(state);
+                match decide(state, tx) {
+                    Ok((answer, effects)) => Ok(Applied { answer, effects, undo }),
+                    Err(error) => {
+                        undo(state);
+                        Err(error)
+                    }
+                }
+            },
+            save,
+            crate::worker::wake,
+        )
+        .map_err(|_| "Control state is unavailable.")?;
+    match outcome {
+        Commit::Saved(answer) => Ok(answer),
+        Commit::NotYet(_, error) => Err(error.to_string()),
+        Commit::NotSaved(_) => Err(failed.into()),
+        Commit::Refused(error, seen) => {
+            seen.wait();
+            Err(error)
+        }
+    }
+}
+
 fn gate_decide_with_save(
     shared: &Store,
     spawner: &Spawner,
     arguments: &Value,
     effects: &mut Vec<Start>,
-    save: fn(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
+    save: Submit,
 ) -> Result<Value, String> {
     let kind = arguments["kind"].as_str().ok_or("Missing gate kind.")?;
+    let chat = || {
+        arguments["chat"]
+            .as_str()
+            .filter(|id| crate::chat::valid_id(id))
+            .ok_or("Missing or invalid chat ID.")
+    };
+    let request = || {
+        arguments["request"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing request ID.")
+    };
+    let allow = || match arguments["decision"].as_str().unwrap_or("") {
+        "allow" | "approve" | "accept" => Ok(true),
+        "deny" | "reject" | "dismiss" => Ok(false),
+        _ => Err("Decision must be allow or deny."),
+    };
     match kind {
         "port" => {
             let request = arguments["request"]
@@ -942,10 +995,7 @@ fn gate_decide_with_save(
             }))
         }
         "folder" => {
-            let chat = arguments["chat"]
-                .as_str()
-                .filter(|id| crate::chat::valid_id(id))
-                .ok_or("Missing or invalid chat ID.")?;
+            let chat = chat()?;
             let request = arguments["request"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -1025,19 +1075,9 @@ fn gate_decide_with_save(
             }))
         }
         "bot" => {
-            let chat = arguments["chat"]
-                .as_str()
-                .filter(|id| crate::chat::valid_id(id))
-                .ok_or("Missing or invalid chat ID.")?;
-            let request = arguments["request"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("Missing request ID.")?;
-            let allow = match arguments["decision"].as_str().unwrap_or("") {
-                "allow" | "approve" | "accept" => true,
-                "deny" | "reject" | "dismiss" => false,
-                _ => return Err("Decision must be allow or deny.".into()),
-            };
+            let chat = chat()?;
+            let request = request()?;
+            let allow = allow()?;
             let message =
                 crate::bots::decide_operator(shared, request, allow, chat, save).map_err(|e| e.into_owned())?;
             Ok(json!({
@@ -1050,19 +1090,9 @@ fn gate_decide_with_save(
             }))
         }
         "grant" => {
-            let chat = arguments["chat"]
-                .as_str()
-                .filter(|id| crate::chat::valid_id(id))
-                .ok_or("Missing or invalid chat ID.")?;
-            let request = arguments["request"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("Missing request ID.")?;
-            let allow = match arguments["decision"].as_str().unwrap_or("") {
-                "allow" | "approve" | "accept" => true,
-                "deny" | "reject" | "dismiss" => false,
-                _ => return Err("Decision must be allow or deny.".into()),
-            };
+            let chat = chat()?;
+            let request = request()?;
+            let allow = allow()?;
             let lease = match arguments.get("seconds") {
                 None | Some(Value::Null) => None,
                 Some(value) if allow => {
@@ -1078,48 +1108,33 @@ fn gate_decide_with_save(
                 (true, Some(crate::web_access::Lease::Standing)) => format!("/grant allow {request} standing"),
                 _ => format!("/grant {verdict} {request}"),
             };
-            let (reply, detail) = shared
-                .staged_with(
-                    |state, mut stage| {
-                        let grant_chat = state
-                            .grants
-                            .waiting()
-                            .find(|pending| pending.id.0 == request)
-                            .map(|pending| pending.chat.0.as_str());
-                        let targets = [chat].into_iter().chain(grant_chat).collect();
-                        let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
-                        let grants_before = state.grants.clone();
-                        match crate::chat::decide_grant_in_chat(
-                            state,
-                            chat,
-                            request,
-                            allow,
-                            lease,
-                            &transcript_text,
-                            crate::config::unix_seconds(),
-                        ) {
-                            Ok((reply, wake)) => {
-                                if stage.save_then(state, wake).is_err() {
-                                    checkpoint.restore(state);
-                                    state.grants = grants_before;
-                                    return Err(io::Error::other("Could not save decision."));
-                                }
-                                let detail = crate::chat::detail(state, chat).map_err(io::Error::other)?;
-                                Ok((reply, detail))
-                            }
-                            Err(err) => {
-                                checkpoint.restore(state);
-                                state.grants = grants_before;
-                                Err(io::Error::other(err))
-                            }
-                        }
-                    },
-                    save,
-                )
-                .map_err(|_| "Control state is unavailable.".to_owned())?
-                .wait()
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
+            let (reply, detail) = commit_decision(
+                shared,
+                save,
+                "Could not save decision.",
+                |state| {
+                    let target = state
+                        .grants
+                        .waiting()
+                        .find(|pending| pending.id.0 == request)
+                        .map(|pending| pending.chat.0.as_str());
+                    let targets = [chat].into_iter().chain(target).collect();
+                    let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
+                    move |state: &mut State| checkpoint.restore(state)
+                },
+                |state, tx| {
+                    let (reply, effects) = crate::chat::decide_grant_in_chat(
+                        state,
+                        chat,
+                        request,
+                        allow,
+                        lease,
+                        &transcript_text,
+                        tx.unix_ms() / 1000,
+                    )?;
+                    Ok(((reply, crate::chat::detail(state, chat)?), effects))
+                },
+            )?;
             Ok(json!({
                 "ok": true,
                 "kind": "grant",
@@ -1131,45 +1146,28 @@ fn gate_decide_with_save(
             }))
         }
         "question" => {
-            let chat = arguments["chat"]
-                .as_str()
-                .filter(|id| crate::chat::valid_id(id))
-                .ok_or("Missing or invalid chat ID.")?;
-            let request = arguments["request"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("Missing request ID.")?;
+            let chat = chat()?;
+            let request = request()?;
             let answer = arguments["answer"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or("Missing answer for design question.")?;
-            let detail = shared
-                .staged_with(
-                    |state, mut stage| {
-                        let tx = crate::store::legacy_tx();
-                        let targets = [chat].into_iter().collect();
-                        let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
-                        match crate::design::answer_queued(state, chat, Some(request), answer, "mcp", tx) {
-                            Ok(wake) => {
-                                if stage.save_then(state, wake).is_err() {
-                                    checkpoint.restore(state);
-                                    return Err(io::Error::other("Could not save decision."));
-                                }
-                                crate::chat::detail(state, chat).map_err(io::Error::other)
-                            }
-                            Err(err) => {
-                                checkpoint.restore(state);
-                                Err(io::Error::other(err))
-                            }
-                        }
-                    },
-                    save,
-                )
-                .map_err(|_| "Control state is unavailable.".to_owned())?
-                .wait()
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
+            let detail = commit_decision(
+                shared,
+                save,
+                "Could not save decision.",
+                |state| {
+                    let target = crate::design::answer_target(state, chat, request).ok();
+                    let targets = [chat].into_iter().chain(target).collect();
+                    let checkpoint = crate::chat::Checkpoint::capture(state, &targets);
+                    move |state: &mut State| checkpoint.restore(state)
+                },
+                |state, tx| {
+                    let effects = crate::design::answer_queued(state, chat, Some(request), answer, "mcp", tx)?;
+                    Ok((crate::chat::detail(state, chat)?, effects))
+                },
+            )?;
             Ok(json!({
                 "ok": true,
                 "kind": "question",
@@ -1183,37 +1181,17 @@ fn gate_decide_with_save(
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("Missing factory proposal ID.")?;
-            let allow = match arguments["decision"].as_str().unwrap_or("") {
-                "allow" | "approve" | "accept" => true,
-                "deny" | "reject" | "dismiss" => false,
-                _ => return Err("Decision must be allow or deny.".into()),
-            };
-            let reply = shared
-                .staged_with(
-                    |state, mut stage| {
-                        let tx = crate::store::legacy_tx();
-                        let before = state.clone();
-                        match crate::factory::decide_operator(state, request, allow, tx) {
-                            Ok((value, wake)) => {
-                                if stage.save_then(state, wake).is_err() {
-                                    *state = before;
-                                    return Err(io::Error::other("Could not save factory decision."));
-                                }
-                                Ok(value)
-                            }
-                            Err(err) => {
-                                *state = before;
-                                Err(io::Error::other(err.into_owned()))
-                            }
-                        }
-                    },
-                    save,
-                )
-                .map_err(|_| "Control state is unavailable.".to_owned())?
-                .wait()
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-            Ok(reply)
+            let allow = allow()?;
+            commit_decision(
+                shared,
+                save,
+                "Could not save factory decision.",
+                |state| {
+                    let before = state.clone();
+                    move |state: &mut State| *state = before
+                },
+                |state, tx| crate::factory::decide_operator(state, request, allow, tx).map_err(|e| e.into_owned()),
+            )
         }
         _ => Err("Unknown gate kind.".into()),
     }
@@ -1335,6 +1313,7 @@ pub(crate) fn knowledge_save(state: &mut State, arguments: &Value) -> Result<(Va
 pub(crate) fn run_cancel(
     state: &mut State,
     arguments: &Value,
+    tx: Tx,
 ) -> Result<(Value, Effects), std::borrow::Cow<'static, str>> {
     let id = arguments["id"]
         .as_str()
@@ -1342,7 +1321,6 @@ pub(crate) fn run_cancel(
         .ok_or("Missing or invalid chat ID.")?;
     let scope = arguments["scope"].as_str().unwrap_or("");
     let command = crate::application::cancel::Scope::parse(scope).command();
-    let tx = crate::store::legacy_tx();
     let effects = crate::chat::send_applied(state, &json!({"id": id, "message": command}), tx)?;
     let detail = crate::chat::detail(state, id)?;
     Ok((

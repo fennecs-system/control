@@ -1,5 +1,4 @@
 use super::*;
-use crate::store::legacy_tx;
 use serde_json::json;
 
 #[test]
@@ -54,6 +53,7 @@ fn history_search_matches_room_posts_claims_and_filters_by_kind() {
 
 #[test]
 fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
+    let tx = Tx::at(1_700_000_000_000_000_000);
     let mut state = State::default();
     let blueprint = json!({
         "dry_run": true,
@@ -72,7 +72,7 @@ fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
     });
 
     // Dry run plans creations without mutating state.
-    let (dry, effects) = apply(&mut state, &blueprint, legacy_tx()).expect("dry run");
+    let (dry, effects) = apply(&mut state, &blueprint, tx).expect("dry run");
     assert_eq!(dry["dry_run"], true);
     assert_eq!(dry["actions"].as_array().unwrap().len(), 2);
     assert_eq!(dry["actions"][0]["action"], "create");
@@ -84,7 +84,7 @@ fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
     // Real apply creates room and opportunistic bot.
     let mut real = blueprint.clone();
     real["dry_run"] = json!(false);
-    let (applied, effects) = apply(&mut state, &real, legacy_tx()).expect("apply");
+    let (applied, effects) = apply(&mut state, &real, tx).expect("apply");
     assert_eq!(applied["applied"], true);
     assert_eq!(effects, Effects::wake());
     assert_eq!(state.chats.len(), 1);
@@ -112,14 +112,14 @@ fn blueprint_dry_run_and_idempotent_apply_and_factory_graph() {
     assert!(html.contains(">opp<"));
 
     // Re-applying identical blueprint reports unchanged.
-    let (recheck, _) = apply(&mut state, &blueprint, legacy_tx()).expect("recheck");
+    let (recheck, _) = apply(&mut state, &blueprint, tx).expect("recheck");
     assert_eq!(recheck["actions"][0]["action"], "unchanged");
     assert_eq!(recheck["actions"][1]["action"], "unchanged");
 
     // Updating priority and threshold plans an update and applies cleanly.
     real["blueprint"]["bots"][0]["priority"] = json!("immediate");
     real["blueprint"]["bots"][0]["surface_threshold"] = json!(80);
-    let (updated, _) = apply(&mut state, &real, legacy_tx()).expect("update");
+    let (updated, _) = apply(&mut state, &real, tx).expect("update");
     assert_eq!(updated["actions"][1]["action"], "update");
     let graph2 = graph_of(&state, "", crate::bots::now_ms());
     assert_eq!(graph2.machines[0].priority, Priority::Immediate);
@@ -188,6 +188,7 @@ fn factory_http_and_mcp_routes_answer_graph_and_search() {
 
 #[test]
 fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempotently() {
+    let tx = Tx::at(1_700_000_000_000_000_000);
     let mut state = State::default();
     let blueprint = json!({
         "dry_run": false,
@@ -232,7 +233,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
         }
     });
 
-    let (applied, effects) = apply(&mut state, &blueprint, legacy_tx()).expect("apply expanded");
+    let (applied, effects) = apply(&mut state, &blueprint, tx).expect("apply expanded");
     assert_eq!(applied["applied"], true);
     assert_eq!(effects, Effects::wake());
     assert!(state.hooks.lambdas.contains_key("quota-router"));
@@ -251,7 +252,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
     // Re-planning identical blueprint reports unchanged across every resource.
     let mut dry = blueprint.clone();
     dry["dry_run"] = json!(true);
-    let (recheck, _) = apply(&mut state, &dry, legacy_tx()).expect("recheck");
+    let (recheck, _) = apply(&mut state, &dry, tx).expect("recheck");
     let actions = recheck["actions"].as_array().unwrap();
     assert!(
         actions.iter().all(|a| a["action"] == "unchanged"),
@@ -265,7 +266,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
     updated["blueprint"]["bots"][0]["window_end"] = json!("18:00");
     let mut updated_dry = updated.clone();
     updated_dry["dry_run"] = json!(true);
-    let (plan_upd, _) = apply(&mut state, &updated_dry, legacy_tx()).expect("plan schedule update");
+    let (plan_upd, _) = apply(&mut state, &updated_dry, tx).expect("plan schedule update");
     assert!(
         plan_upd["actions"]
             .as_array()
@@ -273,7 +274,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
             .iter()
             .any(|a| a["resource"] == "bot" && a["action"] == "update")
     );
-    let (_, _) = apply(&mut state, &updated, legacy_tx()).expect("apply schedule update");
+    let (_, _) = apply(&mut state, &updated, tx).expect("apply schedule update");
     let sched2 = serde_json::to_value(state.chats[0].scheduled_task.as_ref().unwrap()).unwrap();
     assert_eq!(sched2["daily_at"], "09:15");
     assert_eq!(sched2["window_start"], "09:00");
@@ -310,7 +311,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
     let (_, _) = apply(
         &mut state,
         &json!({"dry_run": false, "blueprint": {"policy": policy_bundle}}),
-        legacy_tx(),
+        tx,
     )
     .expect("apply policy preserving bounds");
     assert_eq!(state.hooks.policy_bounds.as_ref(), Some(&custom_bounds));
@@ -331,7 +332,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
                     }]
                 }
             }),
-            legacy_tx(),
+            tx,
         )
         .is_err()
     );
@@ -339,6 +340,7 @@ fn expanded_blueprint_applies_lambdas_defaults_windows_hooks_and_models_idempote
 
 #[test]
 fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval() {
+    let tx = Tx::at(1_700_000_000_000_000_000);
     let mut state = State::default();
     let chat = crate::chat::create(&mut state);
 
@@ -420,7 +422,7 @@ fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval(
     );
 
     // Operator denies -> removed cleanly, nothing applied.
-    let (denied, _) = decide_operator(&mut state, &proposal_id, false, legacy_tx()).expect("deny");
+    let (denied, _) = decide_operator(&mut state, &proposal_id, false, tx).expect("deny");
     assert_eq!(denied["decision"], "deny");
     assert!(state.factory_proposals.is_empty());
     assert!(!state.hooks.lambdas.contains_key("router-proposal"));
@@ -434,7 +436,7 @@ fn worker_factory_propose_forbids_secrets_and_applies_only_on_operator_approval(
     )
     .expect("queued2");
     let proposal_id2 = queued2["proposal_id"].as_str().unwrap().to_owned();
-    let (approved, effects) = decide_operator(&mut state, &proposal_id2, true, legacy_tx()).expect("allow");
+    let (approved, effects) = decide_operator(&mut state, &proposal_id2, true, tx).expect("allow");
     assert_eq!(approved["decision"], "allow");
     assert_eq!(effects, Effects::wake());
     assert!(state.factory_proposals.is_empty());
