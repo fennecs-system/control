@@ -340,7 +340,9 @@ impl OperatorPage {
     }
 }
 pub(crate) enum Operator {
-    NewDm { cookie: String },
+    NewDm {
+        cookie: String,
+    },
     Page {
         view: String,
         content: Box<Content>,
