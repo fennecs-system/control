@@ -41,18 +41,19 @@ and also parsed into `json` when valid JSON.
 | `node` | Full | 32 MiB / 128 MiB | 32 | 32 MiB (`noexec`) |
 | `rust` | Lite, Full | 256 MiB / 512 MiB | 64 | 96 MiB (`exec`) |
 
-Bounds: code up to 32 KiB, JSON input up to 256 KiB, timeout 1–60 s (default
-15 s), stdout 64 KiB, stderr 16 KiB. Defaults keep throwaway tasks small, while
-per-call `memory_mb` may request up to the node cap (default 12,288 MiB) within
-an aggregate in-flight RAM pool (default 16 GiB, max 8 concurrent lambdas) that
-releases immediately on exit. Node settings in `~/.config/control/` override
-these ceilings:
+Bounds: code up to 32 KiB, JSON input up to 256 KiB, stdout 64 KiB, stderr
+16 KiB. Defaults keep throwaway tasks small (timeout default 15 s, node cap
+60 s; memory default 128 MiB script / 512 MiB rust, node cap 12,288 MiB within
+a 16 GiB aggregate in-flight RAM pool and 8 concurrent lambdas that release
+immediately on exit). There is no arbitrary compile-time memory or timeout
+ceiling — node settings in `~/.config/control/` configure the host's limits:
 
-| Node setting | Default | Range | Meaning |
+| Node setting | Default | Minimum | Meaning |
 | --- | --- | --- | --- |
-| `lambda-memory-gib` | 16 | 1–4096 | Aggregate in-flight RAM pool across concurrent lambdas. |
-| `lambda-max-memory-mib` | 12288 | 256–65536 | Per-lambda hard memory cap (clamped to `lambda-memory-gib`). |
-| `lambda-max-concurrent` | 8 | 1–64 | Concurrent lambda execution ceiling. |
+| `lambda-memory-gib` | 16 | 1 | Aggregate in-flight RAM pool (GiB) across concurrent lambdas. |
+| `lambda-max-memory-mib` | 12288 | 256 | Per-lambda hard memory cap in MiB (clamped to `lambda-memory-gib`). |
+| `lambda-max-timeout-seconds` | 60 | 1 | Per-lambda wall-clock timeout cap in seconds. |
+| `lambda-max-concurrent` | 8 | 1 | Concurrent lambda execution ceiling. |
 
 - **Operator & Worker MCP (deferred for workers; judges allowed):** `control_lambda_run`
 - **CLI:**

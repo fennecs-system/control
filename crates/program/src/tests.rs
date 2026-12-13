@@ -2394,8 +2394,8 @@ fn lambda_node_validates_bounds_and_executes_without_spending_turn_budget() {
             NodeKind::Lambda {
                 runtime: LambdaRuntime::Python,
                 code_ref: " ".to_owned(),
-                timeout_seconds: 99,
-                memory_mb: Some(crate::MAX_LAMBDA_MEMORY_MB + 1),
+                timeout_seconds: 0,
+                memory_mb: Some(16),
                 cache_key: Some("".to_owned()),
             },
             vec![],

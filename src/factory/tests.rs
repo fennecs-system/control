@@ -547,18 +547,20 @@ fn factory_schema_json_matches_blueprint_serde_and_examples_validate() {
         lambda_props["timeout_seconds"]["minimum"],
         crate::lambdas::MIN_LAMBDA_TIMEOUT_SECONDS
     );
-    assert_eq!(
-        lambda_props["timeout_seconds"]["maximum"],
-        crate::lambdas::MAX_TIMEOUT_SECONDS
-    );
+    assert!(lambda_props["timeout_seconds"].get("maximum").is_none());
     assert_eq!(
         lambda_props["memory_mb"]["minimum"],
         crate::lambdas::MIN_SCRIPT_LAMBDA_MEMORY_MB
     );
-    assert_eq!(lambda_props["memory_mb"]["maximum"], crate::lambdas::MAX_MEMORY_MB);
+    assert!(lambda_props["memory_mb"].get("maximum").is_none());
     assert_eq!(
         defs["LambdaSpec"]["then"]["properties"]["memory_mb"]["minimum"],
         control_program::MIN_RUST_LAMBDA_MEMORY_MB
+    );
+    assert!(
+        defs["LambdaSpec"]["then"]["properties"]["memory_mb"]
+            .get("maximum")
+            .is_none()
     );
     assert_eq!(
         lambda_props["description"]["maxLength"],

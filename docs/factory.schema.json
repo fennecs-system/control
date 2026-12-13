@@ -89,7 +89,7 @@
       },
       "then": {
         "properties": {
-          "memory_mb": { "type": ["integer", "null"], "minimum": 256, "maximum": 65536 }
+          "memory_mb": { "type": ["integer", "null"], "minimum": 256 }
         }
       },
       "properties": {
@@ -110,14 +110,12 @@
         "timeout_seconds": {
           "type": ["integer", "null"],
           "minimum": 1,
-          "maximum": 60,
-          "description": "Per-invocation wall-clock timeout in seconds (1..=60, default 15)."
+          "description": "Per-invocation wall-clock timeout in seconds (min 1, default 15; upper cap is node-configurable via lambda-max-timeout-seconds, default 60)."
         },
         "memory_mb": {
           "type": ["integer", "null"],
           "minimum": 32,
-          "maximum": 65536,
-          "description": "Per-invocation cgroup memory limit in MiB (min 32 for sh/python/node, min 256 for rust; default node cap 12,288, hard ceiling 65,536 via lambda-max-memory-mib)."
+          "description": "Per-invocation cgroup memory limit in MiB (min 32 for sh/python/node, min 256 for rust; upper cap is node-configurable via lambda-max-memory-mib and lambda-memory-gib, default 12,288 MiB within a 16 GiB pool)."
         },
         "description": {
           "type": "string",
