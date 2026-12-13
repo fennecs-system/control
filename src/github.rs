@@ -813,9 +813,6 @@ struct Change {
 fn changes(source: &Source, artifact: &str) -> io::Result<Vec<Change>> {
     let before = crate::artifacts::manifest(&source.baseline)?;
     let after = crate::artifacts::manifest(artifact)?;
-    if !before.omitted.is_empty() || !after.omitted.is_empty() {
-        return Err(io::Error::other("Cannot publish an incomplete checkpoint"));
-    }
     let mut paths = BTreeMap::new();
     for entry in &before.files {
         paths.insert(entry.path.clone(), (Some(entry.sha256.clone()), None));

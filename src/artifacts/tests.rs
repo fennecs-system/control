@@ -50,7 +50,6 @@ fn output_browser_omits_empty_checkpoints_and_duplicate_versions() {
             } else {
                 vec![]
             },
-            omitted: vec![],
         })
     })
     .unwrap();
@@ -247,7 +246,6 @@ fn workspaces_larger_than_512_files_and_rustfmt_snapshot_publish_cleanly() {
     assert!(snapshot_dir.join("rustfmt.toml").is_file());
     let manifest = publish_in(&outputs, &snapshot_dir, "large-1").unwrap();
     assert_eq!(manifest.files.len(), 601);
-    assert!(manifest.omitted.is_empty());
     let restored = root.join("restored");
     restore_in(&outputs, "large-1", &[&restored]).unwrap();
     assert_eq!(
@@ -279,4 +277,19 @@ fn every_backend_credential_name_is_kept_out_of_artifacts_and_published_workspac
             "{name} would be published"
         )
     });
+}
+
+#[test]
+fn incomplete_manifests_are_never_restored_as_complete() {
+    let root = crate::test_support::scratch("incomplete-manifest");
+    let directory = root.join("test-1");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("manifest.json");
+    let complete = br#"{"id":"test-1","files":[]}"#;
+    fs::write(&path, complete).unwrap();
+    assert!(manifest_in(&root, "test-1").is_ok());
+    let partial = br#"{"id":"test-1","files":[],"omitted":[{"path":"src/lib.rs","reason":"too large"}]}"#;
+    fs::write(path, partial).unwrap();
+    assert!(manifest_in(&root, "test-1").is_err());
+    fs::remove_dir_all(root).unwrap();
 }
