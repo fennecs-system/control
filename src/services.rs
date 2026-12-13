@@ -1,5 +1,6 @@
 //! Chat-owned, bounded offline services. Attempts only attach; a pure core
 //! reducer decides effects, and one supervisor interprets durable intents.
+pub(crate) mod accelerators;
 mod commands;
 mod compute;
 mod copy;
@@ -127,6 +128,15 @@ pub struct Service {
     profile: crate::worker_profile::Profile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<compute::Shape>,
+    /// Explicit raw memory cap in bytes when requested without a named shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_bytes_override: Option<u64>,
+    /// Explicit raw CPU cap when requested without a named shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpus_override: Option<u64>,
+    /// Explicit operator-approved non-privileged GPU device grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu: Option<control_isolation::GpuGrant>,
     #[serde(default, skip_serializing_if = "compute::Reservation::is_reserved")]
     reservation: compute::Reservation,
     /// Captured at admission; absent on records that predate shape-derived limits.
@@ -246,6 +256,9 @@ impl Service {
             workspace_exec: self.workspace_exec,
             profile: self.profile,
             shape: self.shape,
+            memory_bytes_override: self.memory_bytes_override,
+            cpus_override: self.cpus_override,
+            gpu: self.gpu.clone(),
             reservation: self.reservation,
             pids_limit: self.pids_limit,
             storage: self.storage,
@@ -270,7 +283,11 @@ impl Service {
         self.storage == Storage::Memory && self.profile.readonly_root()
     }
     fn limits(&self) -> compute::Limits {
-        compute::limits(self.shape, self.profile)
+        let base = compute::limits(self.shape, self.profile);
+        compute::Limits {
+            memory_bytes: self.memory_bytes_override.unwrap_or(base.memory_bytes),
+            cpus: self.cpus_override.unwrap_or(base.cpus),
+        }
     }
     fn reservation(&self) -> compute::Reservation {
         self.reservation
@@ -318,7 +335,11 @@ impl Service {
         page::phase(&self.resource.phase)
     }
     fn summary(&self) -> Value {
-        json!({"service_id":self.resource.id,"platform":format!("linux/{}", std::env::consts::ARCH),"shape":self.shape,"reservation":self.reservation,"limits":self.limits(),"pids_limit":self.pids_limit(),"phase":self.resource.phase,"scope":self.resource.scope,"storage":self.storage,"workspace":workspace::Workspace::of(self).map(|workspace|json!({"path":"/workspace","volume":workspace.name(),"retained_on_removal":true,"shared_with":"same_chat_services"})),"workspace_executable":self.workspace_exec,"expires_unix":(!self.resource.lease.is_until_stopped()).then(||self.resource.lease.expires()),"until_stopped":self.resource.lease.is_until_stopped(),"diagnostic":self.diagnostic,"output":self.output,"exit_code":self.exit_code,"executions":self.executions.iter().map(|e|e.brief()).collect::<Vec<_>>()})
+        let mut value = json!({"service_id":self.resource.id,"platform":format!("linux/{}", std::env::consts::ARCH),"shape":self.shape,"reservation":self.reservation,"limits":self.limits(),"pids_limit":self.pids_limit(),"phase":self.resource.phase,"scope":self.resource.scope,"storage":self.storage,"workspace":workspace::Workspace::of(self).map(|workspace|json!({"path":"/workspace","volume":workspace.name(),"retained_on_removal":true,"shared_with":"same_chat_services"})),"workspace_executable":self.workspace_exec,"expires_unix":(!self.resource.lease.is_until_stopped()).then(||self.resource.lease.expires()),"until_stopped":self.resource.lease.is_until_stopped(),"diagnostic":self.diagnostic,"output":self.output,"exit_code":self.exit_code,"executions":self.executions.iter().map(|e|e.brief()).collect::<Vec<_>>()});
+        if let Some(gpu) = &self.gpu {
+            value["gpu"] = json!(gpu);
+        }
+        value
     }
     /// What the calling run needs to act on this service: its state and
     /// limits, its ports and watches, and its chat's latest executions. `node`
@@ -391,6 +412,12 @@ pub struct Input {
     command: CommandText,
     #[serde(default)]
     shape: Option<compute::Shape>,
+    #[serde(default)]
+    memory_mb: Option<u64>,
+    #[serde(default)]
+    cpus: Option<u64>,
+    #[serde(default)]
+    gpu: Option<control_isolation::GpuGrant>,
     #[serde(default)]
     reservation: Option<compute::Reservation>,
     #[serde(default = "default_lease")]
@@ -501,7 +528,16 @@ pub(crate) fn execute(
         })?
         .wait()??;
     let (service, mut value) = match viewed {
-        Viewed::Answered(value) => return Ok(value),
+        Viewed::Answered(mut value) => {
+            // Host accelerator probe runs outside the Store lock.
+            if list
+                && detail
+                && let Some(compute) = value.get_mut("compute").and_then(Value::as_object_mut)
+            {
+                compute.insert("accelerators".into(), json!(accelerators::inventory()));
+            }
+            return Ok(value);
+        }
         Viewed::Live(service, value) => (service, value),
     };
     if let Some(id) = service.resource.phase.container() {
@@ -611,6 +647,19 @@ fn admit_profile(
     profile: crate::worker_profile::Profile,
     save: impl FnOnce(&mut State) -> io::Result<()>,
 ) -> io::Result<Value> {
+    admit_profile_with_capacity(s, request, input, node, time, profile, &compute::capacity(), save)
+}
+#[allow(clippy::too_many_arguments)]
+fn admit_profile_with_capacity(
+    s: &mut State,
+    request: Request<'_>,
+    input: Input,
+    node: NodeId,
+    time: u64,
+    profile: crate::worker_profile::Profile,
+    capacity: &compute::Capacity,
+    save: impl FnOnce(&mut State) -> io::Result<()>,
+) -> io::Result<Value> {
     let Request { run, generation, nonce } = request;
     let (run, chat) = caller(&s.runtime.runs, run, generation)?;
     let lease = if input.lease_seconds == -1 {
@@ -640,9 +689,15 @@ fn admit_profile(
     let reservation = input
         .reservation
         .unwrap_or_else(|| compute::Reservation::default_for(input.shape));
+    let limits = compute::resolve_limits(input.shape, input.memory_mb, input.cpus, profile, capacity)?;
+    let memory_bytes_override = input.memory_mb.map(|mb| mb * compute::MIB);
+    let cpus_override = input.cpus;
     if let Some(existing) = s.services.iter().find(|service| service.resource.id == id) {
         if existing.command.0 != input.command.0
             || existing.shape != input.shape
+            || existing.memory_bytes_override != memory_bytes_override
+            || existing.cpus_override != cpus_override
+            || existing.gpu != input.gpu
             || existing.reservation != reservation
             || existing.resource.lease.seconds() != lease.seconds()
             || match existing.storage {
@@ -651,7 +706,7 @@ fn admit_profile(
             }
         {
             return Err(fail(
-                "Request identity already has a different command, shape or storage policy",
+                "Request identity already has a different command, shape, GPU or storage policy",
             ));
         }
         return Ok(existing.summary());
@@ -668,8 +723,46 @@ fn admit_profile(
             "Service capacity reached: {MAX_RECORDS} live service records per node; stop an owned service before starting more"
         )));
     }
-    let (limits, capacity) = (compute::limits(input.shape, profile), compute::capacity());
+    if input.gpu.is_some() && reservation == compute::Reservation::Dynamic {
+        return Err(fail("GPU services require reserved or spot reservation, not dynamic."));
+    }
     compute::admit_reservation(&s.services, reservation, limits, capacity)?;
+    if let Some(gpu) = &input.gpu {
+        let requested_devices = compute::admit_gpu_within(&s.services, gpu, capacity)?;
+        let chat_key = control_grants::Chat(chat.to_owned());
+        let grants_before = s.grants.clone();
+        let request_id = control_grants::RequestId(format!("g-{}", crate::ids::stamp()));
+        match s.grants.ask(
+            &chat_key,
+            crate::grants::Access::Gpu {
+                devices: requested_devices.clone(),
+            },
+            request_id,
+            control_grants::UnixSeconds(time),
+        ) {
+            Ok(control_grants::Asked::Granted) => {}
+            Ok(control_grants::Asked::Requested(req_id) | control_grants::Asked::AlreadyPending(req_id)) => {
+                if let Err(error) = save(s) {
+                    s.grants = grants_before;
+                    return Err(error);
+                }
+                return Ok(json!({
+                    "requested": true,
+                    "request_id": req_id.0,
+                    "gpu": requested_devices,
+                    "message": format!(
+                        "GPU device access ({}) requires explicit operator approval. Requested approval (request {}) in Control; retry once approved.",
+                        requested_devices.join(", "),
+                        req_id.0
+                    ),
+                }));
+            }
+            Err(refusal) => {
+                s.grants = grants_before;
+                return Err(fail(refusal));
+            }
+        }
+    }
     let actor = run.actor.clone();
     let origin = Origin {
         run: run.id().as_str().to_owned().try_into().map_err(fail)?,
@@ -705,6 +798,9 @@ fn admit_profile(
         workspace_exec: true,
         profile,
         shape: input.shape,
+        memory_bytes_override,
+        cpus_override,
+        gpu: input.gpu,
         reservation,
         pids_limit: Some(compute::pids_limit(limits.memory_bytes, profile, capacity)),
         storage: Storage::Workspace {
@@ -807,6 +903,7 @@ struct Inspection {
     mounts: Vec<control_isolation::ObservedMount>,
     tmpfs: HashMap<String, String>,
     storage_opts: Option<HashMap<String, String>>,
+    gpu_devices: Vec<String>,
     entrypoint: Vec<String>,
     command: Vec<String>,
 }
@@ -841,6 +938,7 @@ fn inspection(observed: control_isolation::Observed) -> io::Result<Inspection> {
         mounts: observed.mounts,
         tmpfs: observed.tmpfs.into_iter().collect(),
         storage_opts: observed.storage_opt.map(|options| options.into_iter().collect()),
+        gpu_devices: observed.gpu_devices,
     })
 }
 /// The container for `service`, with its workspace volume if any.
@@ -884,6 +982,7 @@ fn container(service: &Service, workspace: Option<&str>) -> RunSpec {
             pids: Some(service.pids_limit()),
             memory: Some(Size::Bytes(limits.memory_bytes)),
             cpus: Some(limits.cpus),
+            gpu: service.gpu.clone(),
             ..Limits::default()
         },
         network: Network::None,
@@ -993,6 +1092,11 @@ fn verify<'a>(service: &'a Service, inspection: &Inspection) -> io::Result<Verif
     let deadline = r.lease.expires().to_string();
     let expected_tmpfs = tmpfs(service);
     let expected_storage = service.storage.options();
+    let expected_gpu = service
+        .gpu
+        .as_ref()
+        .map(control_isolation::GpuGrant::canonical_devices)
+        .unwrap_or_default();
     // The initial remaining TTL is recorded in the container. Its monotonic PID-1
     // watchdog remains authoritative across Control restart; never extend it.
     if inspection.name != format!("/{}", service.name())
@@ -1019,6 +1123,7 @@ fn verify<'a>(service: &'a Service, inspection: &Inspection) -> io::Result<Verif
             None => !expected_storage.is_empty(),
         }
         || !workspace::valid_mounts(service, &inspection.mounts, &expected_tmpfs)
+        || inspection.gpu_devices != expected_gpu
         || inspection.entrypoint != ["control-service-runner"]
         || inspection.command.len() != 3
         || inspection.command.first().map(String::as_str) != Some(deadline.as_str())

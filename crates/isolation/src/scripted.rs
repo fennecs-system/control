@@ -270,6 +270,12 @@ pub fn observed(id: &ContainerId, container: &Container) -> Observed {
             .map(|disk| BTreeMap::from([("size".to_owned(), disk_size(disk))])),
         mounts,
         ports: None,
+        gpu_devices: spec
+            .limits
+            .gpu
+            .as_ref()
+            .map(crate::GpuGrant::canonical_devices)
+            .unwrap_or_default(),
     }
 }
 

@@ -253,26 +253,17 @@ pub const TOOLS: [Tool; 40] = [
         mcp_names: &[
             w("control_service_start", "start a persistent offline service")
                 .core(WORKERS)
-                .brief(concat!(
-                    "Start a persistent offline container (shape: tiny/small/medium/large; reservation: dynamic/spot/reserved). ",
-                    "Keep data in /workspace; check status."
-                )),
+                .brief("Start persistent offline container (shape or raw memory_mb/cpus, reservation, optional gpu). Keep data in /workspace."),
             w("control_service_attach", "one service's status, logs"),
             w("control_service_status", "list services and their leases")
                 .core(WORKERS)
-                .brief(concat!(
-                    "Service status and bounded logs; without service_id, ",
-                    "list services. detail node: node capacity."
-                )),
+                .brief("Service status/logs; omit service_id to list. detail node: budget & GPUs."),
             w("control_service_stop", "stop this chat's or a teammate's service")
                 .core(WORKERS)
-                .brief("Stop this chat's or a teammate's service (status: team_services); /workspace is kept."),
+                .brief("Stop owned or team service; /workspace is kept."),
             w("control_service_exec", "run a command in a service")
                 .core(WORKERS)
-                .brief(concat!(
-                    "Run a bounded command in a chat-owned service; inline result within wait_seconds, else an ",
-                    "execution_id. Killed at timeout_seconds; repeated or long work belongs in control_watch_start."
-                )),
+                .brief("Run bounded command in a service; inline within wait_seconds or execution_id. Use control_watch_start for long/repeated work."),
             w("control_service_exec_status", "await or read a service command")
                 .core(WORKERS)
                 .brief(concat!(

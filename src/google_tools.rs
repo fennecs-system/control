@@ -211,7 +211,10 @@ fn policy(grants: &Records, chat: &Chat) -> Policy {
                     file: file.clone(),
                     mode: *mode,
                 }),
-                Access::LocalModel { .. } | Access::VaultUnlock { .. } | Access::WebOrigin { .. } => None,
+                Access::LocalModel { .. }
+                | Access::VaultUnlock { .. }
+                | Access::WebOrigin { .. }
+                | Access::Gpu { .. } => None,
             })
             .collect(),
     )

@@ -24,24 +24,14 @@ impl AttemptTools for Tools {
         let mut tools = vec![json!({
             "name": "control_service_start",
             "description": concat!(
-                "Start a chat-owned offline tool container that survives model turns and Control restart. Status ",
-                "reports its platform (e.g. linux/aarch64): download binaries built for that architecture. ",
-                "lease_seconds=-1 (default) disables lease expiry; a positive duration limits its lifetime. ",
-                "Process exit still triggers container cleanup. Keep ALL task code and durable data in ",
-                "/workspace: it is a mounted disk volume shared by this chat's new services, retained after ",
-                "container removal and automatically reopened by replacement services. Avoid conflicting writes ",
-                "between same-chat services. /home/agent and other writable-layer files are lost on removal; /tmp ",
-                "is disposable RAM scratch (128 MiB), erased on restart. Optional shape selects tiny (256 MiB, 1 ",
-                "CPU, default spot), small (2 GiB, 1 CPU), medium (4 GiB, 2 CPUs), or large (8 GiB, 2 CPUs). ",
-                "Optional reservation selects reserved (100% budget weight; default for small/medium/large), ",
-                "spot (hard cgroup cap, 25% RAM weight min 64 MiB; default for tiny), or dynamic (0 budget weight, ",
-                "requires shape tiny, bounded by node concurrency limit). ",
-                "Process limit grows with RAM (status.pids_limit). Omit shape for the image default. ",
-                "The node service budget (default 20 GiB, 8 CPUs x2) bounds live services; stopping and fenced ",
-                "services keep reservations until cleanup. Many agents/bots may share one service. Stop and ",
-                "replace to resize, reusing /workspace. Optional storage_limit_mb caps only the writable layer, ",
-                "not /workspace (refused if unsupported). Failed starts end Stopped with reason Failed. Offline, ",
-                "no credentials or host mounts; use a foreground command and check status before assuming ready."
+                "Start a chat-owned offline tool container surviving turns and restarts. Status reports ",
+                "platform (e.g. linux/aarch64). lease_seconds=-1 (default) disables expiry; positive caps ",
+                "lifetime. Process exit cleans up the container. Store durable files in /workspace (retained ",
+                "volume shared by same-chat services); /home/agent is lost on removal, /tmp is 128 MiB RAM. ",
+                "Pass shape (tiny 256M/1c spot, small 2G/1c, medium 4G/2c, large 8G/2c) or raw memory_mb/cpus, ",
+                "optional reservation (reserved/spot/dynamic), optional storage_limit_mb, and optional ",
+                "operator-approved non-privileged gpu grant. Check status for node budget/pids_limit. ",
+                "Offline, no host mounts/credentials; run a foreground command."
             ),
             "inputSchema": {
                 "type": "object",
@@ -50,6 +40,42 @@ impl AttemptTools for Tools {
                         "type": "string",
                         "enum": ["tiny", "small", "medium", "large"],
                         "description": "Optional preset; omit for image default. Use control_service_status {\"detail\":\"node\"} for node capacity."
+                    },
+                    "memory_mb": {"type": "integer", "minimum": 64},
+                    "cpus": {"type": "integer", "minimum": 1},
+                    "gpu": {
+                        "type": "object",
+                        "description": "Optional explicit non-privileged GPU device grant (requires node service-gpu-devices config and explicit operator approval). Never uses --privileged.",
+                        "oneOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "vendor": {"const": "nvidia"},
+                                    "device_ids": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "maxItems": 8,
+                                        "items": {"type": "string"}
+                                    }
+                                },
+                                "required": ["vendor", "device_ids"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "vendor": {"const": "drm_render"},
+                                    "render_nodes": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "maxItems": 8,
+                                        "items": {"type": "integer", "minimum": 128, "maximum": 255}
+                                    }
+                                },
+                                "required": ["vendor", "render_nodes"],
+                                "additionalProperties": false
+                            }
+                        ]
                     },
                     "reservation": {
                         "type": "string",

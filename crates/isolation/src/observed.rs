@@ -37,6 +37,9 @@ pub struct Observed {
     /// Container ports and whether each is published on the host; `None`
     /// when the engine reports no port table.
     pub ports: Option<BTreeMap<String, bool>>,
+    /// Canonical GPU/accelerator devices attached to this container
+    /// (e.g. `"nvidia:0"`, `"drm:renderD128"`), sorted for strict drift checks.
+    pub gpu_devices: Vec<String>,
 }
 impl Observed {
     pub fn label(&self, name: &str) -> Option<&str> {

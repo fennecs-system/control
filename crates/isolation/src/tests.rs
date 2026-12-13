@@ -16,6 +16,7 @@ fn a_full_spec_renders_one_exact_vector() {
             memory_swap: Some(Size::Mib(2048)),
             cpus: Some(2),
             file_size: None,
+            gpu: None,
         },
         seccomp: Some("/policy.json".into()),
         proc: Proc::Unmasked,
@@ -164,4 +165,82 @@ fn a_private_tmpfs_is_owned_and_mode_0700() {
         docker::tmpfs(&Tmpfs::new("/home/agent", Size::Mib(64)).private(owner)),
         "/home/agent:rw,nosuid,mode=700,uid=501,gid=20,size=64m"
     );
+}
+
+#[test]
+fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
+    let nvidia = RunSpec {
+        name: "gpu-svc".into(),
+        image: "img".into(),
+        limits: Limits {
+            gpu: Some(GpuGrant::Nvidia {
+                device_ids: vec!["0".into(), "GPU-1234abcd-5678".into()],
+            }),
+            ..Limits::default()
+        },
+        ..RunSpec::default()
+    };
+    let args = Docker::create_arguments(&nvidia).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--gpus", "device=0,GPU-1234abcd-5678"]));
+    assert!(args.contains(&"--cap-drop=ALL".to_owned()));
+    assert!(args.contains(&"--security-opt=no-new-privileges".to_owned()));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("privileged") && a != "--security-opt=no-new-privileges")
+    );
+
+    let drm = RunSpec {
+        name: "drm-svc".into(),
+        image: "img".into(),
+        limits: Limits {
+            gpu: Some(GpuGrant::DrmRender {
+                render_nodes: vec![128, 129],
+            }),
+            ..Limits::default()
+        },
+        ..RunSpec::default()
+    };
+    let drm_args = Docker::create_arguments(&drm).unwrap();
+    assert!(
+        drm_args
+            .windows(2)
+            .any(|w| w == ["--device", "/dev/dri/renderD128:/dev/dri/renderD128:rw"])
+    );
+    assert!(
+        drm_args
+            .windows(2)
+            .any(|w| w == ["--device", "/dev/dri/renderD129:/dev/dri/renderD129:rw"])
+    );
+
+    // Reject wildcard "all", traversal, empty lists, duplicates, and out-of-range DRM nodes.
+    for bad in [
+        GpuGrant::Nvidia { device_ids: vec![] },
+        GpuGrant::Nvidia {
+            device_ids: vec!["all".into()],
+        },
+        GpuGrant::Nvidia {
+            device_ids: vec!["0".into(), "0".into()],
+        },
+        GpuGrant::Nvidia {
+            device_ids: vec!["0,1".into()],
+        },
+        GpuGrant::DrmRender { render_nodes: vec![] },
+        GpuGrant::DrmRender { render_nodes: vec![0] },
+        GpuGrant::DrmRender {
+            render_nodes: vec![256],
+        },
+        GpuGrant::DrmRender {
+            render_nodes: vec![128, 128],
+        },
+    ] {
+        let spec = RunSpec {
+            limits: Limits {
+                gpu: Some(bad),
+                ..Limits::default()
+            },
+            ..RunSpec::default()
+        };
+        assert!(Docker::create_arguments(&spec).is_err());
+    }
 }

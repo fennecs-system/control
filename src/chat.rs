@@ -680,7 +680,7 @@ fn fork_queued(
 /// previous `Running` turn is still finishing up queues behind it rather than
 /// dropping the auto-wake). Never fails the grant or double-enqueues when a
 /// turn is already queued or the chat has no prior run to continue.
-fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate::web_access::Origin) -> Effects {
+fn resume_after_grant(state: &mut State, target: &str, objective: String, source: &str, note: String) -> Effects {
     let Some(actor) = state
         .chats
         .iter()
@@ -700,11 +700,7 @@ fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate
     let Some(from) = latest_task(state, target, &actor) else {
         return Effects::none();
     };
-    let objective = format!(
-        "Continue the original task. Approved read-only web fetch for {}.",
-        origin.as_str()
-    );
-    let Ok(run) = continuation(state, target, from, objective, RunKind::AgentMessage, "web-grant") else {
+    let Ok(run) = continuation(state, target, from, objective, RunKind::AgentMessage, source) else {
         return Effects::none();
     };
     let runtime = &mut *state.runtime;
@@ -716,7 +712,7 @@ fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate
         },
         target,
         Some(run),
-        format!("Web access approved: {}", origin.as_str()),
+        note,
     );
     touch(state, target);
     if matches!(outcome, crate::application::approval_resume::Outcome::Resumed(_)) {
@@ -724,6 +720,30 @@ fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate
     } else {
         Effects::none()
     }
+}
+
+fn resume_after_web_origin_grant(state: &mut State, target: &str, origin: &crate::web_access::Origin) -> Effects {
+    resume_after_grant(
+        state,
+        target,
+        format!(
+            "Continue the original task. Approved read-only web fetch for {}.",
+            origin.as_str()
+        ),
+        "web-grant",
+        format!("Web access approved: {}", origin.as_str()),
+    )
+}
+
+fn resume_after_gpu_grant(state: &mut State, target: &str, devices: &[String]) -> Effects {
+    let list = devices.join(", ");
+    resume_after_grant(
+        state,
+        target,
+        format!("Continue the original task. Approved non-privileged GPU device access for {list}."),
+        "gpu-grant",
+        format!("GPU device access approved: {list}"),
+    )
 }
 
 /// Typed operator grant decision inside a chat, shared by `/grant allow ID [standing]`,
@@ -792,6 +812,7 @@ pub(crate) fn decide_grant_in_chat(
         crate::grants::Approved::WebOrigin { chat: target, origin } => {
             resume_after_web_origin_grant(state, &target, &origin)
         }
+        crate::grants::Approved::Gpu { chat: target, devices } => resume_after_gpu_grant(state, &target, &devices),
         crate::grants::Approved::None => Effects::none(),
     };
     Ok((reply, effects))

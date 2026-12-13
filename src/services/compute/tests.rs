@@ -23,6 +23,9 @@ fn request_tiered(
         Input {
             command: "sleep 30".to_owned().try_into().unwrap(),
             shape,
+            memory_mb: None,
+            cpus: None,
+            gpu: None,
             reservation,
             lease_seconds: 60,
             storage_limit_mb: None,
@@ -126,6 +129,9 @@ fn five_default_workers_and_an_eight_gib_server_fit_the_pool() {
                 Input {
                     command: "sleep 30".to_owned().try_into().unwrap(),
                     shape: (slot == 5).then_some(Shape::Large),
+                    memory_mb: None,
+                    cpus: None,
+                    gpu: None,
                     reservation: None,
                     lease_seconds: 60,
                     storage_limit_mb: None,
@@ -211,25 +217,25 @@ fn live_docker_enforces_all_shapes_without_changing_image_capabilities() {
         assert_eq!(observed.pids, service.pids_limit());
         assert_eq!(
             observed.pids,
-            pids_limit(shape.limits().memory_bytes, profile, Capacity::DEFAULT)
+            pids_limit(shape.limits().memory_bytes, profile, &Capacity::default())
         );
     }
 }
 
 #[test]
 fn cpu_limits_oversubscribe_while_memory_stays_a_strict_sum() {
-    let capacity = Capacity::DEFAULT;
+    let capacity = Capacity::default();
     let cpus = |cpus| Limits {
         memory_bytes: GIB,
         cpus,
     };
     assert!(
-        admit_within(&[], cpus(12), capacity).is_ok(),
+        admit_within(&[], cpus(12), &capacity).is_ok(),
         "CPU caps beyond the 8 physical CPUs are admitted"
     );
-    assert!(admit_within(&[], cpus(16), capacity).is_ok());
+    assert!(admit_within(&[], cpus(16), &capacity).is_ok());
     assert!(
-        admit_within(&[], cpus(17), capacity)
+        admit_within(&[], cpus(17), &capacity)
             .unwrap_err()
             .to_string()
             .contains("x2 oversubscription")
@@ -241,7 +247,7 @@ fn cpu_limits_oversubscribe_while_memory_stays_a_strict_sum() {
                 memory_bytes: 21 * GIB,
                 cpus: 1
             },
-            capacity
+            &capacity
         )
         .is_err(),
         "memory is never oversubscribed"
@@ -250,7 +256,7 @@ fn cpu_limits_oversubscribe_while_memory_stays_a_strict_sum() {
         cpu_oversubscription: 1,
         ..capacity
     };
-    assert!(admit_within(&[], cpus(9), strict).is_err());
+    assert!(admit_within(&[], cpus(9), &strict).is_err());
 }
 
 #[test]
@@ -263,11 +269,12 @@ fn node_settings_size_the_pool_and_invalid_values_keep_defaults() {
                 .map(|(_, value)| (*value).to_owned())
         }
     };
-    assert_eq!(Capacity::from_settings(|_| None), Capacity::DEFAULT);
+    assert_eq!(Capacity::from_settings(|_| None), Capacity::default());
     let sized = Capacity::from_settings(settings(&[
         ("service-memory-gib", "40\n"),
         ("service-cpus", "14"),
         ("service-cpu-oversubscription", "3"),
+        ("service-gpu-devices", "nvidia:0, drm:renderD128, invalid, nvidia:all"),
     ]));
     assert_eq!(
         sized,
@@ -275,7 +282,8 @@ fn node_settings_size_the_pool_and_invalid_values_keep_defaults() {
             memory_bytes: 40 * GIB,
             cpus: 14,
             cpu_oversubscription: 3,
-            ..Capacity::DEFAULT
+            gpu_devices: vec!["drm:renderD128".into(), "nvidia:0".into()],
+            ..Capacity::default()
         }
     );
     assert_eq!(sized.admitted_cpus(), 42);
@@ -284,30 +292,30 @@ fn node_settings_size_the_pool_and_invalid_values_keep_defaults() {
         ("service-cpus", "many"),
         ("service-cpu-oversubscription", "100"),
     ]));
-    assert_eq!(invalid, Capacity::DEFAULT);
+    assert_eq!(invalid, Capacity::default());
 }
 
 #[test]
 fn process_limits_scale_with_memory_between_profile_floor_and_ceiling() {
     use crate::worker_profile::Profile::{Full, Lite};
-    let capacity = Capacity::DEFAULT;
+    let capacity = Capacity::default();
     // Floor: the profile default never shrinks.
-    assert_eq!(pids_limit(Lite.service_memory(), Lite, capacity), 64);
-    assert_eq!(pids_limit(Full.service_memory(), Full, capacity), 128);
-    assert_eq!(pids_limit(GIB, Full, capacity), 128);
+    assert_eq!(pids_limit(Lite.service_memory(), Lite, &capacity), 64);
+    assert_eq!(pids_limit(Full.service_memory(), Full, &capacity), 128);
+    assert_eq!(pids_limit(GIB, Full, &capacity), 128);
     // Scaling: 64 per GiB, so small keeps 128 and large gets 512.
-    assert_eq!(pids_limit(Shape::Small.limits().memory_bytes, Lite, capacity), 128);
-    assert_eq!(pids_limit(Shape::Medium.limits().memory_bytes, Lite, capacity), 256);
-    assert_eq!(pids_limit(Shape::Large.limits().memory_bytes, Full, capacity), 512);
+    assert_eq!(pids_limit(Shape::Small.limits().memory_bytes, Lite, &capacity), 128);
+    assert_eq!(pids_limit(Shape::Medium.limits().memory_bytes, Lite, &capacity), 256);
+    assert_eq!(pids_limit(Shape::Large.limits().memory_bytes, Full, &capacity), 512);
     // Ceiling: large memory and extreme inputs stop at pids_max.
-    assert_eq!(pids_limit(64 * GIB, Full, capacity), 1024);
+    assert_eq!(pids_limit(64 * GIB, Full, &capacity), 1024);
     assert_eq!(
         pids_limit(
             u64::MAX,
             Full,
-            Capacity {
+            &Capacity {
                 pids_per_gib: 4096,
-                ..capacity
+                ..capacity.clone()
             }
         ),
         1024
@@ -317,7 +325,7 @@ fn process_limits_scale_with_memory_between_profile_floor_and_ceiling() {
         pids_limit(
             8 * GIB,
             Full,
-            Capacity {
+            &Capacity {
                 pids_per_gib: 1,
                 ..capacity
             }
@@ -341,10 +349,14 @@ fn node_settings_override_process_scale_and_ceiling() {
         ("service-pids-max", "1536\n"),
     ]));
     assert_eq!((sized.pids_per_gib, sized.pids_max), (256, 1536));
-    assert_eq!(pids_limit(4 * GIB, crate::worker_profile::Profile::Lite, sized), 1024);
-    assert_eq!(pids_limit(8 * GIB, crate::worker_profile::Profile::Lite, sized), 1536);
+    assert_eq!(pids_limit(4 * GIB, crate::worker_profile::Profile::Lite, &sized), 1024);
+    assert_eq!(pids_limit(8 * GIB, crate::worker_profile::Profile::Lite, &sized), 1536);
     let invalid = Capacity::from_settings(settings(&[("service-pids-per-gib", "0"), ("service-pids-max", "64")]));
-    assert_eq!(invalid, Capacity::DEFAULT, "a ceiling below the Full floor is rejected");
+    assert_eq!(
+        invalid,
+        Capacity::default(),
+        "a ceiling below the Full floor is rejected"
+    );
 }
 
 #[test]
@@ -417,11 +429,11 @@ fn tiny_shape_defaults_to_spot_keeps_hard_caps_and_packs_densely() {
     assert_eq!(Shape::Tiny.default_reservation(), Reservation::Spot);
     assert_eq!(Shape::Small.default_reservation(), Reservation::Reserved);
     assert_eq!(
-        pids_limit(Shape::Tiny.limits().memory_bytes, Lite, Capacity::DEFAULT),
+        pids_limit(Shape::Tiny.limits().memory_bytes, Lite, &Capacity::default()),
         64
     );
     assert_eq!(
-        pids_limit(Shape::Tiny.limits().memory_bytes, Full, Capacity::DEFAULT),
+        pids_limit(Shape::Tiny.limits().memory_bytes, Full, &Capacity::default()),
         128
     );
 
@@ -596,4 +608,146 @@ fn dynamic_reservation_uses_zero_budget_enforces_tiny_hard_cap_and_concurrency_l
 
     let restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     assert_eq!(status(&restored.services), status(&state.services));
+}
+
+#[test]
+fn raw_memory_and_cpu_requests_enforce_bounds_and_reject_mixing_with_shape() {
+    let (mut state, run, _, time) = fixture();
+    let capacity = Capacity::default();
+    let run_req = |state: &mut State, nonce: &str, shape, memory_mb, cpus| {
+        super::super::admit_profile_with_capacity(
+            state,
+            Request {
+                run: &run,
+                generation: "attempt-a",
+                nonce,
+            },
+            Input {
+                command: "sleep 30".to_owned().try_into().unwrap(),
+                shape,
+                memory_mb,
+                cpus,
+                gpu: None,
+                reservation: None,
+                lease_seconds: 60,
+                storage_limit_mb: None,
+            },
+            "node-a".to_owned().try_into().unwrap(),
+            time,
+            crate::worker_profile::Profile::Lite,
+            &capacity,
+            |_| Ok(()),
+        )
+    };
+    // Mutually exclusive with shape.
+    assert!(run_req(&mut state, "mix", Some(Shape::Small), Some(1024), None).is_err());
+    // Below 64 MiB or above capacity or 0/excess CPUs are rejected.
+    assert!(run_req(&mut state, "too-small", None, Some(32), None).is_err());
+    assert!(run_req(&mut state, "too-big", None, Some(25 * 1024), None).is_err());
+    assert!(run_req(&mut state, "zero-cpu", None, Some(512), Some(0)).is_err());
+    assert!(run_req(&mut state, "excess-cpu", None, Some(512), Some(9)).is_err());
+
+    // Valid raw request reserves exact bytes and CPUs and enforces Docker verify.
+    let admitted = run_req(&mut state, "raw-ok", None, Some(1536), Some(3)).unwrap();
+    assert_eq!(admitted["limits"]["memory_bytes"], 1536 * MIB);
+    assert_eq!(admitted["limits"]["cpus"], 3);
+    let svc = &mut state.services[0];
+    svc.resource.phase = Phase::Creating;
+    let mut obs = inspection(svc, &"a".repeat(64));
+    obs.memory = 1536 * MIB;
+    obs.cpu = 3_000_000_000;
+    assert!(verify(svc, &obs).is_ok());
+    obs.memory = 2048 * MIB;
+    assert!(verify(svc, &obs).is_err());
+}
+
+#[test]
+fn gpu_grants_require_allowlist_explicit_operator_approval_exclusive_lease_and_verify() {
+    let (mut state, run, chat, time) = fixture();
+    let gpu = control_isolation::GpuGrant::Nvidia {
+        device_ids: vec!["0".into()],
+    };
+    let try_admit = |state: &mut State, nonce: &str, cap: &Capacity| {
+        super::super::admit_profile_with_capacity(
+            state,
+            Request {
+                run: &run,
+                generation: "attempt-a",
+                nonce,
+            },
+            Input {
+                command: "sleep 30".to_owned().try_into().unwrap(),
+                shape: Some(Shape::Small),
+                memory_mb: None,
+                cpus: None,
+                gpu: Some(gpu.clone()),
+                reservation: Some(Reservation::Reserved),
+                lease_seconds: 60,
+                storage_limit_mb: None,
+            },
+            "node-a".to_owned().try_into().unwrap(),
+            time,
+            crate::worker_profile::Profile::Lite,
+            cap,
+            |_| Ok(()),
+        )
+    };
+
+    // 1. Default node capacity has no GPUs configured -> refused fail-closed without creating a gate.
+    let unconfigured = try_admit(&mut state, "gpu-1", &Capacity::default())
+        .unwrap_err()
+        .to_string();
+    assert!(unconfigured.contains("service-gpu-devices"), "{unconfigured}");
+    assert!(state.grants.waiting().next().is_none());
+
+    // 2. With nvidia:0 configured, first attempt stages an explicit Access::Gpu operator gate.
+    let cap = Capacity {
+        gpu_devices: vec!["nvidia:0".into(), "drm:renderD128".into()],
+        ..Capacity::default()
+    };
+    let pending = try_admit(&mut state, "gpu-1", &cap).unwrap();
+    assert_eq!(pending["requested"], true);
+    assert_eq!(pending["gpu"], json!(["nvidia:0"]));
+    let req_id = pending["request_id"].as_str().unwrap().to_owned();
+    assert!(state.services.is_empty(), "unapproved GPU request reserves nothing");
+
+    // 3. Operator approves the GPU grant.
+    let (reply, approved) = crate::grants::decide(&mut state.grants, |c| c == chat, &req_id, true, time + 1).unwrap();
+    assert!(reply.contains("GPU"), "{reply}");
+    assert_eq!(
+        approved,
+        crate::grants::Approved::Gpu {
+            chat: chat.clone(),
+            devices: vec!["nvidia:0".into()],
+        }
+    );
+
+    // 4. Retry now admits the service with the exact GPU grant and marks nvidia:0 in use.
+    let admitted = try_admit(&mut state, "gpu-1", &cap).unwrap();
+    assert_eq!(admitted["gpu"], json!({"vendor": "nvidia", "device_ids": ["0"]}));
+    let st = status_with(&state.services, &cap);
+    assert_eq!(st["capacity"]["gpu"]["in_use"], json!(["nvidia:0"]));
+    assert_eq!(st["capacity"]["gpu"]["available"], json!(["drm:renderD128"]));
+
+    // 5. Exclusive device accounting refuses a second live service requesting nvidia:0.
+    let conflict = try_admit(&mut state, "gpu-2", &cap).unwrap_err().to_string();
+    assert!(conflict.contains("already allocated"), "{conflict}");
+
+    // 6. Rendered container spec and verify() enforce exact GPU devices and non-privileged isolation.
+    let svc = &mut state.services[0];
+    svc.resource.phase = Phase::Creating;
+    let spec = container(svc, None);
+    let rendered = control_isolation::Docker::create_arguments(&spec).unwrap();
+    assert!(rendered.windows(2).any(|w| w == ["--gpus", "device=0"]));
+    assert!(!rendered.iter().any(|w| w == "--privileged"));
+    let mut obs = inspection(svc, &"f".repeat(64));
+    obs.memory = Shape::Small.limits().memory_bytes;
+    obs.cpu = Shape::Small.limits().cpus * 1_000_000_000;
+    assert_eq!(obs.gpu_devices, vec!["nvidia:0".to_owned()]);
+    assert!(verify(svc, &obs).is_ok());
+    // Drift: extra or missing GPU device fails verify()!
+    obs.gpu_devices = vec!["nvidia:0".into(), "nvidia:1".into()];
+    assert!(verify(svc, &obs).is_err());
+    obs.gpu_devices.clear();
+    assert!(verify(svc, &obs).is_err());
 }
