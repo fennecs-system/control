@@ -379,7 +379,6 @@ fn each_file_is_dated_by_the_turn_that_last_changed_it() {
         Ok(Manifest {
             id: id.into(),
             files: manifests[id].clone(),
-            omitted: vec![],
         })
     })
     .unwrap();

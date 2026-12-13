@@ -18,15 +18,6 @@ const VISITED_LIMIT: usize = 16384;
 pub struct Manifest {
     pub id: String,
     pub files: Vec<Entry>,
-    /// Omissions recorded by older versions. New checkpoints reject unpublishable files.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub omitted: Vec<Omitted>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Omitted {
-    pub path: String,
-    pub reason: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -319,20 +310,6 @@ fn skipped_directory(name: &str) -> bool {
         "dist" | "pkg" | ".venv" | "__pycache__" | "_build" | "deps" | ".elixir_ls" | ".next" | "dist-newstyle"
     )
 }
-const OMITTED_LIMIT: usize = 128;
-fn omit(manifest: &mut Manifest, path: String, reason: &str) {
-    if manifest.omitted.len() < OMITTED_LIMIT {
-        manifest.omitted.push(Omitted {
-            path,
-            reason: reason.into(),
-        });
-    } else if manifest.omitted.len() == OMITTED_LIMIT {
-        manifest.omitted.push(Omitted {
-            path: "…".into(),
-            reason: "Further omissions not listed".into(),
-        });
-    }
-}
 fn walk(
     source: &Path,
     directory: &Path,
@@ -371,8 +348,7 @@ fn walk(
         }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            omit(manifest, label(&entry.path()), "Filename is not UTF-8");
-            continue;
+            return Err(io::Error::other(format!("{}: Filename is not UTF-8", label(&entry.path()))));
         };
         if excluded(name) {
             continue;
@@ -384,48 +360,44 @@ fn walk(
             if !skipped_directory(name) {
                 walk(source, &entry.path(), destination, manifest, total, visited, depth + 1)?;
             }
-        } else if !kind.is_file() {
-            omit(manifest, relative, "Symlink or special file");
-        } else if !valid_path(&relative) {
-            omit(manifest, relative, "Path is not publishable");
-        } else {
-            let length = entry.metadata()?.len();
-            if length > FILE_BYTES {
-                omit(manifest, relative, "Larger than the 2 MiB file limit");
-            } else if manifest.files.len() >= FILE_COUNT {
-                omit(manifest, relative, &format!("Over the {FILE_COUNT}-file limit"));
-            } else if *total + length > TOTAL_BYTES {
-                omit(
-                    manifest,
-                    relative,
-                    &format!("Over the {} MiB total limit", TOTAL_BYTES / (1024 * 1024)),
-                );
-            } else {
-                let bytes = safe_read(source, &relative, FILE_BYTES)
-                    .map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
-                if *total + bytes.len() as u64 > TOTAL_BYTES {
-                    omit(
-                        manifest,
-                        relative,
-                        &format!("Over the {} MiB total limit", TOTAL_BYTES / (1024 * 1024)),
-                    );
-                    continue;
-                }
-                *total += bytes.len() as u64;
-                private_write(&destination.join(&relative), &bytes)?;
-                manifest.files.push(Entry {
-                    path: relative,
-                    bytes: bytes.len() as u64,
-                    sha256: hash(&bytes),
-                    media_type: if std::str::from_utf8(&bytes).is_ok() && !bytes.contains(&0) {
-                        TEXT
-                    } else {
-                        "application/octet-stream"
-                    }
-                    .into(),
-                });
-            }
+            continue;
         }
+        if !kind.is_file() {
+            return Err(io::Error::other(format!("{relative}: Symlink or special file")));
+        }
+        if !valid_path(&relative) {
+            return Err(io::Error::other(format!("{relative}: Path is not publishable")));
+        }
+        let length = entry.metadata()?.len();
+        if length > FILE_BYTES {
+            return Err(io::Error::other(format!("{relative}: Larger than the 2 MiB file limit")));
+        }
+        if manifest.files.len() >= FILE_COUNT {
+            return Err(io::Error::other(format!("{relative}: Over the {FILE_COUNT}-file limit")));
+        }
+        let check_total = |size| {
+            if *total + size > TOTAL_BYTES {
+                let mib = TOTAL_BYTES / (1024 * 1024);
+                return Err(io::Error::other(format!("{relative}: Over the {mib} MiB total limit")));
+            }
+            Ok(())
+        };
+        check_total(length)?;
+        let bytes = safe_read(source, &relative, FILE_BYTES).map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
+        check_total(bytes.len() as u64)?;
+        *total += bytes.len() as u64;
+        private_write(&destination.join(&relative), &bytes)?;
+        manifest.files.push(Entry {
+            path: relative,
+            bytes: bytes.len() as u64,
+            sha256: hash(&bytes),
+            media_type: if std::str::from_utf8(&bytes).is_ok() && !bytes.contains(&0) {
+                TEXT
+            } else {
+                "application/octet-stream"
+            }
+            .into(),
+        });
     }
     Ok(())
 }
@@ -462,7 +434,6 @@ fn build_manifest(source: &Path, directory: &Path, staging: &Path, id: &str) -> 
     let mut manifest = Manifest {
         id: id.into(),
         files: Vec::new(),
-        omitted: Vec::new(),
     };
     let mut total = 0;
     let mut visited = 0;
@@ -475,11 +446,6 @@ fn build_manifest(source: &Path, directory: &Path, staging: &Path, id: &str) -> 
         &mut visited,
         0,
     )?;
-    // Never publish an incomplete output. Ordinary attempts also restore this
-    // manifest as their workspace, so omissions could remove unchanged files.
-    if let Some(omitted) = manifest.omitted.first() {
-        return Err(io::Error::other(format!("{}: {}", omitted.path, omitted.reason)));
-    }
     manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
     let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
     if bytes.len() as u64 > MANIFEST_BYTES {
@@ -556,7 +522,6 @@ pub(crate) fn manifest_in(root: &Path, id: &str) -> io::Result<Manifest> {
         serde_json::from_slice(&bytes).map_err(|_| io::Error::other("Invalid artifact manifest"))?;
     let mut paths = std::collections::HashSet::new();
     if manifest.id != id
-        || manifest.omitted.len() > OMITTED_LIMIT + 1
         || manifest.files.len() > FILE_COUNT
         || manifest
             .files
