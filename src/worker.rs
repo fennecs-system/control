@@ -253,7 +253,8 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                             let Some(i) = selected else {
                                 return Launch::Idle;
                             };
-                            let Some(index) = checkpoint_prepared(s, i, captured, wake, tool_profile, |s| stage.save(s))
+                            let Some(index) =
+                                checkpoint_prepared(s, i, captured, wake, tool_profile, |s| stage.save(s))
                             else {
                                 return Launch::Idle;
                             };
