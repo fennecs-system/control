@@ -1148,6 +1148,9 @@ pub(crate) fn plan_pre_turn(
     attempt_index: usize,
 ) -> Option<PreTurnPlan> {
     let run = state.runtime.runs.get(run_id)?;
+    if run.reroute.as_ref().is_some_and(|route| route.attempt == attempt_index) {
+        return None;
+    }
     let chat_id = run.chat_id.as_deref()?;
     let chat = state.chats.iter().find(|c| c.id == chat_id)?;
     let retry_count = u32::try_from(attempt_index.saturating_sub(1)).unwrap_or(u32::MAX);
