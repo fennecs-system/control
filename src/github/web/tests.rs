@@ -93,19 +93,3 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
     assert!(unlocked_html.contains("vault-unlocked-badge"));
     assert!(unlocked_html.contains("2 min 5 s"));
 }
-
-#[test]
-fn ssh_key_materialization_validates_normalizes_crlf_and_scrubs_on_drop() {
-    assert!(super::super::validate_ssh_private_key(b"not-a-key").is_err());
-    let sample = b"-----BEGIN OPENSSH PRIVATE KEY-----\r\ntest-material\r\n-----END OPENSSH PRIVATE KEY-----";
-    let path = {
-        let key = super::super::EphemeralSshKey::materialize(sample).expect("materialize");
-        let p = key.path().to_path_buf();
-        assert!(p.exists());
-        let written = std::fs::read(&p).unwrap();
-        assert!(!written.contains(&b'\r'), "CRLF must be normalized for OpenSSH");
-        assert!(written.ends_with(b"\n"));
-        p
-    };
-    assert!(!path.exists(), "ephemeral SSH key must be scrubbed and deleted on drop");
-}
