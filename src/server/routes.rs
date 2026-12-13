@@ -180,11 +180,15 @@ pub(crate) fn admit_with(request: &Request<'_>, access: &access::Access, policy:
         return Admission::Answer(response.into_bytes());
     }
     if !policy.allows_target(method, target, access) {
+        #[cfg(feature = "standard")]
+        let message = b"Control backend is running in headless API mode. Connect with `control tui`, `control mcp`, or CLI commands (omit `--headless` to use `control web`).\n";
+        #[cfg(not(feature = "standard"))]
+        let message = b"Control backend is running in headless API mode. Connect with `control tui`, `control mcp`, or CLI commands from a standard build.\n";
         let _ = control_http::respond(
             &mut answer,
             "404 Not Found",
             "text/plain",
-            b"Control backend is running in headless API mode. Connect with `control tui`, `control mcp`, or CLI commands from a standard build.\n",
+            message,
             "",
             control_http::Policy::Page,
         );
@@ -864,3 +868,19 @@ pub(crate) fn read_reply<Q, V: 'static, B: AsRef<[u8]>>(state: &Store, route: &R
 #[cfg(test)]
 #[path = "routes/tests.rs"]
 mod tests;
+
+#[test]
+fn headless_not_found_only_suggests_omitting_the_flag_in_standard_builds() {
+    let access = access::Access::for_tests("session");
+    let request = Request::parse("GET / HTTP/1.1\r\nHost: localhost\r\nCookie: control_operator=session\r\n\r\n");
+    let policy = Policy {
+        headless: true,
+        ..Policy::default()
+    };
+    let Admission::Answer(bytes) = admit_with(&request, &access, &policy) else {
+        panic!("headless server admitted HTML");
+    };
+    let response = String::from_utf8(bytes).unwrap();
+    assert!(response.contains("404 Not Found"));
+    assert_eq!(response.contains("omit `--headless`"), cfg!(feature = "standard"));
+}
