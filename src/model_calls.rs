@@ -43,7 +43,7 @@ impl Endpoint {
             return Err(io::Error::other("Invalid text model metadata"));
         }
         if let Some(backend) = self.cli {
-            if backend == crate::backend::Backend::Local {
+            if backend.runs_control_loop() {
                 return Err(io::Error::other(
                     "Local text models use an endpoint URL, not a CLI adapter",
                 ));

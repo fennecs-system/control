@@ -67,21 +67,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let command = rest.first().map(String::as_str);
     let tail = rest.get(1..).unwrap_or(&[]);
 
-    if let Some(sub) = command {
-        let backend_command = [
-            (
-                backend::Backend::Codex,
-                control_codex::command as fn(control_agent::Command<'_>) -> io::Result<()>,
-            ),
-            (backend::Backend::Claude, control_claude::command),
-            (backend::Backend::Antigravity, control_antigravity::command),
-            (backend::Backend::Grok, control_grok::command),
-        ]
-        .into_iter()
-        .find(|(backend, _)| sub == backend.id());
-        if let Some((backend, handler)) = backend_command {
-            return logins::command(&spawner, backend, tail, handler);
-        }
+    if let Some((backend, handler)) = command.and_then(backend::Backend::command) {
+        return logins::command(&spawner, backend, tail, handler);
     }
 
     match command {

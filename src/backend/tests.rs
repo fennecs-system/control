@@ -1,11 +1,13 @@
 use super::*;
 
-/// Each backend is selected by its prefix and persisted under its id.
 #[test]
-fn each_backend_is_selected_by_its_prefix_and_persisted_by_its_id() {
-    for (id, backend) in [("grok", Backend::Grok), ("antigravity", Backend::Antigravity)] {
+fn registrations_agree_with_persisted_ids_and_execution_modes() {
+    for backend in Backend::ALL {
+        let id = backend.id();
         assert_eq!(Backend::named(id), Some(backend));
-        assert!(Backend::hosted().any(|b| b == backend));
         assert_eq!(serde_json::to_string(&backend).unwrap(), format!("\"{id}\""));
+        let command = Backend::command(id).map(|(selected, _)| selected);
+        assert_eq!(command, (!backend.runs_control_loop()).then_some(backend));
     }
+    assert!(Backend::command("unknown").is_none());
 }

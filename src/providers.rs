@@ -143,7 +143,7 @@ fn local_default(models: &[crate::model_calls::Endpoint], selected: &Model) -> b
 const LOCAL_DEFAULT: &str = "This local model is the default for new DMs. Choose another default first.";
 /// Capability, not a listing, decides whether an agent turn can run.
 pub(crate) fn agent_capable(runtime: &crate::runtime::Runtime, model: &Model) -> bool {
-    model.backend != crate::backend::Backend::Local || endpoint(runtime, &model.model).is_some_and(|e| e.tools)
+    !model.backend.runs_control_loop() || endpoint(runtime, &model.model).is_some_and(|e| e.tools)
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
