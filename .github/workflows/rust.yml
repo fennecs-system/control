@@ -29,17 +29,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: Rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    # Allow both release binaries to link on a cold cache.
+  build:
+    name: Rust / ${{ matrix.task }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      # Stop expensive release builds if checks fail.
+      fail-fast: true
       matrix:
-        # Linux only for now: macOS runner minutes are costly. macOS is checked locally before merge.
-        # Add macos-15 back here to restore it; every cache key already includes the runner.
-        os: [ubuntu-latest]
+        task: [checks, standard, headless]
     env:
       # Incremental state is large and rarely reusable across fresh checkouts.
       CARGO_INCREMENTAL: "0"
@@ -54,8 +52,8 @@ jobs:
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           # Rust source changes do not invalidate the toolchain/store cache.
-          primary-key: nix-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'hosting/setup.sh') }}
-          restore-prefixes-first-match: nix-v1-${{ matrix.os }}-${{ runner.arch }}-
+          primary-key: nix-v1-ubuntu-latest-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'hosting/setup.sh') }}
+          restore-prefixes-first-match: nix-v1-ubuntu-latest-${{ runner.arch }}-
           paths: |
             ~/.cache/nix
             ~/Library/Caches/nix
@@ -68,27 +66,28 @@ jobs:
             ~/.cargo/git/db
             ${{ runner.temp }}/control-trunk-cache/trunk
             ~/Library/Caches/dev.trunkrs.trunk
-          key: downloads-v2-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'web/Cargo.lock') }}
-          restore-keys: downloads-v2-${{ matrix.os }}-${{ runner.arch }}-
+          key: downloads-v3-ubuntu-latest-${{ matrix.task }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'web/Cargo.lock') }}
+          restore-keys: downloads-v3-ubuntu-latest-${{ matrix.task }}-${{ runner.arch }}-
       - name: Cache compiled Rust and WASM targets
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target
             web/target
-          # Save fresh outputs per revision; fall back to compatible dependencies.
-          key: targets-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.cargo/**') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'web/Cargo.lock', 'web/Cargo.toml', 'crates/*/Cargo.toml') }}-${{ github.sha }}
+          # One snapshot per task and dependency set. Cargo checks source freshness.
+          key: targets-v2-ubuntu-latest-${{ matrix.task }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.cargo/**') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'web/Cargo.lock', 'web/Cargo.toml', 'crates/*/Cargo.toml') }}
           restore-keys: |
-            targets-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.cargo/**') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'web/Cargo.lock', 'web/Cargo.toml', 'crates/*/Cargo.toml') }}-
-            targets-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.cargo/**') }}-
+            targets-v2-ubuntu-latest-${{ matrix.task }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.cargo/**') }}-
       - name: Cache finished WASM UI
+        if: matrix.task == 'standard'
         id: wasm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: web/dist
           # Exact matches only: the server embeds these assets into its binary.
-          key: wasm-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.github/workflows/rust.yml', 'web/**', '!web/target/**', '!web/dist/**', 'crates/context/**', '!crates/context/target/**', '.cargo/**') }}
+          key: wasm-v1-ubuntu-latest-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', '.github/workflows/rust.yml', 'web/**', '!web/target/**', '!web/dist/**', 'crates/context/**', '!crates/context/target/**', '.cargo/**') }}
       - name: Formatting
+        if: matrix.task == 'checks'
         # Standalone tools/*/main.rs programs have no manifest, so cargo fmt misses them.
         run: |
           nix develop --command cargo fmt --all --check
@@ -96,37 +95,56 @@ jobs:
           nix develop --command cargo fmt --check --manifest-path tools/code-metrics/Cargo.toml
           nix develop --command sh -c "rustfmt --check tools/*/main.rs"
       - name: Check setup app
+        if: matrix.task == 'checks'
         run: nix run .#setup -- --help
       - name: Rust tests
+        if: matrix.task == 'checks'
         run: nix develop --command cargo test --locked --workspace
       - name: Compile and test standalone service runner
-        if: runner.os == 'Linux'
+        if: matrix.task == 'checks'
         run: |
           nix develop --command rustc --edition=2024 --test -D warnings tools/service-runner/main.rs -o "$RUNNER_TEMP/control-service-runner-tests"
           "$RUNNER_TEMP/control-service-runner-tests"
       - name: Compile and test standalone MCP bridge
+        if: matrix.task == 'checks'
         run: |
           nix develop --command rustc --edition=2024 --test -D warnings tools/room-mcp/main.rs -o "$RUNNER_TEMP/control-room-mcp-tests"
           "$RUNNER_TEMP/control-room-mcp-tests"
       - name: Rust UI tests
+        if: matrix.task == 'checks'
         run: nix develop --command cargo test --locked --manifest-path web/Cargo.toml
       - name: Clippy
+        if: matrix.task == 'checks'
         run: nix develop --command cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Headless server
+        if: matrix.task == 'checks'
         run: |
           nix develop --command cargo test --locked --no-default-features --lib --bin control
           nix develop --command cargo clippy --locked --no-default-features --lib --bin control -- -D warnings
           nix develop --command sh -ec 'cargo tree --locked --no-default-features --edges normal > "$RUNNER_TEMP/control-server-dependencies.txt"; if rg "ratatui|crossterm|tungstenite|control-discord|control-tui" "$RUNNER_TEMP/control-server-dependencies.txt"; then exit 1; fi'
-          nix develop --command cargo build --release --locked --no-default-features --bin control
-          ./target/release/control --version
       - name: UI Clippy
+        if: matrix.task == 'checks'
         run: nix develop --command cargo clippy --locked --manifest-path web/Cargo.toml --all-targets -- -D warnings
       - name: Build WASM UI
-        if: steps.wasm.outputs.cache-hit != 'true'
+        if: matrix.task == 'standard' && steps.wasm.outputs.cache-hit != 'true'
         # A restored ~/.cache parent can be unwritable on Linux. Give Trunk its
         # own runner-owned XDG root, also captured by the downloads cache above.
         run: nix develop --command sh -c 'cd web && env -u NO_COLOR XDG_CACHE_HOME="$RUNNER_TEMP/control-trunk-cache" trunk build --release --locked'
-      - name: Build release binaries
+      - name: Build standard release binaries
+        if: matrix.task == 'standard'
         run: nix develop --command cargo build --release --locked --bins
-      - name: Smoke test standard build
+      - name: Build headless release without browser assets
+        if: matrix.task == 'headless'
+        run: nix develop --command cargo build --release --locked --no-default-features --bin control
+      - name: Smoke test release
+        if: matrix.task != 'checks'
         run: ./target/release/control --version
+
+  # Keep the existing required check. A failed or skipped matrix must never pass it.
+  rust:
+    name: Rust (ubuntu-latest)
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.build.result }}" = success

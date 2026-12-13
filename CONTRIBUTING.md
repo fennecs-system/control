@@ -96,13 +96,17 @@ relevant to changes in those boundaries. Report what was tested and any remainin
 limits in the pull request. Keep credentials and personal node configuration
 outside the checkout.
 
-CI restores separate caches for the Nix store and evaluation data, Cargo registry
-archives and Git downloads, Trunk tools, both workspaces' compiled targets, and
-the finished WASM bundle. Keys separate runner OS/architecture and toolchains.
-Target caches save each revision and restore compatible dependencies from earlier
-revisions, including when a lockfile changes. Cargo still checks freshness and all
-tests and Clippy checks always run. CI disables debug symbols and incremental
-compilation to reduce build time and cache size.
+Linux CI runs checks, the standard release and the headless release in parallel.
+Both release jobs smoke-test their own binary. Only the standard release restores
+or builds browser assets. The required check passes when all three jobs succeed.
+A failure cancels outstanding work in the matrix.
+
+CI caches the Nix store and evaluation data, Cargo downloads, Trunk tools,
+compiled targets and the finished WASM bundle. Each job reuses a target snapshot
+keyed by runner, toolchain, manifests and lockfiles. Source-only changes reuse
+that snapshot without uploading another copy. After dependency changes Cargo
+can reuse compatible outputs from the same job and toolchain. Cargo still checks
+freshness. CI disables debug symbols and incremental compilation to limit size.
 
 Linux Trunk tools use a dedicated XDG cache under the runner's temporary directory,
 which is included in the downloads cache. This avoids depending on permissions of
