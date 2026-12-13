@@ -37,7 +37,7 @@ jobs:
       # Stop expensive release builds if checks fail.
       fail-fast: true
       matrix:
-        task: [checks, standard, headless]
+        task: [checks, headless-checks, standard, headless]
     env:
       # Incremental state is large and rarely reusable across fresh checkouts.
       CARGO_INCREMENTAL: "0"
@@ -117,7 +117,7 @@ jobs:
         if: matrix.task == 'checks'
         run: nix develop --command cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Headless server
-        if: matrix.task == 'checks'
+        if: matrix.task == 'headless-checks'
         run: |
           nix develop --command cargo test --locked --no-default-features --lib --bin control
           nix develop --command cargo clippy --locked --no-default-features --lib --bin control -- -D warnings
@@ -137,7 +137,7 @@ jobs:
         if: matrix.task == 'headless'
         run: nix develop --command cargo build --release --locked --no-default-features --bin control
       - name: Smoke test release
-        if: matrix.task != 'checks'
+        if: matrix.task == 'standard' || matrix.task == 'headless'
         run: ./target/release/control --version
 
   # Keep the existing required check. A failed or skipped matrix must never pass it.

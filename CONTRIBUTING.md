@@ -96,9 +96,9 @@ relevant to changes in those boundaries. Report what was tested and any remainin
 limits in the pull request. Keep credentials and personal node configuration
 outside the checkout.
 
-Linux CI runs checks, the standard release and the headless release in parallel.
+Linux CI runs standard checks, headless checks and both release builds in parallel.
 Both release jobs smoke-test their own binary. Only the standard release restores
-or builds browser assets. The required check passes when all three jobs succeed.
+or builds browser assets. The required check passes when all four jobs succeed.
 A failure cancels outstanding work in the matrix.
 
 CI caches the Nix store and evaluation data, Cargo downloads, Trunk tools,
