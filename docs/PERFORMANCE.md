@@ -583,9 +583,9 @@ offline fixtures.
 cargo test --release --locked -p control-tui terminal::profiling -- --ignored --nocapture --test-threads=1
 ```
 
-The server-only build omits terminal code and its dependencies
-(`cargo build --release --locked --no-default-features --bin control`, or
-`nix build .#control-server`); its stripped Linux binary is about 4% smaller.
+The headless server omits the terminal, Discord bridge and embedded browser assets
+(`cargo build --release --locked --no-default-features --bin control` or
+`nix build .#control-server`). Measure against the standard build at the same revision.
 
 ## Tools
 

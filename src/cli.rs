@@ -7,7 +7,6 @@ use crate::{
     server, storage, worker,
 };
 use control_client::{Hive, ServerAddress};
-use control_discord::bridge as discord_bridge;
 use serde_json::{Value, json};
 use std::io;
 
@@ -196,8 +195,9 @@ pub fn run(args: &[String]) -> io::Result<()> {
             [flag] if flag == "--json" => doctor::run(&spawner, true),
             _ => Err(io::Error::other("Usage: control doctor [--json]")),
         },
+        #[cfg(feature = "standard")]
         Some("discord") => {
-            discord_bridge::command(&spawner, rest);
+            control_discord::bridge::command(&spawner, rest);
             Ok(())
         }
         Some("federation") => federation::run(tail),
@@ -268,13 +268,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
             print_help();
             Ok(())
         }
-        Some("tui") => {
-            #[cfg(feature = "tui")]
-            return control_tui::terminal::run(&spawner);
-            #[cfg(not(feature = "tui"))]
-            Err(io::Error::other(
-                "This server build excludes the terminal UI; use a Control build with the tui feature.",
-            ))
+        #[cfg(feature = "standard")]
+        Some("tui") => control_tui::terminal::run(&spawner),
+        #[cfg(not(feature = "standard"))]
+        Some("tui" | "discord") => Err(io::Error::other("Use a standard Control build for this client.")),
+        Some("web" | "open") if !cfg!(feature = "standard") => {
+            Err(io::Error::other("Use a standard Control build for browser access."))
         }
         Some("web") => {
             let (listen, remote_flag, allow_lan) = parse_web_command(tail)?;
@@ -317,7 +316,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
 fn parse_serve_command(args: &[String], global_allow_lan: bool) -> io::Result<(String, server::routes::Policy)> {
     let mut addr = config::server_addr();
     let mut allow_lan = global_allow_lan || ServerAddress::lan_env_enabled();
-    let mut headless = false;
+    let mut headless = !cfg!(feature = "standard");
     let mut allowed_origins: Vec<String> = std::env::var("CONTROL_ALLOWED_ORIGINS")
         .ok()
         .map(|raw| {
@@ -1833,6 +1832,9 @@ fn parse_hooks_command(args: &[String]) -> io::Result<(&'static str, Value)> {
 }
 
 fn print_help() {
+    if !cfg!(feature = "standard") {
+        println!("Headless server build. The web, open, tui and discord commands require the standard build.");
+    }
     println!(
         "control [--server ORIGIN] [--allow-lan] [serve | web | tui | auth | mcp | status | usage | gate | bots | rooms | knowledge | runs | limits | channels | tool | apply | factory | lambda | policy | hooks | discord | doctor | config | open | browser | federation | package]\n\
 serve [--listen IP:PORT] [--allow-lan] [--allowed-origin ORIGIN] [--headless]: run Control backend (default loopback 127.0.0.1:8080)\n\

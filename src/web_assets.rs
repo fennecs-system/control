@@ -13,6 +13,7 @@ pub(crate) fn with_client(page: &str) -> String {
     )
 }
 
+#[cfg(feature = "standard")]
 pub fn ready() -> bool {
     ASSETS.iter().any(|(name, _)| name.ends_with(".wasm")) && asset("index.html").is_some()
 }

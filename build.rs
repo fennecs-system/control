@@ -12,6 +12,11 @@ fn main() {
     );
     println!("cargo:rustc-env=CONTROL_BUILD_REVISION={}", sha.to_ascii_lowercase());
     println!("cargo:rustc-env=CONTROL_BUILD_DIRTY={dirty}");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("web_assets.rs");
+    if env::var_os("CARGO_FEATURE_STANDARD").is_none() {
+        fs::write(output, "pub const ASSETS: &[(&str, &[u8])] = &[];").unwrap();
+        return;
+    }
     println!("cargo:rerun-if-changed=web/dist");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let mut files: Vec<_> = fs::read_dir(root.join("web/dist"))
@@ -39,9 +44,5 @@ fn main() {
         source.push_str(&format!("({name:?}, include_bytes!({:?})),\n", path.to_str().unwrap()));
     }
     source.push_str("];\n");
-    fs::write(
-        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("web_assets.rs"),
-        source,
-    )
-    .unwrap();
+    fs::write(output, source).unwrap();
 }

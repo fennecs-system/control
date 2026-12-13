@@ -526,7 +526,7 @@ fn discord_token_state() -> (bool, DiscordTokenState, bool) {
     let vault_available = entries.is_some();
     let vault_tier = entries.as_ref().and_then(|list| {
         list.iter()
-            .find(|(name, _)| name.as_str() == control_discord::DISCORD_TOKEN_SECRET)
+            .find(|(name, _)| name.as_str() == control_ingress::DISCORD_TOKEN_SECRET)
             .map(|(_, entry)| entry.tier)
     });
     let state = match vault_tier {
@@ -604,7 +604,7 @@ impl DiscordPageView<'_> {
         let content = match self.tab {
             DiscordTab::Setup => {
                 let profile = self.status.profile_link();
-                let secret_name = control_discord::DISCORD_TOKEN_SECRET;
+                let secret_name = control_ingress::DISCORD_TOKEN_SECRET;
                 let token_status = match self.token_state {
                     DiscordTokenState::Vault(control_secrets::Tier::Everyday) => {
                         let override_note = if self.legacy_env {

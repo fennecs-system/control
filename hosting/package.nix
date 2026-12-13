@@ -1,4 +1,4 @@
-{ pkgs, withTerminal ? true, revision ? null }:
+{ pkgs, standard ? true, revision ? null }:
 let
   inherit (pkgs) lib;
   # Keep the UI output reusable when only the host code changes.
@@ -41,15 +41,15 @@ pkgs.rustPlatform.buildRustPackage {
   };
   CONTROL_BUILD_REVISION = if revision == null then "" else revision;
   cargoLock.lockFile = ../Cargo.lock;
-  cargoBuildFlags = [ "--bins" ] ++ lib.optional (!withTerminal) "--no-default-features";
-  cargoTestFlags = [ "--workspace" ] ++ lib.optional (!withTerminal) "--no-default-features";
+  cargoBuildFlags = if standard then [ "--bins" ] else [ "--no-default-features" "--bin" "control" ];
+  cargoTestFlags = if standard then [ "--workspace" ] else [ "--no-default-features" "--lib" "--bin" "control" ];
   nativeCheckInputs = [ pkgs.gitMinimal pkgs.curl ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
-  preBuild = ''
+  preBuild = lib.optionalString standard ''
     mkdir -p web/dist
     cp -r ${ui}/. web/dist/
   '';
   meta = {
-    description = "Local swarm management platform with an embedded Rust/WASM UI";
+    description = if standard then "Control with embedded Rust/WASM UI" else "Control headless API server";
     mainProgram = "control";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
   };

@@ -86,9 +86,9 @@ paths where needed; keep those paths relative to their declaring source file.
 CI runs those checks on Linux for pull requests and pushes to `main`; macOS is
 checked locally before merge, and a change to `docs/`, `README.md`,
 `CONTRIBUTING.md` or `AGENTS.md` alone does not run CI (`DESIGN.md` is compiled into the binary, so it does).
-The default `tui` feature preserves `control tui` and `control-harness`. The
-server-only build omits terminal presentation and its dependencies; CI also
-checks that its normal dependency graph contains neither ratatui nor crossterm.
+The default `standard` feature bundles all clients. The only other distribution
+is the API-only server (`--no-default-features`). Keep client dependencies out of its
+normal dependency graph and verify a release build without browser assets.
 The shared MCP client remains available to the server without terminal code.
 It needs no provider credentials and makes no model calls. The ignored browser,
 container and authenticated model checks are explicit local checks; run the ones

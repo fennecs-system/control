@@ -93,9 +93,7 @@ fn retry_after(response: reqwest::blocking::Response) -> Duration {
             .clamp(1.0, 300.0),
     )
 }
-/// Vault secret name for the Discord bot token (`everyday` tier so the
-/// background bridge can read it without prompting).
-pub const DISCORD_TOKEN_SECRET: &str = "discord-bot-token";
+pub use control_ingress::DISCORD_TOKEN_SECRET;
 
 fn vault_paths(config_dir: &Path, state_dir: &Path) -> control_secrets::Paths {
     control_secrets::Paths {

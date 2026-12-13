@@ -32,7 +32,8 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Allow both release binaries to link on a cold cache.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -111,11 +112,13 @@ jobs:
         run: nix develop --command cargo test --locked --manifest-path web/Cargo.toml
       - name: Clippy
         run: nix develop --command cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Server without terminal dependencies
+      - name: Headless server
         run: |
           nix develop --command cargo test --locked --no-default-features --lib --bin control
           nix develop --command cargo clippy --locked --no-default-features --lib --bin control -- -D warnings
-          nix develop --command sh -ec 'cargo tree --locked --no-default-features --edges normal > "$RUNNER_TEMP/control-server-dependencies.txt"; if rg "ratatui|crossterm" "$RUNNER_TEMP/control-server-dependencies.txt"; then exit 1; fi'
+          nix develop --command sh -ec 'cargo tree --locked --no-default-features --edges normal > "$RUNNER_TEMP/control-server-dependencies.txt"; if rg "ratatui|crossterm|tungstenite|control-discord|control-tui" "$RUNNER_TEMP/control-server-dependencies.txt"; then exit 1; fi'
+          nix develop --command cargo build --release --locked --no-default-features --bin control
+          ./target/release/control --version
       - name: UI Clippy
         run: nix develop --command cargo clippy --locked --manifest-path web/Cargo.toml --all-targets -- -D warnings
       - name: Build WASM UI
@@ -125,3 +128,5 @@ jobs:
         run: nix develop --command sh -c 'cd web && env -u NO_COLOR XDG_CACHE_HOME="$RUNNER_TEMP/control-trunk-cache" trunk build --release --locked'
       - name: Build release binaries
         run: nix develop --command cargo build --release --locked --bins
+      - name: Smoke test standard build
+        run: ./target/release/control --version

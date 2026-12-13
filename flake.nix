@@ -60,7 +60,7 @@
           control = import ./hosting/package.nix { inherit pkgs revision; };
         in {
           inherit control;
-          control-server = import ./hosting/package.nix { inherit pkgs revision; withTerminal = false; };
+          control-server = import ./hosting/package.nix { inherit pkgs revision; standard = false; };
           code-metrics = import ./tools/code-metrics/package.nix { inherit pkgs; };
           default = control;
         } // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
