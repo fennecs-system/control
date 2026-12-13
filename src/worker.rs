@@ -243,12 +243,18 @@ fn start_with(state: Store, isolation: &'static dyn Isolation, execute: Execute,
                         // The run's Running checkpoint is staged under the lock;
                         // it launches only once that checkpoint is durable.
                         let launch = state.staged(|s, stage| {
-                            if planned.as_ref().is_some_and(|plan| !plan.current(s)) {
+                            // Eligibility can change with the clock even while we hold the lock.
+                            let selected = crate::scheduler::next_in(s);
+                            if planned.as_ref().is_some_and(|plan| !plan.current(s, selected)) {
                                 return Launch::Stale;
                             }
                             let wake = planned.as_ref().and_then(|plan| plan.wake.clone());
                             let tool_profile = planned.as_ref().map(|plan| plan.tool_profile);
-                            let Some(index) = checkpoint_prepared(s, captured, wake, tool_profile, |s| stage.save(s))
+                            let Some(i) = selected else {
+                                return Launch::Idle;
+                            };
+                            let Some(index) =
+                                checkpoint_prepared(s, i, captured, wake, tool_profile, |s| stage.save(s))
                             else {
                                 return Launch::Idle;
                             };
@@ -1063,7 +1069,7 @@ pub(crate) fn checkpoint_next(
     } else {
         (None, None, None)
     };
-    checkpoint_prepared(state, captured, wake, tool_profile, save)
+    checkpoint_prepared(state, index, captured, wake, tool_profile, save)
 }
 /// One reconcile of the dispatcher pass, saving through the pass's stage.
 type Reconcile = fn(&mut State, &mut Stage<'_>) -> Result<(), &'static str>;
@@ -1125,6 +1131,7 @@ fn unlaunched(state: &mut State, id: &str) {
 /// recorded as the attempt's `wake` receipt.
 fn checkpoint_prepared(
     state: &mut State,
+    index: usize,
     captured: Option<crate::turn_context::TraceRef>,
     wake: Option<control_context::turn_mailbox::Delivery>,
     tool_profile: Option<crate::worker_tools::deferred::Profile>,
@@ -1133,7 +1140,6 @@ fn checkpoint_prepared(
     if crate::shutdown::requested() {
         return None;
     }
-    let index = crate::scheduler::next_in(state)?;
     if crate::turn_context::managed(state, &state.runtime.runs[index]) && captured.is_none() {
         return None;
     }

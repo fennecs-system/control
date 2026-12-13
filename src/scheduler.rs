@@ -219,8 +219,10 @@ pub fn next(runtime: &Runtime) -> Option<usize> {
 /// into the scheduling core. Held bot turns, and turns held by their account's cap or cooldown, do not block
 /// other conversations.
 pub(crate) fn next_in(state: &crate::State) -> Option<usize> {
+    next_at(state, crate::bots::now_ms())
+}
+pub(crate) fn next_at(state: &crate::State, now_ms: u64) -> Option<usize> {
     let holds = crate::providers::accounts::Holds::of(&state.runtime);
-    let now_ms = crate::bots::now_ms();
     next_where(&state.runtime, |run| {
         crate::bots::may_start(state, run)
             && holds.hold(run).is_none()

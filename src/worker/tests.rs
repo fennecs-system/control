@@ -525,7 +525,7 @@ fn consumed_steering_does_not_drop_requested_continuation() {
         .unwrap()
         .persist()
         .unwrap();
-    checkpoint_prepared(&mut state, Some(trace), None, None, |_| Ok(())).unwrap();
+    checkpoint_prepared(&mut state, 0, Some(trace), None, None, |_| Ok(())).unwrap();
     crate::chat::send(&mut state, &chat, "/steer Keep the public API stable", "test").unwrap();
     let mailbox = state.runtime.runs[0].attempts[0].turn_mailbox.as_mut().unwrap();
     mailbox
@@ -629,7 +629,7 @@ fn bot_activation_keeps_the_live_protocol_and_captures_only_the_next_admission()
     let plan = crate::turn_context::PlannedContext::prepare(&state, queued).unwrap();
     let trace = plan.persist().unwrap();
     assert_eq!(
-        checkpoint_prepared(&mut state, Some(trace), None, None, |_| Ok(())),
+        checkpoint_prepared(&mut state, queued, Some(trace), None, None, |_| Ok(())),
         Some(queued)
     );
     let attempt = state.runtime.runs[queued].attempts.last().unwrap();
@@ -2410,6 +2410,33 @@ fn a_local_turn_stopped_at_its_step_cap_leaves_a_host_checkpoint() {
 #[path = "tests/attempts.rs"]
 pub(crate) mod attempts;
 
+#[test]
+fn an_expiring_hold_cannot_redirect_a_validated_trace() {
+    let mut state = State::default();
+    let a = crate::chat::create(&mut state);
+    let b = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &a, "Held", "test").unwrap();
+    crate::chat::send(&mut state, &b, "Ready", "test").unwrap();
+    state.runtime.runs[0].hold_until = Some(100);
+    let selected = crate::scheduler::next_at(&state, 99);
+    assert_eq!(selected, Some(1));
+    let plan = crate::turn_context::PlannedContext::prepare(&state, 1).unwrap();
+    let trace = plan.persist().unwrap();
+    assert!(plan.current(&state, selected));
+    let later = crate::scheduler::next_at(&state, 100);
+    assert_eq!(later, Some(0));
+    assert!(!plan.current(&state, later));
+
+    let profile = plan.tool_profile;
+    let save = |_: &mut State| Ok(());
+    let index = checkpoint_prepared(&mut state, 1, Some(trace), plan.wake, Some(profile), save);
+    assert_eq!(index, selected);
+    assert!(state.runtime.runs[0].attempts.is_empty());
+    let attempt = &state.runtime.runs[1].attempts[0];
+    assert_eq!(attempt.tool_profile, Some(profile));
+    assert!(crate::turn_context::input(attempt).unwrap().unwrap().contains("Ready"));
+}
+
 /// The dispatcher stages a run's Running checkpoint under the lock and
 /// launches only once it is durable. One storage refuses under the lock is
 /// undone there (the run stays queued); one that fails after the release
@@ -2422,7 +2449,7 @@ fn a_launch_whose_running_checkpoint_is_not_durable_never_starts() {
     state.runtime.enqueue("Never starts".into(), RunKind::Task, "test");
     let store = Store::new(state);
     let admit = |s: &mut State, stage: &mut crate::store::Stage<'_>| {
-        checkpoint_prepared(s, None, None, None, |s| stage.save(s))
+        checkpoint_prepared(s, 0, None, None, None, |s| stage.save(s))
     };
     let status = |store: &Store| {
         store
