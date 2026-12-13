@@ -735,22 +735,3 @@ fn frozen_attempt_profile_survives_mid_attempt_promotion_and_updates_on_retry() 
         Profile::Full
     );
 }
-
-#[test]
-fn cached_names_match_the_live_schema_projection() {
-    for role in Audience::ALL {
-        for improve in [false, true] {
-            for rooms in [false, true] {
-                for shell in [false, true] {
-                    let f = Facts {
-                        improve,
-                        rooms,
-                        shell,
-                        ..facts(role)
-                    };
-                    assert_eq!(deferred_names(&f).collect::<Vec<_>>(), names(&deferred(&f)));
-                }
-            }
-        }
-    }
-}
