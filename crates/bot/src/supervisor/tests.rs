@@ -687,6 +687,11 @@ fn timers_wake_idle_bots_and_set_the_next_deadline() {
         1_000,
     );
     assert_eq!(s.next_deadline(Now(1_000)), Some(Now(6_000)));
+    for now in [1_000, 2_001, 5_999] {
+        assert_eq!(s.next_runs(&bot("scout"), Now(now), 3), [6_000, 11_000, 16_000]);
+    }
+    assert!(s.next_runs(&bot("scout"), Now(5_999), 0).is_empty());
+    assert_eq!(s.next_runs(&bot("scout"), Now(6_000), 1), [11_000]);
     assert!(s.step(Event::Tick, Now(5_999)).is_empty());
     let turn = turns(&s.step(Event::Tick, Now(6_000)))[0].1;
     assert!(
