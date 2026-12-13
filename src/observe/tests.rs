@@ -632,19 +632,22 @@ fn attached_observations_are_scrubbed_from_stored_activity() {
 }
 
 #[test]
-fn declarations_saved_with_exec_results_still_load() {
-    let old: Declaration = serde_json::from_value(json!({"source":{"kind":"watch","watch":"w-1"},"max_bytes":2048,"refresh_seconds":10,"timeout_seconds":5,"exec_results":true})).unwrap();
-    assert!(!serde_json::to_string(&old).unwrap().contains("exec_results"));
-    let (shared, _, run) = fixture();
-    assert!(
-        declare(
-            &shared,
-            &run,
-            json!({"service_id":"svc-game","command":"look","exec_results":true}),
-            ticking
-        )["preview"]
-            .is_string()
-    );
+fn observation_contract_rejects_retired_exec_results() {
+    let mut saved = json!({
+        "source": {"kind": "watch", "watch": "w-1"},
+        "max_bytes": 2048,
+        "refresh_seconds": 10,
+        "timeout_seconds": 5
+    });
+    let declaration: Declaration = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(serde_json::to_value(declaration).unwrap(), saved);
+    saved["exec_results"] = json!(true);
+    assert!(serde_json::from_value::<Declaration>(saved).is_err());
+
+    let mut request = json!({"service_id": "svc-game", "command": "look"});
+    assert!(serde_json::from_value::<Input>(request.clone()).is_ok());
+    request["exec_results"] = json!(false);
+    assert!(serde_json::from_value::<Input>(request).is_err());
 }
 
 #[test]
