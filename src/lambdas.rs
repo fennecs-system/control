@@ -753,6 +753,20 @@ pub(crate) fn run_with_isolation_network(
     lambda: ValidatedLambda,
     network: Option<(Option<Store>, NetworkPolicy)>,
 ) -> io::Result<LambdaResult> {
+    run_with_isolation_network_abort(spawner, isolation, image, lambda, network, None)
+}
+
+pub(crate) fn run_with_isolation_network_abort(
+    spawner: &Spawner,
+    isolation: &dyn Isolation,
+    image: &str,
+    lambda: ValidatedLambda,
+    network: Option<(Option<Store>, NetworkPolicy)>,
+    external_abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> io::Result<LambdaResult> {
+    if external_abort.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(io::Error::other("Lambda cancelled before start."));
+    }
     let profile = Profile::inspect(isolation, image)?;
     if !supported_by(lambda.runtime, profile) {
         return Err(io::Error::other(format!(
@@ -771,15 +785,23 @@ pub(crate) fn run_with_isolation_network(
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(lambda.timeout_seconds))
         .ok_or_else(|| io::Error::other("Lambda timeout_seconds overflows system clock."))?;
+    let shared_abort = external_abort.unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let broker = match network {
         Some((shared, policy)) if !policy.is_empty() => {
             let tag = format!("{stamp}-{seq}");
-            let broker = http_broker::HttpBroker::start(spawner, shared, policy.clone(), deadline, &tag)?;
+            let broker = http_broker::HttpBroker::start(
+                spawner,
+                shared,
+                policy.clone(),
+                deadline,
+                &tag,
+                std::sync::Arc::clone(&shared_abort),
+            )?;
             Some((broker, policy))
         }
         _ => None,
     };
-    let abort = broker.as_ref().map(|(b, _)| b.abort_flag());
+    let abort = Some(shared_abort);
     let run = container_spec_with_http(
         &name,
         image,

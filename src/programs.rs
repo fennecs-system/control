@@ -23,8 +23,9 @@ use control_program::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) const MAX_PROGRAMS: usize = 64;
 const PROGRAM_TURN_SOURCE: &str = "program";
@@ -91,23 +92,51 @@ fn turn_key(node: &str, dispatch_id: u64) -> String {
 
 type InFlightKey = (String, String, u64);
 
-fn in_flight_lambdas() -> &'static Mutex<HashSet<InFlightKey>> {
-    static IN_FLIGHT: OnceLock<Mutex<HashSet<InFlightKey>>> = OnceLock::new();
-    IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+fn in_flight_lambdas() -> &'static Mutex<HashMap<InFlightKey, Arc<AtomicBool>>> {
+    static IN_FLIGHT: OnceLock<Mutex<HashMap<InFlightKey, Arc<AtomicBool>>>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn claim_lambda(key: InFlightKey) -> bool {
-    let mut guard = in_flight_lambdas()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.insert(key)
+/// RAII claim guard for one in-flight workflow lambda dispatch. Held across the
+/// full job lifetime (including spawn rejection, panics, and completion recording)
+/// so duplicate launches cannot occur and claims never leak.
+struct ClaimGuard {
+    key: InFlightKey,
+    abort: Arc<AtomicBool>,
 }
 
-fn release_lambda(key: &InFlightKey) {
-    let mut guard = in_flight_lambdas()
+impl ClaimGuard {
+    fn try_claim(key: InFlightKey) -> Option<Self> {
+        let mut guard = in_flight_lambdas()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.contains_key(&key) {
+            return None;
+        }
+        let abort = Arc::new(AtomicBool::new(false));
+        guard.insert(key.clone(), Arc::clone(&abort));
+        Some(Self { key, abort })
+    }
+}
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        let mut guard = in_flight_lambdas()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(&self.key);
+    }
+}
+
+fn abort_in_flight_lambdas(prog_id: &str, node: Option<&str>) {
+    let guard = in_flight_lambdas()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.remove(key);
+    for ((p, n, _), flag) in guard.iter() {
+        if p == prog_id && node.is_none_or(|target| n == target) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -629,13 +658,7 @@ fn apply_program_effects(
                     })
                     .unwrap_or_default();
                 for (_, run_id) in to_cancel {
-                    if let Some(idx) = state.runtime.runs.iter().position(|r| r.id().as_str() == run_id)
-                        && matches!(state.runtime.runs[idx].status, RunStatus::Queued | RunStatus::Running)
-                    {
-                        let run = &mut state.runtime.runs[idx];
-                        run.status = RunStatus::Cancelled;
-                        run.result = "Cancelled by workflow program.".into();
-                    }
+                    let _ = crate::lifecycle::request_cancel(&mut state.runtime, &run_id, &Actor::LocalOperator);
                 }
             }
             Effect::DispatchLambda {
@@ -664,6 +687,7 @@ fn apply_program_effects(
                 if let Some(record) = state.programs.records.get_mut(id) {
                     record.pending_lambdas.retain(|p| p.node != node.0);
                 }
+                abort_in_flight_lambdas(id, Some(&node.0));
             }
             Effect::EmitOutput { node, value } => {
                 if let Some(record) = state.programs.records.get_mut(id) {
@@ -675,6 +699,7 @@ fn apply_program_effects(
                     record.pending_lambdas.clear();
                     record.active_ganglia.clear();
                 }
+                abort_in_flight_lambdas(id, None);
             }
         }
     }
@@ -831,17 +856,43 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
         return Vec::new();
     };
     let mut tasks = Vec::new();
-    for (prog_id, pending, named) in pending_jobs {
+    for (prog_id, pending, _) in pending_jobs {
         let key = (prog_id.clone(), pending.node.clone(), pending.dispatch_id);
-        if !claim_lambda(key.clone()) {
+        let Some(claim) = ClaimGuard::try_claim(key) else {
             continue;
-        }
+        };
         let store = shared.clone();
         let sp = spawner.clone();
         let thread_name = format!("wf-lambda-{}-{}", pending.node, pending.dispatch_id);
         tasks.push(Start::service(Some(thread_name), move || {
-            let outcome = execute_pending_lambda(&sp, &store, &pending, named.as_ref());
-            release_lambda(&key);
+            // Keep RAII `claim` alive until completion recording finishes (or on panic/drop).
+            let _claim = claim;
+            // Revalidate intent liveness after claiming so a stale snapshot never launches
+            // an already-completed or cancelled dispatch.
+            let live = store.read(|state| {
+                let record = state.programs.records.get(&prog_id)?;
+                if record.machine.state().status != ProgramStatus::Running {
+                    return None;
+                }
+                let still_pending = record
+                    .pending_lambdas
+                    .iter()
+                    .any(|p| p.node == pending.node && p.dispatch_id == pending.dispatch_id);
+                if !still_pending {
+                    return None;
+                }
+                Some(state.hooks.lambdas.get(&pending.code_ref).cloned())
+            });
+            let Ok(Some(named)) = live else {
+                return;
+            };
+            if _claim.abort.load(Ordering::SeqCst) {
+                return;
+            }
+            let outcome = execute_pending_lambda(&sp, &store, &pending, named.as_ref(), Arc::clone(&_claim.abort));
+            if _claim.abort.load(Ordering::SeqCst) {
+                return;
+            }
             let now_ms = crate::bots::now_ms();
             let tx = Tx::at(now_ms);
             let staged = store.staged(|state, stage| {
@@ -893,6 +944,7 @@ fn execute_pending_lambda(
     shared: &Store,
     pending: &PendingLambda,
     named: Option<&crate::hooks::NamedLambda>,
+    abort: Arc<AtomicBool>,
 ) -> Result<(Value, Verdict), String> {
     let named = named.ok_or_else(|| format!("Named lambda '{}' no longer exists.", pending.code_ref))?;
     let image = crate::runtime::worker_image()
@@ -912,8 +964,15 @@ fn execute_pending_lambda(
         grant_scope: None,
     };
     let net = (!network.is_empty()).then(|| (Some(shared.clone()), network));
-    let res = crate::lambdas::run_with_isolation_network(spawner, crate::engine::isolation(), &image, validated, net)
-        .map_err(|err| err.to_string())?;
+    let res = crate::lambdas::run_with_isolation_network_abort(
+        spawner,
+        crate::engine::isolation(),
+        &image,
+        validated,
+        net,
+        Some(abort),
+    )
+    .map_err(|err| err.to_string())?;
     if !res.ok {
         return Err(if res.stderr.trim().is_empty() {
             format!("Workflow lambda '{}' exited with {:?}", pending.code_ref, res.exit_code)
@@ -1124,5 +1183,66 @@ mod tests {
         let (removed, _) = control(&mut state, &json!({"id": "wf-demo", "action": "remove"}), tx).unwrap();
         assert_eq!(removed["removed"], true);
         assert!(state.programs.is_empty());
+    }
+
+    #[test]
+    fn claim_guard_releases_on_drop_and_cancel_aborts_in_flight_lambda_and_waiting_turn() {
+        let key = ("wf-cancel".to_owned(), "step".to_owned(), 7);
+        let guard = ClaimGuard::try_claim(key.clone()).expect("first claim succeeds");
+        assert!(ClaimGuard::try_claim(key.clone()).is_none());
+        assert!(!guard.abort.load(Ordering::SeqCst));
+        abort_in_flight_lambdas("wf-cancel", Some("step"));
+        assert!(guard.abort.load(Ordering::SeqCst));
+        drop(guard);
+        // After Drop (simulating spawn rejection, panic, or completion), key is immediately re-claimable.
+        let second = ClaimGuard::try_claim(key).expect("released on drop");
+        drop(second);
+
+        // Waiting turn is cancelled cleanly via lifecycle::request_cancel.
+        let mut state = State::default();
+        let tx = Tx::at(1_700_000_000_000);
+        let prog = Program {
+            id: "wf-wait".into(),
+            version: 1,
+            nodes: vec![Node {
+                id: NodeId("t1".into()),
+                kind: NodeKind::Turn {
+                    role: "worker".into(),
+                    prompt: "Do work".into(),
+                    model_hint: None,
+                    cache_key: None,
+                },
+                inputs: vec![],
+                outputs: vec![PortSpec {
+                    name: "out".into(),
+                    ty: PortType::Text,
+                }],
+            }],
+            edges: vec![],
+            budget: ProgramBudget {
+                max_turns: 2,
+                max_ganglion_ticks: 0,
+                max_parallel: 1,
+                max_splices: 0,
+            },
+        };
+        let _ = submit(&mut state, &json!({"program": prog}), tx).unwrap();
+        let run_id = state.programs.records["wf-wait"]
+            .active_turns
+            .values()
+            .next()
+            .unwrap()
+            .run_id
+            .clone();
+        let run_idx = state
+            .runtime
+            .runs
+            .iter()
+            .position(|r| r.id().as_str() == run_id)
+            .unwrap();
+        state.runtime.runs[run_idx].status = RunStatus::Waiting;
+
+        let _ = control(&mut state, &json!({"id": "wf-wait", "action": "cancel"}), tx).unwrap();
+        assert_eq!(state.runtime.runs[run_idx].status, RunStatus::Cancelled);
     }
 }

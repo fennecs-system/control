@@ -703,7 +703,6 @@ pub(crate) struct HttpBroker {
     req_file: PathBuf,
     res_dir: PathBuf,
     stop: Arc<AtomicBool>,
-    abort: Arc<AtomicBool>,
     handle: Option<Task<()>>,
 }
 
@@ -714,6 +713,7 @@ impl HttpBroker {
         policy: NetworkPolicy,
         deadline: Instant,
         tag: &str,
+        abort: Arc<AtomicBool>,
     ) -> io::Result<Self> {
         let root = std::env::temp_dir().join(format!("control-lambda-http-{tag}"));
         let req_file = root.join("req.json");
@@ -732,7 +732,6 @@ impl HttpBroker {
         fs::set_permissions(&res_dir, fs::Permissions::from_mode(0o755))?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let abort = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let abort_thread = Arc::clone(&abort);
         let req_thread = req_file.clone();
@@ -751,7 +750,10 @@ impl HttpBroker {
                 let mut seen_ids = HashSet::new();
                 let mut last_invalid = None;
                 let mut response_seq = 0u64;
-                while !stop_thread.load(Ordering::Relaxed) && Instant::now() < deadline {
+                while !stop_thread.load(Ordering::Relaxed)
+                    && !abort_thread.load(Ordering::Relaxed)
+                    && Instant::now() < deadline
+                {
                     if process_request_file(
                         &req_thread,
                         &res_thread,
@@ -778,7 +780,6 @@ impl HttpBroker {
             req_file,
             res_dir,
             stop,
-            abort,
             handle: Some(handle),
         })
     }
@@ -789,10 +790,6 @@ impl HttpBroker {
 
     pub(crate) fn host_res_dir(&self) -> &Path {
         &self.res_dir
-    }
-
-    pub(crate) fn abort_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.abort)
     }
 }
 
