@@ -26,6 +26,7 @@ pub(crate) fn schedule_summary(state: &State, chat: &str, definition: &Definitio
         .filter_map(|source| match source {
             Source::Timer { every_ms } => Some(format!("every {} min", every_ms / 60_000)),
             Source::DailyAt { minute_of_day_utc } => Some(format_daily_at(scheduled, *minute_of_day_utc)),
+            Source::Cron { expr, timezone, .. } => Some(format!("cron {} ({})", expr.as_str(), timezone.name())),
             Source::Topic(_) => None,
         })
         .collect::<Vec<_>>();
@@ -64,6 +65,7 @@ pub(crate) fn status(state: &State, chat: &str) -> Option<String> {
             Source::Topic(Topic { kind, name }) => format!("{kind} {name}"),
             Source::Timer { every_ms } => format!("every {} min", every_ms / 60_000),
             Source::DailyAt { minute_of_day_utc } => format_daily_at(scheduled, *minute_of_day_utc),
+            Source::Cron { expr, timezone, .. } => format!("cron {} ({})", expr.as_str(), timezone.name()),
         })
         .collect::<Vec<_>>()
         .join(", ");
