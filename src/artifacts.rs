@@ -348,7 +348,10 @@ fn walk(
         }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            return Err(io::Error::other(format!("{}: Filename is not UTF-8", label(&entry.path()))));
+            return Err(io::Error::other(format!(
+                "{}: Filename is not UTF-8",
+                label(&entry.path())
+            )));
         };
         if excluded(name) {
             continue;
@@ -370,10 +373,14 @@ fn walk(
         }
         let length = entry.metadata()?.len();
         if length > FILE_BYTES {
-            return Err(io::Error::other(format!("{relative}: Larger than the 2 MiB file limit")));
+            return Err(io::Error::other(format!(
+                "{relative}: Larger than the 2 MiB file limit"
+            )));
         }
         if manifest.files.len() >= FILE_COUNT {
-            return Err(io::Error::other(format!("{relative}: Over the {FILE_COUNT}-file limit")));
+            return Err(io::Error::other(format!(
+                "{relative}: Over the {FILE_COUNT}-file limit"
+            )));
         }
         let check_total = |size| {
             if *total + size > TOTAL_BYTES {
@@ -383,7 +390,8 @@ fn walk(
             Ok(())
         };
         check_total(length)?;
-        let bytes = safe_read(source, &relative, FILE_BYTES).map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
+        let bytes =
+            safe_read(source, &relative, FILE_BYTES).map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
         check_total(bytes.len() as u64)?;
         *total += bytes.len() as u64;
         private_write(&destination.join(&relative), &bytes)?;
