@@ -724,7 +724,7 @@ fn frozen_attempt_profile_survives_mid_attempt_promotion_and_updates_on_retry() 
     state.chats[0].room = None;
     state.chats[0].lenses = None;
     crate::bots::command(&mut state, &chat, "off").unwrap();
-    assert!(!plan.current(&state));
+    assert!(!plan.current(&state, crate::scheduler::next_in(&state)));
     // Re-promoting and dispatching attempt 2 freezes Full on the new attempt.
     state.chats[0].room = Some(format!("general/{chat}"));
     let idx2 = crate::worker::checkpoint_next(&mut state, |_| Ok(())).expect("retry attempt");

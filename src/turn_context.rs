@@ -353,8 +353,8 @@ impl PlannedContext {
             tool_profile,
         })
     }
-    pub fn current(&self, state: &State) -> bool {
-        crate::scheduler::next_in(state).is_some_and(|i| {
+    pub fn current(&self, state: &State, selected: Option<usize>) -> bool {
+        selected.is_some_and(|i| {
             let run = &state.runtime.runs[i];
             run.id() == self.run
                 && run.chat_id == self.chat

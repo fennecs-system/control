@@ -290,16 +290,16 @@ fn admission_rejects_changed_chat_attempt_and_cancelled_work_without_rewriting_i
     let (mut state, _) = fixture();
     state.runtime.runs[0].attempts.clear();
     let plan = PlannedContext::prepare(&state, 0).unwrap();
-    assert!(plan.current(&state));
+    assert!(plan.current(&state, crate::scheduler::next_in(&state)));
     let trace = plan.persist().unwrap();
     state.chats[0].revision += 1;
-    assert!(!plan.current(&state));
+    assert!(!plan.current(&state, crate::scheduler::next_in(&state)));
     state.chats[0].revision -= 1;
     state.runtime.runs[0].attempts.push(Attempt::default());
-    assert!(!plan.current(&state));
+    assert!(!plan.current(&state, crate::scheduler::next_in(&state)));
     state.runtime.runs[0].attempts.clear();
     state.runtime.runs[0].status = RunStatus::Cancelled;
-    assert!(!plan.current(&state));
+    assert!(!plan.current(&state, crate::scheduler::next_in(&state)));
     assert!(
         read(&trace).is_ok(),
         "a rejected stamp never overwrites captured evidence"
