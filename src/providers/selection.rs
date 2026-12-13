@@ -378,7 +378,7 @@ fn forms(runtime: &Runtime) -> String {
         .collect();
     let add = examples
         .iter()
-        .find(|m| m.backend != Backend::Local)
+        .find(|m| m.backend.has_cli())
         .filter(|m| runtime.accounts.of(m.backend).count() == 1)
         .map(|m| {
             format!(

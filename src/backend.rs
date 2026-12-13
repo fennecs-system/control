@@ -35,6 +35,12 @@ impl Backend {
     pub(crate) fn agent(self) -> &'static dyn Agent {
         self.registration().0
     }
+    pub(crate) fn has_cli(self) -> bool {
+        self.registration().1.is_some()
+    }
+    pub(crate) fn uses_endpoint(self) -> bool {
+        matches!(self, Self::Local)
+    }
     pub(crate) fn command(id: &str) -> Option<(Self, Command)> {
         let backend = Self::named(id)?;
         Some((backend, backend.registration().1?))
