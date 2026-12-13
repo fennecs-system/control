@@ -58,7 +58,7 @@ fn a_follow_up_turn_carries_the_runs_settings_and_merged_grants() {
             "Follow up".into(),
             RunKind::AgentMessage,
             "test",
-            crate::store::legacy_tx(),
+            crate::application::runs::Tx::at(crate::ids::stamp()),
         )
         .unwrap();
     assert_eq!(

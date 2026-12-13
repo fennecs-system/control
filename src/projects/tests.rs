@@ -153,7 +153,7 @@ fn slash_open_and_mcp_repository_sources_use_project_approval() {
         &id,
         "/open --new scratch",
         "website",
-        crate::store::legacy_tx(),
+        crate::application::runs::Tx::at(crate::ids::stamp()),
     )
     .unwrap();
     assert_eq!(effects, Effects::none());
