@@ -174,7 +174,8 @@ fn an_antibody_hears_pathologies_of_every_team_but_not_ordinary_coordination() {
                 topic: lifecycle::node_topic(),
                 through: 1,
                 info: Message::Node(heard[0].clone())
-            }]
+            }],
+            None
         )
         .contains("repetition loop")
     );
