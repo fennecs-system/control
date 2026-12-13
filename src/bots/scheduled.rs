@@ -618,6 +618,22 @@ impl Task {
             && self.priority == candidate.priority
             && self.surface_threshold == candidate.surface_threshold
     }
+    pub(crate) fn occurrence(&self, reasons: &[super::Reason]) -> Option<String> {
+        let occ = reasons.iter().find_map(|reason| match reason {
+            super::Reason::Scheduled(occ) => Some(occ),
+            _ => None,
+        })?;
+        let offset = match &self.schedule {
+            Schedule::Cron { timezone, .. } => timezone.offset_at((occ.scheduled_ms / 1000) as i64),
+            Schedule::DailyAt { utc_offset_minutes, .. } => i32::from(*utc_offset_minutes) * 60,
+            Schedule::EveryMinutes(_) => self.window.map_or(0, |w| i32::from(w.utc_offset_minutes) * 60),
+        };
+        let at = control_bot::cron::occurrence_time(occ.scheduled_ms, offset);
+        Some(format!(
+            "New scheduled occurrence at {at} (occ {}:{}). Earlier handoffs and messages do not establish completion for this occurrence. Check for work already done for this same ID before repeating it.",
+            occ.definition_revision, occ.scheduled_ms
+        ))
+    }
     pub(super) fn prompt(&self) -> String {
         let context = if self.context.is_empty() {
             String::new()

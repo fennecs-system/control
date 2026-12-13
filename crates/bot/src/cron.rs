@@ -972,6 +972,24 @@ fn unix_secs_from_civil(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> 
         + i64::from(minute) * SECONDS_PER_MINUTE
 }
 
+/// Render the scheduled instant using the offset in effect at that instant.
+pub fn occurrence_time(ms: u64, offset_seconds: i32) -> String {
+    let seconds = (ms / 1000) as i64;
+    let render = |s: i64| {
+        let (year, month, day, hour, minute) = civil_from_unix_secs(s);
+        let second = s.rem_euclid(60);
+        let millis = ms % 1000;
+        format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millis:03}")
+    };
+    let utc = render(seconds);
+    if offset_seconds == 0 {
+        return format!("{utc} UTC");
+    }
+    let local = render(seconds + i64::from(offset_seconds));
+    let offset = format_offset((offset_seconds / 60) as i16);
+    format!("{local} {offset} ({utc} UTC)")
+}
+
 fn civil_from_unix_secs(secs: i64) -> (i32, u8, u8, u8, u8) {
     let days = secs.div_euclid(SECONDS_PER_DAY);
     let rem = secs.rem_euclid(SECONDS_PER_DAY);
