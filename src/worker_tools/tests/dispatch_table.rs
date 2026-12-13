@@ -50,7 +50,10 @@ fn worker_catalogue_has_handlers_and_enforces_fences() {
     for name in universe() {
         let entry = table::lookup(&name);
         // The knowledge broker handles its own worker subset, including refusals.
-        let handled = workers.contains(&name) || name == deferred::SEARCH || crate::knowledge_tools::known(&name);
+        let handled = workers.contains(&name)
+            || name == deferred::SEARCH
+            || crate::tool_registry::attempt_tools(&name).is_some()
+            || crate::knowledge_tools::known(&name);
         assert_eq!(!std::ptr::eq(entry, not_allowed), handled, "{name}");
         let fence = match name.as_str() {
             "control_guidance" | deferred::SEARCH => Fence::Open,
