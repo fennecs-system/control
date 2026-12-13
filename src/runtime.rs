@@ -231,6 +231,10 @@ impl Runtime {
                 self.notice = message.into();
                 return;
             }
+            // An explicit retry starts a fresh decision from the original request.
+            if let Some(route) = run.reroute.take() {
+                run.target = route.requested;
+            }
             run.status = RunStatus::Queued;
             run.queue_order = order;
             run.result.clear();

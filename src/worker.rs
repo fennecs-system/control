@@ -449,19 +449,20 @@ fn requeue_pre_turn(
         return Requeued::Stale;
     };
     if run.status != RunStatus::Running
+        || run.reroute.is_some()
         || attempt.workspace_id.is_none()
         || run.attempts.last().and_then(|a| a.workspace_id.as_ref()) != attempt.workspace_id.as_ref()
     {
         return Requeued::Stale;
     }
-    let previous = run.clone();
+    let previous_hold = (run.hold_until.take(), run.hold_reason.take());
     match decision {
         Requeue::Hold(until, reason) => {
             run.hold_until = Some(until);
             run.hold_reason = reason;
         }
         Requeue::Route(target) => {
-            let requested = run.reroute.as_ref().map_or(&run.target, |route| &route.requested).clone();
+            let requested = std::mem::replace(&mut run.target, target);
             run.reroute = Some(Box::new(crate::application::runs::Reroute {
                 requested,
                 attempt: run.attempts.len(),
@@ -469,15 +470,18 @@ fn requeue_pre_turn(
                 note: attempt.pre_turn_note.clone(),
                 activity: attempt.activity.clone(),
             }));
-            run.target = target;
-            run.hold_until = None;
-            run.hold_reason = None;
         }
     }
     run.status = RunStatus::Queued;
-    run.attempts.pop();
+    let popped = run.attempts.pop().expect("matched live attempt");
     if save(state).is_err() {
-        *state.runtime.runs.get_mut(id).expect("requeued run") = previous;
+        let run = state.runtime.runs.get_mut(id).expect("requeued run");
+        run.status = RunStatus::Running;
+        run.attempts.push(popped);
+        (run.hold_until, run.hold_reason) = previous_hold;
+        if let Some(route) = run.reroute.take() {
+            run.target = route.requested;
+        }
         return Requeued::Refused;
     }
     Requeued::Saved
