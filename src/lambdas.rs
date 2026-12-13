@@ -785,7 +785,6 @@ pub(crate) fn run_with_isolation_network_abort(
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(lambda.timeout_seconds))
         .ok_or_else(|| io::Error::other("Lambda timeout_seconds overflows system clock."))?;
-    let shared_abort = external_abort.unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let broker = match network {
         Some((shared, policy)) if !policy.is_empty() => {
             let tag = format!("{stamp}-{seq}");
@@ -795,13 +794,13 @@ pub(crate) fn run_with_isolation_network_abort(
                 policy.clone(),
                 deadline,
                 &tag,
-                std::sync::Arc::clone(&shared_abort),
+                external_abort.clone(),
             )?;
             Some((broker, policy))
         }
         _ => None,
     };
-    let abort = Some(shared_abort);
+    let abort = broker.as_ref().map(|(b, _)| b.abort_flag());
     let run = container_spec_with_http(
         &name,
         image,
@@ -819,6 +818,7 @@ pub(crate) fn run_with_isolation_network_abort(
             stderr_bytes: Some(STDERR_LIMIT_BYTES),
             unavailable: "Could not start the ephemeral lambda container",
             abort,
+            cancel: external_abort,
         },
     )?;
     drop(broker);

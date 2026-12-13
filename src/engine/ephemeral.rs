@@ -30,6 +30,10 @@ pub(crate) struct Spec {
     pub(crate) unavailable: &'static str,
     /// Optional early-abort signal (e.g. mailbox storage quota violation).
     pub(crate) abort: Option<Arc<AtomicBool>>,
+    /// Optional external cancellation signal (e.g. workflow node/program cancel).
+    /// Checked identically to `abort` for container termination, kept distinct so
+    /// internal broker aborts never masquerade as external cancellation.
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 /// A finished or stopped container.
 #[derive(Debug)]
@@ -75,7 +79,8 @@ fn run_with(
     let stdout = child.stdout.take().unwrap();
     let diagnostics = child.stderr.take().zip(spec.stderr_bytes);
     let stdin = child.stdin.take().unwrap();
-    let (input, limit, deadline, abort) = (spec.input, spec.stdout_bytes, spec.deadline, spec.abort);
+    let (input, limit, deadline, abort, cancel) =
+        (spec.input, spec.stdout_bytes, spec.deadline, spec.abort, spec.cancel);
     // Output, diagnostics and input each move on their own, so the child never
     // blocks on a full pipe, while the caller waits for it.
     let (read, (fed, (status, elapsed))) = spawner.alongside(
@@ -93,7 +98,7 @@ fn run_with(
                     stdin.write_all(&input).is_ok()
                 },
                 || {
-                    let status = wait(&mut child, start, deadline, abort.as_deref());
+                    let status = wait(&mut child, start, deadline, abort.as_deref(), cancel.as_deref());
                     let elapsed = start.elapsed();
                     if status.is_none() {
                         remove();
@@ -121,9 +126,17 @@ fn run_with(
         elapsed,
     })
 }
-fn wait(child: &mut Child, start: Instant, deadline: Duration, abort: Option<&AtomicBool>) -> Option<ExitStatus> {
+fn wait(
+    child: &mut Child,
+    start: Instant,
+    deadline: Duration,
+    abort: Option<&AtomicBool>,
+    cancel: Option<&AtomicBool>,
+) -> Option<ExitStatus> {
     loop {
-        if abort.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        if abort.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
             return None;
         }
         match child.try_wait() {
