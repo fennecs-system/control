@@ -388,6 +388,7 @@ pub(crate) fn dead_bots(live: usize, dead: usize) -> State {
             bot: id(index),
             turn: 1,
             reasons: Vec::new(),
+            occurrence: None,
             recovery: None,
         }));
         turn.attempts.push(Attempt {

@@ -33,14 +33,14 @@ pub(super) fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effe
         .then(|| task.window())
         .flatten();
         let mut prompt = task.prompt();
-        if let Some(occurrence) = occurrence {
+        if let Some(occurrence) = &occurrence {
             prompt.push_str("\n\n");
-            prompt.push_str(&occurrence);
+            prompt.push_str(occurrence);
         }
         let effects =
             crate::chat::send_queued(state, chat, &prompt, scheduled::SOURCE, tx).map_err(crate::chat::fixed)?;
         let run = state.runtime.runs.last_mut().expect("the initial scheduled run");
-        run.bot_turn = Some(Box::new(request.turn(None)));
+        run.bot_turn = Some(Box::new(request.turn(None, occurrence)));
         if let Some(window) = outside_window {
             run.status = RunStatus::Completed;
             *run.result = format!("Scheduled tick skipped: outside active window {}.", window.describe());
@@ -158,7 +158,7 @@ pub(super) fn queue(state: &mut State, request: &Request, tx: Tx) -> Result<Effe
         .and_then(|t| t.window());
     let source = if task.is_some() { scheduled::SOURCE } else { "bot" };
     let (run, effects) = follow_up.enqueue(state, chat, objective, RunKind::BotWake, source, tx)?;
-    run.bot_turn = Some(Box::new(request.turn(recovery)));
+    run.bot_turn = Some(Box::new(request.turn(recovery, occurrence)));
     if quiet {
         run.status = RunStatus::Completed;
         *run.result = "Patrol skipped: no team activity since the last patrol.".into();

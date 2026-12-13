@@ -37,6 +37,7 @@ pub(crate) fn grave(
             bot: chat.clone(),
             turn: 1,
             reasons: Vec::new(),
+            occurrence: None,
             recovery: None,
         }));
     }

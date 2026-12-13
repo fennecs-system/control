@@ -424,6 +424,7 @@ fn independent_workflow_reviews_start_with_fresh_context_and_workspace() {
 fn delayed_scheduled_wakes_identify_the_due_slot_in_both_prompt_paths() {
     use crate::application::runs::Tx;
     use crate::bots::{reconcile_at_ms, scheduled};
+    use control_effect::machine::Now;
     use serde_json::json;
 
     let due = 1_797_109_200_000_u64;
@@ -442,7 +443,18 @@ fn delayed_scheduled_wakes_identify_the_due_slot_in_both_prompt_paths() {
         reconcile_at_ms(&mut state, due + 2_000).unwrap();
 
         let tomorrow = due + control_bot::DAY_MS;
-        reconcile_at_ms(&mut state, tomorrow + 58 * 60_000).unwrap();
+        let queued = tomorrow + 58 * 60_000;
+        reconcile_at_ms(&mut state, queued).unwrap();
+
+        // Editing the offset before admission must not move this queued wake to 07:00.
+        let chat = state.chats[0].id.clone();
+        let edited = scheduled::ScheduleSpec {
+            daily_at: Some("08:00"),
+            utc_offset_minutes: Some(600),
+            ..Default::default()
+        };
+        scheduled::update_schedule_spec_at(&mut state, &chat, edited, Now(queued + 1)).unwrap();
+        let state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
         let run = &state.runtime.runs[1];
         let local = "2026-12-14 08:00:00.000 +11:00";
         let stamp = format!("New scheduled occurrence at {local} (2026-12-13 21:00:00.000 UTC) (occ 1:{tomorrow})");

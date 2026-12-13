@@ -566,11 +566,9 @@ fn project_with_profile(
     let mut notes = crate::chat::turn_notes(run);
     // Managed wakes project structured reasons instead of the run objective.
     if run.kind.prompt_role() == PromptRole::Wake
-        && let Some(task) = session.scheduled_task.as_deref()
-        && let Some(turn) = &run.bot_turn
-        && let Some(occurrence) = task.occurrence(&turn.reasons)
+        && let Some(occurrence) = run.bot_turn.as_ref().and_then(|turn| turn.occurrence.as_deref())
     {
-        notes.push_str(&occurrence);
+        notes.push_str(occurrence);
         notes.push('\n');
     }
     let request = notes

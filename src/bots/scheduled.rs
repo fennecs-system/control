@@ -618,7 +618,7 @@ impl Task {
             && self.priority == candidate.priority
             && self.surface_threshold == candidate.surface_threshold
     }
-    pub(crate) fn occurrence(&self, reasons: &[super::Reason]) -> Option<String> {
+    pub(super) fn occurrence(&self, reasons: &[super::Reason]) -> Option<String> {
         let occ = reasons.iter().find_map(|reason| match reason {
             super::Reason::Scheduled(occ) => Some(occ),
             _ => None,
