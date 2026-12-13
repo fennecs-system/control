@@ -26,9 +26,9 @@ captured at creation; start a new watch to change them.
 | --- | --- |
 | `"terminal"` (default) | Process exits, source gaps, terminal outcomes (`completed`/`failed`/crash) and explicit urgent/escalation notifications. Routine intermediate progress heartbeats stay spooled and readable via `control_watch_events` without waking the model. |
 | `"exit_only"` | Process exits and source gaps only — never stdout/stderr lines or FD 3 notifications. Use for persistent infrastructure daemons, gateways and servers. |
-| `"all"` | Explicit opt-in preserving legacy wake-on-every-notification behavior (and every stdout line when `notifications=false` without `wake_policy`). |
+| `"all"` | Every notification (and every stdout line when `notifications=false` without `wake_policy`). |
 
-Booleans `true`/`false` remain accepted for one-shot arming of non-bot chats (using `"terminal"` salience).
+Use a string mode. Omitting `wake` selects `"terminal"`.
 
 When one attempt has issued five commands to the same service and no routine runs
 there, the fifth exec result carries a one-line `hint` suggesting one. It appears
@@ -184,7 +184,7 @@ a failure in an unselected line. Exits and gaps bypass line selection.
   "name": "events",
   "command": "tail -F /workspace/events.log",
   "wake_policy": {"kind": "prefixes", "prefixes": ["event:", "error:"]},
-  "wake": true
+  "wake": "terminal"
 }
 ```
 
@@ -200,8 +200,8 @@ already returned to the active worker should not produce another wake. Test an
 emitter with repeated known warnings, a first unknown failure, recovery and
 recurrence, then replay those events through the watch policies.
 
-The service must be owned by or granted to the caller. `wake` arms a non-bot chat
-once; `wake=false` does not disable an existing bot. `control_watch_wake` arms
+The service must be owned by or granted to the caller. Starting a routine arms a non-bot chat
+once. `control_watch_wake` arms
 explicitly and respects each watch's policy. Bot budgets, waits, coalescing and
 single-writer admission still apply. Retrying a start returns the existing
 watch's captured policy.

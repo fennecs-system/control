@@ -2,7 +2,7 @@
 //! persistence stay behind `WatchOps`.
 use super::{WakeMode, WakePolicy, salience::Filter};
 use crate::tool_registry::{Answer, AttemptCall, AttemptRef, AttemptTools, LocalHost};
-use serde::{Deserialize, Deserializer, de};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io;
 
@@ -12,7 +12,6 @@ pub enum WatchCall {
         name: String,
         command: String,
         permanent: bool,
-        wake: bool,
         wake_mode: WakeMode,
         wake_policy: WakePolicy,
         notifications: bool,
@@ -68,10 +67,9 @@ impl AttemptTools for Tools {
                     "while keeping intermediate progress heartbeats logged without waking; \"exit_only\" wakes ONLY on ",
                     "process crash/exit or source gap, never on stdout/stderr or notifications (use for persistent ",
                     "infrastructure daemons, gateways and servers); \"all\" explicitly opts into waking on every ",
-                    "notification. Legacy wake_policy selects stdout/stderr lines: exit_only (default), literal prefixes ",
-                    "or any_line. Process exits and source gaps remain eligible regardless of policy. Boolean wake ",
-                    "true/false remains accepted to arm a non-bot chat once without broadening selection or disabling ",
-                    "existing bots. restart=permanent restarts with backoff; transient runs once. Up to 8 active watches ",
+                    "notification. wake_policy selects stdout/stderr lines: exit_only (default), literal prefixes ",
+                    "or any_line. Starting a routine arms a non-bot chat once. restart=permanent restarts with ",
+                    "backoff; transient runs once. Up to 8 active watches ",
                     "per chat. Settings are captured at creation; replace a watch to change them."
                 ),
                 "inputSchema": {
@@ -82,10 +80,8 @@ impl AttemptTools for Tools {
                         "command": {"type": "string", "minLength": 1, "maxLength": 16000},
                         "restart": {"type": "string", "enum": ["permanent", "transient"], "default": "permanent"},
                         "wake": {
-                            "oneOf": [
-                                {"type": "string", "enum": ["terminal", "exit_only", "all"]},
-                                {"type": "boolean"}
-                            ],
+                            "type": "string",
+                            "enum": ["terminal", "exit_only", "all"],
                             "default": "terminal",
                             "description": concat!(
                                 "Wake salience: \"terminal\" (default) wakes on process exit, source gaps, terminal ",
@@ -93,7 +89,7 @@ impl AttemptTools for Tools {
                                 "routine intermediate progress heartbeats (kept inspectable in events/status); ",
                                 "\"exit_only\" wakes ONLY on process crash/exit or source gap, never on stdout/stderr ",
                                 "or notifications (use for persistent daemons, gateways and servers); \"all\" opts into ",
-                                "legacy wake-on-every-notification behavior. Legacy booleans true/false remain accepted."
+                                "waking on every notification."
                             )
                         }
                     },
@@ -329,50 +325,6 @@ impl WatchOps for LocalHost<'_> {
 fn run(ops: &dyn WatchOps, attempt: &AttemptRef<'_>, name: &str, args: &Value) -> io::Result<Value> {
     ops.watch(attempt, decode(name, args)?)
 }
-struct WakeInput {
-    arm: bool,
-    mode: WakeMode,
-}
-impl Default for WakeInput {
-    fn default() -> Self {
-        Self {
-            arm: true,
-            mode: WakeMode::Terminal,
-        }
-    }
-}
-impl<'de> Deserialize<'de> for WakeInput {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl de::Visitor<'_> for Visitor {
-            type Value = WakeInput;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("\"terminal\", \"exit_only\", \"all\", or a boolean")
-            }
-            fn visit_bool<E: de::Error>(self, arm: bool) -> Result<Self::Value, E> {
-                Ok(WakeInput {
-                    arm,
-                    mode: WakeMode::Terminal,
-                })
-            }
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                let mode = match value {
-                    "terminal" => WakeMode::Terminal,
-                    "exit_only" => WakeMode::ExitOnly,
-                    "all" => WakeMode::All,
-                    other => {
-                        return Err(E::custom(format!(
-                            "wake is \"terminal\" (default), \"exit_only\", \"all\", or a boolean, not {:?}",
-                            other.chars().take(32).collect::<String>()
-                        )));
-                    }
-                };
-                Ok(WakeInput { arm: true, mode })
-            }
-        }
-        deserializer.deserialize_any(Visitor)
-    }
-}
 /// One minimal valid start: finite work, reporting through notifications.
 const START_EXAMPLE: &str = r#"{"service_id":"svc-<id>","name":"<routine>","command":"<shell command>","restart":"transient","notifications":true}"#;
 fn decode(name: &str, args: &Value) -> io::Result<WatchCall> {
@@ -385,7 +337,7 @@ fn decode(name: &str, args: &Value) -> io::Result<WatchCall> {
         #[serde(default)]
         restart: Option<String>,
         #[serde(default)]
-        wake: Option<WakeInput>,
+        wake: WakeMode,
         #[serde(default)]
         wake_policy: Option<WakePolicy>,
         #[serde(default)]
@@ -442,8 +394,8 @@ fn decode(name: &str, args: &Value) -> io::Result<WatchCall> {
             {
                 return Err(invalid("A watch needs a name (1–48 characters) and a command"));
             }
-            let wake = start.wake.unwrap_or_default();
-            if wake.mode == WakeMode::ExitOnly {
+            let wake_mode = start.wake;
+            if wake_mode == WakeMode::ExitOnly {
                 if start
                     .wake_policy
                     .as_ref()
@@ -479,7 +431,7 @@ fn decode(name: &str, args: &Value) -> io::Result<WatchCall> {
             }
             let wake_policy = match start.wake_policy {
                 Some(policy) => policy,
-                None if !start.notifications && wake.mode == WakeMode::All => WakePolicy::AnyLine {},
+                None if !start.notifications && wake_mode == WakeMode::All => WakePolicy::AnyLine {},
                 None => WakePolicy::ExitOnly {},
             };
             Ok(WatchCall::Start {
@@ -487,8 +439,7 @@ fn decode(name: &str, args: &Value) -> io::Result<WatchCall> {
                 name: start.name,
                 command: start.command,
                 permanent,
-                wake: wake.arm,
-                wake_mode: wake.mode,
+                wake_mode,
                 wake_policy,
                 notifications: start.notifications,
                 salience: start.salience,

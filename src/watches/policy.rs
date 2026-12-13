@@ -18,7 +18,7 @@ pub enum WakeMode {
     /// spooled and inspectable via `control_watch_events` / `control_watch_status`).
     #[default]
     Terminal,
-    /// Explicit opt-in preserving legacy wake-on-every-notification behavior
+    /// Wake on every notification
     /// (and every stdout line when `notifications=false` without `wake_policy`).
     All,
 }

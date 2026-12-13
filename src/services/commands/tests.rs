@@ -574,7 +574,7 @@ fn agent_status_omits_node_capacity_and_other_chats_executions() {
     state.runtime.runs.push(earlier);
     state.services[0].executions[4].run = "earlier-run".into();
     let generation = state.services[0].resource.generation.get();
-    state.watches.push(serde_json::from_value(json!({"id":"watch-a","name":"log","chat":"c","service":id,"generation":generation,"permanent":false,"command":"tail -f log","stopped":false})).unwrap());
+    state.watches.push(serde_json::from_value(json!({"id":"watch-a","name":"log","chat":"c","service":id,"generation":generation,"permanent":false,"command":"tail -f log","stopped":false,"wake_mode":"terminal","wake_policy":{"kind":"exit_only"},"notification_channel":false})).unwrap());
     let owned = |_: &&Service| true;
     // The former result: every summary field, every caller's executions, node capacity.
     let before =

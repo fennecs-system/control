@@ -1340,7 +1340,7 @@ fn tool_results_carry_the_observation_for_text_and_structured_clients() {
     });
     let run = state.runtime.runs[0].id().to_string();
     state.watches.push(serde_json::from_value(json!({
-        "id":"w-1","name":"game","chat":chat,"service":"svc-game","generation":1,"permanent":true,"command":"run","stopped":false,
+        "id":"w-1","name":"game","chat":chat,"service":"svc-game","generation":1,"permanent":true,"command":"run","stopped":false,"wake_mode":"terminal","wake_policy":{"kind":"exit_only"},"notification_channel":true,
         "recent":[],"notifications":{"pending":0,"through":1,"recent":["hp=20"]}
     })).unwrap());
     crate::observe::declare_watch(&mut state, &chat, "w-1");
