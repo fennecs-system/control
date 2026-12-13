@@ -8,7 +8,7 @@ pub(crate) use publish::{PublishPlan, skip_publish};
 pub(crate) use repositories::configure_github_checkout;
 
 use crate::application::effects::Effects;
-use crate::store::{Save, Store};
+use crate::store::{Applied, Commit, Save, Store};
 use crate::{State, identity::Action};
 use control_effect::spawn::{Kind, Start, Task};
 use control_journal::snapshot::Part;
@@ -1938,10 +1938,8 @@ fn http_in(
         )
     };
     // The chat client posts decisions with `response=json`, like port requests.
-    let asynchronous = method == "POST"
-        && crate::fields(&String::from_utf8_lossy(body))
-            .get("response")
-            .is_some_and(|value| value == "json");
+    let fields = crate::fields(&String::from_utf8_lossy(body));
+    let asynchronous = method == "POST" && fields.get("response").is_some_and(|value| value == "json");
     let result: io::Result<Reply> = (|| {
         if method == "GET" {
             return shared.read(|state| {
@@ -1981,7 +1979,6 @@ fn http_in(
         if method != "POST" {
             return Err(io::Error::other("Use GET or POST"));
         }
-        let fields = crate::fields(&String::from_utf8_lossy(body));
         if fields.get("dismiss").is_some_and(|v| v == "yes") {
             // Names the displayed request, like approval; a stale one is a no-op.
             let request = fields.get("request").map(String::as_str).unwrap_or("");
@@ -2004,41 +2001,48 @@ fn http_in(
                     Reply::Redirect(format!("/dm/{id}/project?importing={}", crate::escape(&current))),
                 ),
             };
-        } else {
-            // The queued run is woken once the request is durable.
-            shared
-                .staged_with(
-                    |state, mut stage| -> io::Result<()> {
-                        let index = state
-                            .chats
-                            .iter()
-                            .position(|c| c.id == id)
-                            .ok_or_else(|| io::Error::other("Chat not found"))?;
-                        let previous = state.chats[index].clone();
-                        let command = match fields.get("name").filter(|name| !name.is_empty()) {
-                            Some(name) if valid_name(name) => format!(
-                                "/open --as {name} {}",
-                                fields.get("path").map(String::as_str).unwrap_or("")
-                            ),
-                            Some(_) => {
-                                return Err(io::Error::other(
-                                    "Choose a simple workspace name without spaces or path separators",
-                                ));
-                            }
-                            None => format!("/open {}", fields.get("path").map(String::as_str).unwrap_or("")),
-                        };
-                        let effects =
-                            crate::chat::send_queued(state, id, &command, "website", crate::store::legacy_tx())
-                                .map_err(io::Error::other)?;
-                        if stage.save_then(state, effects).is_err() {
-                            state.chats[index] = previous;
-                            return Err(io::Error::other("Could not save project request"));
-                        }
-                        Ok(())
-                    },
-                    save,
-                )?
-                .wait()??;
+        }
+        let path = fields.get("path").map(String::as_str).unwrap_or("");
+        let command = match fields.get("name").filter(|name| !name.is_empty()) {
+            Some(name) if valid_name(name) => format!("/open --as {name} {path}"),
+            Some(_) => {
+                return Err(io::Error::other(
+                    "Choose a simple workspace name without spaces or path separators",
+                ));
+            }
+            None => format!("/open {path}"),
+        };
+        match shared.commit_with(
+            |state, tx| {
+                let index = state
+                    .chats
+                    .iter()
+                    .position(|c| c.id == id)
+                    .ok_or_else(|| io::Error::other("Chat not found"))?;
+                let previous = state.chats[index].clone();
+                let undo = move |state: &mut State| state.chats[index] = previous;
+                match crate::chat::send_queued(state, id, &command, "website", tx) {
+                    Ok(effects) => Ok(Applied {
+                        answer: (),
+                        effects,
+                        undo,
+                    }),
+                    Err(error) => {
+                        undo(state);
+                        Err(io::Error::other(error))
+                    }
+                }
+            },
+            save,
+            crate::worker::wake,
+        )? {
+            Commit::Saved(()) => {}
+            Commit::NotSaved(_) => return Err(io::Error::other("Could not save project request")),
+            Commit::NotYet((), error) => return Err(error.into()),
+            Commit::Refused(error, seen) => {
+                seen.wait();
+                return Err(error);
+            }
         }
         Ok(Reply::Redirect(format!("/dm/{id}")))
     })();
