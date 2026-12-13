@@ -5,7 +5,7 @@
 //! - **`Lambda` nodes:** durable `PendingLambda` intents resolved against
 //!   `state.hooks.lambdas` and executed via [`crate::lambdas::run_with_isolation_network`].
 //! - **`Turn` nodes:** real Control runs queued in dedicated chats and correlated
-//!   back by `(program_id, node, dispatch_id)` during [`reconcile_staged`].
+//!   back by `(program_id, node, dispatch_id)` during [`reconcile`].
 //! - **`Ganglion` nodes:** watch room feeds (`room:<name>`) or explicit operator
 //!   `control_program_control action=signal` injections.
 
@@ -718,8 +718,7 @@ pub(crate) fn reconcile(
     if state.programs.is_empty() {
         return Ok(());
     }
-    let now_ms = crate::bots::now_ms();
-    let tx = Tx::at(now_ms);
+    let tx = Tx::at(crate::ids::stamp());
     let program_ids: Vec<String> = state
         .programs
         .records
@@ -893,9 +892,8 @@ pub(crate) fn launch_pending_lambdas(shared: &Store, spawner: &Spawner) -> Vec<S
             if _claim.abort.load(Ordering::SeqCst) {
                 return;
             }
-            let now_ms = crate::bots::now_ms();
-            let tx = Tx::at(now_ms);
             let staged = store.staged(|state, stage| {
+                let tx = Tx::at(crate::ids::stamp());
                 let before = state.clone();
                 if let Some(record) = state.programs.records.get_mut(&prog_id) {
                     let had = record
@@ -1032,7 +1030,7 @@ mod tests {
     #[test]
     fn program_submit_reconciles_turn_and_lambda_and_ganglion_end_to_end() {
         let mut state = State::default();
-        let tx = Tx::at(1_700_000_000_000);
+        let tx = Tx::at(1_700_000_000_000_000_000);
         // Register named lambda referenced by the workflow.
         let _ = crate::hooks::lambda_set(
             &mut state,
@@ -1132,7 +1130,10 @@ mod tests {
         )
         .unwrap();
         reconcile(&mut state, |_| Ok(())).unwrap();
-        assert_eq!(state.programs.records["wf-demo"].pending_lambdas.len(), 1);
+        let record = &state.programs.records["wf-demo"];
+        assert_eq!(record.created_unix, 1_700_000_000);
+        assert!(record.updated_unix >= record.created_unix);
+        assert_eq!(record.pending_lambdas.len(), 1);
         let pending = state
             .programs
             .records
@@ -1200,7 +1201,7 @@ mod tests {
 
         // Waiting turn is cancelled cleanly via lifecycle::request_cancel.
         let mut state = State::default();
-        let tx = Tx::at(1_700_000_000_000);
+        let tx = Tx::at(1_700_000_000_000_000_000);
         let prog = Program {
             id: "wf-wait".into(),
             version: 1,
