@@ -140,6 +140,12 @@ struct Recovered {
 /// lenses when an older or newer build wrote it). A torn or corrupt tail is
 /// truncated away: those saves never returned success.
 fn recover(directory: &Path, data: Vec<u8>) -> io::Result<(State, Option<Recovered>)> {
+    // Reject retired fields before opening the journal, even alongside current documents.
+    fn retired<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+        Err(serde::de::Error::custom(
+            "Retired state format. Preserve the old state directory and start with a fresh one.",
+        ))
+    }
     #[derive(serde::Deserialize)]
     struct Identity {
         #[serde(rename = "_snapshot")]
@@ -148,8 +154,15 @@ fn recover(directory: &Path, data: Vec<u8>) -> io::Result<(State, Option<Recover
         schema: Schema,
         #[serde(rename = "_archive", default)]
         archive: archive::Archive,
-        #[serde(default)]
-        note: Option<String>,
+        #[serde(
+            default,
+            rename = "note",
+            alias = "saved",
+            alias = "agents",
+            alias = "messages",
+            deserialize_with = "retired"
+        )]
+        _retired: (),
     }
     let identity: Identity = serde_json::from_slice(&data).map_err(io::Error::other)?;
     let mut log = FileJournal::open(&directory.join(LOG))?;
@@ -178,9 +191,7 @@ fn recover(directory: &Path, data: Vec<u8>) -> io::Result<(State, Option<Recover
             );
         }
     }
-    let clean = identity.schema == ours
-        && identity.note.is_none()
-        && found.as_ref().is_some_and(|(_, patches)| patches.is_empty());
+    let clean = identity.schema == ours && found.as_ref().is_some_and(|(_, patches)| patches.is_empty());
     let (mut state, archived) = if clean || (found.is_none() && identity.schema == ours) {
         (
             serde_json::from_slice(&data).map_err(io::Error::other)?,

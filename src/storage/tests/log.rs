@@ -184,6 +184,23 @@ fn the_log_compacts_once_it_outgrows_the_snapshot() {
 }
 
 #[test]
+fn retired_fields_are_rejected_before_touching_the_log() {
+    let scratch = Scratch::new("retired-fields");
+    for data in [
+        r#"{"note":"draft","saved":true}"#,
+        r#"{"saved":1700000000,"documents":[]}"#,
+        r#"{"agents":[]}"#,
+        r#"{"messages":[]}"#,
+    ] {
+        let Err(error) = recover(&scratch.0, data.as_bytes().to_vec()) else {
+            panic!("accepted retired state");
+        };
+        assert!(error.to_string().contains("Retired state format"));
+        assert!(!scratch.0.join(LOG).exists());
+    }
+}
+
+#[test]
 fn a_monolithic_state_json_migrates_and_compaction_keeps_it_readable_by_older_builds() {
     let scratch = Scratch::new("migrate");
     let (state, _) = with_chat();
