@@ -18,8 +18,8 @@ use crate::usage::{Activity, Attempt};
 use control_effect::spawn::Spawner;
 use control_isolation::Isolation;
 use control_policy::{
-    EffortContext, EffortLevel, PolicyBundle, ProviderChoice, ProviderContext, SafetyBounds, StopContext, StopDecision,
-    VerificationReport, evaluate_choose_effort, evaluate_choose_provider, evaluate_stop_check, verify_bundle,
+    EffortContext, EffortLevel, PolicyBundle, ProviderChoice, ProviderContext, SafetyBounds, VerificationReport,
+    evaluate_choose_effort, evaluate_choose_provider, verify_bundle,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -600,27 +600,6 @@ pub(crate) fn merge_hook_activity(live: &mut Vec<Activity>, hook_activity: Vec<A
             live.push(item);
         }
     }
-}
-
-/// Evaluates the active verified `stop_check` policy, if one is installed.
-#[allow(dead_code)]
-pub(crate) fn evaluate_policy_stop_check(
-    state: &State,
-    consecutive_stop_refusals: u32,
-    open_claims: u32,
-    pending_tests: bool,
-    budget_remaining_pct: u8,
-) -> Option<StopDecision> {
-    let bundle = state.hooks.policy.as_ref()?;
-    Some(evaluate_stop_check(
-        &bundle.stop_check,
-        &StopContext {
-            consecutive_stop_refusals,
-            open_claims,
-            pending_tests,
-            budget_remaining_pct: budget_remaining_pct.min(control_policy::MAX_PERCENT),
-        },
-    ))
 }
 
 fn target_ready(target: &Target) -> bool {
@@ -1443,7 +1422,7 @@ pub(crate) fn run_post_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use control_policy::{CmpOp, CompactAction, Expr, HookPolicy, Rule};
+    use control_policy::{CmpOp, CompactAction, Expr, HookPolicy, Rule, StopDecision};
 
     fn safe_bundle() -> PolicyBundle {
         PolicyBundle {
@@ -1504,10 +1483,6 @@ mod tests {
         .unwrap();
         assert_eq!(pre.effort, EffortLevel::Medium);
         assert_eq!(pre.provider_choice, ProviderChoice::Prefer("codex:gpt-6.1-sol".into()));
-        assert_eq!(
-            evaluate_policy_stop_check(&state, 0, 0, false, 100),
-            Some(StopDecision::AllowStop)
-        );
 
         // When primary Codex account is cooling, `ProviderChoice::Fallback` resolves a concrete non-Codex target.
         state
