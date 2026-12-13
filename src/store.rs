@@ -551,6 +551,9 @@ pub(crate) fn perform(released: Released) {
 /// Performs released effects, with the wake passed in (tests see it).
 /// Unit tests never touch the node's spool directory or host launchers.
 fn perform_with(released: Released, store: Option<&Store>, wake: impl FnOnce()) {
+    for abort in released.aborts {
+        abort.perform();
+    }
     if released.wake {
         wake();
     }
