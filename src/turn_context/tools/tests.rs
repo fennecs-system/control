@@ -1121,7 +1121,7 @@ fn a_wait_on_a_finished_routine_says_its_queued_exit_wakes_the_chat() {
     let chat = state.chats[0].id.clone();
     crate::bots::command(&mut state, &chat, "on").unwrap();
     let watch: crate::watches::Watch = serde_json::from_value(json!({
-        "id":"w-1","name":"dig","chat":chat,"service":"svc-a","generation":1,"permanent":false,"command":"node dig.js","stopped":true
+        "id":"w-1","name":"dig","chat":chat,"service":"svc-a","generation":1,"permanent":false,"command":"node dig.js","stopped":true,"wake_mode":"terminal","wake_policy":{"kind":"exit_only"},"notification_channel":false
     })).unwrap();
     state.watches.push(watch);
     assert!(

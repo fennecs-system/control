@@ -341,7 +341,7 @@ fn text(shared: &Store, run: &str, wait: Duration, probe: Prober) -> String {
 }
 fn watch(shared: &Store, chat: &str) {
     shared.guard().unwrap().watches.push(serde_json::from_value(json!({
-        "id":"w-1","name":"game events","chat":chat,"service":"svc-game","generation":1,"permanent":true,"command":"run","stopped":false,
+        "id":"w-1","name":"game events","chat":chat,"service":"svc-game","generation":1,"permanent":true,"command":"run","stopped":false,"wake_mode":"terminal","wake_policy":{"kind":"exit_only"},"notification_channel":true,
         "recent":["line one"],"notifications":{"pending":0,"through":2,"recent":["{\"hp\":18}","{\"hp\":17}"]}
     })).unwrap());
 }

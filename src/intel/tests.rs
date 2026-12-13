@@ -220,7 +220,7 @@ fn a_team_brief_lists_each_member_s_activity() {
     state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
     let free = member(&mut state, &root, 1_200);
     claim(&mut state, &free, "roof", "done");
-    state.watches.push(serde_json::from_value(json!({"id":"w","name":"n","chat":free,"service":"s","generation":1,"permanent":true,"command":"c","stopped":false})).unwrap());
+    state.watches.push(serde_json::from_value(json!({"id":"w","name":"n","chat":free,"service":"s","generation":1,"permanent":true,"command":"c","stopped":false,"wake_mode":"terminal","wake_policy":{"kind":"exit_only"},"notification_channel":false})).unwrap());
     let markdown = brief(&state, Some(&root), now()).unwrap();
     let line = |chat: &str| {
         let name = crate::callsigns::name_or_id(&state.chats, chat).into_owned();

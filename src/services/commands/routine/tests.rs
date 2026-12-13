@@ -63,7 +63,7 @@ fn hint_appears_once_at_the_threshold_per_attempt_and_service() {
 fn a_running_routine_on_the_service_suppresses_the_hint() {
     let (mut state, run, node, id) = fixture();
     let watch: crate::watches::Watch = serde_json::from_value(json!({
-        "id":"w-1","name":"routine","chat":"chat","service":id,"generation":1,"permanent":true,"command":"exec /workspace/routine","stopped":false
+        "id":"w-1","name":"routine","chat":"chat","service":id,"generation":1,"permanent":true,"command":"exec /workspace/routine","stopped":false,"wake_mode":"terminal","wake_policy":{"kind":"exit_only"},"notification_channel":false
     }))
     .unwrap();
     state.watches.push(watch);
