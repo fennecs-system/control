@@ -403,7 +403,11 @@ fn independent_workflow_reviews_start_with_fresh_context_and_workspace() {
         let (_, effects) = crate::programs::submit(&mut state, &args, tx).unwrap();
         effects.forgo();
         let run = state.runtime.runs.last().unwrap();
-        let chat = state.chats.iter().find(|c| Some(&c.id) == run.chat_id.as_ref()).unwrap();
+        let chat = state
+            .chats
+            .iter()
+            .find(|c| Some(&c.id) == run.chat_id.as_ref())
+            .unwrap();
         assert!(chats.insert(chat.id.clone()));
         assert!(chat.workspace.is_none() && chat.parent_chat.is_none() && chat.continuity.is_none());
         let prepared = project(&state, run.id()).unwrap();
