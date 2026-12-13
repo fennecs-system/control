@@ -116,3 +116,29 @@ fn factory_belts_never_cross_over_any_non_endpoint_node() {
         }
     }
 }
+
+#[test]
+fn factory_power_bar_links_blueprint_and_graph_and_hides_zero_cooling() {
+    let mut graph = Graph {
+        power: Power {
+            slots_in_use: 1,
+            slots_capacity: 4,
+            queued_runs: 0,
+            satisfaction_pct: 100,
+            local_endpoints: 1,
+            cooling_accounts: 0,
+        },
+        machines: vec![machine("c-a", "Alpha", None)],
+        belts: Vec::new(),
+        signals: Vec::new(),
+    };
+    let quiet = render_page(&graph, "");
+    assert!(quiet.contains("<a href='/bots/factory.json'>factory.json</a>"));
+    assert!(quiet.contains("<a href='/bots/factory/graph.json'>graph.json</a>"));
+    assert!(!quiet.contains("Cooling"));
+    assert!(!quiet.contains("Rate-limited"));
+
+    graph.power.cooling_accounts = 2;
+    let limited = render_page(&graph, "");
+    assert!(limited.contains("<a href='/?view=models'>Rate-limited <strong>2</strong></a>"));
+}

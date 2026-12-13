@@ -109,6 +109,7 @@ control apply ./my-factory
 control apply ./my-factory --prune --dry-run
 
 # Export a live node into a single JSON blueprint or a git-ready directory bundle
+# (same canonical control-factory/v1 JSON is served at GET /bots/factory.json)
 control factory export
 control factory export --out factory.json
 control factory export --dir ./my-factory
@@ -117,7 +118,7 @@ control factory export --dir ./my-factory
 control factory destroy ./my-factory --dry-run
 control factory destroy ./my-factory
 
-# Inspect live topology (machines, belts, power, signals)
+# Inspect live topology (machines, belts, power, signals; also at GET /bots/factory/graph.json)
 control factory graph
 
 # Review and decide agent-proposed factories

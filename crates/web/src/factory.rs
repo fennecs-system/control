@@ -108,14 +108,22 @@ pub fn render_page(graph: &Graph, search: &str) -> String {
     } else {
         "factory-power"
     };
+    let cooling = if power.cooling_accounts > 0 {
+        format!(
+            "<span><a href='/?view=models'>Rate-limited <strong>{}</strong></a></span>",
+            power.cooling_accounts,
+        )
+    } else {
+        String::new()
+    };
     let power_bar = format!(
         "<div class='{power_class}' role='status' aria-label='Node capacity'>\
         <span>Slots <strong>{}/{}</strong> ({}%)</span>\
         <span>Queued <strong>{}</strong></span>\
         <span>Machines <strong>{}</strong></span>\
         <span>Local models <strong>{}</strong></span>\
-        <span>Cooling <strong>{}</strong></span>\
-        <a href='/bots/factory.json'>JSON</a>\
+        {cooling}\
+        <span class='factory-links'><a href='/bots/factory.json'>factory.json</a><a href='/bots/factory/graph.json'>graph.json</a></span>\
         </div>",
         power.slots_in_use,
         power.slots_capacity,
@@ -123,13 +131,12 @@ pub fn render_page(graph: &Graph, search: &str) -> String {
         power.queued_runs,
         graph.machines.len(),
         power.local_endpoints,
-        power.cooling_accounts,
     );
 
     let floor = if has_floor {
         render_svg(graph)
     } else {
-        "<p class='forest-empty'>No active bots or running workers on the factory floor. Start one with <code>/bot on</code> in a DM or apply a blueprint with <code>control apply blueprint.json</code>.</p>".to_owned()
+        "<p class='forest-empty'>No active bots or running workers on the factory floor. Start one with <code>/bot on</code> in a DM or apply a blueprint with <code>control apply factory.json</code>.</p>".to_owned()
     };
 
     let signals = render_signals(graph);

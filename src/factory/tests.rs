@@ -150,16 +150,26 @@ fn factory_http_and_mcp_routes_answer_graph_and_search() {
         .into(),
     );
 
-    let graph_reply = FACTORY_JSON.reply(&state, String::new());
+    let blueprint_reply = FACTORY_JSON.reply(&state, ());
+    assert_eq!(blueprint_reply.status, "200 OK");
+    assert_eq!(blueprint_reply.mime, "application/json");
+    let parsed_blueprint: Value = serde_json::from_str(&blueprint_reply.body).expect("valid factory blueprint json");
+    assert_eq!(parsed_blueprint, export(&state).expect("export matches"));
+    let _: Blueprint = serde_json::from_value(parsed_blueprint).expect("conforms to Blueprint schema");
+
+    let graph_reply = FACTORY_GRAPH_JSON.reply(&state, String::new());
     assert_eq!(graph_reply.status, "200 OK");
     assert_eq!(graph_reply.mime, "application/json");
-    let parsed: Value = serde_json::from_str(&graph_reply.body).expect("valid factory json");
-    assert_eq!(parsed["power"]["satisfaction_pct"], 100);
+    let parsed_graph: Value = serde_json::from_str(&graph_reply.body).expect("valid factory graph json");
+    assert_eq!(parsed_graph["power"]["satisfaction_pct"], 100);
 
     let page_reply = FACTORY_PAGE.reply(&state, (String::new(), crate::Sidebar::Open));
     assert_eq!(page_reply.status, "200 OK");
     assert_eq!(page_reply.policy, control_http::Policy::Client);
     assert!(page_reply.body.contains("/bots/factory.json"));
+    assert!(page_reply.body.contains("/bots/factory/graph.json"));
+    assert!(!page_reply.body.contains("Cooling"));
+    assert!(!page_reply.body.contains("Rate-limited"));
     assert!(page_reply.body.contains(
         "<a href='/?view=agents'>Bots</a><span class='slash' aria-hidden='true'>/</span><span>Factory</span>"
     ));

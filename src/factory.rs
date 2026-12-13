@@ -1,7 +1,8 @@
 //! Factory operations: raw-log search over node history, read-only factory
-//! graph projection (`control.factory.graph` and `GET /bots/factory.json`),
-//! declarative factory blueprints (`control.factory.apply` and `control apply`),
-//! and the pan/zoom Factorio-style floor page (`GET /bots/factory`).
+//! graph projection (`control.factory.graph` and `GET /bots/factory/graph.json`),
+//! declarative factory blueprints (`control.factory.apply`, `control.factory.export`,
+//! `GET /bots/factory.json`, and `control apply`), and the pan/zoom Factorio-style
+//! floor page (`GET /bots/factory`).
 pub(crate) mod bundle;
 pub(crate) use control_web::factory as svg;
 pub(crate) use control_web::factory::{Belt, Graph, Machine, Power, Signal};
@@ -1083,10 +1084,9 @@ pub(crate) fn plan_with_prune(state: &State, blueprint: &Blueprint, dry_run: boo
     Plan { dry_run, actions }
 }
 
-/// Export the live node's declarative factory resources as a round-trippable
-/// `control-factory/v1` blueprint JSON object.
-pub(crate) fn export(state: &State) -> Result<Value, &'static str> {
-    identity::authorize(&Actor::LocalOperator, Action::Task)?;
+/// Project the live node's declarative factory resources as a round-trippable
+/// `control-factory/v1` blueprint. Vault secret values are never exported.
+pub(crate) fn export_blueprint(state: &State) -> Blueprint {
     let lambdas: Vec<LambdaSpec> = state
         .hooks
         .lambdas
@@ -1177,15 +1177,21 @@ pub(crate) fn export(state: &State) -> Result<Value, &'static str> {
         .map(|name| RoomSpec { name, notice: None })
         .collect();
 
-    let blueprint = Blueprint {
+    Blueprint {
         lambdas,
         policy,
         policy_bounds,
         defaults,
         rooms,
         bots,
-    };
-    Ok(serde_json::to_value(&blueprint).expect("exported blueprint encodes"))
+    }
+}
+
+/// Export the live node's declarative factory resources as a round-trippable
+/// `control-factory/v1` blueprint JSON object.
+pub(crate) fn export(state: &State) -> Result<Value, &'static str> {
+    identity::authorize(&Actor::LocalOperator, Action::Task)?;
+    Ok(serde_json::to_value(export_blueprint(state)).expect("exported blueprint encodes"))
 }
 
 /// Read-only dry-run plan for `control_factory_apply` (runs without write lock or save).
@@ -1839,7 +1845,18 @@ fn apply_inner(
     ))
 }
 
-pub(crate) const FACTORY_JSON: crate::Read<String, Graph> = crate::Read {
+pub(crate) const FACTORY_JSON: crate::Read<(), Blueprint> = crate::Read {
+    view: |state, ()| export_blueprint(state),
+    render: |blueprint| crate::Reply {
+        status: "200 OK",
+        mime: "application/json",
+        body: serde_json::to_string_pretty(&blueprint).expect("factory blueprint encodes"),
+        extra: String::new(),
+        policy: control_http::Policy::Embedded,
+    },
+};
+
+pub(crate) const FACTORY_GRAPH_JSON: crate::Read<String, Graph> = crate::Read {
     view: |state, search| graph_of(state, &search, crate::bots::now_ms()),
     render: |graph| crate::Reply {
         status: "200 OK",
