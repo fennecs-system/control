@@ -308,11 +308,25 @@ pub fn valid_nvidia_device_id(id: &str) -> bool {
     if id.is_empty() || id.len() > 64 {
         return false;
     }
-    if id.len() <= 4 && id.bytes().all(|b| b.is_ascii_digit()) {
+    // Canonical numeric index without leading zeros (`0`, `1`, ..., `9999`).
+    if id == "0" || (!id.starts_with('0') && id.len() <= 4 && id.bytes().all(|b| b.is_ascii_digit())) {
         return true;
     }
+    // Exact full lowercase canonical NVIDIA UUID (`GPU-8-4-4-4-12`); shortened
+    // prefixes and mixed-case variants are rejected so aliases cannot bypass
+    // exclusive per-device accounting.
     if let Some(rest) = id.strip_prefix("GPU-") {
-        return (8..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+        let mut parts = rest.split('-');
+        let expected = [8usize, 4, 4, 4, 12];
+        for len in expected {
+            let Some(part) = parts.next() else {
+                return false;
+            };
+            if part.len() != len || !part.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return false;
+            }
+        }
+        return parts.next().is_none();
     }
     false
 }

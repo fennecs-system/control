@@ -183,12 +183,13 @@ fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
     let single_args = Docker::create_arguments(&single_nvidia).unwrap();
     assert!(single_args.windows(2).any(|w| w == ["--gpus", "device=0"]));
 
+    let full_uuid = "GPU-1234abcd-5678-90ab-cdef-1234567890ab";
     let nvidia = RunSpec {
         name: "gpu-svc".into(),
         image: "img".into(),
         limits: Limits {
             gpu: Some(GpuGrant::Nvidia {
-                device_ids: vec!["0".into(), "GPU-1234abcd-5678".into()],
+                device_ids: vec!["0".into(), full_uuid.into()],
             }),
             ..Limits::default()
         },
@@ -197,7 +198,7 @@ fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
     let args = Docker::create_arguments(&nvidia).unwrap();
     assert!(
         args.windows(2)
-            .any(|w| w == ["--gpus", "\"device=0,GPU-1234abcd-5678\""])
+            .any(|w| w == ["--gpus", &format!("\"device=0,{full_uuid}\"")])
     );
     assert!(args.contains(&"--cap-drop=ALL".to_owned()));
     assert!(args.contains(&"--security-opt=no-new-privileges".to_owned()));
@@ -241,6 +242,15 @@ fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
         },
         GpuGrant::Nvidia {
             device_ids: vec!["0,1".into()],
+        },
+        GpuGrant::Nvidia {
+            device_ids: vec!["00".into()],
+        },
+        GpuGrant::Nvidia {
+            device_ids: vec!["GPU-1234abcd".into()],
+        },
+        GpuGrant::Nvidia {
+            device_ids: vec!["GPU-1234ABCD-5678-90AB-CDEF-1234567890AB".into()],
         },
         GpuGrant::DrmRender { render_nodes: vec![] },
         GpuGrant::DrmRender { render_nodes: vec![0] },

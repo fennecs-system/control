@@ -196,7 +196,10 @@ pub(crate) fn parse_nvidia_smi_csv(csv: &str) -> Vec<AcceleratorDevice> {
         if !control_isolation::valid_nvidia_device_id(idx) {
             continue;
         }
-        let uuid = (!cols[1].is_empty()).then(|| cols[1].to_owned());
+        let uuid = cols[1]
+            .strip_prefix("GPU-")
+            .map(|rest| format!("GPU-{}", rest.to_ascii_lowercase()))
+            .filter(|normalized| control_isolation::valid_nvidia_device_id(normalized));
         let name = cols[2].to_owned();
         let memory_total_mib = cols[3].parse::<u64>().ok();
         let memory_used_mib = cols[4].parse::<u64>().ok();
