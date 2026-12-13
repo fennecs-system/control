@@ -19,10 +19,12 @@ mod mailbox_limits;
 pub(crate) mod plan;
 pub(crate) use address::{default_room, for_task, names, team_room};
 mod notifications;
-pub use notifications::{Watch, reconcile};
+pub use notifications::Watch;
+#[cfg(test)]
+pub use notifications::reconcile;
 pub(crate) use notifications::{
     continuation_leaf, ensure_inbox, inbox_cursor, listen, listener_status, listening, processed, prune_stale_watches,
-    start_at_edge,
+    reconcile_staged, start_at_edge,
 };
 pub fn valid(room: &str) -> bool {
     address::Address::parse(room).is_some()
