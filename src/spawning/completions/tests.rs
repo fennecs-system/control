@@ -39,7 +39,10 @@ fn parent_chat_remains_available_and_completion_uses_current_workspace() {
     assert_eq!(serde_json::to_vec(&state).unwrap(), before);
     let store = crate::Store::new(state);
     let staged = store
-        .staged_with(|s, stage| crate::spawning::reconcile(s, stage), crate::store::scripted::durable)
+        .staged_with(
+            |s, stage| crate::spawning::reconcile(s, stage),
+            crate::store::scripted::durable,
+        )
         .unwrap();
     let mut woke = false;
     staged.wait_with(|| woke = true).unwrap().unwrap();
