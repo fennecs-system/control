@@ -119,7 +119,7 @@ fn a_snapshot_shows_no_change_newer_than_the_mark_its_reply_waits_for() {
         assert!(older_seen.is_clear(), "so its reply waits for nothing");
         open.send(()).unwrap();
         assert!(matches!(sender.join().unwrap(), Ok(Commit::Saved(_))));
-        seen.wait();
+        assert!(seen.wait_durable());
     });
 }
 
@@ -161,4 +161,15 @@ fn a_poisoned_state_serves_no_snapshot_published_before_the_panic() {
     });
     assert!(store.read(|_| ()).is_err());
     assert!(store.read_seen(|_| ()).is_err());
+}
+
+#[test]
+fn a_visible_intent_with_a_failed_write_does_not_authorize_launch() {
+    let (store, _) = with_chat();
+    let writer = Writer::new(&crate::test_support::threads(), Disk::failing(usize::MAX), quick);
+    let save = stage(&writer);
+    let staged = store.staged_with(|s, stage| stage.save(s), save).unwrap();
+    let (_, seen) = store.read_seen(|_| ()).unwrap();
+    assert!(staged.wait().is_err());
+    assert!(!seen.wait_durable());
 }

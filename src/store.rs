@@ -123,6 +123,14 @@ impl Seen {
     pub(crate) fn is_clear(&self) -> bool {
         self.0.is_none()
     }
+    /// A read that will launch external work needs positive acknowledgement.
+    /// Mark::wait also returns on storage failure, when launching is unsafe.
+    pub(crate) fn wait_durable(self) -> bool {
+        self.0.is_none_or(|mark| {
+            mark.wait();
+            mark.durable()
+        })
+    }
     /// Until every change the reply may show is durable, or storage is
     /// unavailable (those changes stay queued and are written on recovery).
     pub(crate) fn wait(self) {
