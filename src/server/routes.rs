@@ -482,8 +482,11 @@ pub(crate) fn respond(
         return Response::Built(read_reply(state, &crate::factory::FACTORY_PAGE, (search, sidebar)));
     }
     if method == "GET" && path == "/bots/factory.json" {
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_JSON, ()));
+    }
+    if method == "GET" && path == "/bots/factory/graph.json" {
         let search = query.get("q").cloned().unwrap_or_default();
-        return Response::Built(read_reply(state, &crate::factory::FACTORY_JSON, search));
+        return Response::Built(read_reply(state, &crate::factory::FACTORY_GRAPH_JSON, search));
     }
     if method == "GET" && path == history_view::PATH {
         return Response::Built(read_reply(

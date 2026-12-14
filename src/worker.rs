@@ -2129,7 +2129,7 @@ pub(crate) fn render_prompt_mode(
         String::new()
     };
     format!(
-        "{context} Edit files in /workspace; /tmp is scratch; prefer rg and fd. {environment}{tools}{room_context}{language} Never inspect credentials or .env files, change authority policy, deploy or contact Discord. Routine edits, builds and tests need no approval; control_design_ask is only for consequential decisions. Reply directly and briefly; report changes, checks and limits only when relevant. Objective:\n{objective}"
+        "{context} Edit files in /workspace; /tmp is scratch; prefer rg and fd. {environment}{tools}{room_context}{language} Never inspect credentials or .env files, change authority policy, deploy, or contact Discord directly (use control_channel_post only for operator-bound channels when asked). Routine edits, builds and tests need no approval; control_design_ask is only for consequential decisions. Reply directly and briefly; report changes, checks and limits only when relevant. Objective:\n{objective}"
     )
 }
 
