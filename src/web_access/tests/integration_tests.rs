@@ -251,7 +251,7 @@ fn worker_stages_deduplicated_origin_grant_refuses_unsafe_urls_and_grants_on_app
 fn redirect_loops_oversize_and_unsupported_content_are_bounded() {
     struct TooLarge;
     impl Transport for TooLarge {
-        fn resolve(&mut self, _: &Url) -> io::Result<Vec<SocketAddr>> {
+        fn resolve(&mut self, _: &Url, _: Duration) -> io::Result<Vec<SocketAddr>> {
             Ok(vec!["8.8.8.8:443".parse().unwrap()])
         }
         fn get(
