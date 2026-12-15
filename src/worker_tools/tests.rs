@@ -1776,3 +1776,48 @@ fn workflow_inputs_only_survives_reload_and_refuses_even_direct_calls() {
         assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
     }
 }
+
+#[test]
+fn public_turn_only_lists_fetch_and_loses_it_on_expiry_or_cancellation() {
+    use crate::application::runs::Tx;
+    use crate::programs::{control, public_read, submit};
+    let mut state = State::default();
+    let mut args = json!({"turn_access":"public_web_read","program":{
+        "id":"research", "version":1,
+        "nodes":[{"id":"reader","kind":{"kind":"turn","role":"reader","prompt":"Read a public document"},
+                  "outputs":[{"name":"out","ty":"text"}]}],
+        "budget":{"max_turns":1,"max_parallel":1,"max_ganglion_ticks":0,"max_splices":0}
+    }});
+    let now = crate::config::unix_seconds();
+    let tx = Tx::at(now * 1_000_000_000);
+    args["seed_cache"] = json!([]);
+    assert!(submit(&mut state, &args, tx).is_err());
+    args.as_object_mut().unwrap().remove("seed_cache");
+    let (_, effects) = submit(&mut state, &args, tx).unwrap();
+    effects.forgo();
+    let run = &mut state.runtime.runs[0];
+    let id = run.id().to_string();
+    run.status = RunStatus::Running;
+    run.attempts.push(crate::usage::Attempt {
+        backend: crate::backend::Backend::Local,
+        workspace_id: Some("generation".into()),
+        ..Default::default()
+    });
+    assert!(public_read(&state, &state.runtime.runs[0], now));
+    assert!(!public_read(&state, &state.runtime.runs[0], now + 900));
+    let mut copy = state.clone();
+    let (_, effects) = control(&mut copy, &json!({"id":"research","action":"cancel"}), tx).unwrap();
+    effects.forgo();
+    assert!(!public_read(&copy, &copy.runtime.runs[0], now));
+    let shared = Store::new(state);
+    let list = json!({"request":{"jsonrpc":"2.0","id":1,"method":"tools/list"}});
+    let response = dispatch_at(&shared, &id, &list, None);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "control_web_fetch");
+    for name in ["control_knowledge_read", "control_agent_spawn", "control_channel_post"] {
+        let call =
+            json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}});
+        assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
+    }
+}

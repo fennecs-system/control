@@ -484,3 +484,11 @@ fn structured_text_formats_are_accepted_and_binary_or_unsafe_types_rejected() {
         );
     }
 }
+
+#[test]
+fn public_targets_require_default_https_and_a_public_host() {
+    for url in ["http://example.org/", "https://example.org:8443/", "https://localhost/"] {
+        assert!(public_target(&checked_url(url).unwrap()).is_err());
+    }
+    public_target(&checked_url("https://example.org:443/article").unwrap()).unwrap();
+}

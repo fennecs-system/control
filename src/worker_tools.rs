@@ -225,11 +225,22 @@ fn dispatch_raw_at(
         Err(message) => return alone(error(message)),
     };
     let method = control_mcp::method(request);
-    if caller.run(&state).turn_access.is_some() {
-        return match Opening::of(&method) {
-            Some(opening) => alone(control_mcp::reply(id, opening.result(Vec::new))),
-            None => alone(error("This workflow turn has no tool grants.")),
-        };
+    let run = caller.run(&state);
+    if run.turn_access.is_some() {
+        let public = crate::programs::public_read(&state, run, now.0);
+        if let Some(opening) = Opening::of(&method) {
+            let result = opening.result(|| {
+                if public {
+                    vec![crate::web_access::public_definition()]
+                } else {
+                    Vec::new()
+                }
+            });
+            return alone(control_mcp::reply(id, result));
+        }
+        if !public || request["params"]["name"] != "control_web_fetch" {
+            return alone(error("Tool unavailable for this workflow turn."));
+        }
     }
     let (result, starts) = match (Opening::of(&method), method) {
         (Some(opening), _) => alone(opening.result(|| deferred::listed(caller.facts()))),

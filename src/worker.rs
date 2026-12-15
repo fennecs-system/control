@@ -1803,6 +1803,11 @@ fn execute(
             "Restricted workflow turns require fresh inputs and an empty workspace.",
         ));
     }
+    if attempt.turn_access == Some(crate::programs::TurnAccess::PublicWebRead)
+        && !attempt.backend.runs_control_loop()
+    {
+        return Err(blocked("Public research requires a Control-managed tool loop."));
+    }
     let agent = attempt.backend.agent();
     let own_prompt = agent.own_prompt(objective, attempt.review_only, scope == Workspace::ControlSource);
     let captured = if own_prompt.is_some() {

@@ -59,12 +59,66 @@ fn signal_input(programs: &Programs, args: &Value) -> Result<Value, &'static str
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TurnAccess {
     InputsOnly,
+    PublicWebRead,
 }
 
-fn turn_access(args: &Value) -> Result<Option<TurnAccess>, &'static str> {
-    args.get("turn_access")
+fn turn_access(args: &Value, program: &Program) -> Result<Option<TurnAccess>, &'static str> {
+    let access = args
+        .get("turn_access")
         .map(|v| serde_json::from_value(v.clone()).map_err(|_| "Unknown turn access."))
-        .transpose()
+        .transpose()?;
+    // Only an explicit operator submission can release the static prompt.
+    // No room feeds, splices, cached values or private upstream stages.
+    if access == Some(TurnAccess::PublicWebRead)
+        && (args.get("seed_cache").is_some()
+            || !program.edges.is_empty()
+            || !program.nodes.iter().all(|node| {
+                node.inputs.is_empty() && matches!(node.kind, NodeKind::Turn { cache_key: None, .. })
+            }))
+    {
+        return Err("Public web reads require independent, uncached turns with only operator-supplied prompts.");
+    }
+    Ok(access)
+}
+
+/// A public read belongs to one live dispatch. Recheck at every broker boundary.
+pub(crate) fn public_read(state: &State, run: &crate::runtime::Run, now: u64) -> bool {
+    run.turn_access == Some(TurnAccess::PublicWebRead)
+        && run.status == RunStatus::Running
+        && run.actor == Actor::LocalOperator
+        && run.action == Action::Task
+        && run.resource_grants.is_empty()
+        && run.delegation.is_none()
+        && run.continuation.is_none()
+        && run.attempts.last().is_some_and(|a| {
+            a.backend.runs_control_loop()
+                && a.workspace_id.is_some()
+                && a.project.is_none()
+                && a.project_read_only_mounts.is_empty()
+                && a.parent_artifact.is_none()
+                && a.github_source.is_none()
+                && a.pre_turn_note.is_none()
+        })
+        && state.chats.iter().any(|chat| {
+            Some(&chat.id) == run.chat_id.as_ref()
+                && chat.project.is_none()
+                && chat.parent_chat.is_none()
+                && chat.workspace.is_none()
+                && chat.improve_workspace.is_none()
+                && chat.room.is_none()
+                && chat.continuity.is_none()
+                && chat.fork_context.is_none()
+                && !chat.improve_mode
+        })
+        && state.programs.records.values().any(|record| {
+            record.turn_access == run.turn_access
+                && record.machine.state().status == ProgramStatus::Running
+                && now >= record.created_unix
+                && now - record.created_unix < crate::web_access::DEFAULT_LEASE_SECONDS
+                && record.active_turns.values().any(|t| {
+                    t.run_id == run.id().as_str() && Some(&t.chat_id) == run.chat_id.as_ref()
+                })
+        })
 }
 
 /// Durable registry of active and retained workflow programs stored in `State::programs`.
@@ -221,7 +275,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "program": {"type": "object"},
-                    "turn_access": {"type":"string","enum":["inputs_only"]},
+                    "turn_access": {"type":"string","enum":["inputs_only","public_web_read"],"description":"public_web_read releases all static prompts to public HTTPS for 15 minutes. Use only public data."},
                     "dry_run": {"type": "boolean", "default": false},
                     "seed_cache": {
                         "type": "array",
@@ -372,9 +426,9 @@ fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<LambdaP
 /// Read-only dry-run validation for `control_program_submit` (`dry_run=true`).
 pub(crate) fn submit_dry_run(state: &State, args: &Value) -> Result<Value, &'static str> {
     identity::authorize(&Actor::LocalOperator, Action::Task)?;
-    turn_access(args)?;
     let raw = args.get("program").ok_or("Missing program object.")?;
     let program: Program = serde_json::from_value(raw.clone()).map_err(|_| "Invalid workflow program JSON.")?;
+    turn_access(args, &program)?;
     validate_program(&program).map_err(|_| "Workflow program failed static validation.")?;
     validate_lambdas_in_state(state, &program).map_err(|_| "Workflow program references unknown or invalid lambda.")?;
     if state.programs.records.contains_key(&program.id) {
@@ -493,6 +547,7 @@ pub(crate) fn submit(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
         ));
     }
 
+    let turn_access = turn_access(args, &program)?;
     let mut machine = ProgramMachine::new(program).map_err(|errs| {
         Cow::Owned(format!(
             "Could not initialize program: {}",
@@ -517,7 +572,7 @@ pub(crate) fn submit(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
 
     let now_unix = tx.unix_ms() / 1_000;
     let record = ProgramRecord {
-        turn_access: turn_access(args)?,
+        turn_access,
         machine,
         lambda_pins,
         created_unix: now_unix,
@@ -553,6 +608,11 @@ pub(crate) fn control(state: &mut State, args: &Value, tx: Tx) -> Result<(Value,
         return Err(Cow::Borrowed("Workflow program not found."));
     }
 
+    if state.programs.records[&id].turn_access == Some(TurnAccess::PublicWebRead)
+        && !matches!(action, "cancel" | "remove")
+    {
+        return Err("Public web programs cannot receive additional inputs.".into());
+    }
     match action {
         "cancel" => {
             let mut effects = Effects::none();

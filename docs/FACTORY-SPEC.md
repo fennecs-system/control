@@ -165,6 +165,27 @@ notes block admission. The provider still runs in its ordinary sandbox and
 receives the explicit input. Other node kinds retain their existing semantics.
 Omitting the option preserves ordinary workflow turns.
 
+## Public research
+
+Only an operator submitting a fresh program may pass
+`"turn_access":"public_web_read"` alongside `program`. This releases every
+prompt, role and identifier in the request for public use. Never include
+private data. The lease runs for 15 minutes from submission and ends on
+completion or cancellation. It cannot be extended by a retry or a model.
+
+Use independent Turn nodes with no input ports, edges, memo keys or seed cache.
+Choose a model whose tool loop Control hosts. Only `control_web_fetch` with
+a public HTTPS URL on port 443 is available. No capture, private tools,
+spawning, signals or splicing. All responses remain untrusted. Existing
+per-hop DNS and address checks still apply. This allows arbitrary public
+destinations, including model-generated URLs. Do not treat a public program
+as a destination for sensitive inputs.
+
+For example, submit a reader with an explicit public index URL in its prompt.
+Have it return a bounded JSON result. Use a separate operator signal with
+`from_output` to pass this result to an inputs-only analysis program. Keep any
+publication separate, with an approved destination and review of the content.
+
 ## Repo / directory bundle layout
 
 Clone a remote repository first. `control apply` takes a local path. A git repository or folder can keep lambda source files and Tier A policies as regular files alongside `factory.json` (or `control-factory.json`):
