@@ -205,7 +205,9 @@ pub struct Rejection {
     pub error: String,
 }
 pub(crate) fn managed(state: &State, run: &crate::runtime::Run) -> bool {
-    !crate::delegation::is_judge(run) && state.chats.iter().any(|c| Some(&c.id) == run.chat_id.as_ref())
+    run.turn_access.is_none()
+        && !crate::delegation::is_judge(run)
+        && state.chats.iter().any(|c| Some(&c.id) == run.chat_id.as_ref())
 }
 /// A small hint on a normal tool response makes new input visible without
 /// restarting the provider or injecting unsupported stdin messages. Announcing

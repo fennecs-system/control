@@ -139,6 +139,8 @@ pub type Run = crate::history::Cached<Record>;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_access: Option<crate::programs::TurnAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_turn: Option<Box<crate::bots::Turn>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resource_grants: Vec<crate::services::Grant>,
@@ -234,6 +236,7 @@ impl Submission {
 
     pub(crate) fn into_run(self, id: impl Into<RunId>, queue_order: u64, target: crate::providers::Target) -> Run {
         Record {
+            turn_access: None,
             bot_turn: None,
             resource_grants: Vec::new(),
             spawns: Vec::new(),

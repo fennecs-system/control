@@ -142,6 +142,29 @@ can carry forward. Routine wake chatter is omitted from the task view.
 Use this for ongoing coordination. For an independent reviewer, send only the
 current task to a fresh workflow turn. Retained chat records remain on the node.
 
+## Passing outputs without passing access
+
+With operator MCP `control_program_control`, a signal may select one completed
+program output instead of sending a literal payload.
+
+```json
+{"id":"consumer","action":"signal","node":"inbox","from_output":{"program":"producer","node":"report"}}
+```
+
+Only the retained output value enters the signal. The reference is resolved once
+at submission. It does not restore a workspace, grant artifact access or copy a
+session. Treat all content as untrusted. Use the existing typed edges within a
+program. A producer can disclose sensitive content in its value, so explicitly
+review what you release across trust boundaries.
+
+Set `"turn_access":"inputs_only"` alongside `program` on operator MCP
+`control_program_submit` to restrict all its fresh Turn nodes. Their task prompt
+and explicit port values are the input. Control tool calls and ambient chat
+history are unavailable. Project mounts, restored workspaces and injected hook
+notes block admission. The provider still runs in its ordinary sandbox and
+receives the explicit input. Other node kinds retain their existing semantics.
+Omitting the option preserves ordinary workflow turns.
+
 ## Repo / directory bundle layout
 
 Clone a remote repository first. `control apply` takes a local path. A git repository or folder can keep lambda source files and Tier A policies as regular files alongside `factory.json` (or `control-factory.json`):

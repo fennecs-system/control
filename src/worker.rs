@@ -1314,6 +1314,7 @@ fn checkpoint_prepared(
     let run = &mut state.runtime.runs[index];
     run.status = RunStatus::Running;
     let mut attempt = crate::usage::Attempt::new();
+    attempt.turn_access = run.turn_access;
     attempt.tool_profile = Some(tool_profile);
     attempt.explicit_timeout_seconds = crate::config::configured_worker_deadline().map(|d| d.as_secs());
     attempt.bot_timeout_seconds = crate::config::bot_turn_deadline();
@@ -1789,6 +1790,17 @@ fn execute(
     let blocked = |m: &str| (control_agent::Status::Blocked, m.to_owned());
     let failed = |m: &str| (control_agent::Status::Failed, m.to_owned());
     let scope = identity::authorize(actor, action).map_err(blocked)?;
+    if attempt.turn_access.is_some()
+        && (action != Action::Task
+            || attempt.project.is_some()
+            || attempt.parent_artifact.is_some()
+            || attempt.github_source.is_some()
+            || !attempt.project_read_only_mounts.is_empty()
+            || attempt.context_trace.is_some()
+            || attempt.pre_turn_note.is_some())
+    {
+        return Err(blocked("Restricted workflow turns require fresh inputs and an empty workspace."));
+    }
     let agent = attempt.backend.agent();
     let own_prompt = agent.own_prompt(objective, attempt.review_only, scope == Workspace::ControlSource);
     let captured = if own_prompt.is_some() {
@@ -1854,7 +1866,10 @@ fn execute(
     };
     let (probed, prepared) = spawner.alongside(
         || turns.probe(&probing, &crate::agent_host::ThisNode(spawner)),
-        || prepare_attempt(spawner, scope, attempt, bridge, id, &baseline, &workspace),
+        || {
+            let resources = bridge.filter(|_| attempt.turn_access.is_none());
+            prepare_attempt(spawner, scope, attempt, resources, id, &baseline, &workspace)
+        },
     );
     let probed = probed.unwrap_or_else(|_| {
         Err(control_agent::Failure::Failed(
@@ -1868,6 +1883,7 @@ fn execute(
             Some(own) => crate::turn_context::input(attempt)
                 .map_err(|e| failed(&e.to_string()))?
                 .unwrap_or(own),
+            None if attempt.turn_access.is_some() => objective.to_owned(),
             None => captured.unwrap_or_else(|| {
                 let room = bridge.and_then(|(state, run_id)| {
                     state
@@ -1918,7 +1934,9 @@ fn execute(
     };
     // Integration tools are offered only while connected, read here, where
     // the turn is built, not from state.
-    let connected = bridge.map_or_else(Default::default, |(store, _)| store.integrations().connected());
+    let connected = bridge
+        .filter(|_| attempt.turn_access.is_none())
+        .map_or_else(Default::default, |(store, _)| store.integrations().connected());
     let turn = control_agent::Turn {
         id,
         isolation,
@@ -1932,7 +1950,7 @@ fn execute(
         review_only: attempt.review_only,
         read_only_mounts: &read_only_mounts,
         started_unix: attempt.started_unix,
-        tools: bridge.is_some(),
+        tools: bridge.is_some() && attempt.turn_access.is_none(),
         connected,
         login,
         probed,

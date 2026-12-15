@@ -30,6 +30,43 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub(crate) const MAX_PROGRAMS: usize = 64;
 const PROGRAM_TURN_SOURCE: &str = "program";
 
+/// An operator selects one retained output. Only its value crosses the boundary.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputRef {
+    program: String,
+    node: NodeId,
+}
+
+fn signal_input(programs: &Programs, args: &Value) -> Result<Value, &'static str> {
+    let Some(raw) = args.get("from_output") else {
+        return Ok(args.get("payload").cloned().unwrap_or(Value::Null));
+    };
+    if args.get("payload").is_some() {
+        return Err("Use either payload or from_output.");
+    }
+    let key: OutputRef = serde_json::from_value(raw.clone()).map_err(|_| "Expected program and node.")?;
+    programs
+        .records
+        .get(&key.program)
+        .filter(|record| record.machine.state().status == ProgramStatus::Completed)
+        .and_then(|record| record.outputs.get(key.node.as_str()))
+        .cloned()
+        .ok_or("Completed output unavailable.")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TurnAccess {
+    InputsOnly,
+}
+
+fn turn_access(args: &Value) -> Result<Option<TurnAccess>, &'static str> {
+    args.get("turn_access")
+        .map(|v| serde_json::from_value(v.clone()).map_err(|_| "Unknown turn access."))
+        .transpose()
+}
+
 /// Durable registry of active and retained workflow programs stored in `State::programs`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -46,6 +83,8 @@ impl Programs {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProgramRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_access: Option<TurnAccess>,
     pub(crate) machine: ProgramMachine,
     lambda_pins: LambdaPins,
     pub(crate) created_unix: u64,
@@ -182,6 +221,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "program": {"type": "object"},
+                    "turn_access": {"type":"string","enum":["inputs_only"]},
                     "dry_run": {"type": "boolean", "default": false},
                     "seed_cache": {
                         "type": "array",
@@ -234,6 +274,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "node": {"type": "string", "minLength": 1, "maxLength": 128},
                     "slot": {"type": "string", "minLength": 1, "maxLength": 128},
                     "subprogram": {"type": "object"},
+                    "from_output": {"type":"object","properties":{"program":{"type":"string"},"node":{"type":"string"}},"required":["program","node"],"additionalProperties":false},
                     "payload": {}
                 },
                 "required": ["id", "action"],
@@ -331,6 +372,7 @@ fn validate_lambdas_in_state(state: &State, program: &Program) -> Result<LambdaP
 /// Read-only dry-run validation for `control_program_submit` (`dry_run=true`).
 pub(crate) fn submit_dry_run(state: &State, args: &Value) -> Result<Value, &'static str> {
     identity::authorize(&Actor::LocalOperator, Action::Task)?;
+    turn_access(args)?;
     let raw = args.get("program").ok_or("Missing program object.")?;
     let program: Program = serde_json::from_value(raw.clone()).map_err(|_| "Invalid workflow program JSON.")?;
     validate_program(&program).map_err(|_| "Workflow program failed static validation.")?;
@@ -371,6 +413,7 @@ fn record_summary(record: &ProgramRecord) -> Value {
     json!({
         "id": prog.id,
         "version": prog.version,
+        "turn_access": record.turn_access,
         "status": st.status,
         "nodes": prog.nodes.len(),
         "turns_dispatched": st.turns_dispatched,
@@ -474,6 +517,7 @@ pub(crate) fn submit(state: &mut State, args: &Value, tx: Tx) -> Result<(Value, 
 
     let now_unix = tx.unix_ms() / 1_000;
     let record = ProgramRecord {
+        turn_access: turn_access(args)?,
         machine,
         lambda_pins,
         created_unix: now_unix,
@@ -587,7 +631,7 @@ pub(crate) fn control(state: &mut State, args: &Value, tx: Tx) -> Result<(Value,
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or(Cow::Borrowed("Signal requires a ganglion node id."))?;
-            let payload = args.get("payload").cloned().unwrap_or(Value::Null);
+            let payload = signal_input(&state.programs, args)?;
             let effects = step_program(
                 state,
                 &id,
@@ -730,14 +774,9 @@ fn apply_program_effects(
                 );
                 let send_eff = crate::chat::send_queued(state, &chat_id, &body, PROGRAM_TURN_SOURCE, tx)?;
                 host_effects = host_effects.and(send_eff);
-                let run_id = state
-                    .runtime
-                    .runs
-                    .iter()
-                    .rev()
-                    .find(|r| r.chat_id.as_deref() == Some(chat_id.as_str()))
-                    .map(|r| r.id().to_string())
-                    .unwrap_or_default();
+                let run = state.runtime.runs.last_mut().expect("queued program turn");
+                run.turn_access = state.programs.records[id].turn_access;
+                let run_id = run.id().to_string();
                 if let Some(record) = state.programs.records.get_mut(id) {
                     record.active_turns.insert(
                         turn_key(&node.0, dispatch_id),
@@ -1347,6 +1386,12 @@ mod tests {
         let detail = status_read(&state, &json!({"id": "wf-demo"})).unwrap();
         assert_eq!(detail["status"], "completed");
         assert_eq!(detail["outputs"]["review"], "approved");
+
+        let source = json!({"from_output":{"program":"wf-demo","node":"review"}});
+        assert_eq!(signal_input(&state.programs, &source).unwrap(), "approved");
+        let mut ambiguous = source;
+        ambiguous["payload"] = json!("override");
+        assert!(signal_input(&state.programs, &ambiguous).is_err());
 
         // Do not reuse a workflow id while a completion could still arrive.
         let guard = ClaimGuard::try_claim(("wf-demo".into(), "score".into(), 7)).unwrap();

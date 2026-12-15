@@ -225,6 +225,12 @@ fn dispatch_raw_at(
         Err(message) => return alone(error(message)),
     };
     let method = control_mcp::method(request);
+    if caller.run(&state).turn_access.is_some() {
+        return match Opening::of(&method) {
+            Some(opening) => alone(control_mcp::reply(id, opening.result(Vec::new))),
+            None => alone(error("This workflow turn has no tool grants.")),
+        };
+    }
     let (result, starts) = match (Opening::of(&method), method) {
         (Some(opening), _) => alone(opening.result(|| deferred::listed(caller.facts()))),
         (None, control_mcp::Method::ToolsCall) => {
@@ -292,6 +298,7 @@ impl Session {
     ) -> Option<Self> {
         authority::admitted(state, run, Some(workspace))
             .ok()
+            .filter(|(index, _)| state.runtime.runs[*index].turn_access.is_none())
             .map(|(_, facts)| Self {
                 listed: deferred::listed(&deferred::Facts { connected, ..facts }),
             })

@@ -1748,3 +1748,30 @@ fn a_batch_gathers_the_work_each_element_asks_for() {
         [(Kind::Job, Some("9-0".into())), (Kind::Job, Some("9-1".into()))]
     );
 }
+
+#[test]
+fn workflow_inputs_only_survives_reload_and_refuses_even_direct_calls() {
+    use crate::application::runs::Tx;
+    let mut state = State::default();
+    let args = json!({"turn_access":"inputs_only","program":{
+        "id":"port-test", "version":1,
+        "nodes":[{"id":"review","kind":{"kind":"turn","role":"reviewer","prompt":"Review the input"},
+                  "outputs":[{"name":"out","ty":"text"}]}],
+        "budget":{"max_turns":1,"max_parallel":1,"max_ganglion_ticks":0,"max_splices":0}
+    }});
+    let (_, effects) = crate::programs::submit(&mut state, &args, Tx::at(1_700_000_000_000_000_000)).unwrap();
+    effects.forgo();
+    let mut state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    let run = &mut state.runtime.runs[0];
+    let id = run.id().to_string();
+    run.status = RunStatus::Running;
+    assert_eq!(run.turn_access, Some(crate::programs::TurnAccess::InputsOnly));
+    assert!(!crate::turn_context::managed(&state, &state.runtime.runs[0]));
+    let shared = Store::new(state);
+    let list = json!({"request":{"jsonrpc":"2.0","id":1,"method":"tools/list"}});
+    assert_eq!(dispatch_at(&shared, &id, &list, None)["result"]["tools"], json!([]));
+    for name in ["control_knowledge_read", "control_agent_spawn", "control_web_fetch"] {
+        let call = json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}});
+        assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
+    }
+}
