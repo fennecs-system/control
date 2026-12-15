@@ -13,6 +13,23 @@ fn grant() -> Grant {
     }
 }
 #[test]
+fn observed_target_requires_the_original_follow_grant_and_exact_url() {
+    let mut g = grant();
+    let mut page = json!({"links":[{"url":"https://example.org/article?id=1"}]});
+    let source = checked_url("https://example.com/index").unwrap();
+    links::issue(&mut page, "reader", None, &g.id, source);
+    let request = json!({"link":page["links"][0]["link"]});
+    let (_, link) = links::input(&request, "reader").unwrap();
+    let link = link.unwrap();
+    let target = checked_url("https://example.org/article?id=1").unwrap();
+    assert!(!link.permits(&g, &target));
+    g.follow = true;
+    assert!(link.permits(&g, &target));
+    assert!(!link.permits(&g, &checked_url("https://example.org/article?id=2").unwrap()));
+    g.id = "replacement".into();
+    assert!(!link.permits(&g, &target));
+}
+#[test]
 fn capability_is_exact_origin_owner_and_lease_not_a_domain_suffix() {
     let g = grant();
     let actor = Actor::LocalOperator;
