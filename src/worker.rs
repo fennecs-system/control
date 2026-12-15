@@ -1952,7 +1952,8 @@ fn execute(
         review_only: attempt.review_only,
         read_only_mounts: &read_only_mounts,
         started_unix: attempt.started_unix,
-        tools: bridge.is_some() && attempt.turn_access.is_none(),
+        // The local loop requires the bridge even for an empty tool list.
+        tools: bridge.is_some() && (own_loop || attempt.turn_access.is_none()),
         connected,
         login,
         probed,
