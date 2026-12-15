@@ -72,9 +72,10 @@ fn turn_access(args: &Value, program: &Program) -> Result<Option<TurnAccess>, &'
     if access == Some(TurnAccess::PublicWebRead)
         && (args.get("seed_cache").is_some()
             || !program.edges.is_empty()
-            || !program.nodes.iter().all(|node| {
-                node.inputs.is_empty() && matches!(node.kind, NodeKind::Turn { cache_key: None, .. })
-            }))
+            || !program
+                .nodes
+                .iter()
+                .all(|node| node.inputs.is_empty() && matches!(node.kind, NodeKind::Turn { cache_key: None, .. })))
     {
         return Err("Public web reads require independent, uncached turns with only operator-supplied prompts.");
     }
@@ -115,9 +116,10 @@ pub(crate) fn public_read(state: &State, run: &crate::runtime::Run, now: u64) ->
                 && record.machine.state().status == ProgramStatus::Running
                 && now >= record.created_unix
                 && now - record.created_unix < crate::web_access::DEFAULT_LEASE_SECONDS
-                && record.active_turns.values().any(|t| {
-                    t.run_id == run.id().as_str() && Some(&t.chat_id) == run.chat_id.as_ref()
-                })
+                && record
+                    .active_turns
+                    .values()
+                    .any(|t| t.run_id == run.id().as_str() && Some(&t.chat_id) == run.chat_id.as_ref())
         })
 }
 
@@ -834,7 +836,12 @@ fn apply_program_effects(
                 );
                 let send_eff = crate::chat::send_queued(state, &chat_id, &body, PROGRAM_TURN_SOURCE, tx)?;
                 host_effects = host_effects.and(send_eff);
-                let run = state.runtime.runs.last_mut().expect("queued program turn");
+                let run = state
+                    .runtime
+                    .runs
+                    .last_mut()
+                    .filter(|r| r.chat_id.as_ref() == Some(&chat_id))
+                    .ok_or(Cow::Borrowed("Workflow turn was not queued."))?;
                 run.turn_access = state.programs.records[id].turn_access;
                 let run_id = run.id().to_string();
                 if let Some(record) = state.programs.records.get_mut(id) {

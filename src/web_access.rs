@@ -609,7 +609,10 @@ fn worker_with_save(
             public_target(&initial_url)?;
             true
         } else {
-            state.web_grants.iter().any(|g| g.permits(&chat, &actor, &initial_url, now()))
+            state
+                .web_grants
+                .iter()
+                .any(|g| g.permits(&chat, &actor, &initial_url, now()))
         };
         Ok((
             chat,
@@ -681,7 +684,11 @@ fn worker_with_save(
     }
     let authorize = |url: &Url| {
         shared.read(|state| {
-            let run = state.runtime.runs.get(run_id).ok_or_else(|| io::Error::other("Missing run"))?;
+            let run = state
+                .runtime
+                .runs
+                .get(run_id)
+                .ok_or_else(|| io::Error::other("Missing run"))?;
             if run.turn_access.is_some() {
                 if !crate::programs::public_read(state, run, now()) {
                     return Err(io::Error::other("Public read expired or revoked"));

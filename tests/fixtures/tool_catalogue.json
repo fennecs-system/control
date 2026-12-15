@@ -2020,6 +2020,14 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "turn_access": {
+            "description": "public_web_read releases all static prompts to public HTTPS for 15 minutes. Use only public data.",
+            "enum": [
+              "inputs_only",
+              "public_web_read"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -2066,6 +2074,22 @@
               "remove"
             ],
             "type": "string"
+          },
+          "from_output": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "program": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "program",
+              "node"
+            ],
+            "type": "object"
           },
           "id": {
             "maxLength": 128,
