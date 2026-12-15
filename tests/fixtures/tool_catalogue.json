@@ -2020,6 +2020,12 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "turn_access": {
+            "enum": [
+              "inputs_only"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -2066,6 +2072,22 @@
               "remove"
             ],
             "type": "string"
+          },
+          "from_output": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "program": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "program",
+              "node"
+            ],
+            "type": "object"
           },
           "id": {
             "maxLength": 128,

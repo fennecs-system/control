@@ -774,7 +774,12 @@ fn apply_program_effects(
                 );
                 let send_eff = crate::chat::send_queued(state, &chat_id, &body, PROGRAM_TURN_SOURCE, tx)?;
                 host_effects = host_effects.and(send_eff);
-                let run = state.runtime.runs.last_mut().expect("queued program turn");
+                let run = state
+                    .runtime
+                    .runs
+                    .last_mut()
+                    .filter(|r| r.chat_id.as_ref() == Some(&chat_id))
+                    .ok_or(Cow::Borrowed("Workflow turn was not queued."))?;
                 run.turn_access = state.programs.records[id].turn_access;
                 let run_id = run.id().to_string();
                 if let Some(record) = state.programs.records.get_mut(id) {
