@@ -1771,7 +1771,8 @@ fn workflow_inputs_only_survives_reload_and_refuses_even_direct_calls() {
     let list = json!({"request":{"jsonrpc":"2.0","id":1,"method":"tools/list"}});
     assert_eq!(dispatch_at(&shared, &id, &list, None)["result"]["tools"], json!([]));
     for name in ["control_knowledge_read", "control_agent_spawn", "control_web_fetch"] {
-        let call = json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}});
+        let call =
+            json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}});
         assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
     }
 }

@@ -1799,7 +1799,9 @@ fn execute(
             || attempt.context_trace.is_some()
             || attempt.pre_turn_note.is_some())
     {
-        return Err(blocked("Restricted workflow turns require fresh inputs and an empty workspace."));
+        return Err(blocked(
+            "Restricted workflow turns require fresh inputs and an empty workspace.",
+        ));
     }
     let agent = attempt.backend.agent();
     let own_prompt = agent.own_prompt(objective, attempt.review_only, scope == Workspace::ControlSource);
