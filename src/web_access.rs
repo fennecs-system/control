@@ -1,4 +1,5 @@
 //! Exact-origin HTTP capabilities. Workers never acquire a network interface.
+mod links;
 use crate::runtime::RunStatus;
 use crate::store::Store;
 use crate::{State, identity::Actor};
@@ -124,6 +125,8 @@ pub struct Grant {
     origin: Origin,
     issued: u64,
     expires: u64,
+    #[serde(default)]
+    follow: bool,
 }
 impl Grant {
     pub(crate) fn chat(&self) -> &str {
@@ -324,12 +327,16 @@ pub fn definition() -> Value {
             "requests operator approval for this chat; retry once approved. Public IPs only; redirects require ",
             "their own origin grant. Returns bounded untrusted text and links; optional capture renders this ",
             "single fetched HTML offline, without remote assets. Workers remain offline. Never include secrets ",
-            "in a URL."
+            "in a URL. When returned, pass link alone to follow that exact observed target once."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"url": {"type": "string", "maxLength": 2048}, "capture": {"type": "boolean"}},
-            "required": ["url"],
+            "properties": {
+                "url": {"type": "string", "maxLength": 2048},
+                "link": {"type": "string", "maxLength": 64},
+                "capture": {"type": "boolean"}
+            },
+            "oneOf": [{"required":["url"]},{"required":["link"]}],
             "additionalProperties": false
         },
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true}
@@ -614,8 +621,7 @@ fn worker_with_save(
     args: &Value,
     submit: impl FnMut(&mut State, crate::store::Staging) -> io::Result<crate::storage::Saving>,
 ) -> io::Result<Value> {
-    let input: Input =
-        serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Expected URL and optional capture"))?;
+    let (input, followed) = links::input(args, run_id)?;
     let initial_url = checked_url(&input.url)?;
     let origin = checked_public_origin(&initial_url)?;
     let (chat, actor, generation, already_permitted, limits) = shared.read(|state| -> io::Result<_> {
@@ -646,7 +652,7 @@ fn worker_with_save(
             state.runtime.execution.web,
         ))
     })??;
-    if !already_permitted {
+    if followed.is_none() && !already_permitted {
         let pending = shared
             .staged_with(
                 |state, stage| -> io::Result<Option<Value>> {
@@ -716,10 +722,27 @@ fn worker_with_save(
             }) {
                 return Err(io::Error::other("Attempt is no longer active"));
             }
+            if let Some(link) = &followed {
+                return links::authorize(link, state, run_id, url, &chat, &actor);
+            }
             permitted(&state.chats, &state.web_grants, &chat, &actor, url, now())
         })?
     };
-    fetch_evidence(&mut Http(spawner, limits), &input, &FETCH_ACTIVE, authorize, evidence)
+    let mut result = fetch_evidence(&mut Http(spawner, limits), &input, &FETCH_ACTIVE, authorize, evidence)?;
+    if followed.is_none() {
+        let source = checked_url(result["url"].as_str().unwrap_or_default())?;
+        let grant = shared.read(|state| {
+            state
+                .web_grants
+                .iter()
+                .find(|g| g.follow && g.permits(&chat, &actor, &source, now()))
+                .map(|g| g.id.clone())
+        })?;
+        if let Some(id) = grant {
+            links::issue(&mut result, run_id, generation, &id, source);
+        }
+    }
+    Ok(result)
 }
 fn fetch_evidence(
     transport: &mut impl Transport,
@@ -863,6 +886,7 @@ pub(crate) fn grant_origin(
         origin,
         issued,
         expires,
+        follow: false,
     });
     *state.web_grants = retained;
     Ok(())
@@ -896,7 +920,12 @@ fn apply_access(
             .and_then(|n| n.parse::<i64>().ok())
             .ok_or_else(|| io::Error::other("Lease must be 1–3600 seconds or -1 (standing)"))
             .and_then(|seconds| Lease::from_seconds(seconds).map_err(io::Error::other))?;
+        let follow = fields.get("follow").is_some_and(|v| v == "yes");
+        if follow && !origin.as_str().starts_with("https://") {
+            return Err(io::Error::other("Following links requires an HTTPS source"));
+        }
         grant_origin(state, chat, origin, issued, lease).map_err(io::Error::other)?;
+        state.web_grants.last_mut().expect("new grant").follow = follow;
     }
     Ok((old, old_grants))
 }
@@ -939,7 +968,11 @@ fn view_access(
         .filter(|g| g.expires > current)
         .map(|g| control_web::browser::WebGrantRow {
             id: g.id.clone(),
-            origin: g.origin.0.clone(),
+            origin: if g.follow {
+                format!("{} (follow one HTTPS link level)", g.origin.0)
+            } else {
+                g.origin.0.clone()
+            },
             chat: g.chat.clone(),
             lease: if g.is_standing() {
                 control_web::browser::WebGrantLease::Standing

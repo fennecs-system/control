@@ -24,6 +24,21 @@ authorizes only the page broker: it is not a container network grant, a general
 proxy, an authenticated browser session or access to local services. Non-HTTP
 ingress and egress use separate [scoped TCP ports](PORTS.md).
 
+## Optional one-hop links
+
+On the web access form an operator can enable following for a specific HTTPS
+source grant. Each HTML link to a public HTTPS target on port 443 can then
+include a single-use `link` reference. Call `control_web_fetch {"link":"..."}`
+without other fields. The reference fixes the complete destination, including
+query. A redirect to a different URL fails. Linked results do not mint further
+references. Normal origin grants keep their previous behaviour.
+
+Handles belong to the issuing run, attempt and lease. They expire after five
+minutes or earlier on eviction, restart, use or revocation. The broker retains
+at most 1024 handles in memory. A failed request consumes its handle. Only
+approve a source whose links you intend the worker to visit. Link selection
+is still an outbound signal and results are untrusted.
+
 ## Tools
 
 `control_web_fetch {"url":"https://example.com/page"}` returns the final URL,
