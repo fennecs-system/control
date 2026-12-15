@@ -514,7 +514,10 @@ impl Transport for Http<'_> {
             ));
         }
         let mut body = Vec::new();
-        response.by_ref().take(self.1.body_bytes as u64 + 1).read_to_end(&mut body)?;
+        response
+            .by_ref()
+            .take(self.1.body_bytes as u64 + 1)
+            .read_to_end(&mut body)?;
         Ok((status, mime, location, body))
     }
 }
@@ -749,7 +752,11 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
     let kind = classify_mime(&page.mime).unwrap_or(PageKind::PlainText);
     let parsing = FetchSlot::acquire(&PARSING)?;
     let (title, mut text, links) = match kind {
-        PageKind::PlainText => (String::new(), normalize([page.body.as_str()], TEXT_LIMIT + 1), Vec::new()),
+        PageKind::PlainText => (
+            String::new(),
+            normalize([page.body.as_str()], TEXT_LIMIT + 1),
+            Vec::new(),
+        ),
         PageKind::Html => {
             let document = Html::parse_document(&page.body);
             let title = document
