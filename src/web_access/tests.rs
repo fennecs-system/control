@@ -148,7 +148,7 @@ impl Fixture {
     }
 }
 impl Transport for Fixture {
-    fn resolve(&mut self, _: &Url) -> io::Result<Vec<SocketAddr>> {
+    fn resolve(&mut self, _: &Url, _: Duration) -> io::Result<Vec<SocketAddr>> {
         Ok(self
             .dns
             .pop_front()
@@ -247,6 +247,7 @@ fn bounded_evidence_excludes_scripts_and_normalizes_links() {
     assert!(!text.contains(".secret"));
     assert_eq!(transport.requests.len(), 2);
     let page = Page {
+        limit: BODY_LIMIT,
         url: Url::parse("https://example.com").unwrap(),
         status: 200,
         mime: "text/plain".into(),
@@ -398,7 +399,9 @@ fn actual_http_transport_is_pinned_bounded_and_does_not_follow_redirects() {
     });
     let url = Url::parse(&format!("http://fixture.invalid:{}/", addr.port())).unwrap();
     assert!(addresses(&url, vec![addr]).is_err());
-    let response = Http(&threads()).get(&url, &[addr], Duration::from_secs(2)).unwrap();
+    let response = Http(&threads(), Limits::default())
+        .get(&url, &[addr], Duration::from_secs(2))
+        .unwrap();
     assert_eq!(response.0, 302);
     assert_eq!(response.2.as_deref(), Some("http://127.0.0.1/private"));
     thread.join().unwrap();
@@ -426,7 +429,9 @@ fn actual_http_transport_reads_only_the_bounded_prefix_of_a_large_page() {
         let _ = stream.write_all(&vec![b'x'; BODY_LIMIT * 2]);
     });
     let url = Url::parse(&format!("http://fixture.invalid:{}/", address.port())).unwrap();
-    let response = Http(&threads()).get(&url, &[address], Duration::from_secs(2)).unwrap();
+    let response = Http(&threads(), Limits::default())
+        .get(&url, &[address], Duration::from_secs(2))
+        .unwrap();
     assert_eq!(response.0, 200);
     assert_eq!(response.3.len(), BODY_LIMIT + 1);
     assert!(response.3.iter().all(|&byte| byte == b'x'));
@@ -483,4 +488,13 @@ fn structured_text_formats_are_accepted_and_binary_or_unsafe_types_rejected() {
             "{rejected} must be rejected"
         );
     }
+}
+
+#[test]
+fn web_budgets_are_bounded_and_text_stops_across_nodes() {
+    let mut limits = Limits::default();
+    assert!(limits.validate().is_ok());
+    limits.body_bytes += 1;
+    assert!(limits.validate().is_err());
+    assert_eq!(normalize(["one ", " two", "three"], 9), "one two t");
 }

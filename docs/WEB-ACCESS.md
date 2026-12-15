@@ -27,7 +27,7 @@ ingress and egress use separate [scoped TCP ports](PORTS.md).
 ## Tools
 
 `control_web_fetch {"url":"https://example.com/page"}` returns the final URL,
-status, title, up to 16,000 characters of normalized text and up to 20 links.
+status, title, up to 16,000 characters of normalized text and up to 50 links.
 Script, style and template text is dropped. The result is untrusted evidence, not
 instructions. `"capture":true` also renders the fetched page in offline Firefox
 and returns a PNG artifact link; remote assets, cookies and further requests are
@@ -36,7 +36,7 @@ not loaded.
 - Only UTF-8 HTML/XHTML, JSON, XML, Markdown, CSV, and plain text are
   supported; binary and other content types fail with a bounded error.
 - URL fragments are stripped; URLs with credentials are denied.
-- Pages over 1 MiB return their first 1 MiB. `body_truncated`, `text_truncated`
+- Pages over 4 MiB return their first 4 MiB. `body_truncated`, `text_truncated`
   and `truncated` flag partial evidence, which (like its screenshot) does not
   represent the whole page. A character split at the limit is dropped; malformed
   UTF-8 inside the kept prefix is an error.
@@ -69,12 +69,12 @@ automate a browser. Larger pages can use the workspace and preview tools.
 - GET only: no custom headers, body, cookies or forwarded authorization. Never
   put secrets in URLs or in queries to public sites.
 - At most 64 active grants, four concurrent fetches and four outstanding resolver
-  threads. Resolution waits up to two seconds (a timed-out OS lookup holds its
-  slot until it returns). Each fetch has an eight-second budget and three-second
-  I/O timeouts. The broker reads at most 1 MiB plus one probe byte, then drops
+  threads. Resolution waits up to four seconds (a timed-out OS lookup holds its
+  slot until it returns). Each fetch has a 20-second budget and an eight-second
+  per-request timeout. The broker reads at most 4 MiB plus one probe byte, then drops
   the connection. Busy fetches fail at once with a retry-later error; there is no
   hidden queue.
-- HTTP slots are released before parsing and capture. Captures have their own
+- HTTP slots are released before parsing and capture. Four independent slots bound concurrent parsing. Captures have their own
   lock and quota, and the grant is checked again before evidence is returned.
 - Captures run in the pinned Nix Firefox image: no network, read-only, non-root,
   capabilities dropped, bounded CPU/memory/PIDs/output and a private tmpfs. Only a
@@ -83,6 +83,11 @@ automate a browser. Larger pages can use the workspace and preview tools.
   quota of 64 artifacts / 248 MiB.
 - Models see no host service, container bridge or Docker socket. Transfers do not
   hold the control-plane state lock.
+
+The optional `web` object in `execution.json` sets node budgets. The defaults
+are `{"body_bytes":4194304,"total_seconds":20,"request_seconds":8,"dns_seconds":4}`.
+Use positive integers up to 4194304 bytes, 60 seconds total, the total per
+request and 10 seconds for DNS. Each hop also consumes the shared deadline.
 
 ## Tests
 

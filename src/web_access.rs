@@ -15,7 +15,42 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const BODY_LIMIT: usize = 1024 * 1024;
+const BODY_LIMIT: usize = 4 * 1024 * 1024;
+static PARSING: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    body_bytes: usize,
+    total_seconds: u64,
+    request_seconds: u64,
+    dns_seconds: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            body_bytes: BODY_LIMIT,
+            total_seconds: 20,
+            request_seconds: 8,
+            dns_seconds: 4,
+        }
+    }
+}
+
+impl Limits {
+    pub(crate) fn validate(self) -> io::Result<()> {
+        if !(1..=BODY_LIMIT).contains(&self.body_bytes)
+            || !(1..=60).contains(&self.total_seconds)
+            || !(1..=self.total_seconds).contains(&self.request_seconds)
+            || !(1..=10).contains(&self.dns_seconds)
+        {
+            return Err(io::Error::other("Invalid execution.json web limits"));
+        }
+        Ok(())
+    }
+}
+
 const TEXT_LIMIT: usize = 16_000;
 const MAX_GRANTS: usize = 64;
 /// Default web-origin lease duration (15 minutes), matching `/tools/browser/access`.
@@ -238,9 +273,12 @@ impl Drop for FetchSlot<'_> {
         self.0.fetch_sub(1, Ordering::Release);
     }
 }
-/// Resolves on a job `spawner` starts and waits at most two seconds; a late
+/// Resolve on a bounded job. A late
 /// lookup finishes in the background and keeps its resolver slot until then.
 pub(crate) fn resolve(spawner: &Spawner, url: &Url) -> io::Result<Vec<SocketAddr>> {
+    resolve_for(spawner, url, Duration::from_secs(2))
+}
+fn resolve_for(spawner: &Spawner, url: &Url, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
     if DNS_ACTIVE
         .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
         .is_err()
@@ -268,7 +306,7 @@ pub(crate) fn resolve(spawner: &Spawner, url: &Url) -> io::Result<Vec<SocketAddr
         let result = (host.as_str(), port).to_socket_addrs().map(|a| a.take(33).collect());
         let _ = tx.send(result);
     }))?;
-    rx.recv_timeout(Duration::from_secs(2))
+    rx.recv_timeout(timeout)
         .map_err(|_| io::Error::other("DNS resolution timed out"))?
 }
 #[derive(Deserialize)]
@@ -371,6 +409,7 @@ pub fn capture_tool(args: &Value) -> io::Result<Value> {
 
 #[derive(Debug)]
 struct Page {
+    limit: usize,
     url: Url,
     status: u16,
     mime: String,
@@ -378,7 +417,10 @@ struct Page {
     truncated: bool,
 }
 trait Transport {
-    fn resolve(&mut self, url: &Url) -> io::Result<Vec<SocketAddr>>;
+    fn limits(&self) -> Limits {
+        Limits::default()
+    }
+    fn resolve(&mut self, url: &Url, remaining: Duration) -> io::Result<Vec<SocketAddr>>;
     fn get(
         &mut self,
         url: &Url,
@@ -387,7 +429,7 @@ trait Transport {
     ) -> io::Result<(u16, String, Option<String>, Vec<u8>)>;
 }
 /// The live transport; its spawner runs the bounded DNS lookup.
-struct Http<'s>(&'s Spawner);
+struct Http<'s>(&'s Spawner, Limits);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageKind {
     Html,
@@ -417,8 +459,11 @@ fn classify_mime(mime: &str) -> Option<PageKind> {
 }
 
 impl Transport for Http<'_> {
-    fn resolve(&mut self, url: &Url) -> io::Result<Vec<SocketAddr>> {
-        resolve(self.0, url)
+    fn limits(&self) -> Limits {
+        self.1
+    }
+    fn resolve(&mut self, url: &Url, remaining: Duration) -> io::Result<Vec<SocketAddr>> {
+        resolve_for(self.0, url, remaining.min(Duration::from_secs(self.1.dns_seconds)))
     }
     fn get(
         &mut self,
@@ -429,7 +474,7 @@ impl Transport for Http<'_> {
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
-            .timeout(remaining.min(Duration::from_secs(3)))
+            .timeout(remaining.min(Duration::from_secs(self.1.request_seconds)))
             .connect_timeout(Duration::from_secs(2))
             .resolve_to_addrs(url.host_str().unwrap(), addresses)
             .user_agent("Control/0.1 public-page-fetch")
@@ -469,7 +514,7 @@ impl Transport for Http<'_> {
             ));
         }
         let mut body = Vec::new();
-        response.by_ref().take(BODY_LIMIT as u64 + 1).read_to_end(&mut body)?;
+        response.by_ref().take(self.1.body_bytes as u64 + 1).read_to_end(&mut body)?;
         Ok((status, mime, location, body))
     }
 }
@@ -479,15 +524,19 @@ fn fetch(
     mut allowed: impl FnMut(&Url) -> io::Result<()>,
 ) -> io::Result<Page> {
     let mut url = checked_url(initial)?;
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let limits = transport.limits();
+    let deadline = Instant::now() + Duration::from_secs(limits.total_seconds);
+    let remaining = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| io::Error::other("Fetch timed out"))
+    };
     for hop in 0..=4 {
         allowed(&url)?;
-        let resolved = addresses(&url, transport.resolve(&url)?)?;
+        let resolved = addresses(&url, transport.resolve(&url, remaining()?)?)?;
         allowed(&url)?; // DNS resolution may outlive a revocation or lease.
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(|| io::Error::other("Fetch timed out"))?;
-        let (status, mime, location, body) = transport.get(&url, &resolved, remaining)?;
+        let (status, mime, location, body) = transport.get(&url, &resolved, remaining()?)?;
+        remaining()?;
         allowed(&url)?; // Do not return evidence after revocation/expiry.
         if [301, 302, 303, 307, 308].contains(&status) {
             if hop == 4 {
@@ -508,9 +557,9 @@ fn fetch(
             if classify_mime(&mime).is_none() {
                 return Err(io::Error::other("Expected HTML, JSON, XML, or plain text"));
             }
-            let truncated = body.len() > BODY_LIMIT;
+            let truncated = body.len() > limits.body_bytes;
             let mut body = body;
-            body.truncate(BODY_LIMIT);
+            body.truncate(limits.body_bytes);
             let body = match String::from_utf8(body) {
                 Ok(body) => body,
                 Err(error) if truncated && error.utf8_error().error_len().is_none() => {
@@ -522,6 +571,7 @@ fn fetch(
                 Err(_) => return Err(io::Error::other("Page must be UTF-8")),
             };
             return Ok(Page {
+                limit: limits.body_bytes,
                 url,
                 status,
                 mime,
@@ -565,7 +615,7 @@ fn worker_with_save(
         serde_json::from_value(args.clone()).map_err(|_| io::Error::other("Expected URL and optional capture"))?;
     let initial_url = checked_url(&input.url)?;
     let origin = checked_public_origin(&initial_url)?;
-    let (chat, actor, generation, already_permitted) = shared.read(|state| -> io::Result<_> {
+    let (chat, actor, generation, already_permitted, limits) = shared.read(|state| -> io::Result<_> {
         let run = state
             .runtime
             .runs
@@ -590,6 +640,7 @@ fn worker_with_save(
             actor,
             run.attempts.last().and_then(|a| a.workspace_id.clone()),
             allowed,
+            state.runtime.execution.web,
         ))
     })??;
     if !already_permitted {
@@ -665,7 +716,7 @@ fn worker_with_save(
             permitted(&state.chats, &state.web_grants, &chat, &actor, url, now())
         })?
     };
-    fetch_evidence(&mut Http(spawner), &input, &FETCH_ACTIVE, authorize, evidence)
+    fetch_evidence(&mut Http(spawner, limits), &input, &FETCH_ACTIVE, authorize, evidence)
 }
 fn fetch_evidence(
     transport: &mut impl Transport,
@@ -684,43 +735,42 @@ fn fetch_evidence(
     authorize(&final_url)?;
     Ok(result)
 }
+fn normalize<'a>(parts: impl IntoIterator<Item = &'a str>, limit: usize) -> String {
+    parts
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .enumerate()
+        .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()))
+        .take(limit)
+        .collect()
+}
+
 fn evidence(page: Page, capture: bool) -> io::Result<Value> {
     let kind = classify_mime(&page.mime).unwrap_or(PageKind::PlainText);
-    let normalize = |text: String, limit| {
-        text.split_whitespace()
-            .enumerate()
-            .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()))
-            .take(limit)
-            .collect::<String>()
-    };
+    let parsing = FetchSlot::acquire(&PARSING)?;
     let (title, mut text, links) = match kind {
-        PageKind::PlainText => (String::new(), normalize(page.body.clone(), TEXT_LIMIT + 1), Vec::new()),
+        PageKind::PlainText => (String::new(), normalize([page.body.as_str()], TEXT_LIMIT + 1), Vec::new()),
         PageKind::Html => {
             let document = Html::parse_document(&page.body);
             let title = document
                 .select(&Selector::parse("title").unwrap())
                 .next()
-                .map(|e| normalize(e.text().collect(), 300))
+                .map(|e| normalize(e.text(), 300))
                 .unwrap_or_default();
             // Exclude script/style content rather than presenting it as source evidence.
             let text = normalize(
-                document
-                    .tree
-                    .nodes()
-                    .filter_map(|node| {
-                        let text = node.value().as_text()?;
-                        if node
-                            .ancestors()
-                            .filter_map(|n| n.value().as_element())
-                            .any(|e| matches!(e.name(), "script" | "style" | "noscript" | "template"))
-                        {
-                            None
-                        } else {
-                            Some(text.to_string())
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                document.tree.nodes().filter_map(|node| {
+                    let text = node.value().as_text()?;
+                    if node
+                        .ancestors()
+                        .filter_map(|n| n.value().as_element())
+                        .any(|e| matches!(e.name(), "script" | "style" | "noscript" | "template"))
+                    {
+                        None
+                    } else {
+                        Some(&text[..])
+                    }
+                }),
                 TEXT_LIMIT + 1,
             );
             let links = document
@@ -728,20 +778,21 @@ fn evidence(page: Page, capture: bool) -> io::Result<Value> {
                 .filter_map(|a| {
                     let url = page.url.join(a.value().attr("href")?).ok()?;
                     let url = checked_url(url.as_str()).ok()?;
-                    Some(json!({"url":url.as_str(),"text":normalize(a.text().collect(),160)}))
+                    Some(json!({"url":url.as_str(),"text":normalize(a.text(),160)}))
                 })
-                .take(20)
+                .take(50)
                 .collect::<Vec<_>>();
             (title, text, links)
         }
     };
+    drop(parsing);
     let text_truncated = if let Some((boundary, _)) = text.char_indices().nth(TEXT_LIMIT) {
         text.truncate(boundary);
         true
     } else {
         false
     };
-    let mut result = json!({"url":page.url.as_str(),"status":page.status,"mime":page.mime,"title":title,"text":text,"links":links,"untrusted":true,"body_bytes":page.body.len(),"body_limit":BODY_LIMIT,"body_truncated":page.truncated,"text_truncated":text_truncated,"truncated":page.truncated||text_truncated,"text_limit":TEXT_LIMIT,"remote_assets_loaded":false});
+    let mut result = json!({"url":page.url.as_str(),"status":page.status,"mime":page.mime,"title":title,"text":text,"links":links,"untrusted":true,"body_bytes":page.body.len(),"body_limit":page.limit,"body_truncated":page.truncated,"text_truncated":text_truncated,"truncated":page.truncated||text_truncated,"text_limit":TEXT_LIMIT,"remote_assets_loaded":false});
     if capture {
         let rendering = match kind {
             PageKind::PlainText => capture_html(&format!("<pre>{}</pre>", crate::escape(&page.body)), 1280, 800),

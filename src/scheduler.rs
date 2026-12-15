@@ -10,6 +10,7 @@ pub use control_core::scheduling::MAX_PENDING;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
+    pub web: crate::web_access::Limits,
     pub max_parallel_runs: usize,
     pub max_agents_per_root: usize,
     pub max_pending_agent_intents: usize,
@@ -80,6 +81,7 @@ impl Default for Limits {
             steering_turn_seconds: 240,
             steering_exec_calls: 6,
             peer_digest_seconds: 600,
+            web: Default::default(),
             observation_max_bytes: 2048,
             local_agent_steps: 64,
             pathology_churn_commands: 12,
@@ -92,6 +94,7 @@ impl Default for Limits {
 }
 impl Limits {
     pub(crate) fn validate(self) -> io::Result<Self> {
+        self.web.validate()?;
         if !(1..=MAX_PARALLEL).contains(&self.max_parallel_runs) {
             return Err(io::Error::other("max_parallel_runs must be between 1 and 32"));
         }
