@@ -67,6 +67,9 @@ impl From<control_agent::Status> for AttemptStatus {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Attempt {
+    /// Reconstructed from the durable run on each admission.
+    #[serde(skip)]
+    pub(crate) turn_access: Option<crate::programs::TurnAccess>,
     /// None means the default policy: bounded ordinary attempts, unlimited
     /// approved persistent agents. Explicit operator limits always take priority.
     pub explicit_timeout_seconds: Option<u64>,

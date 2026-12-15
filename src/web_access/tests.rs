@@ -6,10 +6,28 @@ fn grant() -> Grant {
         id: "g1".into(),
         chat: "chat-1".into(),
         actor: Actor::LocalOperator,
+        follow: false,
         origin: Origin::try_from("https://example.com".to_owned()).unwrap(),
         issued: 100,
         expires: 200,
     }
+}
+#[test]
+fn observed_target_requires_the_original_follow_grant_and_exact_url() {
+    let mut g = grant();
+    let mut page = json!({"links":[{"url":"https://example.org/article?id=1"}]});
+    let source = checked_url("https://example.com/index").unwrap();
+    links::issue(&mut page, "reader", None, &g.id, source);
+    let request = json!({"link":page["links"][0]["link"]});
+    let (_, link) = links::input(&request, "reader").unwrap();
+    let link = link.unwrap();
+    let target = checked_url("https://example.org/article?id=1").unwrap();
+    assert!(!link.permits(&g, &target));
+    g.follow = true;
+    assert!(link.permits(&g, &target));
+    assert!(!link.permits(&g, &checked_url("https://example.org/article?id=2").unwrap()));
+    g.id = "replacement".into();
+    assert!(!link.permits(&g, &target));
 }
 #[test]
 fn capability_is_exact_origin_owner_and_lease_not_a_domain_suffix() {
@@ -62,6 +80,7 @@ fn standing_lease_survives_far_future_enforces_boundaries_and_rejects_rollback()
         id: "g-standing".into(),
         chat: "chat-1".into(),
         actor: Actor::LocalOperator,
+        follow: false,
         origin: Origin::try_from("https://hn.algolia.com".to_owned()).unwrap(),
         issued: 1_700_000_000,
         expires: Lease::Standing.expires_from(1_700_000_000).unwrap(),
@@ -148,7 +167,7 @@ impl Fixture {
     }
 }
 impl Transport for Fixture {
-    fn resolve(&mut self, _: &Url) -> io::Result<Vec<SocketAddr>> {
+    fn resolve(&mut self, _: &Url, _: Duration) -> io::Result<Vec<SocketAddr>> {
         Ok(self
             .dns
             .pop_front()
@@ -247,6 +266,7 @@ fn bounded_evidence_excludes_scripts_and_normalizes_links() {
     assert!(!text.contains(".secret"));
     assert_eq!(transport.requests.len(), 2);
     let page = Page {
+        limit: BODY_LIMIT,
         url: Url::parse("https://example.com").unwrap(),
         status: 200,
         mime: "text/plain".into(),
@@ -351,10 +371,10 @@ fn offline_render_does_not_reserve_http_capacity_and_rechecks_authority() {
         |page, capture| {
             assert!(capture);
             assert_eq!(counter.load(Ordering::Acquire), 0);
-            let slots = (0..4)
-                .map(|_| FetchSlot::acquire(&counter).unwrap())
+            let slots = (0..FETCH_SLOTS)
+                .map(|_| FetchSlot::acquire(&counter, FETCH_SLOTS).unwrap())
                 .collect::<Vec<_>>();
-            assert!(FetchSlot::acquire(&counter).is_err());
+            assert!(FetchSlot::acquire(&counter, FETCH_SLOTS).is_err());
             drop(slots);
             revoked.set(true);
             evidence(page, false)
@@ -363,8 +383,8 @@ fn offline_render_does_not_reserve_http_capacity_and_rechecks_authority() {
     assert!(result.unwrap_err().to_string().contains("revoked"));
     assert_eq!(counter.load(Ordering::Acquire), 0);
     let mut transport = Fixture::new(vec![html("unused")]);
-    let slots = (0..4)
-        .map(|_| FetchSlot::acquire(&counter).unwrap())
+    let slots = (0..FETCH_SLOTS)
+        .map(|_| FetchSlot::acquire(&counter, FETCH_SLOTS).unwrap())
         .collect::<Vec<_>>();
     assert!(
         fetch_evidence(
@@ -398,7 +418,9 @@ fn actual_http_transport_is_pinned_bounded_and_does_not_follow_redirects() {
     });
     let url = Url::parse(&format!("http://fixture.invalid:{}/", addr.port())).unwrap();
     assert!(addresses(&url, vec![addr]).is_err());
-    let response = Http(&threads()).get(&url, &[addr], Duration::from_secs(2)).unwrap();
+    let response = Http(&threads(), Limits::default())
+        .get(&url, &[addr], Duration::from_secs(2))
+        .unwrap();
     assert_eq!(response.0, 302);
     assert_eq!(response.2.as_deref(), Some("http://127.0.0.1/private"));
     thread.join().unwrap();
@@ -426,7 +448,9 @@ fn actual_http_transport_reads_only_the_bounded_prefix_of_a_large_page() {
         let _ = stream.write_all(&vec![b'x'; BODY_LIMIT * 2]);
     });
     let url = Url::parse(&format!("http://fixture.invalid:{}/", address.port())).unwrap();
-    let response = Http(&threads()).get(&url, &[address], Duration::from_secs(2)).unwrap();
+    let response = Http(&threads(), Limits::default())
+        .get(&url, &[address], Duration::from_secs(2))
+        .unwrap();
     assert_eq!(response.0, 200);
     assert_eq!(response.3.len(), BODY_LIMIT + 1);
     assert!(response.3.iter().all(|&byte| byte == b'x'));
@@ -483,4 +507,30 @@ fn structured_text_formats_are_accepted_and_binary_or_unsafe_types_rejected() {
             "{rejected} must be rejected"
         );
     }
+}
+
+#[test]
+fn web_budgets_are_bounded_and_text_stops_across_nodes() {
+    let mut limits = Limits::default();
+    assert!(limits.validate().is_ok());
+    limits.body_bytes = MAX_BODY_BYTES;
+    assert!(limits.validate().is_ok());
+    limits.body_bytes = MAX_BODY_BYTES + 1;
+    assert!(limits.validate().is_err());
+    let bad_dns = Limits {
+        total_seconds: 5,
+        request_seconds: 5,
+        dns_seconds: 6,
+        ..Default::default()
+    };
+    assert!(bad_dns.validate().is_err());
+    assert_eq!(normalize(["one ", " two", "three"], 9), "one two t");
+}
+
+#[test]
+fn public_targets_require_default_https_and_a_public_host() {
+    for url in ["http://example.org/", "https://example.org:8443/", "https://localhost/"] {
+        assert!(public_target(&checked_url(url).unwrap()).is_err());
+    }
+    public_target(&checked_url("https://example.org:443/article").unwrap()).unwrap();
 }

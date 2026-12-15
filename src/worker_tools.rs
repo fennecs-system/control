@@ -225,6 +225,26 @@ fn dispatch_raw_at(
         Err(message) => return alone(error(message)),
     };
     let method = control_mcp::method(request);
+    let run = caller.run(&state);
+    if run.turn_access.is_some() {
+        let public = crate::programs::public_read(&state, run, now.0);
+        if let Some(opening) = Opening::of(&method) {
+            let result = opening.result(|| {
+                if public {
+                    vec![crate::web_access::public_definition()]
+                } else {
+                    Vec::new()
+                }
+            });
+            return alone(control_mcp::reply(id, result));
+        }
+        if !public
+            || !matches!(method, control_mcp::Method::ToolsCall)
+            || request["params"]["name"] != "control_web_fetch"
+        {
+            return alone(error("Tool unavailable for this workflow turn."));
+        }
+    }
     let (result, starts) = match (Opening::of(&method), method) {
         (Some(opening), _) => alone(opening.result(|| deferred::listed(caller.facts()))),
         (None, control_mcp::Method::ToolsCall) => {
@@ -292,6 +312,7 @@ impl Session {
     ) -> Option<Self> {
         authority::admitted(state, run, Some(workspace))
             .ok()
+            .filter(|(index, _)| state.runtime.runs[*index].turn_access.is_none())
             .map(|(_, facts)| Self {
                 listed: deferred::listed(&deferred::Facts { connected, ..facts }),
             })

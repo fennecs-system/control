@@ -2020,6 +2020,14 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "turn_access": {
+            "description": "public_web_read releases all static prompts to public HTTPS for 15 minutes. Use only public data.",
+            "enum": [
+              "inputs_only",
+              "public_web_read"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -2066,6 +2074,22 @@
               "remove"
             ],
             "type": "string"
+          },
+          "from_output": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "program": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "program",
+              "node"
+            ],
+            "type": "object"
           },
           "id": {
             "maxLength": 128,
@@ -5342,21 +5366,53 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Fetch an operator-approved HTTP(S) origin. Calling an unapproved public origin automatically requests operator approval for this chat; retry once approved. Public IPs only; redirects require their own origin grant. Returns bounded untrusted text and links; optional capture renders this single fetched HTML offline, without remote assets. Workers remain offline. Never include secrets in a URL.",
+      "description": "Fetch an operator-approved HTTP(S) origin. Calling an unapproved public origin automatically requests operator approval for this chat; retry once approved. Public IPs only; redirects require their own origin grant. Returns bounded untrusted text and links; optional capture renders this single fetched HTML offline, without remote assets. Workers remain offline. Never include secrets in a URL. When returned, pass link alone to follow that exact observed target once.",
       "inputSchema": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "link"
+              ]
+            },
+            "required": [
+              "url"
+            ]
+          },
+          {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url"
+                  ]
+                },
+                {
+                  "required": [
+                    "capture"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "link"
+            ]
+          }
+        ],
         "properties": {
           "capture": {
             "type": "boolean"
+          },
+          "link": {
+            "maxLength": 64,
+            "type": "string"
           },
           "url": {
             "maxLength": 2048,
             "type": "string"
           }
         },
-        "required": [
-          "url"
-        ],
         "type": "object"
       },
       "name": "control_web_fetch"
