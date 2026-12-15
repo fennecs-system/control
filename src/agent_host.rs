@@ -120,6 +120,9 @@ impl Host for Attempted<'_> {
         .map_err(str::to_owned)
     }
     fn observed(&mut self, prompt: String) -> String {
+        if self.attempt.turn_access.is_some() {
+            return prompt;
+        }
         crate::observe::append(self.node.0, self.bridge, prompt)
     }
     fn serve(&mut self, nonce: &str, request: serde_json::Value) -> serde_json::Value {
@@ -145,6 +148,9 @@ impl Host for Attempted<'_> {
         }
     }
     fn observation(&mut self, first: bool) -> Option<String> {
+        if self.attempt.turn_access.is_some() {
+            return None;
+        }
         self.bridge
             .and_then(|(state, run)| crate::observe::step(self.node.0, state, run, first))
     }

@@ -1748,3 +1748,119 @@ fn a_batch_gathers_the_work_each_element_asks_for() {
         [(Kind::Job, Some("9-0".into())), (Kind::Job, Some("9-1".into()))]
     );
 }
+
+#[test]
+fn workflow_inputs_only_survives_reload_and_refuses_even_direct_calls() {
+    use crate::application::runs::Tx;
+    let mut state = State::default();
+    let args = json!({"turn_access":"inputs_only","program":{
+        "id":"port-test", "version":1,
+        "nodes":[{"id":"review","kind":{"kind":"turn","role":"reviewer","prompt":"Review the input"},
+                  "outputs":[{"name":"out","ty":"text"}]}],
+        "budget":{"max_turns":1,"max_parallel":1,"max_ganglion_ticks":0,"max_splices":0}
+    }});
+    let (_, effects) = crate::programs::submit(&mut state, &args, Tx::at(1_700_000_000_000_000_000)).unwrap();
+    effects.forgo();
+    let mut state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    let run = &mut state.runtime.runs[0];
+    let id = run.id().to_string();
+    run.status = RunStatus::Running;
+    assert_eq!(run.turn_access, Some(crate::programs::TurnAccess::InputsOnly));
+    assert!(!crate::turn_context::managed(&state, &state.runtime.runs[0]));
+    let shared = Store::new(state);
+    let list = json!({"request":{"jsonrpc":"2.0","id":1,"method":"tools/list"}});
+    assert_eq!(dispatch_at(&shared, &id, &list, None)["result"]["tools"], json!([]));
+    for name in ["control_knowledge_read", "control_agent_spawn", "control_web_fetch"] {
+        let call =
+            json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}});
+        assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
+    }
+}
+
+#[test]
+fn public_turn_only_lists_fetch_and_loses_it_on_expiry_or_cancellation() {
+    use crate::application::runs::Tx;
+    use crate::programs::{control, public_read, submit};
+    let mut state = State::default();
+    let mut local_ep = crate::model_calls::tests::endpoint();
+    local_ep.id = "local-reader".into();
+    local_ep.tools = true;
+    state.runtime.compaction.models.push(local_ep);
+    // Node default hooks must not execute on restricted workflow turns.
+    state.hooks.lambdas.insert(
+        "default_hook".into(),
+        crate::hooks::NamedLambda {
+            name: "default_hook".into(),
+            runtime: crate::lambdas::Runtime::Sh,
+            code: "echo ok".into(),
+            timeout_seconds: 5,
+            memory_mb: None,
+            description: String::new(),
+            allowed_origins: Vec::new(),
+            secret_headers: Vec::new(),
+        },
+    );
+    state.hooks.default_pre_turn = Some("default_hook".into());
+    state.hooks.default_post_turn = Some("default_hook".into());
+    let mut args = json!({"turn_access":"public_web_read","program":{
+        "id":"research", "version":1,
+        "nodes":[{"id":"reader","kind":{"kind":"turn","role":"reader","prompt":"Read a public document","model_hint":"local:local-reader"},
+                  "outputs":[{"name":"out","ty":"text"}]}],
+        "budget":{"max_turns":1,"max_parallel":1,"max_ganglion_ticks":0,"max_splices":0}
+    }});
+    let now = crate::config::unix_seconds();
+    let tx = Tx::at(now * 1_000_000_000);
+    // Missing local model_hint fails synchronously when node default is a CLI backend.
+    let missing_hint = json!({"turn_access":"public_web_read","program":{
+        "id":"research-no-local", "version":1,
+        "nodes":[{"id":"reader","kind":{"kind":"turn","role":"reader","prompt":"Read a public document"},
+                  "outputs":[{"name":"out","ty":"text"}]}],
+        "budget":{"max_turns":1,"max_parallel":1,"max_ganglion_ticks":0,"max_splices":0}
+    }});
+    assert!(submit(&mut state, &missing_hint, tx).is_err());
+    args["seed_cache"] = json!([]);
+    assert!(submit(&mut state, &args, tx).is_err());
+    args.as_object_mut().unwrap().remove("seed_cache");
+    let (_, effects) = submit(&mut state, &args, tx).unwrap();
+    effects.forgo();
+    let run = &mut state.runtime.runs[0];
+    let id = run.id().to_string();
+    run.status = RunStatus::Running;
+    run.attempts.push(crate::usage::Attempt {
+        backend: crate::backend::Backend::Local,
+        workspace_id: Some("generation".into()),
+        ..Default::default()
+    });
+    let attempt = state.runtime.runs[0].attempts[0].clone();
+    assert!(crate::hooks::plan_pre_turn(&state, &id, &attempt, 1).is_none());
+    assert!(crate::hooks::plan_post_turn(&state, &id, &attempt, true, "untrusted").is_none());
+    assert!(public_read(&state, &state.runtime.runs[0], now));
+    assert!(!public_read(&state, &state.runtime.runs[0], now + 900));
+    let mut copy = state.clone();
+    let (_, effects) = control(&mut copy, &json!({"id":"research","action":"cancel"}), tx).unwrap();
+    effects.forgo();
+    assert!(!public_read(&copy, &copy.runtime.runs[0], now));
+    let shared = Store::new(state);
+    let list = json!({"request":{"jsonrpc":"2.0","id":1,"method":"tools/list"}});
+    let response = dispatch_at(&shared, &id, &list, None);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "control_web_fetch");
+    for name in ["control_knowledge_read", "control_agent_spawn", "control_channel_post"] {
+        let call =
+            json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}});
+        assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
+    }
+    // Non-tools/call methods cannot bypass the fence even if params.name matches.
+    let other_method =
+        json!({"request":{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{"name":"control_web_fetch"}}});
+    assert!(dispatch_at(&shared, &id, &other_method, None)["error"].is_object());
+    // Capture and link arguments are refused on public_web_read turns.
+    for bad_args in [
+        json!({"url":"https://example.org/","capture":true}),
+        json!({"link":"link-123"}),
+    ] {
+        let call = json!({"request":{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"control_web_fetch","arguments":bad_args}}});
+        assert_eq!(dispatch_at(&shared, &id, &call, None)["result"]["isError"], true);
+    }
+}

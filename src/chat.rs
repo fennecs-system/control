@@ -1347,6 +1347,9 @@ fn send_inner(
 
 pub fn prompt(state: &State, run_id: &str) -> Option<String> {
     let run = state.runtime.runs.get(run_id)?;
+    if run.turn_access.is_some() {
+        return Some(run.objective.to_string());
+    }
     let session = state.chats.iter().find(|s| Some(&s.id) == run.chat_id.as_ref())?;
     let conversation = crate::conversation::Conversation::of(state, session);
     let current = conversation.position(run_id)?;

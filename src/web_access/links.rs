@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 static LINKS: Mutex<VecDeque<Link>> = Mutex::new(VecDeque::new());
-const TTL: Duration = Duration::from_secs(300);
+const TTL: Duration = Duration::from_secs(DEFAULT_LEASE_SECONDS);
+const MAX_LINKS: usize = 4096;
 
 pub(super) struct Link {
     id: String,
@@ -94,7 +95,7 @@ pub(super) fn issue(result: &mut Value, run: &str, generation: Option<String>, g
         if target.scheme() != "https" || target.port().is_some() || checked_public_origin(&target).is_err() {
             continue;
         }
-        if links.len() >= 1024 {
+        if links.len() >= MAX_LINKS {
             links.pop_front();
         }
         let id = format!("link-{}", crate::ids::stamp());

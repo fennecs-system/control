@@ -142,6 +142,50 @@ can carry forward. Routine wake chatter is omitted from the task view.
 Use this for ongoing coordination. For an independent reviewer, send only the
 current task to a fresh workflow turn. Retained chat records remain on the node.
 
+## Passing outputs without passing access
+
+With operator MCP `control_program_control`, a signal may select one completed
+program output instead of sending a literal payload.
+
+```json
+{"id":"consumer","action":"signal","node":"inbox","from_output":{"program":"producer","node":"report"}}
+```
+
+Only the retained output value enters the signal. The reference is resolved once
+at submission. It does not restore a workspace, grant artifact access or copy a
+session. Treat all content as untrusted. Use the existing typed edges within a
+program. A producer can disclose sensitive content in its value, so explicitly
+review what you release across trust boundaries.
+
+Set `"turn_access":"inputs_only"` alongside `program` on operator MCP
+`control_program_submit` to restrict all its fresh Turn nodes. Their task prompt
+and explicit port values are the input. Control tool calls and ambient chat
+history are unavailable. Project mounts, restored workspaces and injected hook
+notes block admission. The provider still runs in its ordinary sandbox and
+receives the explicit input. Other node kinds retain their existing semantics.
+Omitting the option preserves ordinary workflow turns.
+
+## Public research
+
+Only an operator submitting a fresh program may pass
+`"turn_access":"public_web_read"` alongside `program`. This releases every
+prompt, role and identifier in the request for public use. Never include
+private data. The lease runs for 15 minutes from submission and ends on
+completion or cancellation. It cannot be extended by a retry or a model.
+
+Use independent Turn nodes with no input ports, edges, memo keys or seed cache.
+Choose a model whose tool loop Control hosts. Only `control_web_fetch` with
+a public HTTPS URL on port 443 is available. No capture, private tools,
+spawning, signals or splicing. All responses remain untrusted. Existing
+per-hop DNS and address checks still apply. This allows arbitrary public
+destinations, including model-generated URLs. Do not treat a public program
+as a destination for sensitive inputs.
+
+For example, submit a reader with an explicit public index URL in its prompt.
+Have it return a bounded JSON result. Use a separate operator signal with
+`from_output` to pass this result to an inputs-only analysis program. Keep any
+publication separate, with an approved destination and review of the content.
+
 ## Repo / directory bundle layout
 
 Clone a remote repository first. `control apply` takes a local path. A git repository or folder can keep lambda source files and Tier A policies as regular files alongside `factory.json` (or `control-factory.json`):

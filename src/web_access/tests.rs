@@ -371,10 +371,10 @@ fn offline_render_does_not_reserve_http_capacity_and_rechecks_authority() {
         |page, capture| {
             assert!(capture);
             assert_eq!(counter.load(Ordering::Acquire), 0);
-            let slots = (0..4)
-                .map(|_| FetchSlot::acquire(&counter).unwrap())
+            let slots = (0..FETCH_SLOTS)
+                .map(|_| FetchSlot::acquire(&counter, FETCH_SLOTS).unwrap())
                 .collect::<Vec<_>>();
-            assert!(FetchSlot::acquire(&counter).is_err());
+            assert!(FetchSlot::acquire(&counter, FETCH_SLOTS).is_err());
             drop(slots);
             revoked.set(true);
             evidence(page, false)
@@ -383,8 +383,8 @@ fn offline_render_does_not_reserve_http_capacity_and_rechecks_authority() {
     assert!(result.unwrap_err().to_string().contains("revoked"));
     assert_eq!(counter.load(Ordering::Acquire), 0);
     let mut transport = Fixture::new(vec![html("unused")]);
-    let slots = (0..4)
-        .map(|_| FetchSlot::acquire(&counter).unwrap())
+    let slots = (0..FETCH_SLOTS)
+        .map(|_| FetchSlot::acquire(&counter, FETCH_SLOTS).unwrap())
         .collect::<Vec<_>>();
     assert!(
         fetch_evidence(
@@ -513,7 +513,24 @@ fn structured_text_formats_are_accepted_and_binary_or_unsafe_types_rejected() {
 fn web_budgets_are_bounded_and_text_stops_across_nodes() {
     let mut limits = Limits::default();
     assert!(limits.validate().is_ok());
-    limits.body_bytes += 1;
+    limits.body_bytes = MAX_BODY_BYTES;
+    assert!(limits.validate().is_ok());
+    limits.body_bytes = MAX_BODY_BYTES + 1;
     assert!(limits.validate().is_err());
+    let bad_dns = Limits {
+        total_seconds: 5,
+        request_seconds: 5,
+        dns_seconds: 6,
+        ..Default::default()
+    };
+    assert!(bad_dns.validate().is_err());
     assert_eq!(normalize(["one ", " two", "three"], 9), "one two t");
+}
+
+#[test]
+fn public_targets_require_default_https_and_a_public_host() {
+    for url in ["http://example.org/", "https://example.org:8443/", "https://localhost/"] {
+        assert!(public_target(&checked_url(url).unwrap()).is_err());
+    }
+    public_target(&checked_url("https://example.org:443/article").unwrap()).unwrap();
 }

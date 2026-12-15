@@ -33,9 +33,9 @@ without other fields. The reference fixes the complete destination, including
 query. A redirect to a different URL fails. Linked results do not mint further
 references. Normal origin grants keep their previous behaviour.
 
-Handles belong to the issuing run, attempt and lease. They expire after five
+Handles belong to the issuing run, attempt and lease. They expire after 15
 minutes or earlier on eviction, restart, use or revocation. The broker retains
-at most 1024 handles in memory. A failed request consumes its handle. Only
+at most 4096 handles in memory. A failed request consumes its handle. Only
 approve a source whose links you intend the worker to visit. Link selection
 is still an outbound signal and results are untrusted.
 
@@ -83,14 +83,15 @@ automate a browser. Larger pages can use the workspace and preview tools.
   or host browser profile is used.
 - GET only: no custom headers, body, cookies or forwarded authorization. Never
   put secrets in URLs or in queries to public sites.
-- At most 64 active grants, four concurrent fetches and four outstanding resolver
-  threads. Resolution waits up to four seconds (a timed-out OS lookup holds its
-  slot until it returns). Each fetch has a 20-second budget and an eight-second
-  per-request timeout. The broker reads at most 4 MiB plus one probe byte, then drops
-  the connection. Busy fetches fail at once with a retry-later error; there is no
-  hidden queue.
-- HTTP slots are released before parsing and capture. Four independent slots bound concurrent parsing. Captures have their own
-  lock and quota, and the grant is checked again before evidence is returned.
+- At most 64 active grants, 16 concurrent fetches and 16 outstanding resolver
+  threads. Resolution waits up to eight seconds (a timed-out OS lookup holds its
+  slot until it returns). Each fetch has a 30-second budget and a 15-second
+  per-request/connect timeout. The broker reads at most 4 MiB plus one probe byte
+  by default (configurable up to 8 MiB), then drops the connection. Busy fetches
+  fail at once with a retry-later error; there is no hidden queue.
+- HTTP slots are released before parsing and capture. Eight independent slots
+  bound concurrent parsing. Captures have their own lock and quota, and the
+  grant is checked again before evidence is returned.
 - Captures run in the pinned Nix Firefox image: no network, read-only, non-root,
   capabilities dropped, bounded CPU/memory/PIDs/output and a private tmpfs. Only a
   private read-only copy of the HTML is mounted; no worker tree, host profile or
@@ -100,9 +101,10 @@ automate a browser. Larger pages can use the workspace and preview tools.
   hold the control-plane state lock.
 
 The optional `web` object in `execution.json` sets node budgets. The defaults
-are `{"body_bytes":4194304,"total_seconds":20,"request_seconds":8,"dns_seconds":4}`.
-Use positive integers up to 4194304 bytes, 60 seconds total, the total per
-request and 10 seconds for DNS. Each hop also consumes the shared deadline.
+are `{"body_bytes":4194304,"total_seconds":30,"request_seconds":15,"dns_seconds":8}`.
+Use positive integers up to 8388608 bytes (8 MiB), 120 seconds total, the total
+per request and `min(total, 30)` seconds for DNS. Each hop also consumes the
+shared deadline.
 
 ## Tests
 
