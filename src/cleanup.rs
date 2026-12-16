@@ -459,6 +459,93 @@ pub(crate) fn delete_finished_chats(state: &mut State) -> DeleteSummary {
     summary
 }
 
+/// Deletes finished, unreferenced ephemeral subagent sessions (one-shot
+/// workflow turns and ephemeral spawned helpers) without touching persistent
+/// DMs, bots, active workflows, or spawn batches awaiting completion callbacks.
+pub(crate) fn delete_finished_ephemeral_chats(state: &mut State) -> DeleteSummary {
+    let mut protected: HashSet<String> = HashSet::new();
+    let parents: std::collections::HashMap<&str, Option<&str>> = state
+        .chats
+        .iter()
+        .map(|chat| (chat.id.as_str(), chat.parent_chat.as_deref()))
+        .collect();
+    let protect_ancestors = |id: &str, protected: &mut HashSet<String>| {
+        let mut cur = Some(id);
+        for _ in 0..64 {
+            let Some(chat) = cur else {
+                break;
+            };
+            if !protected.insert(chat.to_owned()) {
+                break;
+            }
+            cur = parents.get(chat).copied().flatten();
+        }
+    };
+    let run_to_chat: std::collections::HashMap<&str, &str> = state
+        .runtime
+        .runs
+        .iter()
+        .filter_map(|run| Some((run.id().as_str(), run.chat_id.as_deref()?)))
+        .collect();
+    for chat in state.chats.iter() {
+        if !chat.is_ephemeral()
+            || crate::bots::defined(state, &chat.id)
+            || chat.scheduled_task.is_some()
+            || chat.project.as_ref().is_some_and(|p| p.pending)
+        {
+            protect_ancestors(&chat.id, &mut protected);
+        }
+    }
+    for run in state.runtime.runs.iter() {
+        if run.status.is_active()
+            && let Some(chat) = run.chat_id.as_deref()
+        {
+            protect_ancestors(chat, &mut protected);
+        }
+        for batch in &run.spawns {
+            if batch.awaits_callback(state) {
+                for child_run in &batch.children {
+                    if let Some(&chat) = run_to_chat.get(child_run.as_str()) {
+                        protect_ancestors(chat, &mut protected);
+                    }
+                }
+            }
+        }
+    }
+    for service in state.services.iter() {
+        if service.resource.phase.reserves_capacity() {
+            protect_ancestors(service.resource.owner.chat.as_str(), &mut protected);
+        }
+    }
+    for watch in state.watches.iter() {
+        if watch.active() {
+            protect_ancestors(&watch.chat, &mut protected);
+        }
+    }
+    for preview in state.previews.iter() {
+        if preview.status.is_retained() {
+            protect_ancestors(&preview.chat, &mut protected);
+        }
+    }
+    for record in state.programs.records.values() {
+        for turn in record.active_turns.values() {
+            protect_ancestors(&turn.chat_id, &mut protected);
+        }
+    }
+    let removable: HashSet<String> = state
+        .chats
+        .iter()
+        .filter(|chat| chat.is_ephemeral() && !protected.contains(&chat.id))
+        .map(|chat| chat.id.clone())
+        .collect();
+    if removable.is_empty() {
+        return DeleteSummary::default();
+    }
+    let summary = remove_chats(state, &removable, false);
+    crate::rooms::prune_stale_watches(state);
+    summary
+}
+
 /// Recursively sums file sizes without following symlinks (best-effort for reporting).
 fn dir_bytes(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -721,12 +808,13 @@ pub(crate) fn prune_tool(
         serde_json::from_value(arguments.clone())
             .map_err(|_| "Expected optional delete_finished_chats and dry_run booleans.")?
     };
-    let mut deleted = DeleteSummary::default();
     if input.dry_run {
-        if input.delete_finished_chats {
-            let mut preview = state.clone();
-            deleted = delete_finished_chats(&mut preview);
-        }
+        let mut preview = state.clone();
+        let deleted = if input.delete_finished_chats {
+            delete_finished_chats(&mut preview)
+        } else {
+            delete_finished_ephemeral_chats(&mut preview)
+        };
         let report = PruneReport {
             dry_run: true,
             deleted_chats: deleted.deleted_chats,
@@ -736,9 +824,11 @@ pub(crate) fn prune_tool(
         return Ok(serde_json::to_value(report).expect("prune report serializes"));
     }
     let snapshot = state.clone();
-    if input.delete_finished_chats {
-        deleted = delete_finished_chats(state);
-    }
+    let deleted = if input.delete_finished_chats {
+        delete_finished_chats(state)
+    } else {
+        delete_finished_ephemeral_chats(state)
+    };
     let pruned_watches = crate::rooms::prune_stale_watches(state);
     if (deleted.deleted_chats > 0 || deleted.deleted_runs > 0 || pruned_watches > 0) && save(state).is_err() {
         *state = snapshot;
@@ -881,7 +971,7 @@ fn prune_store_with(
                     let deleted = if input.delete_finished_chats {
                         delete_finished_chats(state)
                     } else {
-                        DeleteSummary::default()
+                        delete_finished_ephemeral_chats(state)
                     };
                     let pruned_watches = crate::rooms::prune_stale_watches(state);
                     if deleted.deleted_chats == 0 && deleted.deleted_runs == 0 && pruned_watches == 0 {
@@ -914,7 +1004,7 @@ fn prune_store_with(
                     let deleted = if input.delete_finished_chats {
                         delete_finished_chats(state)
                     } else {
-                        DeleteSummary::default()
+                        delete_finished_ephemeral_chats(state)
                     };
                     crate::rooms::prune_stale_watches(state);
                     let saved = if deleted.deleted_archived_runs > 0 {
@@ -933,14 +1023,15 @@ fn prune_store_with(
                 return Err("Could not save pruned state to disk.");
             }
         }
-    } else if input.delete_finished_chats {
+    } else {
         let mut preview = store.read(Clone::clone).map_err(|_| "State unavailable")?;
-        let deleted = delete_finished_chats(&mut preview);
+        let deleted = if input.delete_finished_chats {
+            delete_finished_chats(&mut preview)
+        } else {
+            delete_finished_ephemeral_chats(&mut preview)
+        };
         let refs = Referenced::of(&preview);
         (deleted, refs)
-    } else {
-        let refs = store.read(Referenced::of).map_err(|_| "State unavailable")?;
-        (DeleteSummary::default(), refs)
     };
     let mut report = if cfg!(test) {
         PruneReport {

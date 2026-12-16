@@ -110,27 +110,49 @@ fn dead_bots_are_listed_newest_first_with_why_they_stopped() {
     );
     let rows = html.split("<li class='grave'").skip(1).collect::<Vec<_>>();
     assert_eq!(rows.len(), 5);
-    assert!(rows[1].starts_with(" data-reason='cancelled'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#grave-hexagon'/></svg>"));
-    assert!(rows[1].contains("Map the caves") && rows[1].contains("<span class='grave-reason'>cancelled</span>"));
+    // Top-level suspended bots come first; persistent child subagents fold into
+    // a closed `<details class='graveyard-subagents'>` disclosure below them.
+    assert!(rows[0].starts_with(" data-reason='cancelled'><svg class='grave-marker' viewBox='0 0 64 64' aria-hidden='true'><use href='#grave-hexagon'/></svg>"));
+    assert!(rows[0].contains("Map the caves") && rows[0].contains("<span class='grave-reason'>cancelled</span>"));
     assert!(
-        rows[2].contains("<span class='grave-reason'>timeout</span>")
-            && rows[3].contains("<span class='grave-reason'>failed</span>")
-            && rows[4].contains("<span class='grave-reason'>stopped</span>")
+        rows[1].contains("<span class='grave-reason'>timeout</span>")
+            && rows[2].contains("<span class='grave-reason'>failed</span>")
+            && rows[3].contains("<span class='grave-reason'>stopped</span>")
     );
     assert!(
-        rows[1].contains("1970-01-01 01:06 UTC"),
+        rows[0].contains("1970-01-01 01:06 UTC"),
         "stop time is its last attempt's end"
     );
-    assert!(rows[1].contains(&format!(
+    assert!(rows[0].contains(&format!(
         "class='grave-revive' href='/dm/{cancelled}' title='Open its DM. Typing there resumes it"
     )));
+    assert!(
+        html.contains("<details class='graveyard-subagents'><summary>Subagents · 1 suspended subagent</summary>")
+            && rows[4].contains("Spawned helper")
+            && rows[4].contains("<span class='grave-reason'>finished</span>"),
+        "Persistent child subagents fold into a closed disclosure: {html}"
+    );
     assert!(
         !html.contains("Full history") && !html.contains("href='/bots/history'"),
         "Bots page already has the History tab; graveyard must not duplicate a Full history link"
     );
-    assert!(html.contains("5 suspended bots · newest first"));
+    assert!(html.contains("4 suspended bots · newest first"));
     assert!(html.contains("<h2 id='graveyard-title'>Suspended</h2>"));
     assert!(!html.to_lowercase().contains("dead bot") && !html.contains(">Graveyard<"));
+    // Searching a folded subagent opens the disclosure so matches are immediately visible.
+    let searched = render(
+        &state,
+        &Query {
+            search: "Spawned helper".into(),
+            older: None,
+        },
+    );
+    assert!(searched.contains("<details class='graveyard-subagents' open>"));
+    assert!(searched.contains("Spawned helper"));
+    // Ephemeral one-shot subagents never appear in the suspended bots yard.
+    let ephemeral = grave(&mut state, "One-shot worker", "cancelled", false, 8_000, None);
+    state.chats.iter_mut().find(|c| c.id == ephemeral).unwrap().lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    assert!(!ids(&dead(&state, "")).contains(&ephemeral));
     // Stopping a live bot moves it to the graveyard at once.
     crate::bots::stop_all(&mut state, std::slice::from_ref(&live));
     assert_eq!(dead(&state, "")[0].chat.id, live);

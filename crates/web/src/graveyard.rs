@@ -43,6 +43,8 @@ pub struct Stones {
 pub struct Yard {
     pub total: usize,
     pub stones: Stones,
+    /// Persistent child subagents folded into a disclosure beneath top-level bots.
+    pub subagents: Vec<Stone>,
 }
 
 pub fn when(seconds: u64) -> String {
@@ -148,19 +150,37 @@ impl Yard {
             )
         };
         let list = if total == 0 {
-            format!(
-                "<p class='graveyard-empty'>{}</p>",
-                if search.is_empty() {
-                    "No suspended bots. Stopped bots and finished agents appear here."
-                } else {
-                    "No suspended bots match that search."
-                }
-            )
+            if self.subagents.is_empty() {
+                format!(
+                    "<p class='graveyard-empty'>{}</p>",
+                    if search.is_empty() {
+                        "No suspended bots. Stopped bots and finished agents appear here."
+                    } else {
+                        "No suspended bots match that search."
+                    }
+                )
+            } else {
+                String::new()
+            }
         } else {
             format!("<ol class='graveyard-grid'>{}</ol>", self.stones.render())
         };
+        let subagents = if self.subagents.is_empty() {
+            String::new()
+        } else {
+            let count = self.subagents.len();
+            let noun = if count == 1 { "subagent" } else { "subagents" };
+            let open = if search.is_empty() { "" } else { " open" };
+            let mut items = String::with_capacity(count * 420);
+            for stone in &self.subagents {
+                items.push_str(&row(stone));
+            }
+            format!(
+                "<details class='graveyard-subagents'{open}><summary>Subagents · {count} suspended {noun}</summary><ol class='graveyard-grid'>{items}</ol></details>"
+            )
+        };
         format!(
-            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Suspended</h2><span>{found}. <span title='{REVIVE}'>Typing in a suspended bot's DM resumes it.</span></span></div>{list}</section>"
+            "<section class='graveyard' id='graveyard' aria-labelledby='graveyard-title'>{MARKER_SYMBOL}<div class='graveyard-ground'><h2 id='graveyard-title'>Suspended</h2><span>{found}. <span title='{REVIVE}'>Typing in a suspended bot's DM resumes it.</span></span></div>{list}{subagents}</section>"
         )
     }
 }

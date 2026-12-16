@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) const MAX_PROGRAMS: usize = 64;
-const PROGRAM_TURN_SOURCE: &str = "program";
+pub(crate) const PROGRAM_TURN_SOURCE: &str = "program";
 
 /// An operator selects one retained output. Only its value crosses the boundary.
 #[derive(Deserialize)]
@@ -838,6 +838,7 @@ fn apply_program_effects(
                 let title = format!("wf:{id}:{}", node.0);
                 let safe_title: String = title.chars().take(crate::callsigns::MAX_NAME).collect();
                 if let Some(session) = state.chats.iter_mut().find(|c| c.id == chat_id) {
+                    session.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
                     session.title = safe_title;
                     if let Some(selector) = model_hint.as_deref()
                         && let Ok(chosen) = crate::providers::selection::choose(

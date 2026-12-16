@@ -458,3 +458,71 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn prune_reaps_finished_ephemeral_subagents_while_preserving_active_and_persistent_chats() {
+    use crate::store::scripted::{Disk, quick, stage};
+    use control_journal::writer::Writer;
+
+    let mut state = State::default();
+    let root = crate::chat::create(&mut state);
+    let done_ephemeral = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    }
+    state
+        .runtime
+        .enqueue("One-shot fetch".into(), crate::runtime::RunKind::Spawned, "test");
+    {
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(done_ephemeral.clone());
+        run.status = RunStatus::Cancelled;
+    }
+
+    let live_ephemeral = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    }
+    state
+        .runtime
+        .enqueue("Active fetch".into(), crate::runtime::RunKind::Spawned, "test");
+    {
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(live_ephemeral.clone());
+        run.status = RunStatus::Running;
+    }
+
+    // Operator sending a follow-up to an ephemeral subagent promotes it to Persistent.
+    let promoted = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    crate::chat::send(&mut state, &promoted, "Continue investigating", "web").unwrap();
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+    assert!(
+        !state.chats.iter().find(|c| c.id == promoted).unwrap().is_ephemeral(),
+        "Operator follow-up must promote ephemeral subagent to persistent"
+    );
+
+    let store = crate::store::Store::new(state);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
+    let result = prune_store_with(
+        &store,
+        &json!({"delete_finished_chats": false, "dry_run": false}),
+        stage(&writer),
+    )
+    .unwrap();
+    assert_eq!(result["deleted_chats"], 1);
+    assert_eq!(result["deleted_runs"], 1);
+    store
+        .read(|state| {
+            let ids: Vec<&str> = state.chats.iter().map(|c| c.id.as_str()).collect();
+            assert!(ids.contains(&root.as_str()));
+            assert!(ids.contains(&live_ephemeral.as_str()));
+            assert!(ids.contains(&promoted.as_str()));
+            assert!(!ids.contains(&done_ephemeral.as_str()));
+        })
+        .unwrap();
+}
