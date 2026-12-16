@@ -424,9 +424,7 @@ const LEAF_KEY: &[u8] = include_bytes!("testdata/localhost-key.der");
 /// A TLS provider on loopback with the test certificate.
 fn tls_provider(requests: Arc<Mutex<Vec<Vec<u8>>>>) -> u16 {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
+    let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(LEAF.to_vec())],
@@ -492,7 +490,7 @@ fn the_tls_upstream_reaches_only_a_trusted_fixed_origin() {
         client.read_to_end(&mut response).unwrap();
         response
     };
-    assert_eq!(serve(Tls::trusting(roots).unwrap()), OK);
+    assert_eq!(serve(Tls::trusting(roots)), OK);
     let sent = requests.lock().unwrap().clone();
     let [sent] = &sent[..] else { panic!("{sent:?}") };
     let text = String::from_utf8_lossy(sent);
@@ -502,7 +500,7 @@ fn the_tls_upstream_reaches_only_a_trusted_fixed_origin() {
         "{text}"
     );
     // The web PKI does not trust the test certificate: nothing is sent.
-    let refused = serve(Tls::new().unwrap());
+    let refused = serve(Tls::new());
     assert_eq!(status(&refused), "HTTP/1.1 502");
     assert_eq!(requests.lock().unwrap().len(), 1);
 }

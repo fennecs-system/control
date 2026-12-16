@@ -54,18 +54,16 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// reqwest) and the web PKI roots. The name resolves here, never in a container.
 pub(crate) struct Tls(Arc<rustls::ClientConfig>);
 impl Tls {
-    pub(crate) fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> Self {
         Self::trusting(rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         })
     }
-    fn trusting(roots: rustls::RootCertStore) -> io::Result<Self> {
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
+    fn trusting(roots: rustls::RootCertStore) -> Self {
+        let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        Ok(Self(Arc::new(config)))
+        Self(Arc::new(config))
     }
 }
 impl Upstream for Tls {

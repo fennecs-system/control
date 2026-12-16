@@ -154,10 +154,7 @@ pub(crate) fn during<R>(
             if let Some(provider) = fakes::provider(&relay.cap.account().to_string()) {
                 return serve(spawner, relay, provider, isolation, container, &stop);
             }
-            // Without TLS every request would fail; the CLI reports its own error.
-            if let Ok(tls) = Tls::new() {
-                serve(spawner, relay, tls, isolation, container, &stop);
-            }
+            serve(spawner, relay, Tls::new(), isolation, container, &stop);
         },
         || {
             let result = turn();
