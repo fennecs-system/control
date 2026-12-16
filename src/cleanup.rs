@@ -92,6 +92,8 @@ pub struct PruneReport {
     pub summaries_removed: usize,
     #[serde(default)]
     pub service_volumes_removed: usize,
+    #[serde(default)]
+    pub service_volume_errors: usize,
     pub bytes_reclaimed: u64,
 }
 
@@ -654,8 +656,9 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 pub(crate) fn prune_disk_refs(refs: &Referenced, dry_run: bool) -> io::Result<PruneReport> {
     let dir = crate::config::state_directory().map_err(io::Error::other)?;
     let mut report = prune_disk_refs_in(&dir, refs, dry_run);
-    if !dry_run && !cfg!(test) {
-        report.service_volumes_removed = crate::services::prune_unused_workspaces(&refs.service_chats);
+    if !cfg!(test) {
+        (report.service_volumes_removed, report.service_volume_errors) =
+            crate::services::prune_unused_workspaces(&refs.service_chats, dry_run);
     }
     Ok(report)
 }

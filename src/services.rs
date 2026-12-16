@@ -12,13 +12,13 @@ pub(crate) use page::http;
 pub(crate) use page::stop;
 mod tools;
 mod workspace;
-/// Removes this node's orphaned `control-service-workspace-*` Docker volumes
-/// whose owning chats are no longer in `keep`.
-pub(crate) fn prune_unused_workspaces(keep: &std::collections::HashSet<String>) -> usize {
+/// Return (eligible on dry run or removed on apply, failures).
+pub(crate) fn prune_unused_workspaces(keep: &std::collections::HashSet<String>, dry_run: bool) -> (usize, usize) {
     let Ok(node) = crate::config::node_id() else {
-        return 0;
+        return (0, 1);
     };
-    workspace::remove_unused(crate::engine::isolation(), &node, keep, None).0
+    let (count, failures) = workspace::remove_unused(crate::engine::isolation(), &node, keep, None, dry_run);
+    (count, failures.len())
 }
 pub(crate) use commands::activity as command_activity;
 pub(crate) use commands::finished as finished_commands;

@@ -11,18 +11,18 @@ pub(super) struct Workspace<'a> {
 }
 impl<'a> Workspace<'a> {
     pub(super) fn of(service: &'a Service) -> Option<Self> {
-        matches!(service.storage, Storage::Workspace { .. }).then(|| {
-            let owner = &service.resource.owner;
-            let hash = ring::digest::digest(
-                &ring::digest::SHA256,
-                format!("{}\0{}", owner.node.as_str(), owner.chat.as_str()).as_bytes(),
-            );
-            let digest = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
-            Self {
-                owner,
-                name: format!("control-service-workspace-{digest}"),
-            }
-        })
+        matches!(service.storage, Storage::Workspace { .. }).then(|| Self::for_owner(&service.resource.owner))
+    }
+    fn for_owner(owner: &'a Owner) -> Self {
+        let hash = ring::digest::digest(
+            &ring::digest::SHA256,
+            format!("{}\0{}", owner.node.as_str(), owner.chat.as_str()).as_bytes(),
+        );
+        let digest = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        Self {
+            owner,
+            name: format!("control-service-workspace-{digest}"),
+        }
     }
     pub(super) fn name(&self) -> &str {
         &self.name
@@ -38,6 +38,9 @@ impl<'a> Workspace<'a> {
         // Creating an existing name is idempotent; Docker does not change its
         // labels/options. Inspect it before mounting, including after retries.
         isolation.volume_create(self.name(), &self.labels())?;
+        self.verify(isolation)
+    }
+    fn verify(&self, isolation: &dyn Isolation) -> io::Result<()> {
         let volumes = isolation.volume_inspect(self.name())?;
         if volumes.len() != 1 || !self.matches(&volumes[0]) {
             return Err(fail(
@@ -93,6 +96,7 @@ pub(super) fn remove_unused(
     node: &str,
     keep: &std::collections::HashSet<String>,
     chat: Option<&str>,
+    dry_run: bool,
 ) -> (usize, Vec<String>) {
     let listed = match isolation.volumes(&[("dev.control.purpose", "service-workspace"), ("dev.control.node", node)]) {
         Ok(listed) => listed,
@@ -110,7 +114,22 @@ pub(super) fn remove_unused(
         {
             continue;
         }
-        match isolation.volume_remove(name) {
+        let (Ok(node), Ok(chat)) = (node.to_owned().try_into(), owner.to_owned().try_into()) else {
+            continue;
+        };
+        let owner = Owner { node, chat };
+        let workspace = Workspace::for_owner(&owner);
+        if workspace.name() != name {
+            continue;
+        }
+        let result = workspace.verify(isolation).and_then(|()| {
+            if dry_run {
+                Ok(())
+            } else {
+                isolation.volume_remove(name)
+            }
+        });
+        match result {
             Ok(_) => removed += 1,
             Err(error) => failures.push(format!("{name}: {error}")),
         }
