@@ -49,8 +49,29 @@ impl Message {
             })
     }
 }
+/// How long a conversation stays visible in operator surfaces and retention.
+/// Persistent sessions are DMs and scheduled bots; ephemeral sessions are
+/// one-shot subagents or workflow turns that fold out of top-level lists and
+/// reclaim cleanly once finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionLifecycle {
+    #[default]
+    Persistent,
+    Ephemeral,
+}
+impl SessionLifecycle {
+    pub fn is_persistent(&self) -> bool {
+        matches!(self, Self::Persistent)
+    }
+    pub fn is_ephemeral(&self) -> bool {
+        matches!(self, Self::Ephemeral)
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "SessionLifecycle::is_persistent")]
+    pub lifecycle: SessionLifecycle,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub document_previews: Vec<control_context::preview_view::Document>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,4 +136,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<crate::hooks::ChatHooks>,
     pub messages: Vec<Message>,
+}
+impl Session {
+    pub fn is_ephemeral(&self) -> bool {
+        self.lifecycle.is_ephemeral()
+    }
 }

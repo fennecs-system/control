@@ -209,7 +209,7 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
     assert!(error.contains("project.txt") && error.contains("incomplete workspace checkpoint"));
     assert!(error.contains(&format!("Outputs are retained in {}.", workspace.display())));
     assert!(!outputs.join("oversized").exists());
-    assert!(!outputs.join("oversized.staging").exists());
+    assert!(!outputs.join(".pending-oversized").exists());
     assert_eq!(
         fs::metadata(workspace.join("project.txt")).unwrap().len(),
         FILE_BYTES + 1
@@ -221,7 +221,7 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
     let error = publish_in(&outputs, &workspace, "too-many").err().unwrap().to_string();
     assert!(error.contains(&format!("{FILE_COUNT}-file limit")));
     assert!(!outputs.join("too-many").exists());
-    assert!(!outputs.join("too-many.staging").exists());
+    assert!(!outputs.join(".pending-too-many").exists());
     let next = root.join("next-turn");
     restore_in(&outputs, "before", &[&next]).unwrap();
     assert_eq!(fs::read(next.join("project.txt")).unwrap(), b"original project data");
@@ -292,4 +292,38 @@ fn incomplete_manifests_are_never_restored_as_complete() {
     fs::write(path, partial).unwrap();
     assert!(manifest_in(&root, "test-1").is_err());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn finite_streams_hash_through_eof_and_never_return_partial_failures() {
+    let stream = b"ab".as_slice().chain(b"c\0def".as_slice());
+    let result = capture(stream, 0, 3).unwrap();
+    assert_eq!(result.kept, b"abc");
+    assert_eq!(result.total, 7);
+    assert_eq!(result.sha256, hash(b"abc\0def"));
+
+    let exact = io::repeat(0).take(FILE_BYTES);
+    assert_eq!(capture(exact, 0, 0).unwrap().total, FILE_BYTES);
+    let mut over = io::repeat(0).take(FILE_BYTES + 2);
+    assert!(capture(&mut over, 0, 0).is_err());
+    assert_eq!(over.limit(), 1);
+
+    struct Cancelled;
+    impl Read for Cancelled {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::ConnectionAborted.into())
+        }
+    }
+    assert!(capture(b"abc".as_slice().chain(Cancelled), 3, 3).is_err());
+}
+
+#[test]
+fn file_references_are_selectors_without_authority() {
+    let value = serde_json::json!({"artifact":"output-1","path":"images/frame.png"});
+    let file: FileRef = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&file).unwrap(), value);
+    assert!(Chosen::of(&["output-2"], file).is_err());
+    let mut forged = value;
+    forged["grant"] = serde_json::json!("read");
+    assert!(serde_json::from_value::<FileRef>(forged).is_err());
 }

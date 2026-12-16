@@ -7,6 +7,15 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// One immutable file within a published output. The receiving host must
+/// authorize the selection before resolving it. No host path or grants travel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileRef {
+    pub artifact: String,
+    pub path: String,
+}
+
 /// Typed wire contract between ports in a workflow graph.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

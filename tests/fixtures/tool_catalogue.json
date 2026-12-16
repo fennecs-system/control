@@ -5754,6 +5754,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "ephemeral": {
+            "description": "Set true for one-shot subagent tasks that return a result without persisting as a top-level thread.",
+            "type": "boolean"
+          },
           "lenses": {
             "description": "Explicit genes replacing the persona's DNA or your inherited lenses.",
             "items": {

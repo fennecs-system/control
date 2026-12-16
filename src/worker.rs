@@ -947,18 +947,15 @@ fn commit(
             },
         ),
     };
+    let has_live_preview = crate::cleanup::has_retained_preview(&s.previews, attempt.workspace_id.as_deref());
     let reclaim = CommitReclaim {
         workspace: !stopping
+            && !has_live_preview
             && status != RunStatus::Interrupted
             && (published_project.is_some()
                 || published.is_some()
-                || (status == RunStatus::Completed && attempt.project.is_some())
-                || attempt.review_only
-                || attempt.recovery.as_ref().is_some_and(|r| r.captured)
-                || (status == RunStatus::Waiting
-                    && (attempt.project_checkpoint.is_some()
-                        || attempt.artifact.is_some()
-                        || attempt.project.is_some()))),
+                || crate::cleanup::attempt_workspace_safely_stored(&attempt, &status, r.turn_access.is_some())
+                || (status == RunStatus::Waiting && attempt.project.is_some())),
         superseded_checkpoint: !stopping && published_project.is_some(),
     };
     let previous_status = std::mem::replace(&mut r.status, status.clone());

@@ -90,10 +90,33 @@ impl SidebarDms {
                 raw_attention[index] = true;
             }
         }
-        let mut texts = crate::texts::Texts::with_capacity(3 * valid.len(), 112 * valid.len());
+        let mut keep = vec![false; valid.len()];
+        for (index, (_, chat)) in valid.iter().enumerate() {
+            let own_active = !active_chat.is_empty() && chat.id == active_chat;
+            if !chat.is_ephemeral() || own_running[index] || raw_attention[index] || own_active {
+                let mut cur = Some(index);
+                for _ in 0..64 {
+                    let Some(node) = cur else {
+                        break;
+                    };
+                    if keep[node] {
+                        break;
+                    }
+                    keep[node] = true;
+                    cur = valid[node]
+                        .1
+                        .parent_chat
+                        .as_deref()
+                        .and_then(|parent| chat_to_candidate.get(parent).copied());
+                }
+            }
+        }
+        let kept_count = keep.iter().filter(|&&k| k).count();
+        let mut texts = crate::texts::Texts::with_capacity(3 * kept_count, 112 * kept_count);
         let candidates = valid
             .iter()
             .enumerate()
+            .filter(|(index, _)| keep[*index])
             .map(|(index, &(position, chat))| {
                 let id = chat.id.as_str();
                 texts.push(id);
@@ -161,12 +184,14 @@ impl SidebarDms {
         let mut descendants = vec![0usize; count];
         let mut desc_attention = vec![false; count];
         let mut desc_running = vec![false; count];
+        let mut desc_active = vec![false; count];
         let mut subtree_active = own_active.clone();
         for index in (0..count).rev() {
             if let Some(parent) = nodes[index].parent {
                 descendants[parent] += 1 + descendants[index];
                 desc_attention[parent] |= own_attention[index] || desc_attention[index];
                 desc_running[parent] |= own_running[index] || desc_running[index];
+                desc_active[parent] |= own_active[index] || desc_active[index];
                 subtree_active[parent] |= subtree_active[index];
             }
         }
@@ -228,7 +253,7 @@ impl SidebarDms {
                     candidate_index: visible[nodes[index].position],
                     depth: nodes[index].depth,
                     descendants: descendants[index],
-                    open: has_children && (subtree_active[index] || desc_attention[index] || desc_running[index]),
+                    open: has_children && (desc_active[index] || desc_attention[index] || desc_running[index]),
                     own_attention: own_attention[index],
                     own_running: own_running[index],
                     rollup_attention: !own_attention[index] && desc_attention[index],

@@ -286,7 +286,7 @@ pub(crate) fn forget(
 fn clean_up(shared: &Store, id: Option<&str>) -> io::Result<()> {
     clean_up_with(shared, id, crate::storage::submit, |keep, chat| {
         let node = crate::config::node_id().map_err(fail)?;
-        Ok(workspace::remove_unused(crate::engine::isolation(), &node, keep, chat).1)
+        Ok(workspace::remove_unused(crate::engine::isolation(), &node, keep, chat, false).1)
     })
 }
 /// `clean_up` with the stage and the volume removal passed in (tests script

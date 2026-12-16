@@ -127,6 +127,21 @@ control gate decide factory PROPOSAL_ID allow
 control gate decide factory PROPOSAL_ID deny
 ```
 
+## Passing a file
+
+An `artifact` port can carry a `FileRef` such as
+`{"artifact":"output-1","path":"images/frame.png"}`. The path selects an entry
+in that immutable publication. The graph carries the selector as ordinary data.
+The receiving host must check the consumer's authorized outputs and resolve
+the entry against its manifest. Graph validation checks port compatibility.
+It does not authorize a read or attach bytes to a model request.
+
+A host can read a regular file or a finite stream sequentially. Artifact capture
+hashes through EOF and rejects inputs over 2 MiB, including when keeping only
+a preview. A live source owns its deadline and cancellation. Only a completed,
+published recording can be reopened by reference. Live handles stay outside
+workflow history, replay and memoization.
+
 ## Choosing the context lifetime
 
 For independent reviews or coding assignments, submit a workflow with a

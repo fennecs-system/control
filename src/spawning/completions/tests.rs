@@ -180,3 +180,26 @@ fn child_continuations_finish_before_notification_and_cannot_cross_scope() {
     assert!(state.runtime.runs[3].objective.contains("failed"));
     assert!(state.runtime.runs[3].objective.contains(child.id().as_str()));
 }
+
+#[test]
+fn prune_waits_for_delivery_and_retired_children_do_not_break_later_results() {
+    let (mut state, id) = super::super::tests::active();
+    let mut input = super::super::tests::input(1);
+    input.ephemeral = true;
+    request(&mut state, &id, "parent-attempt", "one-shot", input, |_| Ok(())).unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[1].status = RunStatus::Completed;
+
+    // Queue capacity or a restart may delay the callback after the last child exits.
+    assert_eq!(crate::cleanup::prune_chats(&mut state, false).deleted_chats, 0);
+    assert_eq!(crate::cleanup::prune_chats(&mut state, true).deleted_chats, 0);
+    reconcile(&mut state, |_| Ok(())).unwrap();
+    assert_eq!(state.runtime.runs[2].kind, RunKind::AgentCompletion);
+    assert_eq!(crate::cleanup::prune_chats(&mut state, false).deleted_chats, 0);
+    state.runtime.runs[2].status = RunStatus::Completed;
+    assert_eq!(crate::cleanup::prune_chats(&mut state, false).deleted_chats, 1);
+    let parent = &state.runtime.runs[0];
+    assert!(crate::spawning::children(&state, parent).unwrap().is_empty());
+    assert_eq!(parent.spawns[0].pending(), 0);
+    reconcile(&mut state, |_| panic!("must not replay a retired child")).unwrap();
+}

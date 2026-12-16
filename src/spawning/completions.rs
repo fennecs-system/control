@@ -11,6 +11,24 @@ pub(super) struct Receipt {
     response: String,
 }
 
+impl Batch {
+    /// A finished child is still needed until its callback has consumed the result.
+    pub(crate) fn retains_results(&self, state: &State) -> bool {
+        !self.cancelled
+            && self.notify
+            && self.input.role() == Role::Worker
+            && (self.pending() > 0
+                || self.completions.len() < self.children.len()
+                || self.completions.iter().any(|receipt| {
+                    state
+                        .runtime
+                        .runs
+                        .get(&receipt.response)
+                        .is_some_and(|run| run.status.is_active())
+                }))
+    }
+}
+
 fn ready<'a>(state: &'a State, parent: &runtime::Run, batch: &Batch) -> Result<Vec<&'a runtime::Run>, &'static str> {
     let mut ready = Vec::new();
     let lineage = delegation::lineage(parent);
