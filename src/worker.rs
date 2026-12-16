@@ -962,10 +962,7 @@ fn commit(
                 || attempt.review_only
                 || attempt.project_read_only
                 || attempt.turn_access.is_some()
-                || attempt
-                    .recovery
-                    .as_ref()
-                    .is_some_and(|r| r.captured || r.error.is_some())
+                || attempt.recovery.as_ref().is_some_and(|r| r.captured)
                 || (status == RunStatus::Waiting
                     && (attempt.project_checkpoint.is_some()
                         || attempt.artifact.is_some()

@@ -237,10 +237,7 @@ impl Referenced {
                     || run.status == crate::runtime::RunStatus::Completed
                     || attempt.project_checkpoint.is_some()
                     || attempt.artifact.is_some()
-                    || attempt
-                        .recovery
-                        .as_ref()
-                        .is_some_and(|r| r.captured || r.error.is_some());
+                    || attempt.recovery.as_ref().is_some_and(|r| r.captured);
                 if let Some(workspace_id) = &attempt.workspace_id {
                     if active {
                         refs.active_workspaces.insert(workspace_id.clone());

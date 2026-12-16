@@ -502,8 +502,9 @@ fn finished_runs_release_superseded_checkpoints_and_disposable_workspaces_while_
         ..Default::default()
     });
 
-    // Failed run whose recovery capture already failed (`captured: false`, `error: Some`)
-    // releases its dead workspace and does not pin uncaptured recovery bases.
+    // Failed run whose recovery capture failed (`captured: false`, `error: Some`)
+    // retains its raw workspace so unique edits are never silently discarded, while
+    // not pinning uncaptured recovery bases.
     crate::chat::send(&mut state, &chat, "Failed capture", "test").unwrap();
     state.runtime.runs[3].status = RunStatus::Failed;
     state.runtime.runs[3].attempts.push(crate::usage::Attempt {
@@ -557,7 +558,7 @@ fn finished_runs_release_superseded_checkpoints_and_disposable_workspaces_while_
     assert!(!refs.workspaces.contains("completed-turn-2"));
     assert!(!refs.workspaces.contains("completed-noop"));
     assert!(!refs.workspaces.contains("failed-readonly"));
-    assert!(!refs.workspaces.contains("failed-uncaptured"));
+    assert!(refs.workspaces.contains("failed-uncaptured"));
     assert!(refs.workspaces.contains("live-preview-ws"));
     assert!(refs.active_workspaces.contains("live-preview-ws"));
     assert!(refs.grants.contains("grant-preview"));
