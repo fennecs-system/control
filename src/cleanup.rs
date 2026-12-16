@@ -67,13 +67,6 @@ impl Drop for StagingGuard {
     }
 }
 
-fn live_staging_snapshot() -> HashSet<PathBuf> {
-    LIVE_STAGING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSummary {
     pub deleted_chats: usize,
@@ -507,7 +500,43 @@ fn remove_entry(path: &Path, dry_run: bool) -> Option<u64> {
     Some(bytes)
 }
 
-fn prune_dir(directory: &Path, keep: impl Fn(&str, &Path) -> bool, dry_run: bool) -> (usize, u64) {
+/// Removes an abandoned `.pending-*` entry only after verifying under `LIVE_STAGING`
+/// that no live writer owns it. Every writer inserts its key into `LIVE_STAGING`
+/// *before* creating the directory and removes it *after* renaming or deleting it,
+/// so an entry already observed on disk whose key is absent under the lock cannot
+/// belong to any live writer. Detaching via same-directory rename under the lock
+/// ensures a concurrent retry on the same path can never race `remove_dir_all`.
+fn remove_pending_if_abandoned(name: &str, path: &Path, active: &HashSet<String>, dry_run: bool) -> Option<u64> {
+    let rest = name.strip_prefix(".pending-")?;
+    if active.contains(rest) {
+        return None;
+    }
+    let key = staging_key(path);
+    let detached = {
+        let live = LIVE_STAGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if live.contains(&key) {
+            return None;
+        }
+        if dry_run {
+            let meta = fs::symlink_metadata(path).ok()?;
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            return Some(dir_bytes(path));
+        }
+        let meta = fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        let parent = path.parent()?;
+        let detaching = parent.join(format!(".pruning-{rest}-{}", crate::ids::stamp()));
+        fs::rename(path, &detaching).ok()?;
+        detaching
+    };
+    remove_entry(&detached, false)
+}
+
+fn prune_dir(directory: &Path, active: &HashSet<String>, keep: impl Fn(&str) -> bool, dry_run: bool) -> (usize, u64) {
     let Ok(entries) = fs::read_dir(directory) else {
         return (0, 0);
     };
@@ -519,22 +548,19 @@ fn prune_dir(directory: &Path, keep: impl Fn(&str, &Path) -> bool, dry_run: bool
             continue;
         };
         let path = entry.path();
-        if keep(name, &path) {
-            continue;
-        }
-        if let Some(reclaimed) = remove_entry(&path, dry_run) {
+        let reclaimed = if name.starts_with(".pending-") {
+            remove_pending_if_abandoned(name, &path, active, dry_run)
+        } else if keep(name) {
+            None
+        } else {
+            remove_entry(&path, dry_run)
+        };
+        if let Some(reclaimed) = reclaimed {
             bytes = bytes.saturating_add(reclaimed);
             removed += 1;
         }
     }
     (removed, bytes)
-}
-
-fn pending_in_flight(name: &str, path: &Path, active: &HashSet<String>, live_staging: &HashSet<PathBuf>) -> bool {
-    let Some(rest) = name.strip_prefix(".pending-") else {
-        return false;
-    };
-    active.contains(rest) || live_staging.contains(&staging_key(path))
 }
 
 /// Prunes unreferenced files under the managed run/chat subdirectories of
@@ -547,25 +573,15 @@ pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> P
 }
 
 pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: bool) -> PruneReport {
-    let live_staging = live_staging_snapshot();
-    prune_disk_refs_in_with(state_dir, refs, &live_staging, dry_run)
-}
-
-fn prune_disk_refs_in_with(
-    state_dir: &Path,
-    refs: &Referenced,
-    live_staging: &HashSet<PathBuf>,
-    dry_run: bool,
-) -> PruneReport {
     let mut report = PruneReport {
         dry_run,
         ..Default::default()
     };
-    let in_flight = |name: &str, path: &Path| pending_in_flight(name, path, &refs.active_workspaces, live_staging);
 
     let (count, bytes) = prune_dir(
         &state_dir.join("runs"),
-        |name, path| in_flight(name, path) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.workspaces.contains(name),
         dry_run,
     );
     report.run_dirs_removed = count;
@@ -573,7 +589,8 @@ fn prune_disk_refs_in_with(
 
     let (count, bytes) = prune_dir(
         &state_dir.join("artifacts"),
-        |name, path| in_flight(name, path) || refs.artifacts.contains(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.artifacts.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.artifacts_removed = count;
@@ -581,7 +598,8 @@ fn prune_disk_refs_in_with(
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/checkpoints"),
-        |name, path| in_flight(name, path) || refs.checkpoints.contains(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.checkpoints.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.checkpoints_removed = count;
@@ -589,7 +607,8 @@ fn prune_disk_refs_in_with(
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/grants"),
-        |name, path| in_flight(name, path) || refs.grants.contains(name),
+        &refs.active_workspaces,
+        |name| refs.grants.contains(name),
         dry_run,
     );
     report.grants_removed = count;
@@ -597,7 +616,8 @@ fn prune_disk_refs_in_with(
 
     let (count, bytes) = prune_dir(
         &state_dir.join("recovery"),
-        |name, path| in_flight(name, path) || refs.recovery.contains(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.recovery.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.recovery_removed = count;
@@ -605,7 +625,8 @@ fn prune_disk_refs_in_with(
 
     let (count, bytes) = prune_dir(
         &state_dir.join("watches"),
-        |name, path| in_flight(name, path) || refs.watches.contains(name),
+        &refs.active_workspaces,
+        |name| refs.watches.contains(name),
         dry_run,
     );
     report.watches_removed = count;
@@ -615,7 +636,8 @@ fn prune_disk_refs_in_with(
     // (managed by archive) and shared `history/_runs.jsonl`.
     let (count, bytes) = prune_dir(
         &state_dir.join("history"),
-        |name, _| {
+        &refs.active_workspaces,
+        |name| {
             let stem = name.split('.').next().unwrap_or(name);
             name == "runs" || stem == "_runs" || refs.chats.contains(stem)
         },
