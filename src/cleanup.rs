@@ -231,13 +231,7 @@ impl Referenced {
                         refs.checkpoints.insert(project_base.clone());
                     }
                 }
-                let safely_stored = attempt.review_only
-                    || attempt.project_read_only
-                    || run.turn_access.is_some()
-                    || run.status == crate::runtime::RunStatus::Completed
-                    || attempt.project_checkpoint.is_some()
-                    || attempt.artifact.is_some()
-                    || attempt.recovery.as_ref().is_some_and(|r| r.captured);
+                let safely_stored = attempt_workspace_safely_stored(attempt, &run.status, run.turn_access.is_some());
                 if let Some(workspace_id) = &attempt.workspace_id {
                     if active {
                         refs.active_workspaces.insert(workspace_id.clone());
@@ -268,6 +262,33 @@ impl Referenced {
         }
         refs
     }
+}
+
+/// Pure decision shared by post-turn commit reclamation and `control prune`:
+/// whether a non-active attempt's raw `runs/<workspace_id>` directory is safely
+/// stored elsewhere (or read-only/restricted) and therefore disposable.
+pub(crate) fn attempt_workspace_safely_stored(
+    attempt: &crate::usage::Attempt,
+    status: &crate::runtime::RunStatus,
+    restricted_turn: bool,
+) -> bool {
+    attempt.review_only
+        || attempt.project_read_only
+        || restricted_turn
+        || attempt.turn_access.is_some()
+        || *status == crate::runtime::RunStatus::Completed
+        || attempt.project_checkpoint.is_some()
+        || attempt.artifact.is_some()
+        || attempt.recovery.as_ref().is_some_and(|r| r.captured)
+}
+
+/// Whether any retained live preview still mounts `workspace_id`.
+pub(crate) fn has_retained_preview(previews: &[crate::previews::Preview], workspace_id: Option<&str>) -> bool {
+    workspace_id.is_some_and(|id| {
+        previews
+            .iter()
+            .any(|p| p.status.is_retained() && p.attempt.workspace_id.as_deref() == Some(id))
+    })
 }
 
 /// Whether `checkpoint_id` is still referenced by any live chat head, active

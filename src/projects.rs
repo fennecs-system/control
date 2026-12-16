@@ -957,9 +957,9 @@ fn copy_tree_with(
                         if (info.permissions().mode() & 0o7777) != desired {
                             fs::set_permissions(&target, fs::Permissions::from_mode(desired))?;
                         }
-                        // CoW clones share existing extents; directory fsync plus
-                        // the final checkpoint `sync_all` (`F_FULLFSYNC`) makes the
-                        // cloned tree durable without per-file metadata flushes.
+                        if durability == Durability::Checkpoint {
+                            crate::artifacts::fsync_file(&fs::File::open(&target)?)?;
+                        }
                         continue;
                     }
                     if target.try_exists()? {
@@ -1039,9 +1039,8 @@ fn copy_tree_with(
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
         .open(source)?;
     walk(&source, destination, metadata, 0, false, durability, exclude_top_level)?;
-    // Copied entries and every directory were fsynced on the way (while APFS
-    // CoW clones share existing extents); one full flush of the drive's cache
-    // makes the checkpoint durable (`sync_all` is F_FULLFSYNC on Apple).
+    // Every entry was fsynced on the way; one full flush of the drive's cache
+    // makes them all durable (`sync_all` is F_FULLFSYNC on Apple).
     match durability {
         Durability::Checkpoint => fs::File::open(destination)?.sync_all(),
         Durability::WorkingCopy => Ok(()),
