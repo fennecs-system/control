@@ -119,3 +119,26 @@ fn restoring_legacy_disk_records_does_not_adopt_or_require_a_workspace_volume() 
         &crate::services::tmpfs(&legacy)
     ));
 }
+
+#[test]
+fn prune_previews_only_verified_orphans_and_keeps_other_volumes() {
+    use control_isolation::scripted::{Answer, Call, Scripted};
+    use std::collections::HashSet;
+
+    let engine = Scripted::new(|_: &Call| Answer::Model);
+    let service = service();
+    let workspace = Workspace::of(&service).unwrap();
+    let node = workspace.owner.node.as_str();
+    let chat = workspace.owner.chat.as_str();
+    workspace.ensure(&engine).unwrap();
+    let other = "control-service-workspace-unrelated";
+    engine.volume_create(other, &workspace.labels()).unwrap();
+    let keep = HashSet::from([chat.to_owned()]);
+    assert_eq!(remove_unused(&engine, node, &keep, None, false), (0, vec![]));
+    let empty = HashSet::new();
+    assert_eq!(remove_unused(&engine, node, &empty, None, true), (1, vec![]));
+    workspace.verify(&engine).unwrap();
+    assert_eq!(remove_unused(&engine, node, &empty, None, false), (1, vec![]));
+    assert!(engine.volume_inspect(workspace.name()).is_err());
+    assert!(engine.volume_inspect(other).is_ok());
+}
