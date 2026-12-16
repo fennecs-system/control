@@ -165,6 +165,7 @@ fn container(name: &str, node: &str, image: &str, owner: User, source: &str, com
     })
     .tmpfs(Tmpfs::new("/home/agent", Size::Mib(64)).owned(owner))
     .env("HOME", "/home/agent")
+    .ephemeral_tmp()
     .env("CARGO_TARGET_DIR", "/tmp/target")
     .bind(source, "/workspace", Access::ReadOnly)
 }

@@ -52,6 +52,7 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
         return Err(io::Error::other("Recovery identity does not match retained candidate"));
     }
     let staging = root.join(format!(".pending-{}", candidate.generation));
+    let mut guard = crate::cleanup::StagingGuard::track(staging.clone());
     // Only host-owned, never-mounted staging from this exact generation.
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
@@ -63,14 +64,15 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
     fs::write(staging.join("candidate.json"), serde_json::to_vec(&metadata)?)?;
     fs::File::open(staging.join("candidate.json"))?.sync_all()?;
     fs::File::open(&staging)?.sync_all()?;
-    fs::rename(staging, final_path)?;
+    fs::rename(&staging, final_path)?;
+    guard.disarm();
     fs::File::open(root)?.sync_all()
 }
 
 /// Stop verification and file copying run outside shared state. Failure is an
 /// explicit record, not a claim that a live workspace is an immutable snapshot.
 pub fn capture(isolation: &dyn control_isolation::Isolation, bridge: Option<(&Store, &str)>, attempt: &mut Attempt) {
-    if attempt.review_only || attempt.recovery.is_some() {
+    if attempt.review_only || attempt.turn_access.is_some() || attempt.recovery.is_some() {
         return;
     }
     let Some(cause) = attempt.termination else {

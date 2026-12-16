@@ -81,6 +81,7 @@ pub fn base(name: &str, node: &str, owner: User) -> RunSpec {
         // only the home's own mode keeps other uids out.
         .tmpfs(Tmpfs::new("/home/agent", Size::Mib(64)).private(owner))
         .env("HOME", "/home/agent")
+        .ephemeral_tmp()
         .env("CLAUDE_CONFIG_DIR", "/home/agent/.claude")
 }
 

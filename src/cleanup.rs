@@ -8,7 +8,64 @@
 use crate::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, io, path::Path};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
+
+/// Explicit in-process ownership set for live `.pending-*` staging directories
+/// (recovery captures, checkpoint publishes, and project imports).
+static LIVE_STAGING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn staging_key(path: &Path) -> PathBuf {
+    path.parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// RAII registration for a live `.pending-*` staging directory. Keeps `prune_disk`
+/// from racing an in-flight writer of any duration, and deletes the staging
+/// directory on drop unless [`Self::disarm`] is called after rename.
+pub(crate) struct StagingGuard {
+    path: PathBuf,
+    key: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl StagingGuard {
+    pub(crate) fn track(path: PathBuf) -> Self {
+        let key = staging_key(&path);
+        LIVE_STAGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone());
+        Self {
+            path,
+            key,
+            remove_on_drop: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.remove_on_drop = false;
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+        LIVE_STAGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSummary {
@@ -33,6 +90,8 @@ pub struct PruneReport {
     pub history_removed: usize,
     pub traces_removed: usize,
     pub summaries_removed: usize,
+    #[serde(default)]
+    pub service_volumes_removed: usize,
     pub bytes_reclaimed: u64,
 }
 
@@ -42,6 +101,10 @@ pub(crate) struct Referenced {
     pub runs: HashSet<String>,
     /// Attempt workspaces that must stay on disk: active runs or unpublished/unrecovered turns.
     pub workspaces: HashSet<String>,
+    /// Workspaces belonging to currently active (non-finished) runs.
+    pub active_workspaces: HashSet<String>,
+    /// Chats that still exist or still own a service record (whose volumes stay).
+    pub service_chats: HashSet<String>,
     pub artifacts: HashSet<String>,
     pub checkpoints: HashSet<String>,
     pub grants: HashSet<String>,
@@ -93,6 +156,8 @@ impl Referenced {
             chats: HashSet::new(),
             runs: HashSet::new(),
             workspaces: HashSet::new(),
+            active_workspaces: HashSet::new(),
+            service_chats: HashSet::new(),
             artifacts: HashSet::new(),
             checkpoints: HashSet::new(),
             grants: HashSet::new(),
@@ -101,6 +166,7 @@ impl Referenced {
         };
         for chat in &state.chats {
             refs.chats.insert(chat.id.clone());
+            refs.service_chats.insert(chat.id.clone());
             if let Some(workspace) = &chat.workspace {
                 refs.artifacts.insert(workspace.clone());
             }
@@ -166,15 +232,23 @@ impl Referenced {
                     }
                 }
                 let safely_stored = attempt.review_only
+                    || run.turn_access.is_some()
                     || attempt.project_checkpoint.is_some()
                     || attempt.artifact.is_some()
                     || attempt.recovery.as_ref().is_some_and(|r| r.captured);
-                if (active || !safely_stored)
-                    && let Some(workspace_id) = &attempt.workspace_id
-                {
-                    refs.workspaces.insert(workspace_id.clone());
+                if let Some(workspace_id) = &attempt.workspace_id {
+                    if active {
+                        refs.active_workspaces.insert(workspace_id.clone());
+                    }
+                    if active || !safely_stored {
+                        refs.workspaces.insert(workspace_id.clone());
+                    }
                 }
             }
+        }
+        for service in &state.services {
+            refs.service_chats
+                .insert(service.resource.owner.chat.as_str().to_owned());
         }
         for watch in &state.watches {
             refs.watches.insert(watch.id.clone());
@@ -426,7 +500,43 @@ fn remove_entry(path: &Path, dry_run: bool) -> Option<u64> {
     Some(bytes)
 }
 
-fn prune_dir(directory: &Path, keep: impl Fn(&str) -> bool, dry_run: bool) -> (usize, u64) {
+/// Removes an abandoned `.pending-*` entry only after verifying under `LIVE_STAGING`
+/// that no live writer owns it. Every writer inserts its key into `LIVE_STAGING`
+/// *before* creating the directory and removes it *after* renaming or deleting it,
+/// so an entry already observed on disk whose key is absent under the lock cannot
+/// belong to any live writer. Detaching via same-directory rename under the lock
+/// ensures a concurrent retry on the same path can never race `remove_dir_all`.
+fn remove_pending_if_abandoned(name: &str, path: &Path, active: &HashSet<String>, dry_run: bool) -> Option<u64> {
+    let rest = name.strip_prefix(".pending-")?;
+    if active.contains(rest) {
+        return None;
+    }
+    let key = staging_key(path);
+    let detached = {
+        let live = LIVE_STAGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if live.contains(&key) {
+            return None;
+        }
+        if dry_run {
+            let meta = fs::symlink_metadata(path).ok()?;
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            return Some(dir_bytes(path));
+        }
+        let meta = fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        let parent = path.parent()?;
+        let detaching = parent.join(format!(".pruning-{rest}-{}", crate::ids::stamp()));
+        fs::rename(path, &detaching).ok()?;
+        detaching
+    };
+    remove_entry(&detached, false)
+}
+
+fn prune_dir(directory: &Path, active: &HashSet<String>, keep: impl Fn(&str) -> bool, dry_run: bool) -> (usize, u64) {
     let Ok(entries) = fs::read_dir(directory) else {
         return (0, 0);
     };
@@ -437,10 +547,15 @@ fn prune_dir(directory: &Path, keep: impl Fn(&str) -> bool, dry_run: bool) -> (u
         let Some(name) = name.to_str() else {
             continue;
         };
-        if keep(name) {
-            continue;
-        }
-        if let Some(reclaimed) = remove_entry(&entry.path(), dry_run) {
+        let path = entry.path();
+        let reclaimed = if name.starts_with(".pending-") {
+            remove_pending_if_abandoned(name, &path, active, dry_run)
+        } else if keep(name) {
+            None
+        } else {
+            remove_entry(&path, dry_run)
+        };
+        if let Some(reclaimed) = reclaimed {
             bytes = bytes.saturating_add(reclaimed);
             removed += 1;
         }
@@ -462,12 +577,11 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
         dry_run,
         ..Default::default()
     };
-    // Staging `.pending-*` directories belong to live in-flight workers or folder imports.
-    let in_flight = |name: &str| name.starts_with(".pending-");
 
     let (count, bytes) = prune_dir(
         &state_dir.join("runs"),
-        |name| in_flight(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.workspaces.contains(name),
         dry_run,
     );
     report.run_dirs_removed = count;
@@ -475,7 +589,8 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("artifacts"),
-        |name| in_flight(name) || refs.artifacts.contains(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.artifacts.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.artifacts_removed = count;
@@ -483,7 +598,8 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/checkpoints"),
-        |name| in_flight(name) || refs.checkpoints.contains(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.checkpoints.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.checkpoints_removed = count;
@@ -491,7 +607,8 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/grants"),
-        |name| in_flight(name) || refs.grants.contains(name),
+        &refs.active_workspaces,
+        |name| refs.grants.contains(name),
         dry_run,
     );
     report.grants_removed = count;
@@ -499,7 +616,8 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("recovery"),
-        |name| in_flight(name) || refs.recovery.contains(name) || refs.workspaces.contains(name),
+        &refs.active_workspaces,
+        |name| refs.recovery.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.recovery_removed = count;
@@ -507,7 +625,8 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("watches"),
-        |name| in_flight(name) || refs.watches.contains(name),
+        &refs.active_workspaces,
+        |name| refs.watches.contains(name),
         dry_run,
     );
     report.watches_removed = count;
@@ -517,6 +636,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
     // (managed by archive) and shared `history/_runs.jsonl`.
     let (count, bytes) = prune_dir(
         &state_dir.join("history"),
+        &refs.active_workspaces,
         |name| {
             let stem = name.split('.').next().unwrap_or(name);
             name == "runs" || stem == "_runs" || refs.chats.contains(stem)
@@ -533,7 +653,11 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
 pub(crate) fn prune_disk_refs(refs: &Referenced, dry_run: bool) -> io::Result<PruneReport> {
     let dir = crate::config::state_directory().map_err(io::Error::other)?;
-    Ok(prune_disk_refs_in(&dir, refs, dry_run))
+    let mut report = prune_disk_refs_in(&dir, refs, dry_run);
+    if !dry_run && !cfg!(test) {
+        report.service_volumes_removed = crate::services::prune_unused_workspaces(&refs.service_chats);
+    }
+    Ok(report)
 }
 
 pub(crate) fn prune_disk(state: &State, dry_run: bool) -> io::Result<PruneReport> {

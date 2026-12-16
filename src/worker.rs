@@ -613,6 +613,7 @@ fn run_task(isolation: &dyn Isolation, spawner: &Spawner, state: Store, task: Ta
         outcome = Err((control_agent::Status::Interrupted, error.to_string()));
     }
     if !attempt.review_only
+        && attempt.turn_access.is_none()
         && let Ok(workspace) = runtime::workspace(&workspace_id)
     {
         observe_workspace_diff(
@@ -1991,7 +1992,7 @@ fn execute(
     if let Some((state, run)) = bridge {
         crate::command_jobs::quiesce(state, run, id).map_err(|e| failed(&e.to_string()))?;
     }
-    if !attempt.review_only {
+    if !attempt.review_only && attempt.turn_access.is_none() {
         let advisory = publish_workspace(attempt, &workspace, id, bridge).map_err(|e| {
             failed(&format!(
                 "{} outputs could not be published: {e} The previous checkpoint is unchanged.",

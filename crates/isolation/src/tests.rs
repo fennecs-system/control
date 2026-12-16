@@ -271,3 +271,28 @@ fn gpu_grants_render_exact_non_privileged_flags_and_reject_unsafe_inputs() {
         assert!(Docker::create_arguments(&spec).is_err());
     }
 }
+
+#[test]
+fn ephemeral_tmp_routes_temp_and_xdg_scratch_without_touching_home_or_config() {
+    let spec = RunSpec {
+        name: "tmp-check".into(),
+        image: "img".into(),
+        ..RunSpec::default()
+    }
+    .env("HOME", "/home/agent")
+    .ephemeral_tmp();
+    let args = Docker::run_arguments(&spec).unwrap();
+    for expected in [
+        "HOME=/home/agent",
+        "TMPDIR=/tmp",
+        "XDG_CACHE_HOME=/tmp/cache",
+        "XDG_STATE_HOME=/tmp/state",
+        "XDG_DATA_HOME=/tmp/data",
+    ] {
+        assert!(args.windows(2).any(|w| w == ["--env", expected]), "missing {expected}");
+    }
+    assert!(
+        !args.iter().any(|arg| arg.starts_with("XDG_CONFIG_HOME=")),
+        "XDG_CONFIG_HOME must stay unset so ADC/provider config paths stay intact"
+    );
+}

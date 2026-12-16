@@ -458,6 +458,7 @@ fn container(image: &str, name: &str, request: &Request) -> RunSpec {
         ..Tmpfs::new("/tmp", Size::Mib(scratch))
     })
     .env("HOME", "/tmp")
+    .ephemeral_tmp()
     .args(["-c", STAGE, &model, request.solver.result_file.unwrap_or("")])
     .args(command)
 }

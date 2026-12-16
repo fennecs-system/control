@@ -816,6 +816,13 @@ fn skip(name: &str, metadata: bool) -> bool {
                 | "discord.env"
                 | "auth.json"
                 | ".agents"
+                | ".control"
+                | ".nix"
+                | ".cache"
+                | ".claude"
+                | ".codex"
+                | ".gemini"
+                | ".grok"
                 | ".ssh"
                 | ".aws"
                 | ".config"
@@ -1674,6 +1681,7 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
     let grants = root.join("grants");
     fs::create_dir_all(&grants)?;
     let staging = grants.join(format!("{STAGING}{grant}"));
+    let mut staging_guard = crate::cleanup::StagingGuard::track(staging.clone());
     fs::create_dir(&staging)?;
     let mut pending = PendingGrant(Some(staging.clone()));
     compose(root, &project, &staging)?;
@@ -1707,6 +1715,7 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
                 crate::identity::authorize(&chat.actor, Action::Task).map_err(io::Error::other)?;
                 let directory = grants.join(&grant);
                 fs::rename(&staging, &directory)?;
+                staging_guard.disarm();
                 pending.0 = Some(directory);
                 fs::File::open(&grants)?.sync_all()?;
                 chat.project.as_mut().unwrap().grant = Some(grant);
