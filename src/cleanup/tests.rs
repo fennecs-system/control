@@ -458,3 +458,107 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn finished_runs_release_superseded_checkpoints_and_disposable_workspaces_while_pinning_live_previews() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    state.chats[0].project = Some(crate::projects::Project {
+        path: "/tmp/repo".into(),
+        grant: Some("grant-1".into()),
+        head: Some("cp-2".into()),
+        ..Default::default()
+    });
+
+    // Completed turn 2 advanced `project.head` from `cp-1` to `cp-2`.
+    // Its historical `project_base` (`cp-1`) must not pin `cp-1` forever.
+    crate::chat::send(&mut state, &chat, "Turn 2", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[0].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("completed-turn-2".into()),
+        project: Some("grant-1".into()),
+        project_base: Some("cp-1".into()),
+        project_parent: Some("cp-1".into()),
+        project_checkpoint: Some("cp-2".into()),
+        ..Default::default()
+    });
+
+    // Completed no-op turn with `project_checkpoint == None` releases its workspace.
+    crate::chat::send(&mut state, &chat, "No-op turn", "test").unwrap();
+    state.runtime.runs[1].status = RunStatus::Completed;
+    state.runtime.runs[1].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("completed-noop".into()),
+        project: Some("grant-1".into()),
+        ..Default::default()
+    });
+
+    // Failed read-only turn releases its workspace.
+    crate::chat::send(&mut state, &chat, "Read-only turn", "test").unwrap();
+    state.runtime.runs[2].status = RunStatus::Failed;
+    state.runtime.runs[2].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("failed-readonly".into()),
+        project: Some("grant-1".into()),
+        project_read_only: true,
+        ..Default::default()
+    });
+
+    // Failed run whose recovery capture already failed (`captured: false`, `error: Some`)
+    // releases its dead workspace and does not pin uncaptured recovery bases.
+    crate::chat::send(&mut state, &chat, "Failed capture", "test").unwrap();
+    state.runtime.runs[3].status = RunStatus::Failed;
+    state.runtime.runs[3].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("failed-uncaptured".into()),
+        project: Some("grant-1".into()),
+        recovery: Some(Box::new(crate::recovery::Candidate {
+            generation: "failed-uncaptured".into(),
+            base: Some("dead-art".into()),
+            project: Some("dead-grant".into()),
+            project_base: Some("dead-cp".into()),
+            cause: crate::attempt_control::Termination::PublicationFailed,
+            captured: false,
+            error: Some("Project entry unreadable".into()),
+            draft: None,
+        })),
+        ..Default::default()
+    });
+
+    // Completed run backing a live preview must keep its workspace pinned.
+    crate::chat::send(&mut state, &chat, "Preview turn", "test").unwrap();
+    state.runtime.runs[4].status = RunStatus::Completed;
+    let preview_attempt = crate::usage::Attempt {
+        workspace_id: Some("live-preview-ws".into()),
+        project: Some("grant-preview".into()),
+        ..Default::default()
+    };
+    state.runtime.runs[4].attempts.push(preview_attempt.clone());
+    let preview: crate::previews::Preview = serde_json::from_value(serde_json::json!({
+        "id": "prev-1",
+        "chat": chat,
+        "attempt": preview_attempt,
+        "port": 3000,
+        "command_hash": "abc",
+        "container_id": null,
+        "url": null,
+        "status": "running"
+    }))
+    .unwrap();
+    state.previews.push(preview);
+
+    let refs = Referenced::of(&state);
+    assert!(!refs.checkpoints.contains("cp-1"));
+    assert!(!checkpoint_referenced(&state, "cp-1"));
+    assert!(refs.checkpoints.contains("cp-2"));
+    assert!(checkpoint_referenced(&state, "cp-2"));
+    assert!(!refs.checkpoints.contains("dead-cp"));
+    assert!(!checkpoint_referenced(&state, "dead-cp"));
+    assert!(!refs.grants.contains("dead-grant"));
+    assert!(!refs.artifacts.contains("dead-art"));
+
+    assert!(!refs.workspaces.contains("completed-turn-2"));
+    assert!(!refs.workspaces.contains("completed-noop"));
+    assert!(!refs.workspaces.contains("failed-readonly"));
+    assert!(!refs.workspaces.contains("failed-uncaptured"));
+    assert!(refs.workspaces.contains("live-preview-ws"));
+    assert!(refs.active_workspaces.contains("live-preview-ws"));
+    assert!(refs.grants.contains("grant-preview"));
+}

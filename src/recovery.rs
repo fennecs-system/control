@@ -72,7 +72,7 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
 /// Stop verification and file copying run outside shared state. Failure is an
 /// explicit record, not a claim that a live workspace is an immutable snapshot.
 pub fn capture(isolation: &dyn control_isolation::Isolation, bridge: Option<(&Store, &str)>, attempt: &mut Attempt) {
-    if attempt.review_only || attempt.turn_access.is_some() || attempt.recovery.is_some() {
+    if attempt.review_only || attempt.project_read_only || attempt.turn_access.is_some() || attempt.recovery.is_some() {
         return;
     }
     let Some(cause) = attempt.termination else {

@@ -947,14 +947,25 @@ fn commit(
             },
         ),
     };
+    let has_live_preview = attempt.workspace_id.as_deref().is_some_and(|workspace_id| {
+        s.previews
+            .iter()
+            .any(|p| p.status.is_retained() && p.attempt.workspace_id.as_deref() == Some(workspace_id))
+    });
     let reclaim = CommitReclaim {
         workspace: !stopping
+            && !has_live_preview
             && status != RunStatus::Interrupted
             && (published_project.is_some()
                 || published.is_some()
-                || (status == RunStatus::Completed && attempt.project.is_some())
+                || status == RunStatus::Completed
                 || attempt.review_only
-                || attempt.recovery.as_ref().is_some_and(|r| r.captured)
+                || attempt.project_read_only
+                || attempt.turn_access.is_some()
+                || attempt
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|r| r.captured || r.error.is_some())
                 || (status == RunStatus::Waiting
                     && (attempt.project_checkpoint.is_some()
                         || attempt.artifact.is_some()

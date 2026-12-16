@@ -206,10 +206,10 @@ impl Referenced {
                 if let Some(project) = &attempt.project {
                     refs.grants.insert(project.clone());
                 }
-                if let Some(base) = &attempt.project_base {
-                    refs.checkpoints.insert(base.clone());
-                }
                 if active || resumable {
+                    if let Some(base) = &attempt.project_base {
+                        refs.checkpoints.insert(base.clone());
+                    }
                     if let Some(parent) = &attempt.project_parent {
                         refs.checkpoints.insert(parent.clone());
                     }
@@ -217,10 +217,10 @@ impl Referenced {
                         refs.checkpoints.insert(checkpoint.clone());
                     }
                 }
-                if let Some(recovery) = &attempt.recovery {
-                    if recovery.captured {
-                        refs.recovery.insert(recovery.generation.clone());
-                    }
+                if let Some(recovery) = &attempt.recovery
+                    && recovery.captured
+                {
+                    refs.recovery.insert(recovery.generation.clone());
                     if let Some(base) = &recovery.base {
                         refs.artifacts.insert(base.clone());
                     }
@@ -232,10 +232,15 @@ impl Referenced {
                     }
                 }
                 let safely_stored = attempt.review_only
+                    || attempt.project_read_only
                     || run.turn_access.is_some()
+                    || run.status == crate::runtime::RunStatus::Completed
                     || attempt.project_checkpoint.is_some()
                     || attempt.artifact.is_some()
-                    || attempt.recovery.as_ref().is_some_and(|r| r.captured);
+                    || attempt
+                        .recovery
+                        .as_ref()
+                        .is_some_and(|r| r.captured || r.error.is_some());
                 if let Some(workspace_id) = &attempt.workspace_id {
                     if active {
                         refs.active_workspaces.insert(workspace_id.clone());
@@ -243,6 +248,17 @@ impl Referenced {
                     if active || !safely_stored {
                         refs.workspaces.insert(workspace_id.clone());
                     }
+                }
+            }
+        }
+        for preview in state.previews.iter() {
+            if preview.status.is_retained() {
+                if let Some(workspace_id) = &preview.attempt.workspace_id {
+                    refs.active_workspaces.insert(workspace_id.clone());
+                    refs.workspaces.insert(workspace_id.clone());
+                }
+                if let Some(project) = &preview.attempt.project {
+                    refs.grants.insert(project.clone());
                 }
             }
         }
@@ -277,16 +293,20 @@ pub(crate) fn checkpoint_referenced(state: &State, checkpoint_id: &str) -> bool 
         }
         let active_or_resumable = !run.status.is_finished() || run.status.is_resumable();
         for attempt in &run.attempts {
-            if attempt.project_base.as_deref() == Some(checkpoint_id) {
-                return true;
-            }
             if active_or_resumable
-                && (attempt.project_parent.as_deref() == Some(checkpoint_id)
+                && (attempt.project_base.as_deref() == Some(checkpoint_id)
+                    || attempt.project_parent.as_deref() == Some(checkpoint_id)
                     || attempt.project_checkpoint.as_deref() == Some(checkpoint_id))
             {
                 return true;
             }
-            if attempt.recovery.as_ref().and_then(|r| r.project_base.as_deref()) == Some(checkpoint_id) {
+            if attempt
+                .recovery
+                .as_ref()
+                .filter(|r| r.captured)
+                .and_then(|r| r.project_base.as_deref())
+                == Some(checkpoint_id)
+            {
                 return true;
             }
         }
