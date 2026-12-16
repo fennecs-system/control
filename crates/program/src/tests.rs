@@ -885,18 +885,23 @@ fn live_splice_accepts_valid_subprogram_and_rejects_type_or_budget_violations_wi
     );
 
     // Drive spliced chain to completion into parent's downstream `summarizer`.
+    let file = crate::ir::FileRef {
+        artifact: "build-1".into(),
+        path: "bin/output".into(),
+    };
     let step_verify = machine.step_effects(
         Event::TurnCompleted {
             node: NodeId::from("sub_build"),
             dispatch_id: 2,
-            output: json!("bin-v1"),
+            output: json!(file),
             verdict: Verdict::Done,
         },
         Now(400),
     );
     assert!(matches!(
         step_verify.as_slice(),
-        [Effect::DispatchTurn { node, dispatch_id: 3, .. }] if node.as_str() == "sub_verify"
+        [Effect::DispatchTurn { node, dispatch_id: 3, input, .. }]
+            if node.as_str() == "sub_verify" && input == &json!({"artifact":"build-1","path":"bin/output"})
     ));
 
     let step_summary = machine.step_effects(

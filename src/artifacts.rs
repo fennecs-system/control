@@ -1,4 +1,5 @@
 //! Bounded, immutable file outputs. Publication is deterministic; content is untrusted.
+use control_program::ir::FileRef;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -57,6 +58,7 @@ pub(crate) fn valid_path(path: &str) -> bool {
             .components()
             .all(|c| matches!(c, Component::Normal(name) if name.to_str().is_some_and(|s| !excluded(s))))
 }
+#[cfg(test)]
 fn hash(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes))
 }
@@ -356,7 +358,7 @@ fn walk(
         if excluded(name) {
             continue;
         }
-        // DirEntry::file_type does not follow symlinks; neither does safe_read.
+        // DirEntry::file_type does not follow symlinks; neither does safe_open.
         let kind = entry.file_type()?;
         let relative = label(&entry.path());
         if kind.is_dir() {
@@ -390,15 +392,17 @@ fn walk(
             Ok(())
         };
         check_total(length)?;
-        let bytes =
-            safe_read(source, &relative, FILE_BYTES).map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
-        check_total(bytes.len() as u64)?;
-        *total += bytes.len() as u64;
+        let captured = safe_open(source, &relative, FILE_BYTES)
+            .and_then(|file| capture(file, length, FILE_BYTES))
+            .map_err(|e| io::Error::other(format!("{relative}: {e}")))?;
+        check_total(captured.total)?;
+        *total += captured.total;
+        let bytes = captured.kept;
         private_write(&destination.join(&relative), &bytes)?;
         manifest.files.push(Entry {
             path: relative,
-            bytes: bytes.len() as u64,
-            sha256: hash(&bytes),
+            bytes: captured.total,
+            sha256: captured.sha256,
             media_type: if std::str::from_utf8(&bytes).is_ok() && !bytes.contains(&0) {
                 TEXT
             } else {
@@ -552,12 +556,6 @@ pub fn read(manifest: &Manifest, path: &str) -> io::Result<Vec<u8>> {
     read_in(&root()?, manifest, path)
 }
 pub(crate) fn read_in(root: &Path, manifest: &Manifest, path: &str) -> io::Result<Vec<u8>> {
-    read_start_in(root, manifest, path, FILE_BYTES).map(|(bytes, _)| bytes)
-}
-/// The first `keep` bytes of a published file and whether more follow. The
-/// whole file is hashed as it streams past, so a clipped read is checked
-/// against its manifest like a full one without holding the rest.
-pub(crate) fn read_start_in(root: &Path, manifest: &Manifest, path: &str, keep: u64) -> io::Result<(Vec<u8>, bool)> {
     let entry = manifest
         .files
         .binary_search_by(|f| f.path.as_str().cmp(path))
@@ -565,18 +563,40 @@ pub(crate) fn read_start_in(root: &Path, manifest: &Manifest, path: &str, keep: 
         .map(|idx| &manifest.files[idx])
         .or_else(|| manifest.files.iter().find(|f| f.path == path))
         .ok_or_else(|| io::Error::other("Artifact not in manifest"))?;
-    read_entry_in(root, &manifest.id, entry, keep)
+    read_entry_in(root, &manifest.id, entry, FILE_BYTES).map(|(bytes, _)| bytes)
 }
 fn read_entry_in(root: &Path, id: &str, entry: &Entry, keep: u64) -> io::Result<(Vec<u8>, bool)> {
-    let mut file = safe_open(&root.join(id).join("files"), &entry.path, FILE_BYTES)?.take(FILE_BYTES + 1);
+    let file = safe_open(&root.join(id).join("files"), &entry.path, FILE_BYTES)?;
+    let captured = capture(file, entry.bytes, keep)?;
+    if captured.total != entry.bytes || captured.sha256 != entry.sha256 {
+        return Err(io::Error::other("Artifact content differs from its published manifest"));
+    }
+    Ok((captured.kept, captured.total > keep))
+}
+
+struct Capture {
+    kept: Vec<u8>,
+    total: u64,
+    sha256: String,
+}
+
+/// Consume a finite reader once. Even a clipped preview hashes through EOF.
+/// The size hint only guides allocation. The source controls blocking and cancellation.
+fn capture(source: impl Read, hint: u64, keep: u64) -> io::Result<Capture> {
+    let mut source = source.take(FILE_BYTES + 1);
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut kept = Vec::with_capacity(keep.min(entry.bytes) as usize);
+    let mut kept = Vec::with_capacity(keep.min(hint).min(FILE_BYTES) as usize);
     let mut total = 0u64;
     let mut chunk = [0u8; 16 * 1024];
     loop {
-        let read = file.read(&mut chunk)?;
-        if read == 0 {
-            break;
+        let read = match source.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if total + read as u64 > FILE_BYTES {
+            return Err(io::Error::other("Artifact exceeds the file limit"));
         }
         let chunk = &chunk[..read];
         digest.update(chunk);
@@ -584,10 +604,11 @@ fn read_entry_in(root: &Path, id: &str, entry: &Entry, keep: u64) -> io::Result<
         kept.extend_from_slice(&chunk[..room]);
         total += read as u64;
     }
-    if total != entry.bytes || hex(digest.finish()) != entry.sha256 {
-        return Err(io::Error::other("Artifact content differs from its published manifest"));
-    }
-    Ok((kept, total > keep))
+    Ok(Capture {
+        kept,
+        total,
+        sha256: hex(digest.finish()),
+    })
 }
 /// Restores published `id` into each of `destinations`, reading and verifying
 /// every file once however many copies are written.
@@ -677,10 +698,8 @@ fn ids(published: &[Published]) -> Vec<&str> {
 /// A `control.artifacts.list` (`list`) or `control.artifact.read` call,
 /// its arguments checked before locking.
 pub(crate) struct Call {
-    list: bool,
     id: String,
-    artifact: Option<String>,
-    path: Option<String>,
+    file: Option<FileRef>,
 }
 /// What a call answers from, copied out of state: the chat's published
 /// outputs. Their manifests and files are read after the lock.
@@ -699,12 +718,12 @@ impl Call {
         }
         let Args { id, artifact, path } =
             serde_json::from_value(args.clone()).map_err(|_| "Invalid artifact arguments")?;
-        Ok(Self {
-            list,
-            id,
-            artifact,
-            path,
-        })
+        let file = match (list, artifact, path) {
+            (true, None, None) => None,
+            (false, Some(artifact), Some(path)) => Some(FileRef { artifact, path }),
+            _ => return Err("Invalid artifact arguments"),
+        };
+        Ok(Self { id, file })
     }
     pub(crate) fn view(self, state: &crate::State) -> Result<Listed, &'static str> {
         published(state, &self.id).map(|ids| Listed { call: self, ids })
@@ -718,17 +737,17 @@ impl Listed {
         let Self { call, ids: outputs } = self;
         let published = outputs.check(crate::identity::authorize)?;
         let ids = ids(&published);
-        if call.list {
-            let outputs = ids
-                .iter()
-                .rev()
-                .take(16)
-                .map(|id| manifest(id))
-                .collect::<io::Result<Vec<_>>>()
-                .map_err(|_| "Published artifact unavailable or invalid")?;
-            return Ok(json!({"id":call.id,"artifacts":outputs,"earlier_omitted":ids.len().saturating_sub(16)}));
+        if let Some(file) = call.file {
+            return preview(&ids, file);
         }
-        preview(&ids, call.artifact.as_deref(), call.path.as_deref())
+        let outputs = ids
+            .iter()
+            .rev()
+            .take(16)
+            .map(|id| manifest(id))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|_| "Published artifact unavailable or invalid")?;
+        Ok(json!({"id":call.id,"artifacts":outputs,"earlier_omitted":ids.len().saturating_sub(16)}))
     }
 }
 #[cfg(test)]
@@ -736,8 +755,8 @@ pub fn tool(state: &crate::State, name: &str, args: &serde_json::Value) -> Resul
     Call::of(name == TOOLS[0], args)?.view(state)?.answer()
 }
 /// One published file's text, read from disk.
-fn preview(ids: &[&str], artifact: Option<&str>, path: Option<&str>) -> Result<serde_json::Value, &'static str> {
-    let preview = Chosen::of(ids, artifact, path)?.text(256 * 1024)?;
+fn preview(ids: &[&str], file: FileRef) -> Result<serde_json::Value, &'static str> {
+    let preview = Chosen::of(ids, file)?.text(256 * 1024)?;
     Ok(
         serde_json::json!({"artifact":preview.artifact,"path":preview.path,"text":preview.text,"truncated":preview.clipped}),
     )
@@ -746,25 +765,27 @@ fn preview(ids: &[&str], artifact: Option<&str>, path: Option<&str>) -> Result<s
 /// one, after finding the output among the chat's and the path in its
 /// manifest, so nothing reads a file a chat did not publish.
 pub(crate) struct Chosen {
-    manifest: Manifest,
-    entry: usize,
+    artifact: String,
+    entry: Entry,
 }
 impl Chosen {
-    pub(crate) fn of(ids: &[&str], artifact: Option<&str>, path: Option<&str>) -> Result<Self, &'static str> {
-        let id = artifact
-            .filter(|id| ids.contains(id))
-            .ok_or("Artifact does not belong to this chat")?;
-        let manifest = manifest(id).map_err(|_| "Artifact unavailable or invalid")?;
-        let path = path.ok_or("Select an artifact file")?;
+    pub(crate) fn of(ids: &[&str], file: FileRef) -> Result<Self, &'static str> {
+        if !ids.contains(&file.artifact.as_str()) {
+            return Err("Artifact does not belong to this chat");
+        }
+        let manifest = manifest(&file.artifact).map_err(|_| "Artifact unavailable or invalid")?;
         let entry = manifest
             .files
-            .iter()
-            .position(|entry| entry.path == path)
+            .into_iter()
+            .find(|entry| entry.path == file.path)
             .ok_or("Artifact unavailable, unsafe or changed since publication")?;
-        Ok(Self { manifest, entry })
+        Ok(Self {
+            artifact: manifest.id,
+            entry,
+        })
     }
     pub(crate) fn entry(&self) -> &Entry {
-        &self.manifest.files[self.entry]
+        &self.entry
     }
     /// The first `limit` bytes of a text file, cut back to whole characters.
     pub(crate) fn text(&self, limit: u64) -> Result<control_context::artifact_view::Preview, &'static str> {
@@ -773,7 +794,7 @@ impl Chosen {
             return Err("Binary outputs have metadata only in this version");
         }
         let (bytes, clipped) = root()
-            .and_then(|root| read_start_in(&root, &self.manifest, &entry.path, limit))
+            .and_then(|root| read_entry_in(&root, &self.artifact, entry, limit))
             .map_err(|_| "Artifact unavailable, unsafe or changed since publication")?;
         // The manifest says the whole file is UTF-8, so only a character the
         // clip cut through can be invalid.
@@ -782,7 +803,7 @@ impl Chosen {
             Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
         };
         Ok(control_context::artifact_view::Preview {
-            artifact: self.manifest.id.clone(),
+            artifact: self.artifact.clone(),
             path: entry.path.clone(),
             bytes: entry.bytes,
             text: whole.to_owned(),
@@ -791,7 +812,7 @@ impl Chosen {
     }
     /// The whole file, checked against its manifest.
     pub(crate) fn bytes(&self) -> io::Result<Vec<u8>> {
-        read(&self.manifest, &self.entry().path)
+        read_entry_in(&root()?, &self.artifact, &self.entry, FILE_BYTES).map(|(bytes, _)| bytes)
     }
 }
 fn encode(value: &str) -> String {
@@ -889,7 +910,11 @@ fn render(chat: &str, ids: &[&str], artifact: Option<&str>, file: Option<&str>) 
     html.push_str("</nav><div class='artifact-viewer'>");
     if let Some(path) = file {
         html.push_str(&format!("<h3>{}</h3>", escape(path)));
-        match preview(ids, Some(id), Some(path)) {
+        let file = FileRef {
+            artifact: id.to_owned(),
+            path: path.to_owned(),
+        };
+        match preview(ids, file) {
             Ok(value) => {
                 if value["truncated"] == true {
                     html.push_str("<p class='muted'>Preview truncated.</p>");

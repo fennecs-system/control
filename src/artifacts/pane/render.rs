@@ -122,7 +122,11 @@ impl Located {
         let published = outputs?.check(crate::identity::authorize)?;
         let within = request.within.ok_or("Artifact host unavailable")?;
         let Grant { output, file, .. } = request.grant;
-        let chosen = Chosen::of(&crate::artifacts::ids(&published), Some(&output), Some(&file))?;
+        let selected = crate::artifacts::FileRef {
+            artifact: output,
+            path: file,
+        };
+        let chosen = Chosen::of(&crate::artifacts::ids(&published), selected)?;
         let body = chosen
             .bytes()
             .map_err(|_| "Artifact unavailable, unsafe or changed since publication")?;
