@@ -126,9 +126,7 @@ pub(super) fn remove_unused(
             failures.push(format!("{name}: {error}"));
             continue;
         }
-        if !dry_run
-            && let Err(error) = isolation.volume_remove(name)
-        {
+        if !dry_run && let Err(error) = isolation.volume_remove(name) {
             failures.push(format!("{name}: {error}"));
             continue;
         }
