@@ -207,7 +207,13 @@ impl Located {
     fn answer(self) -> Result<Reply<Vec<u8>>, &'static str> {
         let Self { request, outputs } = self;
         let published = outputs?.check(crate::identity::authorize)?;
-        let chosen = || Chosen::of(&ids(&published), request.artifact.as_deref(), request.file.as_deref());
+        let chosen = |artifact: Option<String>, path: Option<String>| {
+            let file = super::FileRef {
+                artifact: artifact.ok_or("Artifact does not belong to this chat")?,
+                path: path.ok_or("Select an artifact file")?,
+            };
+            Chosen::of(&ids(&published), file)
+        };
         match request.route {
             Route::Revision => json(&serde_json::json!({"artifact":published.last().map(|output| &output.id)})),
             Route::Live => {
@@ -234,9 +240,9 @@ impl Located {
                     ..listing
                 })
             }
-            Route::Preview => json(&chosen()?.text(PREVIEW_BYTES)?),
+            Route::Preview => json(&chosen(request.artifact, request.file)?.text(PREVIEW_BYTES)?),
             Route::File => {
-                let chosen = chosen()?;
+                let chosen = chosen(request.artifact, request.file)?;
                 let format = Format::of(chosen.entry());
                 let body = chosen
                     .bytes()

@@ -293,3 +293,37 @@ fn incomplete_manifests_are_never_restored_as_complete() {
     assert!(manifest_in(&root, "test-1").is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn finite_streams_hash_through_eof_and_never_return_partial_failures() {
+    let stream = b"ab".as_slice().chain(b"c\0def".as_slice());
+    let result = capture(stream, 0, 3).unwrap();
+    assert_eq!(result.kept, b"abc");
+    assert_eq!(result.total, 7);
+    assert_eq!(result.sha256, hash(b"abc\0def"));
+
+    let exact = io::repeat(0).take(FILE_BYTES);
+    assert_eq!(capture(exact, 0, 0).unwrap().total, FILE_BYTES);
+    let mut over = io::repeat(0).take(FILE_BYTES + 2);
+    assert!(capture(&mut over, 0, 0).is_err());
+    assert_eq!(over.limit(), 1);
+
+    struct Cancelled;
+    impl Read for Cancelled {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::ConnectionAborted.into())
+        }
+    }
+    assert!(capture(b"abc".as_slice().chain(Cancelled), 3, 3).is_err());
+}
+
+#[test]
+fn file_references_are_selectors_without_authority() {
+    let value = serde_json::json!({"artifact":"output-1","path":"images/frame.png"});
+    let file: FileRef = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&file).unwrap(), value);
+    assert!(Chosen::of(&["output-2"], file).is_err());
+    let mut forged = value;
+    forged["grant"] = serde_json::json!("read");
+    assert!(serde_json::from_value::<FileRef>(forged).is_err());
+}
