@@ -489,6 +489,7 @@ fn container(job: &Job, path: &str, owner: User, scratch: Option<&str>) -> RunSp
         ..Tmpfs::new("/home/agent", Size::Mib(128)).owned(owner)
     })
     .env("HOME", "/home/agent")
+    .ephemeral_tmp()
     .env("CARGO_BUILD_JOBS", "2")
     .env(
         if job.read_only {

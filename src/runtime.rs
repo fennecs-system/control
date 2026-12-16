@@ -459,6 +459,17 @@ fn copy_source(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_source(&entry.path(), &to.join(name))?;
         }
     } else if meta.is_file() {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::ffi::OsStrExt;
+            if let (Ok(input), Some(parent), Some(name)) = (fs::File::open(from), to.parent(), to.file_name())
+                && let (Ok(dir), Ok(cname)) = (fs::File::open(parent), std::ffi::CString::new(name.as_bytes()))
+                && unsafe { libc::fclonefileat(input.as_raw_fd(), dir.as_raw_fd(), cname.as_ptr(), 0) } == 0
+            {
+                return Ok(());
+            }
+        }
         fs::copy(from, to)?;
     }
     Ok(())

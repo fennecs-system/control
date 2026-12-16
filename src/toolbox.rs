@@ -101,6 +101,7 @@ fn playground_container(name: &str, image: &str, optimized: bool) -> RunSpec {
         ..Tmpfs::new("/tmp", Size::Mib(96))
     })
     .env("HOME", "/tmp")
+    .ephemeral_tmp()
     .args(optimized.then_some("--bench"))
 }
 fn playground(spawner: &control_effect::spawn::Spawner, code: &str) -> io::Result<Value> {

@@ -8,7 +8,16 @@
 use crate::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, io, path::Path};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+/// Grace window before an unowned `.pending-*` staging directory is treated as
+/// abandoned from a crash or interrupted copy rather than an in-flight writer.
+const PENDING_GRACE: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSummary {
@@ -33,6 +42,8 @@ pub struct PruneReport {
     pub history_removed: usize,
     pub traces_removed: usize,
     pub summaries_removed: usize,
+    #[serde(default)]
+    pub service_volumes_removed: usize,
     pub bytes_reclaimed: u64,
 }
 
@@ -42,6 +53,10 @@ pub(crate) struct Referenced {
     pub runs: HashSet<String>,
     /// Attempt workspaces that must stay on disk: active runs or unpublished/unrecovered turns.
     pub workspaces: HashSet<String>,
+    /// Workspaces belonging to currently active (non-finished) runs.
+    pub active_workspaces: HashSet<String>,
+    /// Chats that still exist or still own a service record (whose volumes stay).
+    pub service_chats: HashSet<String>,
     pub artifacts: HashSet<String>,
     pub checkpoints: HashSet<String>,
     pub grants: HashSet<String>,
@@ -93,6 +108,8 @@ impl Referenced {
             chats: HashSet::new(),
             runs: HashSet::new(),
             workspaces: HashSet::new(),
+            active_workspaces: HashSet::new(),
+            service_chats: HashSet::new(),
             artifacts: HashSet::new(),
             checkpoints: HashSet::new(),
             grants: HashSet::new(),
@@ -101,6 +118,7 @@ impl Referenced {
         };
         for chat in &state.chats {
             refs.chats.insert(chat.id.clone());
+            refs.service_chats.insert(chat.id.clone());
             if let Some(workspace) = &chat.workspace {
                 refs.artifacts.insert(workspace.clone());
             }
@@ -166,15 +184,23 @@ impl Referenced {
                     }
                 }
                 let safely_stored = attempt.review_only
+                    || run.turn_access.is_some()
                     || attempt.project_checkpoint.is_some()
                     || attempt.artifact.is_some()
                     || attempt.recovery.as_ref().is_some_and(|r| r.captured);
-                if (active || !safely_stored)
-                    && let Some(workspace_id) = &attempt.workspace_id
-                {
-                    refs.workspaces.insert(workspace_id.clone());
+                if let Some(workspace_id) = &attempt.workspace_id {
+                    if active {
+                        refs.active_workspaces.insert(workspace_id.clone());
+                    }
+                    if active || !safely_stored {
+                        refs.workspaces.insert(workspace_id.clone());
+                    }
                 }
             }
+        }
+        for service in &state.services {
+            refs.service_chats
+                .insert(service.resource.owner.chat.as_str().to_owned());
         }
         for watch in &state.watches {
             refs.watches.insert(watch.id.clone());
@@ -426,7 +452,7 @@ fn remove_entry(path: &Path, dry_run: bool) -> Option<u64> {
     Some(bytes)
 }
 
-fn prune_dir(directory: &Path, keep: impl Fn(&str) -> bool, dry_run: bool) -> (usize, u64) {
+fn prune_dir(directory: &Path, keep: impl Fn(&str, &Path) -> bool, dry_run: bool) -> (usize, u64) {
     let Ok(entries) = fs::read_dir(directory) else {
         return (0, 0);
     };
@@ -437,15 +463,30 @@ fn prune_dir(directory: &Path, keep: impl Fn(&str) -> bool, dry_run: bool) -> (u
         let Some(name) = name.to_str() else {
             continue;
         };
-        if keep(name) {
+        let path = entry.path();
+        if keep(name, &path) {
             continue;
         }
-        if let Some(reclaimed) = remove_entry(&entry.path(), dry_run) {
+        if let Some(reclaimed) = remove_entry(&path, dry_run) {
             bytes = bytes.saturating_add(reclaimed);
             removed += 1;
         }
     }
     (removed, bytes)
+}
+
+fn pending_in_flight(name: &str, path: &Path, active: &HashSet<String>, stale_before: SystemTime) -> bool {
+    let Some(rest) = name.strip_prefix(".pending-") else {
+        return false;
+    };
+    if active.contains(rest) {
+        return true;
+    }
+    // Keep recently modified staging directories to avoid racing in-flight
+    // writes whose target id is not yet committed to state.
+    fs::symlink_metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified >= stale_before)
 }
 
 /// Prunes unreferenced files under the managed run/chat subdirectories of
@@ -458,16 +499,27 @@ pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> P
 }
 
 pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: bool) -> PruneReport {
+    let stale_before = SystemTime::now()
+        .checked_sub(PENDING_GRACE)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    prune_disk_refs_in_at(state_dir, refs, dry_run, stale_before)
+}
+
+pub(crate) fn prune_disk_refs_in_at(
+    state_dir: &Path,
+    refs: &Referenced,
+    dry_run: bool,
+    stale_before: SystemTime,
+) -> PruneReport {
     let mut report = PruneReport {
         dry_run,
         ..Default::default()
     };
-    // Staging `.pending-*` directories belong to live in-flight workers or folder imports.
-    let in_flight = |name: &str| name.starts_with(".pending-");
+    let in_flight = |name: &str, path: &Path| pending_in_flight(name, path, &refs.active_workspaces, stale_before);
 
     let (count, bytes) = prune_dir(
         &state_dir.join("runs"),
-        |name| in_flight(name) || refs.workspaces.contains(name),
+        |name, path| in_flight(name, path) || refs.workspaces.contains(name),
         dry_run,
     );
     report.run_dirs_removed = count;
@@ -475,7 +527,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("artifacts"),
-        |name| in_flight(name) || refs.artifacts.contains(name) || refs.workspaces.contains(name),
+        |name, path| in_flight(name, path) || refs.artifacts.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.artifacts_removed = count;
@@ -483,7 +535,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/checkpoints"),
-        |name| in_flight(name) || refs.checkpoints.contains(name) || refs.workspaces.contains(name),
+        |name, path| in_flight(name, path) || refs.checkpoints.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.checkpoints_removed = count;
@@ -491,7 +543,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("projects/grants"),
-        |name| in_flight(name) || refs.grants.contains(name),
+        |name, path| in_flight(name, path) || refs.grants.contains(name),
         dry_run,
     );
     report.grants_removed = count;
@@ -499,7 +551,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("recovery"),
-        |name| in_flight(name) || refs.recovery.contains(name) || refs.workspaces.contains(name),
+        |name, path| in_flight(name, path) || refs.recovery.contains(name) || refs.workspaces.contains(name),
         dry_run,
     );
     report.recovery_removed = count;
@@ -507,7 +559,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
     let (count, bytes) = prune_dir(
         &state_dir.join("watches"),
-        |name| in_flight(name) || refs.watches.contains(name),
+        |name, path| in_flight(name, path) || refs.watches.contains(name),
         dry_run,
     );
     report.watches_removed = count;
@@ -517,7 +569,7 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
     // (managed by archive) and shared `history/_runs.jsonl`.
     let (count, bytes) = prune_dir(
         &state_dir.join("history"),
-        |name| {
+        |name, _| {
             let stem = name.split('.').next().unwrap_or(name);
             name == "runs" || stem == "_runs" || refs.chats.contains(stem)
         },
@@ -533,7 +585,11 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 
 pub(crate) fn prune_disk_refs(refs: &Referenced, dry_run: bool) -> io::Result<PruneReport> {
     let dir = crate::config::state_directory().map_err(io::Error::other)?;
-    Ok(prune_disk_refs_in(&dir, refs, dry_run))
+    let mut report = prune_disk_refs_in(&dir, refs, dry_run);
+    if !dry_run && !cfg!(test) {
+        report.service_volumes_removed = crate::services::prune_unused_workspaces(&refs.service_chats);
+    }
+    Ok(report)
 }
 
 pub(crate) fn prune_disk(state: &State, dry_run: bool) -> io::Result<PruneReport> {

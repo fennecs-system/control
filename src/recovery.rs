@@ -57,20 +57,27 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
         fs::remove_dir_all(&staging)?;
     }
     fs::create_dir(&staging)?;
-    crate::projects::copy_tree(source, &staging.join("workspace"), true)?;
-    let mut metadata = candidate.clone();
-    metadata.captured = true;
-    fs::write(staging.join("candidate.json"), serde_json::to_vec(&metadata)?)?;
-    fs::File::open(staging.join("candidate.json"))?.sync_all()?;
-    fs::File::open(&staging)?.sync_all()?;
-    fs::rename(staging, final_path)?;
-    fs::File::open(root)?.sync_all()
+    let write = (|| -> io::Result<()> {
+        crate::projects::copy_tree(source, &staging.join("workspace"), true)?;
+        let mut metadata = candidate.clone();
+        metadata.captured = true;
+        fs::write(staging.join("candidate.json"), serde_json::to_vec(&metadata)?)?;
+        fs::File::open(staging.join("candidate.json"))?.sync_all()?;
+        fs::File::open(&staging)?.sync_all()?;
+        fs::rename(&staging, final_path)?;
+        fs::File::open(root)?.sync_all()
+    })();
+    if let Err(error) = write {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Stop verification and file copying run outside shared state. Failure is an
 /// explicit record, not a claim that a live workspace is an immutable snapshot.
 pub fn capture(isolation: &dyn control_isolation::Isolation, bridge: Option<(&Store, &str)>, attempt: &mut Attempt) {
-    if attempt.review_only || attempt.recovery.is_some() {
+    if attempt.review_only || attempt.turn_access.is_some() || attempt.recovery.is_some() {
         return;
     }
     let Some(cause) = attempt.termination else {

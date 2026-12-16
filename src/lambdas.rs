@@ -442,7 +442,8 @@ pub(crate) fn container_spec_with_http(
         mode: Some(0o1777),
         ..Tmpfs::new("/tmp", Size::Mib(tmpfs_mb(lambda.runtime)))
     })
-    .env("HOME", "/tmp");
+    .env("HOME", "/tmp")
+    .ephemeral_tmp();
 
     if let Some((req_file, res_dir, policy)) = http {
         // Kernel-enforced RLIMIT_FSIZE bounds the single writable host-mounted

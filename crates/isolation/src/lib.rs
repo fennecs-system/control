@@ -422,6 +422,15 @@ impl RunSpec {
         self.env.push((name.into(), value.into()));
         self
     }
+    /// Directs disposable temp, cache, state, and data files onto `/tmp`
+    /// (RAM-backed tmpfs) without moving `HOME` or `XDG_CONFIG_HOME`, so
+    /// provider logins and config mounts stay intact.
+    pub fn ephemeral_tmp(self) -> Self {
+        self.env("TMPDIR", "/tmp")
+            .env("XDG_CACHE_HOME", "/tmp/cache")
+            .env("XDG_STATE_HOME", "/tmp/state")
+            .env("XDG_DATA_HOME", "/tmp/data")
+    }
     pub fn label(mut self, name: &str, value: &str) -> Self {
         self.labels.push((name.into(), value.into()));
         self

@@ -12,6 +12,14 @@ pub(crate) use page::http;
 pub(crate) use page::stop;
 mod tools;
 mod workspace;
+/// Removes this node's orphaned `control-service-workspace-*` Docker volumes
+/// whose owning chats are no longer in `keep`.
+pub(crate) fn prune_unused_workspaces(keep: &std::collections::HashSet<String>) -> usize {
+    let Ok(node) = crate::config::node_id() else {
+        return 0;
+    };
+    workspace::remove_unused(crate::engine::isolation(), &node, keep, None).0
+}
 pub(crate) use commands::activity as command_activity;
 pub(crate) use commands::finished as finished_commands;
 pub(crate) use commands::{ProbeOutput, probe_target};
@@ -1002,7 +1010,8 @@ fn container(service: &Service, workspace: Option<&str>) -> RunSpec {
             .map(|limit| Size::Mib(u64::from(limit.get()))),
         ..RunSpec::default()
     }
-    .env("HOME", "/home/agent");
+    .env("HOME", "/home/agent")
+    .ephemeral_tmp();
     match workspace {
         Some(volume) => RunSpec {
             mounts: vec![Mount {

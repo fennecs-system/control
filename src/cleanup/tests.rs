@@ -401,3 +401,51 @@ fn prune_store_removes_orphaned_room_watches_even_without_deleting_chats() {
         })
         .unwrap();
 }
+
+#[test]
+fn prune_reclaims_stale_pending_staging_but_keeps_active_or_fresh_pending_and_excludes_scratch() {
+    use std::time::{Duration, SystemTime};
+    let root = crate::test_support::scratch("prune-pending");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("recovery/.pending-stale-gen")).unwrap();
+    fs::write(root.join("recovery/.pending-stale-gen/blob"), vec![b'x'; 4096]).unwrap();
+    fs::create_dir_all(root.join("recovery/.pending-active-gen")).unwrap();
+    fs::write(root.join("recovery/.pending-active-gen/blob"), vec![b'y'; 4096]).unwrap();
+
+    let mut state = State::default();
+    let active_chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &active_chat, "Active turn", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Running;
+    state.runtime.runs[0].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("active-gen".into()),
+        ..Default::default()
+    });
+
+    // A finished restricted/public workflow turn must not pin an empty run workspace.
+    let restricted_chat = crate::chat::create(&mut state);
+    crate::chat::send(&mut state, &restricted_chat, "Restricted turn", "test").unwrap();
+    state.runtime.runs[1].status = RunStatus::Completed;
+    state.runtime.runs[1].turn_access = Some(crate::programs::TurnAccess::InputsOnly);
+    state.runtime.runs[1].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("restricted-gen".into()),
+        ..Default::default()
+    });
+
+    let refs = Referenced::of(&state);
+    assert!(refs.active_workspaces.contains("active-gen"));
+    assert!(!refs.workspaces.contains("restricted-gen"));
+
+    // With a future cutoff, stale unowned `.pending-stale-gen` is reclaimed while
+    // active `.pending-active-gen` is preserved.
+    let future = SystemTime::now() + Duration::from_secs(60);
+    let report = prune_disk_refs_in_at(&root, &refs, false, future);
+    assert_eq!(report.recovery_removed, 1);
+    assert!(!root.join("recovery/.pending-stale-gen").exists());
+    assert!(root.join("recovery/.pending-active-gen").exists());
+
+    // Project copy exclusions keep disposable perf/nix/cache/provider dirs out.
+    for name in [".control", ".nix", ".cache", ".claude", ".codex", ".gemini", ".grok"] {
+        assert!(crate::projects::excluded_name(name), "{name} must be excluded");
+    }
+    let _ = fs::remove_dir_all(&root);
+}

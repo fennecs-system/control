@@ -251,6 +251,7 @@ pub fn container_spec_scoped(
     .tmpfs(Tmpfs::new("/home/agent/.codex", Size::Mib(64)).owned(owner))
     .bind(workspace, "/workspace", Access::ReadWrite)
     .env("HOME", "/home/agent")
+    .ephemeral_tmp()
     .env("CODEX_HOME", "/home/agent/.codex");
     let spec = match &auth.relay {
         // A placeholder, not a secret: worthless off the relay.
