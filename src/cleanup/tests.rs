@@ -123,7 +123,7 @@ fn prune_disk_removes_unreferenced_runs_artifacts_and_checkpoints_without_touchi
     fs::write(root.join("context-traces/contexts.jsonl"), b"traces").unwrap();
     fs::write(root.join("summaries/sum-1.json"), b"summary").unwrap();
     fs::create_dir_all(root.join("projects/checkpoints/.pending-1")).unwrap();
-    let _in_flight_checkpoint = StagingGuard::track(root.join("projects/checkpoints/.pending-1"));
+    let _in_flight_checkpoint = StagingGuard::track(root.join("projects/checkpoints/.pending-1")).unwrap();
     fs::write(root.join("projects/checkpoints/.pending-1/partial.ex"), b"tmp").unwrap();
     fs::write(root.join("state.json"), b"{\"documents\":[]}").unwrap();
     fs::write(root.join("secrets.key"), b"key").unwrap();
@@ -412,7 +412,14 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
     fs::create_dir_all(root.join("recovery/.pending-active-gen")).unwrap();
     fs::write(root.join("recovery/.pending-active-gen/blob"), vec![b'y'; 4096]).unwrap();
     fs::create_dir_all(root.join("projects/grants/.pending-live-import")).unwrap();
-    let live_import = StagingGuard::track(root.join("projects/grants/.pending-live-import"));
+    let artifacts = root.join("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let staging = artifacts.join(".pending-output");
+    let writer = StagingGuard::create(&staging).unwrap();
+    fs::write(staging.join("partial"), b"data").unwrap();
+    assert!(crate::artifacts::publish_in(&artifacts, &root.join("source"), "output").is_err());
+    assert!(staging.join("partial").exists());
+    let live_import = StagingGuard::track(root.join("projects/grants/.pending-live-import")).unwrap();
     fs::write(root.join("projects/grants/.pending-live-import/blob"), vec![b'z'; 4096]).unwrap();
 
     let mut state = State::default();
@@ -441,7 +448,12 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
     // Abandoned `.pending-abandoned-gen` is reclaimed immediately while both
     // active-run `.pending-active-gen` and explicitly guarded `.pending-live-import`
     // remain untouched regardless of duration.
+    assert_eq!(prune_disk_refs_in(&root, &refs, true).artifacts_removed, 0);
     let report = prune_disk_refs_in(&root, &refs, false);
+    assert_eq!(report.artifacts_removed, 0);
+    assert!(staging.join("partial").exists());
+    drop(writer);
+    assert!(!staging.exists());
     assert_eq!(report.recovery_removed, 1);
     assert_eq!(report.grants_removed, 0);
     assert!(!root.join("recovery/.pending-abandoned-gen").exists());

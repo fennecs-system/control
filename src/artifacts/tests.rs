@@ -209,7 +209,7 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
     assert!(error.contains("project.txt") && error.contains("incomplete workspace checkpoint"));
     assert!(error.contains(&format!("Outputs are retained in {}.", workspace.display())));
     assert!(!outputs.join("oversized").exists());
-    assert!(!outputs.join("oversized.staging").exists());
+    assert!(!outputs.join(".pending-oversized").exists());
     assert_eq!(
         fs::metadata(workspace.join("project.txt")).unwrap().len(),
         FILE_BYTES + 1
@@ -221,7 +221,7 @@ fn incomplete_turn_never_replaces_the_restorable_project_checkpoint() {
     let error = publish_in(&outputs, &workspace, "too-many").err().unwrap().to_string();
     assert!(error.contains(&format!("{FILE_COUNT}-file limit")));
     assert!(!outputs.join("too-many").exists());
-    assert!(!outputs.join("too-many.staging").exists());
+    assert!(!outputs.join(".pending-too-many").exists());
     let next = root.join("next-turn");
     restore_in(&outputs, "before", &[&next]).unwrap();
     assert_eq!(fs::read(next.join("project.txt")).unwrap(), b"original project data");

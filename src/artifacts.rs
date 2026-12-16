@@ -421,22 +421,17 @@ pub(crate) fn publish_from(root: &Path, source: &Path, directory: &Path, id: &st
     if !crate::chat::valid_id(id) {
         return Err(io::Error::other("Invalid artifact ID"));
     }
-    let staging = root.join(format!("{id}.staging"));
+    let staging = root.join(format!(".pending-{id}"));
     fs::create_dir_all(root)?;
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(&staging)?;
-    let published = build_manifest(source, directory, &staging, id).and_then(|manifest| {
-        if root.join(id).try_exists()? {
-            return Err(io::Error::other("Artifact ID already published"));
-        }
-        fs::rename(&staging, root.join(id))?;
-        fs::File::open(root)?.sync_all()?;
-        Ok(manifest)
-    });
-    if published.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+    let mut guard = crate::cleanup::StagingGuard::create(&staging)?;
+    let manifest = build_manifest(source, directory, &staging, id)?;
+    if root.join(id).try_exists()? {
+        return Err(io::Error::other("Artifact ID already published"));
     }
-    published
+    fs::rename(&staging, root.join(id))?;
+    guard.disarm();
+    fs::File::open(root)?.sync_all()?;
+    Ok(manifest)
 }
 fn build_manifest(source: &Path, directory: &Path, staging: &Path, id: &str) -> io::Result<Manifest> {
     let mut manifest = Manifest {
