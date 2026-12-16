@@ -153,6 +153,22 @@ fn dead_bots_are_listed_newest_first_with_why_they_stopped() {
     let ephemeral = grave(&mut state, "One-shot worker", "cancelled", false, 8_000, None);
     state.chats.iter_mut().find(|c| c.id == ephemeral).unwrap().lifecycle = crate::chat::SessionLifecycle::Ephemeral;
     assert!(!ids(&dead(&state, "")).contains(&ephemeral));
+    // Persistent subagents inside the disclosure stay bounded to PAGE rows.
+    let mut many = State::default();
+    for i in 0..(PAGE + 5) {
+        grave(
+            &mut many,
+            &format!("Subagent {i}"),
+            "cancelled",
+            false,
+            20_000 + i as u64,
+            None,
+        );
+    }
+    let bounded = render(&many, &Query::default());
+    assert_eq!(bounded.matches("<li class='grave'").count(), PAGE);
+    assert!(bounded.contains(&format!("Subagents · {} suspended subagents", PAGE + 5)));
+    assert!(bounded.contains("5 older in History ↗"));
     // Stopping a live bot moves it to the graveyard at once.
     crate::bots::stop_all(&mut state, std::slice::from_ref(&live));
     assert_eq!(dead(&state, "")[0].chat.id, live);

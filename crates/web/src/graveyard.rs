@@ -43,7 +43,9 @@ pub struct Stones {
 pub struct Yard {
     pub total: usize,
     pub stones: Stones,
-    /// Persistent child subagents folded into a disclosure beneath top-level bots.
+    /// Total persistent child subagents matching the query.
+    pub subagents_total: usize,
+    /// Bounded first page of persistent child subagents folded beneath top-level bots.
     pub subagents: Vec<Stone>,
 }
 
@@ -168,12 +170,17 @@ impl Yard {
         let subagents = if self.subagents.is_empty() {
             String::new()
         } else {
-            let count = self.subagents.len();
+            let count = self.subagents_total.max(self.subagents.len());
             let noun = if count == 1 { "subagent" } else { "subagents" };
             let open = if search.is_empty() { "" } else { " open" };
-            let mut items = String::with_capacity(count * 420);
+            let mut items = String::with_capacity(self.subagents.len() * 420 + 160);
             for stone in &self.subagents {
                 items.push_str(&row(stone));
+            }
+            if let Some(remaining) = count.checked_sub(self.subagents.len()).filter(|&n| n > 0) {
+                items.push_str(&format!(
+                    "<li class='graveyard-more'><a href='/bots/history'>{remaining} older in History ↗</a></li>"
+                ));
             }
             format!(
                 "<details class='graveyard-subagents'{open}><summary>Subagents · {count} suspended {noun}</summary><ol class='graveyard-grid'>{items}</ol></details>"

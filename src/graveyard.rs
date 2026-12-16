@@ -263,7 +263,8 @@ impl Yard {
         Self(view::Yard {
             total: bots.len(),
             stones: Stones::of(&bots, query).0,
-            subagents: subagents.iter().map(Stones::stone).collect(),
+            subagents_total: subagents.len(),
+            subagents: subagents.iter().take(PAGE).map(Stones::stone).collect(),
         })
     }
     pub fn render(&self) -> String {
