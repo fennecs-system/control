@@ -16,7 +16,7 @@ use std::{
 };
 
 /// Explicit in-process ownership set for live `.pending-*` staging directories
-/// (recovery captures, checkpoint publishes, and project imports).
+/// (artifacts, recovery captures, checkpoint publishes, and project imports).
 static LIVE_STAGING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn staging_key(path: &Path) -> PathBuf {
@@ -37,17 +37,31 @@ pub(crate) struct StagingGuard {
 }
 
 impl StagingGuard {
-    pub(crate) fn track(path: PathBuf) -> Self {
+    pub(crate) fn track(path: PathBuf) -> io::Result<Self> {
         let key = staging_key(&path);
-        LIVE_STAGING
+        if !LIVE_STAGING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone());
-        Self {
+            .insert(key.clone())
+        {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Staging path in use"));
+        }
+        Ok(Self {
             path,
             key,
             remove_on_drop: true,
+        })
+    }
+
+    /// An unsuccessful create must not remove someone else's directory.
+    pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut guard = Self::track(path.to_owned())?;
+        if let Err(error) = fs::DirBuilder::new().mode(0o700).create(path) {
+            guard.disarm();
+            return Err(error);
         }
+        Ok(guard)
     }
 
     pub(crate) fn disarm(&mut self) {
@@ -492,9 +506,9 @@ fn remove_entry(path: &Path, dry_run: bool) -> Option<u64> {
     let bytes = dir_bytes(path);
     if !dry_run {
         if meta.is_dir() {
-            let _ = fs::remove_dir_all(path);
+            fs::remove_dir_all(path).ok()?;
         } else {
-            let _ = fs::remove_file(path);
+            fs::remove_file(path).ok()?;
         }
     }
     Some(bytes)
@@ -518,11 +532,8 @@ fn remove_pending_if_abandoned(name: &str, path: &Path, active: &HashSet<String>
             return None;
         }
         if dry_run {
-            let meta = fs::symlink_metadata(path).ok()?;
-            if meta.file_type().is_symlink() {
-                return None;
-            }
-            return Some(dir_bytes(path));
+            drop(live);
+            return remove_entry(path, true);
         }
         let meta = fs::symlink_metadata(path).ok()?;
         if meta.file_type().is_symlink() {

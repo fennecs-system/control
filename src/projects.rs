@@ -1681,9 +1681,8 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
     let grants = root.join("grants");
     fs::create_dir_all(&grants)?;
     let staging = grants.join(format!("{STAGING}{grant}"));
-    let mut staging_guard = crate::cleanup::StagingGuard::track(staging.clone());
-    fs::create_dir(&staging)?;
-    let mut pending = PendingGrant(Some(staging.clone()));
+    let mut staging_guard = crate::cleanup::StagingGuard::create(&staging)?;
+    let mut pending = PendingGrant(None);
     compose(root, &project, &staging)?;
     // Where a slow copy keeps an import running: tests hold it here, before the
     // state lock, to observe the chat while the copy is still in progress.

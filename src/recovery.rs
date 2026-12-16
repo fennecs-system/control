@@ -52,7 +52,7 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
         return Err(io::Error::other("Recovery identity does not match retained candidate"));
     }
     let staging = root.join(format!(".pending-{}", candidate.generation));
-    let mut guard = crate::cleanup::StagingGuard::track(staging.clone());
+    let mut guard = crate::cleanup::StagingGuard::track(staging.clone())?;
     // Only host-owned, never-mounted staging from this exact generation.
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
