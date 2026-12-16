@@ -288,11 +288,16 @@ pub(crate) fn attempt_workspace_safely_stored(
     status: &crate::runtime::RunStatus,
     restricted_turn: bool,
 ) -> bool {
+    let completed_attempt = attempt.recovery.is_none()
+        && (attempt.status == crate::usage::AttemptStatus::Completed
+            || (*status == crate::runtime::RunStatus::Completed
+                && attempt.status == crate::usage::AttemptStatus::Unset
+                && attempt.termination.is_none()));
     attempt.review_only
         || attempt.project_read_only
         || restricted_turn
         || attempt.turn_access.is_some()
-        || (*status == crate::runtime::RunStatus::Completed && attempt.recovery.is_none())
+        || completed_attempt
         || attempt.project_checkpoint.is_some()
         || attempt.artifact.is_some()
         || attempt.recovery.as_ref().is_some_and(|r| r.captured)

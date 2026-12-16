@@ -578,6 +578,24 @@ fn finished_runs_release_superseded_checkpoints_and_disposable_workspaces_while_
     // A later successful attempt must not discard an earlier failed recovery.
     state.runtime.runs[3].status = RunStatus::Completed;
     assert!(Referenced::of(&state).workspaces.contains("failed-uncaptured"));
+
+    // An earlier interrupted/failed attempt without recovery must stay retained even
+    // after a later retry completes the run (per-attempt durability check).
+    state.runtime.runs[3].attempts.clear();
+    state.runtime.runs[3].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("earlier-interrupted-attempt".into()),
+        status: crate::usage::AttemptStatus::Interrupted,
+        termination: Some(crate::attempt_control::Termination::TimedOut),
+        ..Default::default()
+    });
+    state.runtime.runs[3].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("retry-completed-attempt".into()),
+        status: crate::usage::AttemptStatus::Completed,
+        ..Default::default()
+    });
+    let refs_after_retry = Referenced::of(&state);
+    assert!(refs_after_retry.workspaces.contains("earlier-interrupted-attempt"));
+    assert!(!refs_after_retry.workspaces.contains("retry-completed-attempt"));
 }
 
 #[test]
