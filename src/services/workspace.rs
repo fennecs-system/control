@@ -122,14 +122,17 @@ pub(super) fn remove_unused(
         if workspace.name() != name {
             continue;
         }
-        let result =
-            workspace
-                .verify(isolation)
-                .and_then(|()| if dry_run { Ok(()) } else { isolation.volume_remove(name) });
-        match result {
-            Ok(_) => removed += 1,
-            Err(error) => failures.push(format!("{name}: {error}")),
+        if let Err(error) = workspace.verify(isolation) {
+            failures.push(format!("{name}: {error}"));
+            continue;
         }
+        if !dry_run
+            && let Err(error) = isolation.volume_remove(name)
+        {
+            failures.push(format!("{name}: {error}"));
+            continue;
+        }
+        removed += 1;
     }
     (removed, failures)
 }
