@@ -11,13 +11,68 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     fs, io,
-    path::Path,
-    time::{Duration, SystemTime},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
-/// Grace window before an unowned `.pending-*` staging directory is treated as
-/// abandoned from a crash or interrupted copy rather than an in-flight writer.
-const PENDING_GRACE: Duration = Duration::from_secs(600);
+/// Explicit in-process ownership set for live `.pending-*` staging directories
+/// (recovery captures, checkpoint publishes, and project imports).
+static LIVE_STAGING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn staging_key(path: &Path) -> PathBuf {
+    path.parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// RAII registration for a live `.pending-*` staging directory. Keeps `prune_disk`
+/// from racing an in-flight writer of any duration, and deletes the staging
+/// directory on drop unless [`Self::disarm`] is called after rename.
+pub(crate) struct StagingGuard {
+    path: PathBuf,
+    key: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl StagingGuard {
+    pub(crate) fn track(path: PathBuf) -> Self {
+        let key = staging_key(&path);
+        LIVE_STAGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone());
+        Self {
+            path,
+            key,
+            remove_on_drop: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.remove_on_drop = false;
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+        LIVE_STAGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+fn live_staging_snapshot() -> HashSet<PathBuf> {
+    LIVE_STAGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSummary {
@@ -475,18 +530,11 @@ fn prune_dir(directory: &Path, keep: impl Fn(&str, &Path) -> bool, dry_run: bool
     (removed, bytes)
 }
 
-fn pending_in_flight(name: &str, path: &Path, active: &HashSet<String>, stale_before: SystemTime) -> bool {
+fn pending_in_flight(name: &str, path: &Path, active: &HashSet<String>, live_staging: &HashSet<PathBuf>) -> bool {
     let Some(rest) = name.strip_prefix(".pending-") else {
         return false;
     };
-    if active.contains(rest) {
-        return true;
-    }
-    // Keep recently modified staging directories to avoid racing in-flight
-    // writes whose target id is not yet committed to state.
-    fs::symlink_metadata(path)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|modified| modified >= stale_before)
+    active.contains(rest) || live_staging.contains(&staging_key(path))
 }
 
 /// Prunes unreferenced files under the managed run/chat subdirectories of
@@ -499,23 +547,21 @@ pub(crate) fn prune_disk_in(state_dir: &Path, state: &State, dry_run: bool) -> P
 }
 
 pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: bool) -> PruneReport {
-    let stale_before = SystemTime::now()
-        .checked_sub(PENDING_GRACE)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    prune_disk_refs_in_at(state_dir, refs, dry_run, stale_before)
+    let live_staging = live_staging_snapshot();
+    prune_disk_refs_in_with(state_dir, refs, &live_staging, dry_run)
 }
 
-pub(crate) fn prune_disk_refs_in_at(
+fn prune_disk_refs_in_with(
     state_dir: &Path,
     refs: &Referenced,
+    live_staging: &HashSet<PathBuf>,
     dry_run: bool,
-    stale_before: SystemTime,
 ) -> PruneReport {
     let mut report = PruneReport {
         dry_run,
         ..Default::default()
     };
-    let in_flight = |name: &str, path: &Path| pending_in_flight(name, path, &refs.active_workspaces, stale_before);
+    let in_flight = |name: &str, path: &Path| pending_in_flight(name, path, &refs.active_workspaces, live_staging);
 
     let (count, bytes) = prune_dir(
         &state_dir.join("runs"),

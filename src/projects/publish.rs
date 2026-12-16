@@ -136,6 +136,7 @@ pub(crate) fn apply_in(
     if checkpoint.exists() {
         return Err(io::Error::other("Project checkpoint already exists"));
     }
+    let mut guard = crate::cleanup::StagingGuard::track(staging.clone());
     if attempt.project_read_only_mounts.is_empty() {
         super::copy_tree(workspace, &staging, true)?;
     } else {
@@ -157,7 +158,8 @@ pub(crate) fn apply_in(
         }
         fs::File::open(&staging)?.sync_all()?;
     }
-    fs::rename(staging, &checkpoint)?;
+    fs::rename(&staging, &checkpoint)?;
+    guard.disarm();
     fs::File::open(&directory)?.sync_all()?;
     attempt.project_checkpoint = Some(id.into());
     let publication = match preview_plan {

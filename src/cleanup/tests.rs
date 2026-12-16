@@ -123,6 +123,7 @@ fn prune_disk_removes_unreferenced_runs_artifacts_and_checkpoints_without_touchi
     fs::write(root.join("context-traces/contexts.jsonl"), b"traces").unwrap();
     fs::write(root.join("summaries/sum-1.json"), b"summary").unwrap();
     fs::create_dir_all(root.join("projects/checkpoints/.pending-1")).unwrap();
+    let _in_flight_checkpoint = StagingGuard::track(root.join("projects/checkpoints/.pending-1"));
     fs::write(root.join("projects/checkpoints/.pending-1/partial.ex"), b"tmp").unwrap();
     fs::write(root.join("state.json"), b"{\"documents\":[]}").unwrap();
     fs::write(root.join("secrets.key"), b"key").unwrap();
@@ -403,14 +404,16 @@ fn prune_store_removes_orphaned_room_watches_even_without_deleting_chats() {
 }
 
 #[test]
-fn prune_reclaims_stale_pending_staging_but_keeps_active_or_fresh_pending_and_excludes_scratch() {
-    use std::time::{Duration, SystemTime};
+fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_and_excludes_scratch() {
     let root = crate::test_support::scratch("prune-pending");
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("recovery/.pending-stale-gen")).unwrap();
-    fs::write(root.join("recovery/.pending-stale-gen/blob"), vec![b'x'; 4096]).unwrap();
+    fs::create_dir_all(root.join("recovery/.pending-abandoned-gen")).unwrap();
+    fs::write(root.join("recovery/.pending-abandoned-gen/blob"), vec![b'x'; 4096]).unwrap();
     fs::create_dir_all(root.join("recovery/.pending-active-gen")).unwrap();
     fs::write(root.join("recovery/.pending-active-gen/blob"), vec![b'y'; 4096]).unwrap();
+    fs::create_dir_all(root.join("projects/grants/.pending-live-import")).unwrap();
+    let live_import = StagingGuard::track(root.join("projects/grants/.pending-live-import"));
+    fs::write(root.join("projects/grants/.pending-live-import/blob"), vec![b'z'; 4096]).unwrap();
 
     let mut state = State::default();
     let active_chat = crate::chat::create(&mut state);
@@ -435,13 +438,19 @@ fn prune_reclaims_stale_pending_staging_but_keeps_active_or_fresh_pending_and_ex
     assert!(refs.active_workspaces.contains("active-gen"));
     assert!(!refs.workspaces.contains("restricted-gen"));
 
-    // With a future cutoff, stale unowned `.pending-stale-gen` is reclaimed while
-    // active `.pending-active-gen` is preserved.
-    let future = SystemTime::now() + Duration::from_secs(60);
-    let report = prune_disk_refs_in_at(&root, &refs, false, future);
+    // Abandoned `.pending-abandoned-gen` is reclaimed immediately while both
+    // active-run `.pending-active-gen` and explicitly guarded `.pending-live-import`
+    // remain untouched regardless of duration.
+    let report = prune_disk_refs_in(&root, &refs, false);
     assert_eq!(report.recovery_removed, 1);
-    assert!(!root.join("recovery/.pending-stale-gen").exists());
+    assert_eq!(report.grants_removed, 0);
+    assert!(!root.join("recovery/.pending-abandoned-gen").exists());
     assert!(root.join("recovery/.pending-active-gen").exists());
+    assert!(root.join("projects/grants/.pending-live-import/blob").exists());
+
+    // Dropping an undisarmed StagingGuard cleans up its staging directory.
+    drop(live_import);
+    assert!(!root.join("projects/grants/.pending-live-import").exists());
 
     // Project copy exclusions keep disposable perf/nix/cache/provider dirs out.
     for name in [".control", ".nix", ".cache", ".claude", ".codex", ".gemini", ".grok"] {
