@@ -1620,6 +1620,7 @@ mod tests {
         let mut state = State::default();
         state.chats.push(
             crate::application::conversations::Session {
+                lifecycle: Default::default(),
                 id: "chat-1".into(),
                 actor: crate::identity::Actor::LocalOperator,
                 title: "Test".into(),

@@ -40,6 +40,7 @@ pub(super) fn input(n: usize) -> Input {
         role: None,
         persona: None,
         lenses: None,
+        ephemeral: false,
     }
 }
 #[test]
@@ -783,4 +784,16 @@ fn an_agent_on_a_subscription_cannot_spawn_onto_an_api_key_account_the_operator_
             .all(|run| run.target.account.as_str() == "metered"),
         "same-account spawns stay on the key"
     );
+}
+
+#[test]
+fn ephemeral_spawn_marks_children_ephemeral_while_default_stays_persistent() {
+    let (mut state, id) = active();
+    request(&mut state, &id, "parent-attempt", "persist", input(1), |_| Ok(())).unwrap();
+    assert!(!state.chats.last().unwrap().is_ephemeral());
+
+    let mut ephemeral_task = input(1);
+    ephemeral_task.ephemeral = true;
+    request(&mut state, &id, "parent-attempt", "oneshot", ephemeral_task, |_| Ok(())).unwrap();
+    assert!(state.chats.last().unwrap().is_ephemeral());
 }

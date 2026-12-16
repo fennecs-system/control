@@ -16,7 +16,7 @@ use std::{
 };
 
 /// Explicit in-process ownership set for live `.pending-*` staging directories
-/// (recovery captures, checkpoint publishes, and project imports).
+/// (artifacts, recovery captures, checkpoint publishes, and project imports).
 static LIVE_STAGING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn staging_key(path: &Path) -> PathBuf {
@@ -37,17 +37,31 @@ pub(crate) struct StagingGuard {
 }
 
 impl StagingGuard {
-    pub(crate) fn track(path: PathBuf) -> Self {
+    pub(crate) fn track(path: PathBuf) -> io::Result<Self> {
         let key = staging_key(&path);
-        LIVE_STAGING
+        if !LIVE_STAGING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone());
-        Self {
+            .insert(key.clone())
+        {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Staging path in use"));
+        }
+        Ok(Self {
             path,
             key,
             remove_on_drop: true,
+        })
+    }
+
+    /// An unsuccessful create must not remove someone else's directory.
+    pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut guard = Self::track(path.to_owned())?;
+        if let Err(error) = fs::DirBuilder::new().mode(0o700).create(path) {
+            guard.disarm();
+            return Err(error);
         }
+        Ok(guard)
     }
 
     pub(crate) fn disarm(&mut self) {
@@ -92,6 +106,8 @@ pub struct PruneReport {
     pub summaries_removed: usize,
     #[serde(default)]
     pub service_volumes_removed: usize,
+    #[serde(default)]
+    pub service_volume_errors: usize,
     pub bytes_reclaimed: u64,
 }
 
@@ -206,10 +222,10 @@ impl Referenced {
                 if let Some(project) = &attempt.project {
                     refs.grants.insert(project.clone());
                 }
-                if let Some(base) = &attempt.project_base {
-                    refs.checkpoints.insert(base.clone());
-                }
                 if active || resumable {
+                    if let Some(base) = &attempt.project_base {
+                        refs.checkpoints.insert(base.clone());
+                    }
                     if let Some(parent) = &attempt.project_parent {
                         refs.checkpoints.insert(parent.clone());
                     }
@@ -217,10 +233,10 @@ impl Referenced {
                         refs.checkpoints.insert(checkpoint.clone());
                     }
                 }
-                if let Some(recovery) = &attempt.recovery {
-                    if recovery.captured {
-                        refs.recovery.insert(recovery.generation.clone());
-                    }
+                if let Some(recovery) = &attempt.recovery
+                    && recovery.captured
+                {
+                    refs.recovery.insert(recovery.generation.clone());
                     if let Some(base) = &recovery.base {
                         refs.artifacts.insert(base.clone());
                     }
@@ -231,11 +247,7 @@ impl Referenced {
                         refs.checkpoints.insert(project_base.clone());
                     }
                 }
-                let safely_stored = attempt.review_only
-                    || run.turn_access.is_some()
-                    || attempt.project_checkpoint.is_some()
-                    || attempt.artifact.is_some()
-                    || attempt.recovery.as_ref().is_some_and(|r| r.captured);
+                let safely_stored = attempt_workspace_safely_stored(attempt, &run.status, run.turn_access.is_some());
                 if let Some(workspace_id) = &attempt.workspace_id {
                     if active {
                         refs.active_workspaces.insert(workspace_id.clone());
@@ -243,6 +255,17 @@ impl Referenced {
                     if active || !safely_stored {
                         refs.workspaces.insert(workspace_id.clone());
                     }
+                }
+            }
+        }
+        for preview in state.previews.iter() {
+            if preview.status.is_retained() {
+                if let Some(workspace_id) = &preview.attempt.workspace_id {
+                    refs.active_workspaces.insert(workspace_id.clone());
+                    refs.workspaces.insert(workspace_id.clone());
+                }
+                if let Some(project) = &preview.attempt.project {
+                    refs.grants.insert(project.clone());
                 }
             }
         }
@@ -255,6 +278,38 @@ impl Referenced {
         }
         refs
     }
+}
+
+/// Pure decision shared by post-turn commit reclamation and `control prune`:
+/// whether a non-active attempt's raw `runs/<workspace_id>` directory is safely
+/// stored elsewhere (or read-only/restricted) and therefore disposable.
+pub(crate) fn attempt_workspace_safely_stored(
+    attempt: &crate::usage::Attempt,
+    status: &crate::runtime::RunStatus,
+    restricted_turn: bool,
+) -> bool {
+    let completed_attempt = attempt.recovery.is_none()
+        && (attempt.status == crate::usage::AttemptStatus::Completed
+            || (*status == crate::runtime::RunStatus::Completed
+                && attempt.status == crate::usage::AttemptStatus::Unset
+                && attempt.termination.is_none()));
+    attempt.review_only
+        || attempt.project_read_only
+        || restricted_turn
+        || attempt.turn_access.is_some()
+        || completed_attempt
+        || attempt.project_checkpoint.is_some()
+        || attempt.artifact.is_some()
+        || attempt.recovery.as_ref().is_some_and(|r| r.captured)
+}
+
+/// Whether any retained live preview still mounts `workspace_id`.
+pub(crate) fn has_retained_preview(previews: &[crate::previews::Preview], workspace_id: Option<&str>) -> bool {
+    workspace_id.is_some_and(|id| {
+        previews
+            .iter()
+            .any(|p| p.status.is_retained() && p.attempt.workspace_id.as_deref() == Some(id))
+    })
 }
 
 /// Whether `checkpoint_id` is still referenced by any live chat head, active
@@ -277,16 +332,20 @@ pub(crate) fn checkpoint_referenced(state: &State, checkpoint_id: &str) -> bool 
         }
         let active_or_resumable = !run.status.is_finished() || run.status.is_resumable();
         for attempt in &run.attempts {
-            if attempt.project_base.as_deref() == Some(checkpoint_id) {
-                return true;
-            }
             if active_or_resumable
-                && (attempt.project_parent.as_deref() == Some(checkpoint_id)
+                && (attempt.project_base.as_deref() == Some(checkpoint_id)
+                    || attempt.project_parent.as_deref() == Some(checkpoint_id)
                     || attempt.project_checkpoint.as_deref() == Some(checkpoint_id))
             {
                 return true;
             }
-            if attempt.recovery.as_ref().and_then(|r| r.project_base.as_deref()) == Some(checkpoint_id) {
+            if attempt
+                .recovery
+                .as_ref()
+                .filter(|r| r.captured)
+                .and_then(|r| r.project_base.as_deref())
+                == Some(checkpoint_id)
+            {
                 return true;
             }
         }
@@ -416,45 +475,100 @@ pub(crate) fn delete_chat(state: &mut State, id: &str, include_children: bool) -
     Ok(remove_chats(state, &targets, false))
 }
 
-/// Deletes every chat team that has no active turns or live services, plus any
-/// finished orphan runs. Knowledge graph, DNA, personas, packages, and settings
-/// remain completely intact.
-pub(crate) fn delete_finished_chats(state: &mut State) -> DeleteSummary {
-    let mut busy_roots: HashSet<String> = HashSet::new();
-    let lineage = crate::chat::Lineage::of(&state.chats);
+/// Default pruning removes one-shot chats. Explicit chat deletion removes
+/// whole idle teams. Both paths preserve live work and undelivered results.
+pub(crate) fn prune_chats(state: &mut State, delete_teams: bool) -> DeleteSummary {
+    if !delete_teams && !state.chats.iter().any(|chat| chat.is_ephemeral()) {
+        return DeleteSummary::default();
+    }
+    let mut protected: HashSet<String> = HashSet::new();
+    let parents: std::collections::HashMap<&str, Option<&str>> = state
+        .chats
+        .iter()
+        .map(|chat| (chat.id.as_str(), chat.parent_chat.as_deref()))
+        .collect();
+    let protect_ancestors = |id: &str, protected: &mut HashSet<String>| {
+        let mut cur = Some(id);
+        for _ in 0..64 {
+            let Some(chat) = cur else {
+                break;
+            };
+            if !protected.insert(chat.to_owned()) {
+                break;
+            }
+            cur = parents.get(chat).copied().flatten();
+        }
+    };
+    for chat in state.chats.iter() {
+        if (!delete_teams && !chat.is_ephemeral())
+            || crate::bots::defined(state, &chat.id)
+            || chat.scheduled_task.is_some()
+            || chat.project.as_ref().is_some_and(|p| p.pending)
+        {
+            protect_ancestors(&chat.id, &mut protected);
+        }
+    }
     for run in state.runtime.runs.iter() {
-        if run.status.is_active()
+        let needs_recovery = !delete_teams
+            && run.attempts.iter().any(|attempt| {
+                attempt.workspace_id.is_some()
+                    && !attempt_workspace_safely_stored(attempt, &run.status, run.turn_access.is_some())
+            });
+        if (run.status.is_active() || needs_recovery)
             && let Some(chat) = run.chat_id.as_deref()
         {
-            busy_roots.insert(lineage.team_root(chat).to_owned());
+            protect_ancestors(chat, &mut protected);
+        }
+        for batch in &run.spawns {
+            if run.status.is_active() || batch.retains_results(state) {
+                if let Some(chat) = run.chat_id.as_deref() {
+                    protect_ancestors(chat, &mut protected);
+                }
+                for id in &batch.children {
+                    if let Some(chat) = state.runtime.runs.get(id).and_then(|child| child.chat_id.as_deref()) {
+                        protect_ancestors(chat, &mut protected);
+                    }
+                }
+            }
         }
     }
     for service in state.services.iter() {
         if service.resource.phase.reserves_capacity() {
-            busy_roots.insert(lineage.team_root(service.resource.owner.chat.as_str()).to_owned());
-        }
-    }
-    // Preserve armed/sleeping bots, scheduled tasks, live watches, and pending folder imports.
-    for chat in state.chats.iter() {
-        if crate::bots::defined(state, &chat.id)
-            || chat.scheduled_task.is_some()
-            || chat.project.as_ref().is_some_and(|p| p.pending)
-        {
-            busy_roots.insert(lineage.team_root(&chat.id).to_owned());
+            protect_ancestors(service.resource.owner.chat.as_str(), &mut protected);
         }
     }
     for watch in state.watches.iter() {
         if watch.active() {
-            busy_roots.insert(lineage.team_root(&watch.chat).to_owned());
+            protect_ancestors(&watch.chat, &mut protected);
         }
     }
+    for preview in state.previews.iter() {
+        if preview.status.is_retained() {
+            protect_ancestors(&preview.chat, &mut protected);
+        }
+    }
+    for record in state.programs.records.values() {
+        for turn in record.active_turns.values() {
+            protect_ancestors(&turn.chat_id, &mut protected);
+        }
+    }
+    let lineage = crate::chat::Lineage::of(&state.chats);
     let removable: HashSet<String> = state
         .chats
         .iter()
-        .filter(|chat| !busy_roots.contains(lineage.team_root(&chat.id)))
+        .filter(|chat| {
+            if delete_teams {
+                !protected.contains(lineage.team_root(&chat.id))
+            } else {
+                chat.is_ephemeral() && !protected.contains(&chat.id)
+            }
+        })
         .map(|chat| chat.id.clone())
         .collect();
-    let summary = remove_chats(state, &removable, true);
+    if !delete_teams && removable.is_empty() {
+        return DeleteSummary::default();
+    }
+    let summary = remove_chats(state, &removable, delete_teams);
     crate::rooms::prune_stale_watches(state);
     summary
 }
@@ -492,9 +606,9 @@ fn remove_entry(path: &Path, dry_run: bool) -> Option<u64> {
     let bytes = dir_bytes(path);
     if !dry_run {
         if meta.is_dir() {
-            let _ = fs::remove_dir_all(path);
+            fs::remove_dir_all(path).ok()?;
         } else {
-            let _ = fs::remove_file(path);
+            fs::remove_file(path).ok()?;
         }
     }
     Some(bytes)
@@ -518,11 +632,8 @@ fn remove_pending_if_abandoned(name: &str, path: &Path, active: &HashSet<String>
             return None;
         }
         if dry_run {
-            let meta = fs::symlink_metadata(path).ok()?;
-            if meta.file_type().is_symlink() {
-                return None;
-            }
-            return Some(dir_bytes(path));
+            drop(live);
+            return remove_entry(path, true);
         }
         let meta = fs::symlink_metadata(path).ok()?;
         if meta.file_type().is_symlink() {
@@ -654,8 +765,9 @@ pub(crate) fn prune_disk_refs_in(state_dir: &Path, refs: &Referenced, dry_run: b
 pub(crate) fn prune_disk_refs(refs: &Referenced, dry_run: bool) -> io::Result<PruneReport> {
     let dir = crate::config::state_directory().map_err(io::Error::other)?;
     let mut report = prune_disk_refs_in(&dir, refs, dry_run);
-    if !dry_run && !cfg!(test) {
-        report.service_volumes_removed = crate::services::prune_unused_workspaces(&refs.service_chats);
+    if !cfg!(test) {
+        (report.service_volumes_removed, report.service_volume_errors) =
+            crate::services::prune_unused_workspaces(&refs.service_chats, dry_run);
     }
     Ok(report)
 }
@@ -721,12 +833,9 @@ pub(crate) fn prune_tool(
         serde_json::from_value(arguments.clone())
             .map_err(|_| "Expected optional delete_finished_chats and dry_run booleans.")?
     };
-    let mut deleted = DeleteSummary::default();
     if input.dry_run {
-        if input.delete_finished_chats {
-            let mut preview = state.clone();
-            deleted = delete_finished_chats(&mut preview);
-        }
+        let mut preview = state.clone();
+        let deleted = prune_chats(&mut preview, input.delete_finished_chats);
         let report = PruneReport {
             dry_run: true,
             deleted_chats: deleted.deleted_chats,
@@ -736,9 +845,7 @@ pub(crate) fn prune_tool(
         return Ok(serde_json::to_value(report).expect("prune report serializes"));
     }
     let snapshot = state.clone();
-    if input.delete_finished_chats {
-        deleted = delete_finished_chats(state);
-    }
+    let deleted = prune_chats(state, input.delete_finished_chats);
     let pruned_watches = crate::rooms::prune_stale_watches(state);
     if (deleted.deleted_chats > 0 || deleted.deleted_runs > 0 || pruned_watches > 0) && save(state).is_err() {
         *state = snapshot;
@@ -878,11 +985,7 @@ fn prune_store_with(
             .commit_with(
                 |state, _| {
                     let snapshot = state.clone();
-                    let deleted = if input.delete_finished_chats {
-                        delete_finished_chats(state)
-                    } else {
-                        DeleteSummary::default()
-                    };
+                    let deleted = prune_chats(state, input.delete_finished_chats);
                     let pruned_watches = crate::rooms::prune_stale_watches(state);
                     if deleted.deleted_chats == 0 && deleted.deleted_runs == 0 && pruned_watches == 0 {
                         *state = snapshot;
@@ -911,11 +1014,7 @@ fn prune_store_with(
             crate::store::Commit::Refused(Refusal::NeedsArchiveReset, _) => store
                 .write(|state| {
                     let snapshot = state.clone();
-                    let deleted = if input.delete_finished_chats {
-                        delete_finished_chats(state)
-                    } else {
-                        DeleteSummary::default()
-                    };
+                    let deleted = prune_chats(state, input.delete_finished_chats);
                     crate::rooms::prune_stale_watches(state);
                     let saved = if deleted.deleted_archived_runs > 0 {
                         crate::storage::compact_reset_archive(state)
@@ -933,14 +1032,11 @@ fn prune_store_with(
                 return Err("Could not save pruned state to disk.");
             }
         }
-    } else if input.delete_finished_chats {
+    } else {
         let mut preview = store.read(Clone::clone).map_err(|_| "State unavailable")?;
-        let deleted = delete_finished_chats(&mut preview);
+        let deleted = prune_chats(&mut preview, input.delete_finished_chats);
         let refs = Referenced::of(&preview);
         (deleted, refs)
-    } else {
-        let refs = store.read(Referenced::of).map_err(|_| "State unavailable")?;
-        (DeleteSummary::default(), refs)
     };
     let mut report = if cfg!(test) {
         PruneReport {
@@ -976,7 +1072,7 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
             "--dry-run" => dry_run = true,
             "--help" | "-h" => {
                 println!(
-                    "control prune [--delete-chats] [--dry-run]\nReclaims unreferenced runs, artifacts, project checkpoints, recovery snapshots, watches, and history files. Preserves knowledge notes/graph, lenses, personas, packages, settings, credentials, and Docker images."
+                    "control prune [--delete-chats] [--dry-run]\nRemoves finished unreferenced one-shot chats and reclaims orphaned runs, artifacts, project checkpoints, recovery snapshots, watches, service volumes, and history files. Use --delete-chats to include idle persistent teams. Preserves knowledge notes/graph, lenses, personas, packages, settings, credentials, and Docker images."
                 );
                 return Ok(());
             }
@@ -1000,31 +1096,16 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
     // Offline fallback when server is stopped (acquires exclusive state.lock).
     let _lock = crate::storage::lock()?;
     let mut state = crate::storage::load()?;
-    let deleted = if dry_run {
-        if delete_finished {
-            let mut preview = state.clone();
-            let d = delete_finished_chats(&mut preview);
-            let mut report = prune_disk(&preview, true)?;
-            report.deleted_chats = d.deleted_chats;
-            report.deleted_runs = d.deleted_runs;
-            println!("{}", serde_json::to_string_pretty(&report).map_err(io::Error::other)?);
-            return Ok(());
-        }
-        DeleteSummary::default()
-    } else {
-        let d = if delete_finished {
-            delete_finished_chats(&mut state)
-        } else {
-            DeleteSummary::default()
-        };
+    // This state was loaded solely for this command. A dry run never saves it.
+    let deleted = prune_chats(&mut state, delete_finished);
+    if !dry_run {
         let pruned_watches = crate::rooms::prune_stale_watches(&mut state);
-        if d.deleted_archived_runs > 0 {
+        if deleted.deleted_archived_runs > 0 {
             crate::storage::compact_reset_archive(&mut state)?;
-        } else if d.deleted_chats > 0 || d.deleted_runs > 0 || pruned_watches > 0 {
+        } else if deleted.deleted_chats > 0 || deleted.deleted_runs > 0 || pruned_watches > 0 {
             crate::storage::save(&mut state)?;
         }
-        d
-    };
+    }
     let mut report = prune_disk(&state, dry_run)?;
     report.deleted_chats = deleted.deleted_chats;
     report.deleted_runs = deleted.deleted_runs;

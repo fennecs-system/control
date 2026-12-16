@@ -21,7 +21,7 @@ use activity::{agent_activity, command_html};
 pub(crate) use lineage::Lineage;
 pub use transcript::{Transcript, transcript};
 
-pub use crate::application::conversations::{Message, Session};
+pub use crate::application::conversations::{Message, Session, SessionLifecycle};
 pub fn selected_lenses(session: &Session) -> Vec<String> {
     session
         .lenses
@@ -497,6 +497,7 @@ pub fn create(state: &mut State) -> String {
     let activity_order = next_activity(state);
     state.chats.push(
         Session {
+            lifecycle: SessionLifecycle::Persistent,
             document_previews: Vec::new(),
             model: None,
             continuity: None,
@@ -539,6 +540,7 @@ pub fn receive(state: &mut State, id: &str, incoming: &discord::Incoming, tx: Tx
     if !state.chats.iter().any(|s| s.id == id) {
         state.chats.push(
             Session {
+                lifecycle: SessionLifecycle::Persistent,
                 document_previews: Vec::new(),
                 model: None,
                 continuity: None,
@@ -839,6 +841,13 @@ pub(crate) fn send_queued(
         return Err("A folder is still importing into this chat. Send again once it opens.".into());
     }
     let effects = send_command(state, id, text, source, tx)?;
+    if source != crate::programs::PROGRAM_TURN_SOURCE
+        && !text.trim().starts_with('/')
+        && let Some(chat) = state.chats.iter_mut().find(|chat| chat.id == id)
+        && chat.is_ephemeral()
+    {
+        chat.lifecycle = SessionLifecycle::Persistent;
+    }
     touch(state, id);
     Ok(effects)
 }

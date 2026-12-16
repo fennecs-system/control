@@ -953,10 +953,10 @@ fn copy_tree_with(
                     // APFS copy-on-write keeps project turns cheap without sharing
                     // writable inodes or following source paths a second time.
                     if unsafe { libc::fclonefileat(input.as_raw_fd(), dir_fd.as_raw_fd(), name.as_ptr(), 0) } == 0 {
-                        fs::set_permissions(
-                            &target,
-                            fs::Permissions::from_mode(0o600 | (info.permissions().mode() & 0o111)),
-                        )?;
+                        let desired = 0o600 | (info.permissions().mode() & 0o111);
+                        if (info.permissions().mode() & 0o7777) != desired {
+                            fs::set_permissions(&target, fs::Permissions::from_mode(desired))?;
+                        }
                         if durability == Durability::Checkpoint {
                             crate::artifacts::fsync_file(&fs::File::open(&target)?)?;
                         }
@@ -1681,9 +1681,8 @@ fn import_in(root: &Path, shared: &Store, id: &str, request: &str, project: Proj
     let grants = root.join("grants");
     fs::create_dir_all(&grants)?;
     let staging = grants.join(format!("{STAGING}{grant}"));
-    let mut staging_guard = crate::cleanup::StagingGuard::track(staging.clone());
-    fs::create_dir(&staging)?;
-    let mut pending = PendingGrant(Some(staging.clone()));
+    let mut staging_guard = crate::cleanup::StagingGuard::create(&staging)?;
+    let mut pending = PendingGrant(None);
     compose(root, &project, &staging)?;
     // Where a slow copy keeps an import running: tests hold it here, before the
     // state lock, to observe the chat while the copy is still in progress.

@@ -79,7 +79,7 @@ fn delete_finished_chats_keeps_active_teams_and_knowledge_intact() {
     crate::chat::send(&mut state, &done, "Old finished work", "test").unwrap();
     state.runtime.runs[1].status = RunStatus::Completed;
 
-    let summary = delete_finished_chats(&mut state);
+    let summary = prune_chats(&mut state, true);
     assert_eq!(summary.deleted_chats, 1);
     assert_eq!(summary.deleted_runs, 1);
     assert_eq!(state.chats.len(), 1);
@@ -123,7 +123,7 @@ fn prune_disk_removes_unreferenced_runs_artifacts_and_checkpoints_without_touchi
     fs::write(root.join("context-traces/contexts.jsonl"), b"traces").unwrap();
     fs::write(root.join("summaries/sum-1.json"), b"summary").unwrap();
     fs::create_dir_all(root.join("projects/checkpoints/.pending-1")).unwrap();
-    let _in_flight_checkpoint = StagingGuard::track(root.join("projects/checkpoints/.pending-1"));
+    let _in_flight_checkpoint = StagingGuard::track(root.join("projects/checkpoints/.pending-1")).unwrap();
     fs::write(root.join("projects/checkpoints/.pending-1/partial.ex"), b"tmp").unwrap();
     fs::write(root.join("state.json"), b"{\"documents\":[]}").unwrap();
     fs::write(root.join("secrets.key"), b"key").unwrap();
@@ -214,7 +214,7 @@ fn delete_finished_chats_preserves_pending_imports_and_append_only_room_posts() 
         .into(),
     );
 
-    let summary = delete_finished_chats(&mut state);
+    let summary = prune_chats(&mut state, true);
     assert_eq!(summary.deleted_chats, 1);
     assert_eq!(state.chats.len(), 1);
     assert_eq!(
@@ -412,7 +412,14 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
     fs::create_dir_all(root.join("recovery/.pending-active-gen")).unwrap();
     fs::write(root.join("recovery/.pending-active-gen/blob"), vec![b'y'; 4096]).unwrap();
     fs::create_dir_all(root.join("projects/grants/.pending-live-import")).unwrap();
-    let live_import = StagingGuard::track(root.join("projects/grants/.pending-live-import"));
+    let artifacts = root.join("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let staging = artifacts.join(".pending-output");
+    let writer = StagingGuard::create(&staging).unwrap();
+    fs::write(staging.join("partial"), b"data").unwrap();
+    assert!(crate::artifacts::publish_in(&artifacts, &root.join("source"), "output").is_err());
+    assert!(staging.join("partial").exists());
+    let live_import = StagingGuard::track(root.join("projects/grants/.pending-live-import")).unwrap();
     fs::write(root.join("projects/grants/.pending-live-import/blob"), vec![b'z'; 4096]).unwrap();
 
     let mut state = State::default();
@@ -441,7 +448,12 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
     // Abandoned `.pending-abandoned-gen` is reclaimed immediately while both
     // active-run `.pending-active-gen` and explicitly guarded `.pending-live-import`
     // remain untouched regardless of duration.
+    assert_eq!(prune_disk_refs_in(&root, &refs, true).artifacts_removed, 0);
     let report = prune_disk_refs_in(&root, &refs, false);
+    assert_eq!(report.artifacts_removed, 0);
+    assert!(staging.join("partial").exists());
+    drop(writer);
+    assert!(!staging.exists());
     assert_eq!(report.recovery_removed, 1);
     assert_eq!(report.grants_removed, 0);
     assert!(!root.join("recovery/.pending-abandoned-gen").exists());
@@ -457,4 +469,199 @@ fn prune_reclaims_abandoned_pending_staging_but_keeps_tracked_or_active_pending_
         assert!(crate::projects::excluded_name(name), "{name} must be excluded");
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn finished_runs_release_superseded_checkpoints_and_disposable_workspaces_while_pinning_live_previews() {
+    let mut state = State::default();
+    let chat = crate::chat::create(&mut state);
+    state.chats[0].project = Some(crate::projects::Project {
+        path: "/tmp/repo".into(),
+        grant: Some("grant-1".into()),
+        head: Some("cp-2".into()),
+        ..Default::default()
+    });
+
+    // Completed turn 2 advanced `project.head` from `cp-1` to `cp-2`.
+    // Its historical `project_base` (`cp-1`) must not pin `cp-1` forever.
+    crate::chat::send(&mut state, &chat, "Turn 2", "test").unwrap();
+    state.runtime.runs[0].status = RunStatus::Completed;
+    state.runtime.runs[0].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("completed-turn-2".into()),
+        project: Some("grant-1".into()),
+        project_base: Some("cp-1".into()),
+        project_parent: Some("cp-1".into()),
+        project_checkpoint: Some("cp-2".into()),
+        ..Default::default()
+    });
+
+    // Completed no-op turn with `project_checkpoint == None` releases its workspace.
+    crate::chat::send(&mut state, &chat, "No-op turn", "test").unwrap();
+    state.runtime.runs[1].status = RunStatus::Completed;
+    state.runtime.runs[1].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("completed-noop".into()),
+        project: Some("grant-1".into()),
+        ..Default::default()
+    });
+
+    // Failed read-only turn releases its workspace.
+    crate::chat::send(&mut state, &chat, "Read-only turn", "test").unwrap();
+    state.runtime.runs[2].status = RunStatus::Failed;
+    state.runtime.runs[2].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("failed-readonly".into()),
+        project: Some("grant-1".into()),
+        project_read_only: true,
+        ..Default::default()
+    });
+
+    // Failed run whose recovery capture failed (`captured: false`, `error: Some`)
+    // retains its raw workspace so unique edits are never silently discarded, while
+    // not pinning uncaptured recovery bases.
+    crate::chat::send(&mut state, &chat, "Failed capture", "test").unwrap();
+    state.runtime.runs[3].status = RunStatus::Failed;
+    state.runtime.runs[3].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("failed-uncaptured".into()),
+        project: Some("grant-1".into()),
+        recovery: Some(Box::new(crate::recovery::Candidate {
+            generation: "failed-uncaptured".into(),
+            base: Some("dead-art".into()),
+            project: Some("dead-grant".into()),
+            project_base: Some("dead-cp".into()),
+            cause: crate::attempt_control::Termination::PublicationFailed,
+            captured: false,
+            error: Some("Project entry unreadable".into()),
+            draft: None,
+        })),
+        ..Default::default()
+    });
+
+    // Completed run backing a live preview must keep its workspace pinned.
+    crate::chat::send(&mut state, &chat, "Preview turn", "test").unwrap();
+    state.runtime.runs[4].status = RunStatus::Completed;
+    let preview_attempt = crate::usage::Attempt {
+        workspace_id: Some("live-preview-ws".into()),
+        project: Some("grant-preview".into()),
+        ..Default::default()
+    };
+    state.runtime.runs[4].attempts.push(preview_attempt.clone());
+    let preview: crate::previews::Preview = serde_json::from_value(serde_json::json!({
+        "id": "prev-1",
+        "chat": chat,
+        "attempt": preview_attempt,
+        "port": 3000,
+        "command_hash": "abc",
+        "container_id": null,
+        "url": null,
+        "status": "running"
+    }))
+    .unwrap();
+    state.previews.push(preview);
+
+    let refs = Referenced::of(&state);
+    assert!(!refs.checkpoints.contains("cp-1"));
+    assert!(!checkpoint_referenced(&state, "cp-1"));
+    assert!(refs.checkpoints.contains("cp-2"));
+    assert!(checkpoint_referenced(&state, "cp-2"));
+    assert!(!refs.checkpoints.contains("dead-cp"));
+    assert!(!checkpoint_referenced(&state, "dead-cp"));
+    assert!(!refs.grants.contains("dead-grant"));
+    assert!(!refs.artifacts.contains("dead-art"));
+
+    assert!(!refs.workspaces.contains("completed-turn-2"));
+    assert!(!refs.workspaces.contains("completed-noop"));
+    assert!(!refs.workspaces.contains("failed-readonly"));
+    assert!(refs.workspaces.contains("failed-uncaptured"));
+    assert!(refs.workspaces.contains("live-preview-ws"));
+    assert!(refs.active_workspaces.contains("live-preview-ws"));
+    assert!(refs.grants.contains("grant-preview"));
+
+    // A later successful attempt must not discard an earlier failed recovery.
+    state.runtime.runs[3].status = RunStatus::Completed;
+    assert!(Referenced::of(&state).workspaces.contains("failed-uncaptured"));
+
+    // An earlier interrupted/failed attempt without recovery must stay retained even
+    // after a later retry completes the run (per-attempt durability check).
+    state.runtime.runs[3].attempts.clear();
+    state.runtime.runs[3].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("earlier-interrupted-attempt".into()),
+        status: crate::usage::AttemptStatus::Interrupted,
+        termination: Some(crate::attempt_control::Termination::TimedOut),
+        ..Default::default()
+    });
+    state.runtime.runs[3].attempts.push(crate::usage::Attempt {
+        workspace_id: Some("retry-completed-attempt".into()),
+        status: crate::usage::AttemptStatus::Completed,
+        ..Default::default()
+    });
+    let refs_after_retry = Referenced::of(&state);
+    assert!(refs_after_retry.workspaces.contains("earlier-interrupted-attempt"));
+    assert!(!refs_after_retry.workspaces.contains("retry-completed-attempt"));
+}
+
+#[test]
+fn prune_reaps_finished_ephemeral_subagents_while_preserving_active_and_persistent_chats() {
+    use crate::store::scripted::{Disk, quick, stage};
+    use control_journal::writer::Writer;
+
+    let mut state = State::default();
+    let root = crate::chat::create(&mut state);
+    let done_ephemeral = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    }
+    state
+        .runtime
+        .enqueue("One-shot fetch".into(), crate::runtime::RunKind::Spawned, "test");
+    {
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(done_ephemeral.clone());
+        run.status = RunStatus::Cancelled;
+    }
+
+    let live_ephemeral = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    }
+    state
+        .runtime
+        .enqueue("Active fetch".into(), crate::runtime::RunKind::Spawned, "test");
+    {
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(live_ephemeral.clone());
+        run.status = RunStatus::Running;
+    }
+
+    // Operator sending a follow-up to an ephemeral subagent promotes it to Persistent.
+    let promoted = crate::chat::create(&mut state);
+    state.chats.last_mut().unwrap().lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    crate::chat::send(&mut state, &promoted, "Continue investigating", "web").unwrap();
+    state.runtime.runs.last_mut().unwrap().status = RunStatus::Completed;
+    assert!(
+        !state.chats.iter().find(|c| c.id == promoted).unwrap().is_ephemeral(),
+        "Operator follow-up must promote ephemeral subagent to persistent"
+    );
+
+    let store = crate::store::Store::new(state);
+    let writer = Writer::new(&crate::test_support::threads(), Disk::default(), quick);
+    let result = prune_store_with(
+        &store,
+        &json!({"delete_finished_chats": false, "dry_run": false}),
+        stage(&writer),
+    )
+    .unwrap();
+    assert_eq!(result["deleted_chats"], 1);
+    assert_eq!(result["deleted_runs"], 1);
+    store
+        .read(|state| {
+            let ids: Vec<&str> = state.chats.iter().map(|c| c.id.as_str()).collect();
+            assert!(ids.contains(&root.as_str()));
+            assert!(ids.contains(&live_ephemeral.as_str()));
+            assert!(ids.contains(&promoted.as_str()));
+            assert!(!ids.contains(&done_ephemeral.as_str()));
+        })
+        .unwrap();
 }

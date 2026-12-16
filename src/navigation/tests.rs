@@ -961,3 +961,72 @@ fn sidebar_attention_dot_ignores_informational_auto_approval_notices() {
         "Informational auto-approval notices must not light up dm-attention-dot: {html}"
     );
 }
+
+#[test]
+fn sidebar_hides_inactive_ephemeral_subagents_and_keeps_idle_children_collapsed_when_viewing_parent() {
+    let mut state = crate::State::default();
+    let root = crate::chat::create(&mut state);
+    state.chats[0].name = Some("HN Bot".into());
+
+    // Persistent idle child stays reachable under root, collapsed when viewing root.
+    let persistent_child = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.name = Some("Persistent worker".into());
+    }
+
+    // Finished ephemeral subagent is hidden from sidebar unless active/running/attention.
+    let finished_ephemeral = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.name = Some("Done fetcher".into());
+        chat.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    }
+
+    // Running ephemeral subagent stays visible and expands its parent while active.
+    let live_ephemeral = crate::chat::create(&mut state);
+    {
+        let chat = state.chats.last_mut().unwrap();
+        chat.parent_chat = Some(root.clone());
+        chat.name = Some("Live fetcher".into());
+        chat.lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    }
+    crate::chat::send(&mut state, &live_ephemeral, "Fetch article", "test").unwrap();
+    // `send` promotes operator messages; re-mark ephemeral as a spawned/program turn would.
+    state
+        .chats
+        .iter_mut()
+        .find(|c| c.id == live_ephemeral)
+        .unwrap()
+        .lifecycle = crate::chat::SessionLifecycle::Ephemeral;
+    state.runtime.runs[0].status = crate::runtime::RunStatus::Running;
+
+    let while_running = super::SidebarDms::of(&state, &root).render();
+    assert!(while_running.contains(&format!("href='/dm/{live_ephemeral}'")));
+    assert!(!while_running.contains(&format!("href='/dm/{finished_ephemeral}'")));
+    assert!(while_running.contains(&format!("data-sidebar-branch='{root}' open")));
+
+    // Once the live ephemeral subagent finishes, both ephemeral subagents drop out of the sidebar,
+    // and viewing the parent keeps its remaining idle persistent child collapsed.
+    state.runtime.runs[0].status = crate::runtime::RunStatus::Completed;
+    let viewing_parent = super::SidebarDms::of(&state, &root).render();
+    assert!(!viewing_parent.contains(&format!("href='/dm/{live_ephemeral}'")));
+    assert!(!viewing_parent.contains(&format!("href='/dm/{finished_ephemeral}'")));
+    assert!(viewing_parent.contains(&format!("href='/dm/{persistent_child}'")));
+    assert!(
+        viewing_parent.contains(&format!(
+            "<details class='sidebar-dm-branch' data-sidebar-branch='{root}'>"
+        )),
+        "Viewing parent DM must not auto-expand idle children: {viewing_parent}"
+    );
+    // Directly viewing a finished ephemeral subagent still keeps its link and title resolvable.
+    let viewing_ephemeral = super::SidebarDms::of(&state, &finished_ephemeral);
+    assert_eq!(viewing_ephemeral.title(&finished_ephemeral), Some("Done fetcher"));
+    assert!(
+        viewing_ephemeral
+            .render()
+            .contains(&format!("href='/dm/{finished_ephemeral}'"))
+    );
+}

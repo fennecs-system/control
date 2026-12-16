@@ -112,8 +112,10 @@ pub fn dead<'a>(state: &'a State, search: &str) -> Vec<Grave<'a>> {
         .filter_map(|(chat, callsign)| {
             let bot = bots.contains(chat.id.as_str());
             let run = latest.get(chat.id.as_str()).copied();
-            // An agent chat that never ran has nothing to remember.
-            if !(bot || (chat.parent_chat.is_some() && run.is_some()))
+            // Ephemeral one-shot subagents do not enter the suspended bots yard,
+            // and an agent chat that never ran has nothing to remember.
+            if chat.is_ephemeral()
+                || !(bot || (chat.parent_chat.is_some() && run.is_some()))
                 || crate::bots::defined(state, &chat.id)
                 || run.is_some_and(|(_, run)| run.status.is_active())
             {
@@ -220,20 +222,20 @@ impl Stones {
             }),
         }
     }
+    fn stone(grave: &Grave<'_>) -> view::Stone {
+        view::Stone {
+            id: grave.chat.id.clone(),
+            name: grave.name.clone().into_owned(),
+            objective: clip(&grave.chat.title, 120),
+            bot: grave.bot,
+            reason: grave.reason.label(),
+            stopped: grave.stopped,
+        }
+    }
     fn after(graves: &[Grave<'_>], after: Option<usize>, search: &str) -> Self {
         let (rows, next) = page(graves, after);
         Self(view::Stones {
-            rows: rows
-                .iter()
-                .map(|grave| view::Stone {
-                    id: grave.chat.id.clone(),
-                    name: grave.name.clone().into_owned(),
-                    objective: clip(&grave.chat.title, 120),
-                    bot: grave.bot,
-                    reason: grave.reason.label(),
-                    stopped: grave.stopped,
-                })
-                .collect(),
+            rows: rows.iter().map(Self::stone).collect(),
             next: next.map_or(view::Next::End, |(id, remaining)| view::Next::More {
                 cursor: id.to_owned(),
                 remaining,
@@ -257,10 +259,12 @@ pub fn render(state: &State, query: &Query) -> String {
 pub struct Yard(view::Yard);
 impl Yard {
     pub fn of(state: &State, query: &Query) -> Self {
-        let graves = dead(state, &query.search);
+        let (bots, subagents): (Vec<_>, Vec<_>) = dead(state, &query.search).into_iter().partition(|grave| grave.bot);
         Self(view::Yard {
-            total: graves.len(),
-            stones: Stones::of(&graves, query).0,
+            total: bots.len(),
+            stones: Stones::of(&bots, query).0,
+            subagents_total: subagents.len(),
+            subagents: subagents.iter().take(PAGE).map(Stones::stone).collect(),
         })
     }
     pub fn render(&self) -> String {
@@ -270,7 +274,10 @@ impl Yard {
 
 /// `GET /bots/graveyard`: the page a Load more click appends, rows only.
 pub(crate) const NEXT_PAGE: crate::Read<Query, Stones> = crate::Read {
-    view: |state, query| Stones::more(&dead(state, &query.search), &query),
+    view: |state, query| {
+        let bots: Vec<_> = dead(state, &query.search).into_iter().filter(|g| g.bot).collect();
+        Stones::more(&bots, &query)
+    },
     render: |stones| crate::Reply {
         status: "200 OK",
         mime: "text/html; charset=utf-8",

@@ -184,3 +184,17 @@ fn candidate_retains_bytes_independently_without_publishing_or_following_links()
     assert!(snapshot(&root.join("retained"), &root.join("live"), &moved).is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn read_only_project_attempts_skip_recovery_capture() {
+    let mut attempt = Attempt {
+        workspace_id: Some("ro-attempt-1".into()),
+        project: Some("grant-ro".into()),
+        project_read_only: true,
+        termination: Some(Termination::Cancelled),
+        ..Default::default()
+    };
+    let isolation = crate::engine::fake::Fake(|_| panic!("read-only attempt must not invoke isolation"));
+    capture(&isolation, None, &mut attempt);
+    assert!(attempt.recovery.is_none());
+}

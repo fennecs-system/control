@@ -52,7 +52,7 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
         return Err(io::Error::other("Recovery identity does not match retained candidate"));
     }
     let staging = root.join(format!(".pending-{}", candidate.generation));
-    let mut guard = crate::cleanup::StagingGuard::track(staging.clone());
+    let mut guard = crate::cleanup::StagingGuard::track(staging.clone())?;
     // Only host-owned, never-mounted staging from this exact generation.
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
@@ -72,7 +72,7 @@ fn snapshot(root: &Path, source: &Path, candidate: &Candidate) -> io::Result<()>
 /// Stop verification and file copying run outside shared state. Failure is an
 /// explicit record, not a claim that a live workspace is an immutable snapshot.
 pub fn capture(isolation: &dyn control_isolation::Isolation, bridge: Option<(&Store, &str)>, attempt: &mut Attempt) {
-    if attempt.review_only || attempt.turn_access.is_some() || attempt.recovery.is_some() {
+    if attempt.review_only || attempt.project_read_only || attempt.turn_access.is_some() || attempt.recovery.is_some() {
         return;
     }
     let Some(cause) = attempt.termination else {
@@ -137,8 +137,12 @@ pub fn reconcile(isolation: &dyn control_isolation::Isolation, shared: &Store) -
             })
             .filter_map(|r| {
                 let a = r.attempts.last()?;
-                (a.termination.is_some() && a.recovery.is_none() && !a.review_only)
-                    .then(|| (r.id().as_str().to_owned(), a.clone()))
+                (r.turn_access.is_none()
+                    && !a.review_only
+                    && !a.project_read_only
+                    && a.termination.is_some()
+                    && a.recovery.is_none())
+                .then(|| (r.id().as_str().to_owned(), a.clone()))
             })
             .collect()
     })?;

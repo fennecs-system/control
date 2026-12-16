@@ -31,6 +31,10 @@ pub struct Input {
     /// Explicit genes, replacing the persona's DNA (or the inherited lenses).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lenses: Option<Vec<String>>,
+    /// One-shot subagent lifecycle: returns its result to the parent without
+    /// persisting as a top-level thread in operator lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ephemeral: bool,
 }
 impl Input {
     fn role(&self) -> Role {
@@ -225,6 +229,10 @@ fn inherited_definition() -> Value {
                     "maxItems": 32,
                     "items": {"type": "string"},
                     "description": "Explicit genes replacing the persona's DNA or your inherited lenses."
+                },
+                "ephemeral": {
+                    "type": "boolean",
+                    "description": "Set true for one-shot subagent tasks that return a result without persisting as a top-level thread."
                 }
             },
             "required": ["objectives"],
@@ -518,6 +526,7 @@ fn materialize(state: &mut State, index: usize, batch_index: usize, tx: Tx) -> R
     let seed = batch.seed.clone().ok_or("Spawn batch has no frozen source seed.")?;
     let offset = batch.children.len();
     let role = batch.input.role();
+    let ephemeral = batch.input.ephemeral;
     // Backlog admitted after the lead linked a room still joins it.
     let room = seed
         .room
@@ -544,6 +553,11 @@ fn materialize(state: &mut State, index: usize, batch_index: usize, tx: Tx) -> R
         crate::scheduler::admit(&state.runtime)?;
         let child_id = chat::create(state);
         let child = state.chats.last_mut().unwrap();
+        child.lifecycle = if ephemeral {
+            chat::SessionLifecycle::Ephemeral
+        } else {
+            chat::SessionLifecycle::Persistent
+        };
         child.actor = seed.actor.clone();
         child.parent_chat = Some(seed.parent_chat.clone());
         child.model = seed.target.model.is_some().then(|| seed.target.choice());
@@ -905,6 +919,9 @@ pub fn children<'a>(state: &'a State, parent: &'a runtime::Run) -> Result<Vec<&'
         .spawns
         .iter()
         .flat_map(|batch| batch.children.iter().map(move |id| (batch, id)))
+        // Keep the original batch cardinality for admission and replay, but
+        // retired one-shot children cannot participate in a later result lookup.
+        .filter(|(batch, id)| !batch.input.ephemeral || state.runtime.runs.get(id).is_some())
         .map(|(batch, id)| {
             // A child is bound to its own batch: a judge batch records one
             // read-only advisor, materialized at the task-level review scope.

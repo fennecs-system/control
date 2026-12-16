@@ -237,9 +237,7 @@ fn tls_certificates_are_verified() {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use std::{io::Read, net::TcpListener, sync::Arc};
     // A self-signed certificate valid for 127.0.0.1 and trusted by no root.
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
+    let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(
