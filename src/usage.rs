@@ -416,6 +416,11 @@ impl StatsBucket {
         }
     }
 
+    fn rank(&self) -> std::cmp::Reverse<(u64, u64)> {
+        let tokens = self.summary.tokens;
+        std::cmp::Reverse((tokens.input_tokens.saturating_add(tokens.output_tokens), self.summary.attempts))
+    }
+
     fn to_json(&self) -> serde_json::Value {
         let input = self.summary.tokens.input_tokens;
         let cached = self.summary.tokens.cached_input_tokens;
@@ -492,10 +497,11 @@ pub(crate) fn stats_json_scoped(
     let mut by_provider: BTreeMap<&'static str, StatsBucket> = BTreeMap::new();
     let mut by_model: BTreeMap<(&'static str, String, String), StatsBucket> = BTreeMap::new();
     let mut by_chat: BTreeMap<String, StatsBucket> = BTreeMap::new();
+    let mut by_task: BTreeMap<&str, (u64, StatsBucket)> = BTreeMap::new();
     let mut matched_runs: u64 = 0;
 
     let mut last_run = None;
-    retained::visit(&state.runtime, team_chats.is_none(), |id, _, chat, _, attempt| {
+    retained::visit(&state.runtime, team_chats.is_none(), |id, task, chat, _, attempt| {
         if let Some(allowed) = &team_chats
             && !chat.is_some_and(|id| allowed.contains(id))
         {
@@ -518,7 +524,10 @@ pub(crate) fn stats_json_scoped(
         {
             return;
         }
+        let (runs, usage) = by_task.entry(task).or_default();
+        usage.add(attempt);
         if last_run != Some(id) {
+            *runs += 1;
             last_run = Some(id);
             matched_runs += 1;
         }
@@ -567,21 +576,8 @@ pub(crate) fn stats_json_scoped(
         .map(|(chat, cs)| (chat.id.as_str(), crate::callsigns::label(chat, cs).into_owned()))
         .collect();
     let mut chat_rows: Vec<(String, StatsBucket)> = by_chat.into_iter().collect();
-    chat_rows.sort_by(|a, b| {
-        let ta =
-            a.1.summary
-                .tokens
-                .input_tokens
-                .saturating_add(a.1.summary.tokens.output_tokens);
-        let tb =
-            b.1.summary
-                .tokens
-                .input_tokens
-                .saturating_add(b.1.summary.tokens.output_tokens);
-        tb.cmp(&ta)
-            .then_with(|| b.1.summary.attempts.cmp(&a.1.summary.attempts))
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    // Stable sorts keep the map's ID order for ties.
+    chat_rows.sort_by_key(|(_, bucket)| bucket.rank());
     let chats_out: Vec<serde_json::Value> = chat_rows
         .into_iter()
         .take(50)
@@ -593,7 +589,21 @@ pub(crate) fn stats_json_scoped(
         })
         .collect();
 
+    let mut tasks: Vec<_> = by_task.into_iter().collect();
+    tasks.sort_by_key(|(_, (_, bucket))| bucket.rank());
+    let tasks_out: Vec<_> = tasks
+        .iter()
+        .take(10)
+        .map(|(task, (runs, bucket))| {
+            let mut row = bucket.to_json();
+            row["task_id"] = serde_json::json!(task);
+            row["runs"] = serde_json::json!(runs);
+            row
+        })
+        .collect();
+
     let mut totals_json = totals.to_json();
+    totals_json["tasks"] = serde_json::json!(tasks.len());
     totals_json["runs"] = serde_json::json!(matched_runs);
     if scope == UsageScope::Node && state.runtime.retired_usage.truncated() {
         totals_json["pruned_history_truncated"] = serde_json::json!(true);
@@ -607,6 +617,7 @@ pub(crate) fn stats_json_scoped(
         "by_provider": providers_out,
         "by_model": models_out,
         "by_chat": chats_out,
+        "by_task": tasks_out,
     }))
 }
 
