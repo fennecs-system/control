@@ -568,6 +568,17 @@ pub(crate) fn prune_chats(state: &mut State, delete_teams: bool) -> DeleteSummar
     if !delete_teams && removable.is_empty() {
         return DeleteSummary::default();
     }
+    if !delete_teams {
+        let runtime = &mut *state.runtime;
+        for run in runtime.runs.iter() {
+            if let Some(chat) = run.chat_id.as_deref()
+                && removable.contains(chat)
+                && !run.attempts.is_empty()
+            {
+                runtime.retired_usage.record(run, chat);
+            }
+        }
+    }
     let summary = remove_chats(state, &removable, delete_teams);
     crate::rooms::prune_stale_watches(state);
     summary

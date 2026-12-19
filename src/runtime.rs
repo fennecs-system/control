@@ -37,6 +37,8 @@ pub struct Runtime {
     /// same transaction as the attempt that reported it. Absent when none.
     #[serde(default, skip_serializing_if = "crate::accounts::Status::is_empty")]
     pub account_status: crate::accounts::Status<crate::backend::Backend>,
+    #[serde(skip_serializing_if = "crate::usage::retained::Retired::is_empty")]
+    pub(crate) retired_usage: control_journal::snapshot::Part<crate::usage::retained::Retired>,
     // Detect retired checkpoint settings so a missing model.json cannot silently reroute work.
     #[serde(skip_serializing)]
     pub model: Option<String>,
