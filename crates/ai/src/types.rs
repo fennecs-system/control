@@ -12,6 +12,22 @@ impl Tokens {
     }
 }
 
+/// One attempt's context fit decisions. Separate from provider token usage.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ContextPressure {
+    /// Largest estimated input at a step's first fit check, before that step's
+    /// reductions. Includes tools and observation. Can exceed the budget.
+    pub peak_estimated_tokens: u32,
+    /// Input capacity after reserving output tokens.
+    pub input_budget: u32,
+    /// Completed summary blocks, including deterministic digest fallbacks.
+    pub summary_folds: u32,
+    /// Advances of the shortened prefix, regardless of batch size.
+    pub elision_passes: u32,
+    /// Last-resort passes over all results, including failed attempts to fit.
+    pub emergency_passes: u32,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Activity {
     pub id: String,

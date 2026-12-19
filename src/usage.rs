@@ -92,6 +92,9 @@ pub struct Attempt {
     pub turn_mailbox: crate::history::Spilled<Option<Box<control_context::turn_mailbox::Mailbox>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_trace: Option<Box<crate::turn_context::TraceRef>>,
+    /// Backend fit checks, absent for old attempts and opaque provider loops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_pressure: Option<Box<control_ai::ContextPressure>>,
     pub github_source: Option<Box<crate::github::Source>>,
     pub command_jobs: Vec<crate::command_jobs::Job>,
     pub review_only: bool,

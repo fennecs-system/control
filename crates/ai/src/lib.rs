@@ -8,7 +8,7 @@ pub mod model;
 mod types;
 use serde_json::Value;
 use std::io::{self, Read};
-pub use types::{Accounting, Activity, StatusPart, Tokens, Usage, attempt_status, status_text};
+pub use types::{Accounting, Activity, ContextPressure, StatusPart, Tokens, Usage, attempt_status, status_text};
 
 /// Provider-reported results. Missing usage is unknown, never an estimate of zero.
 #[derive(Debug, Default)]
