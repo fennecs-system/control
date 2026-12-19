@@ -231,7 +231,12 @@ fn days_and_legacy_attempts_keep_unknown_distinct_from_zero() {
 fn context_pressure_is_optional_and_independent_of_token_reports() {
     let mut attempt: Attempt = serde_json::from_str(r#"{"status":"completed"}"#).unwrap();
     assert!(attempt.context_pressure.is_none());
-    assert!(serde_json::to_value(&attempt).unwrap().get("context_pressure").is_none());
+    assert!(
+        serde_json::to_value(&attempt)
+            .unwrap()
+            .get("context_pressure")
+            .is_none()
+    );
     attempt.context_pressure = Some(Box::new(control_ai::ContextPressure {
         peak_estimated_tokens: 8100,
         input_budget: 8000,
