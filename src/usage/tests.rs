@@ -389,9 +389,24 @@ fn stats_json_groups_by_provider_model_account_and_chat_with_time_windows() {
     assert_eq!(all["by_provider"].as_array().unwrap().len(), 2);
     assert_eq!(all["by_model"][0]["model"], "claude-sonnet-4-5");
     assert_eq!(all["by_chat"][0]["chat_id"], codex_chat);
+    assert_eq!(all["totals"]["tasks"], 2);
+    assert_eq!(all["by_task"][0]["attempts"], 2);
+    assert_eq!(all["by_task"][0]["unrecorded"], 1);
+
+    let root = crate::delegation::lineage(&state.runtime.runs[0]);
+    state.runtime.runs[1].persona = Some(root);
+    let grouped = stats_json(&state, &serde_json::json!({}), now).unwrap();
+    assert_eq!(grouped["totals"]["tasks"], 1);
+    let task = &grouped["by_task"][0];
+    assert_eq!(task["task_id"], state.runtime.runs[0].id().as_str());
+    assert_eq!(task["runs"], 2);
+    assert_eq!(task["attempts"], 3);
+    assert_eq!(task["total_tokens"], 6_000);
+    assert_eq!(task["elapsed_ms"], 14_700);
 
     // 24h window excludes the 3-day-old Codex attempt.
     let day = stats_json(&state, &serde_json::json!({"window": "24h"}), now).unwrap();
+    assert_eq!(day["by_task"][0]["attempts"], 2);
     assert_eq!(day["totals"]["attempts"], 2);
     assert_eq!(day["totals"]["input_tokens"], 1_200);
     assert_eq!(day["totals"]["unrecorded"], 1);
@@ -612,6 +627,7 @@ fn stats_json_scoped_isolates_teams_and_grants_node_view_only_to_node_scope() {
 
     let scoped = stats_json_scoped(&state, &serde_json::json!({}), now, UsageScope::Team(&team_a_child)).unwrap();
     assert_eq!(scoped["totals"]["input_tokens"], 1_500);
+    assert_eq!(scoped["by_task"].as_array().unwrap().len(), 2);
     let chats = scoped["by_chat"].as_array().unwrap();
     assert_eq!(chats.len(), 2);
     assert!(chats.iter().all(|c| c["chat_id"] != team_b));
@@ -630,4 +646,32 @@ fn stats_json_scoped_isolates_teams_and_grants_node_view_only_to_node_scope() {
     let node = stats_json_scoped(&state, &serde_json::json!({}), now, UsageScope::Node).unwrap();
     assert_eq!(node["totals"]["input_tokens"], 10_500);
     assert_eq!(node["by_chat"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn independent_tasks_in_one_chat_have_bounded_rankings() {
+    let mut state = crate::State::default();
+    let chat = crate::chat::create(&mut state);
+    for input_tokens in 1..=12 {
+        state
+            .runtime
+            .enqueue("repeat".into(), crate::runtime::RunKind::Task, "test");
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(chat.clone());
+        run.attempts.push(Attempt {
+            tokens: Some(Tokens {
+                input_tokens,
+                ..Tokens::default()
+            }),
+            accounting: Accounting::Reported,
+            status: AttemptStatus::Completed,
+            ..Attempt::default()
+        });
+    }
+    let stats = stats_json(&state, &serde_json::json!({"chat": chat}), 0).unwrap();
+    assert_eq!(stats["totals"]["tasks"], 12);
+    let tasks = stats["by_task"].as_array().unwrap();
+    assert_eq!(tasks.len(), 10);
+    assert_eq!(tasks[0]["input_tokens"], 12);
+    assert_eq!(tasks[9]["input_tokens"], 3);
 }

@@ -270,3 +270,16 @@ On the 600-turn workload (40 × 15 turns, 20 tool events per turn), moving
 activity and finished run text into journals shrank the saved state from
 7.1 MB to 0.58 MB while per-turn time held or improved. The 15-turn profile is
 `fifteen_turn_conversations_workload` in `src/session_http/tests.rs`.
+
+## Inspecting task effort
+
+Run `control usage --window 24h` for the ten largest tasks by reported input
+plus output. Match `by_task[].task_id` with `control runs list`. Each run starts a
+task unless its recorded delegation lineage links it to an existing root.
+A repeated objective or shared chat alone never joins two runs.
+
+`totals.tasks` counts all matching roots. Each row includes only attempts within
+the requested scope, window, chat and provider. A chat filter can therefore omit
+worker runs. Elapsed milliseconds sum attempt effort even when workers overlap.
+Cached input is already included in input. Check unrecorded, partial and running
+counts before comparing tasks. Token totals do not measure context remaining.

@@ -174,7 +174,7 @@ mod tests {
         assert!(!saved.contains("private"));
         state.runtime = serde_json::from_str(&saved).unwrap();
         let after = stats_json(&state, &filter, 10_000).unwrap();
-        for key in ["totals", "by_model", "by_provider"] {
+        for key in ["totals", "by_model", "by_provider", "by_task"] {
             assert_eq!(before[key], after[key]);
         }
         let all = stats_json(&state, &json!({}), 10_000).unwrap();
