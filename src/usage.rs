@@ -418,7 +418,10 @@ impl StatsBucket {
 
     fn rank(&self) -> std::cmp::Reverse<(u64, u64)> {
         let tokens = self.summary.tokens;
-        std::cmp::Reverse((tokens.input_tokens.saturating_add(tokens.output_tokens), self.summary.attempts))
+        std::cmp::Reverse((
+            tokens.input_tokens.saturating_add(tokens.output_tokens),
+            self.summary.attempts,
+        ))
     }
 
     fn to_json(&self) -> serde_json::Value {

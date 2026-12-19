@@ -647,3 +647,31 @@ fn stats_json_scoped_isolates_teams_and_grants_node_view_only_to_node_scope() {
     assert_eq!(node["totals"]["input_tokens"], 10_500);
     assert_eq!(node["by_chat"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn independent_tasks_in_one_chat_have_bounded_rankings() {
+    let mut state = crate::State::default();
+    let chat = crate::chat::create(&mut state);
+    for input_tokens in 1..=12 {
+        state
+            .runtime
+            .enqueue("repeat".into(), crate::runtime::RunKind::Task, "test");
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(chat.clone());
+        run.attempts.push(Attempt {
+            tokens: Some(Tokens {
+                input_tokens,
+                ..Tokens::default()
+            }),
+            accounting: Accounting::Reported,
+            status: AttemptStatus::Completed,
+            ..Attempt::default()
+        });
+    }
+    let stats = stats_json(&state, &serde_json::json!({"chat": chat}), 0).unwrap();
+    assert_eq!(stats["totals"]["tasks"], 12);
+    let tasks = stats["by_task"].as_array().unwrap();
+    assert_eq!(tasks.len(), 10);
+    assert_eq!(tasks[0]["input_tokens"], 12);
+    assert_eq!(tasks[9]["input_tokens"], 3);
+}
