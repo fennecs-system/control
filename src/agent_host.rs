@@ -200,6 +200,9 @@ impl Host for Attempted<'_> {
     fn reasoned(&mut self, reasoning: &str) {
         self.attempt.interrupted_reasoning = Some(crate::turn_context::carried_reasoning(reasoning));
     }
+    fn context_pressure(&mut self, pressure: control_ai::ContextPressure) {
+        self.attempt.context_pressure = Some(Box::new(pressure));
+    }
     fn events(&self) -> Arc<dyn Events> {
         Arc::new(Live {
             target: self.bridge.map(|(state, run)| (state.clone(), run.to_owned())),

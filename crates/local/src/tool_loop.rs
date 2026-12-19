@@ -12,7 +12,7 @@
 use crate::{Meter, SYSTEM, append_note, functions, load, result_text, searched, size, thinking, tokens};
 use control_agent::{Compactor, Failure};
 use control_ai::{
-    Tokens,
+    ContextPressure, Tokens,
     model::{Limits, Thinking, decode_step, think, tool_request},
 };
 use control_context::nudges;
@@ -101,6 +101,8 @@ pub trait Effects {
     }
     /// The turn's usage so far, after every model call (answered or not).
     fn metered(&mut self, meter: &Meter);
+    /// One observation per turn that reached a step, even on exhaustion.
+    fn context_pressure(&mut self, _pressure: ContextPressure) {}
     /// The chat's declared observation for the next request, refreshed when
     /// stale without blocking on a slow probe; `first` is the turn's first step.
     fn observation(&mut self, _first: bool) -> Option<String> {
@@ -148,6 +150,23 @@ pub fn run<E: Effects + ?Sized>(
     prompt: &str,
     policy: &Policy,
 ) -> Result<Outcome, Failure> {
+    let mut pressure = ContextPressure::default();
+    let result = drive(host, model, limits, compactor, prompt, policy, &mut pressure);
+    if pressure.peak_estimated_tokens > 0 {
+        host.context_pressure(pressure);
+    }
+    result
+}
+
+fn drive<E: Effects + ?Sized>(
+    host: &mut E,
+    model: &str,
+    limits: &Limits,
+    compactor: Compactor,
+    prompt: &str,
+    policy: &Policy,
+    pressure: &mut ContextPressure,
+) -> Result<Outcome, Failure> {
     let started = Instant::now();
     let failed = Failure::Failed;
     let definitions = host
@@ -160,6 +179,7 @@ pub fn run<E: Effects + ?Sized>(
         .collect();
     let mut tool_tokens = tokens(size(&tools));
     let budget = limits.context_tokens.saturating_sub(limits.output_tokens);
+    pressure.input_budget = budget;
     let system = if policy.thinking == Thinking::Off {
         SYSTEM.to_owned()
     } else {
@@ -179,7 +199,7 @@ pub fn run<E: Effects + ?Sized>(
         )));
     }
     let mut meter = Meter::default();
-    let (mut steps, mut repairs, mut compactions) = (0usize, 0usize, 0usize);
+    let (mut steps, mut repairs) = (0usize, 0usize);
     let (mut noted, mut step_noted) = (false, false);
     let mut lens = context::Lens::default();
     // Oldest steps shrunk so far; it only grows, so the shrunk prefix is stable.
@@ -195,7 +215,7 @@ pub fn run<E: Effects + ?Sized>(
                     text: summary,
                     tokens: meter.tokens,
                     steps,
-                    compactions,
+                    compactions: pressure.summary_folds as usize,
                     elapsed: started.elapsed(),
                 });
             }
@@ -226,8 +246,7 @@ pub fn run<E: Effects + ?Sized>(
         // folded on the local compactor (never dropped silently) before the
         // context is full; folds persist, so later prefixes stay stable.
         let used = |view: &[Value]| fixed.saturating_add(tokens(size(view)));
-        let percent =
-            |view: &[Value]| u32::try_from(u64::from(used(view)) * 100 / u64::from(budget.max(1))).unwrap_or(u32::MAX);
+        let percent = |input: u32| u32::try_from(u64::from(input) * 100 / u64::from(budget.max(1))).unwrap_or(u32::MAX);
         // Below `shrink_percent` the request is append-only. Reaching it, every
         // step but the newest `verbatim_steps` shrinks at once (at least
         // `shrink_batch` of them), and the shrunk prefix then stays fixed while
@@ -235,31 +254,35 @@ pub fn run<E: Effects + ?Sized>(
         let count = context::steps(&messages).len();
         let mut view = lens.view(&messages, count - shrunk, false);
         let target = count.saturating_sub(policy.verbatim_steps);
-        if percent(&view) >= policy.shrink_percent && target >= shrunk + policy.shrink_batch.max(1) {
+        let initial = used(&view);
+        pressure.peak_estimated_tokens = pressure.peak_estimated_tokens.max(initial);
+        let mut reached = percent(initial);
+        if reached >= policy.shrink_percent && target >= shrunk + policy.shrink_batch.max(1) {
             if shrunk == 0 {
                 let note = nudges::elision_text(policy.verbatim_steps);
                 host.record("note", "local-elision-note", &note, "", "completed");
                 append_note(&mut messages, &note);
             }
             shrunk = target;
+            pressure.elision_passes = pressure.elision_passes.saturating_add(1);
             view = lens.view(&messages, count - shrunk, false);
+            reached = percent(used(&view));
         }
         let mut verbatim = count - shrunk;
         let mut shrink_all = false;
-        let reached = percent(&view);
         let mut folded = false;
         if reached >= COMPACT_PERCENT {
             let mut problem = None;
-            while percent(&view) >= COMPACT_PERCENT {
+            while percent(used(&view)) >= COMPACT_PERCENT {
                 match lens.unfolded(count, verbatim) {
                     Some(block) => match lens.fold(host, block, &messages, compactor) {
                         Ok(done) => {
                             folded = true;
                             for how in done {
-                                compactions += 1;
+                                pressure.summary_folds = pressure.summary_folds.saturating_add(1);
                                 host.record(
                                     "compaction",
-                                    &format!("local-compaction-{compactions}"),
+                                    &format!("local-compaction-{}", pressure.summary_folds),
                                     &how,
                                     "",
                                     "completed",
@@ -280,10 +303,11 @@ pub fn run<E: Effects + ?Sized>(
             // Last resort before failing: shrink the verbatim steps too, the newest included.
             if used(&view) > budget {
                 shrink_all = true;
+                pressure.emergency_passes = pressure.emergency_passes.saturating_add(1);
                 view = lens.view(&messages, verbatim, true);
                 host.record(
                     "compaction",
-                    &format!("local-compaction-{}", compactions + 1),
+                    &format!("local-shortening-{}", pressure.emergency_passes),
                     "Shortened every bulky tool result of this turn to fit the context",
                     "",
                     "completed",
@@ -403,7 +427,7 @@ pub fn run<E: Effects + ?Sized>(
                         text,
                         tokens: meter.tokens,
                         steps,
-                        compactions,
+                        compactions: pressure.summary_folds as usize,
                         elapsed: started.elapsed(),
                     });
                 }

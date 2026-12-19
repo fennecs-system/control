@@ -121,6 +121,9 @@ impl Effects for Live<'_> {
         // Live totals: one in-memory update per model call, never a save.
         self.events.usage(&meter.usage(false, self.reported_model()));
     }
+    fn context_pressure(&mut self, pressure: control_ai::ContextPressure) {
+        self.host.context_pressure(pressure);
+    }
     fn observation(&mut self, first: bool) -> Option<String> {
         self.host.observation(first)
     }

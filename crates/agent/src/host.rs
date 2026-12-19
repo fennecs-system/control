@@ -73,6 +73,8 @@ pub trait Host {
     /// The reasoning a turn was cut off in, carried into the host checkpoint
     /// the next turn resumes from; never transcript.
     fn reasoned(&mut self, reasoning: &str);
+    /// Final context observations when a backend controls its own fit checks.
+    fn context_pressure(&mut self, pressure: control_ai::ContextPressure);
     /// Where the turn's stream reports what it sees, from another thread.
     fn events(&self) -> Arc<dyn Events>;
     /// Someone waits on this turn's own reply (a chat message, not a wake).

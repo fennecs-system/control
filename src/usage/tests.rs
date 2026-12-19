@@ -227,6 +227,28 @@ fn days_and_legacy_attempts_keep_unknown_distinct_from_zero() {
     });
     assert_eq!((sum.attempts, sum.measured), (2, 1));
 }
+#[test]
+fn context_pressure_is_optional_and_independent_of_token_reports() {
+    let mut attempt: Attempt = serde_json::from_str(r#"{"status":"completed"}"#).unwrap();
+    assert!(attempt.context_pressure.is_none());
+    assert!(
+        serde_json::to_value(&attempt)
+            .unwrap()
+            .get("context_pressure")
+            .is_none()
+    );
+    attempt.context_pressure = Some(Box::new(control_ai::ContextPressure {
+        peak_estimated_tokens: 8100,
+        input_budget: 8000,
+        summary_folds: 2,
+        elision_passes: 4,
+        emergency_passes: 1,
+    }));
+    let decoded: Attempt = serde_json::from_value(serde_json::to_value(&attempt).unwrap()).unwrap();
+    assert_eq!(decoded.context_pressure, attempt.context_pressure);
+    assert!(decoded.tokens.is_none());
+}
+
 /// Every ending records its provenance: provider totals, a lower bound from
 /// per-call reports, unknown when the provider reported nothing, and no model
 /// call when the provider never started. Unknown never becomes zero.
