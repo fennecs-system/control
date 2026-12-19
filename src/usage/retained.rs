@@ -189,7 +189,9 @@ mod tests {
     #[test]
     fn ring_replaces_only_the_oldest_attempt_and_reports_truncation() {
         let mut state = crate::State::default();
-        state.runtime.enqueue("task".into(), crate::runtime::RunKind::Task, "test");
+        state
+            .runtime
+            .enqueue("task".into(), crate::runtime::RunKind::Task, "test");
         let runtime = &mut *state.runtime;
         let run = runtime.runs.last_mut().unwrap();
         run.attempts = (0..=LIMIT)
