@@ -1387,9 +1387,7 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) {
     }
     let check = args.iter().any(|s| s == "--check");
     if !check && !args.iter().any(|s| s == "--enable") {
-        println!(
-            "Discord bridge is off. Use --check to verify bot access or --enable to listen for DMs."
-        );
+        println!("Discord bridge is off. Use --check to verify bot access or --enable to listen for DMs.");
         return;
     }
     if let Err(message) = run(spawner, check) {
