@@ -1,7 +1,6 @@
 /target
 .env
 .env.*
-!.env.example
 /.control
 /web/dist
 /web/target

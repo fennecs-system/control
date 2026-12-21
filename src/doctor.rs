@@ -1,9 +1,8 @@
 //! Read-only local prerequisites: never reads credential contents or calls a model.
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 
-fn private(path: &Path, directory: bool) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| m.permissions().mode() & 0o077 == 0 && if directory { m.is_dir() } else { m.is_file() })
+fn private_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 == 0 && m.is_dir())
 }
 
 #[derive(serde::Serialize)]
@@ -37,12 +36,12 @@ pub fn run(spawner: &control_effect::spawn::Spawner, json_output: bool) -> io::R
     };
     check(
         "configuration",
-        private(&config, true),
+        private_directory(&config),
         "run control config init; directory mode must be 0700",
     );
     check(
         "state",
-        private(&state, true),
+        private_directory(&state),
         "run control config init; state directory mode must be 0700",
     );
     // Read the way offline readers see it: snapshot plus patch log, no lock,
@@ -152,20 +151,13 @@ pub fn run(spawner: &control_effect::spawn::Spawner, json_output: bool) -> io::R
             );
         }
     }
-    if config.join("discord.env").exists() || config.join("discord-access.json").exists() {
+    if config.join("discord-access.json").exists() {
         // A placeholder policy is valid; a missing token leaves the optional bridge off.
         check(
             "Discord policy",
             crate::identity::Policy::load().is_ok(),
             "configure private discord-access.json with numeric IDs and valid roles",
         );
-        if config.join("discord.env").exists() {
-            check(
-                "Discord credential metadata",
-                private(&config.join("discord.env"), false),
-                "discord.env must be a private regular file (mode 0600)",
-            );
-        }
     }
     if json_output {
         println!(

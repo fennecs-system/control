@@ -173,7 +173,6 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
         status: &status,
         vault_available: true,
         token_state: &DiscordTokenState::Vault(control_secrets::Tier::Everyday),
-        legacy_env: true,
         policy: policy(),
         forwarding_html: forwarding,
         bindings_html: bindings,
@@ -189,7 +188,7 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
     assert!(setup.contains("Bot token saved."));
     assert!(setup.contains("listening for DMs"));
     assert!(setup.contains("vault · everyday"));
-    assert!(setup.contains("overrides discord.env"));
+    assert!(!setup.contains("discord.env"));
     assert!(setup.contains("name='name' value='discord-bot-token'"));
     assert!(setup.contains("name='tier' value='everyday'"));
     assert!(setup.contains("name='return' value='discord'"));
@@ -202,7 +201,6 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
         status: &status,
         vault_available: true,
         token_state: &DiscordTokenState::Missing,
-        legacy_env: false,
         policy: policy(),
         forwarding_html: forwarding,
         bindings_html: bindings,
@@ -221,7 +219,6 @@ fn discord_page_separates_setup_dms_and_channels_tabs() {
         status: &status,
         vault_available: true,
         token_state: &DiscordTokenState::Missing,
-        legacy_env: false,
         policy: policy(),
         forwarding_html: forwarding,
         bindings_html: bindings,

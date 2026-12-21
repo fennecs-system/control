@@ -73,7 +73,7 @@ Use Nix to build containers. Do not use bloated distribution bases such as Ubunt
 
 ## Discord credential naming
 
-The Discord token is supplied as `DISCORD_TOKEN` in the local `.env` file. Only the explicitly activated bridge process may load it; development tools must not inspect or print the file.
+The explicitly activated Discord bridge reads the everyday `discord-bot-token` secret from Vault. Development tools must never inspect or print the token.
 
 ## Discord roles and identity
 

@@ -473,7 +473,7 @@ fn unlinked_guild_channel_fails_closed_and_never_routes_to_operator_private_dm()
 }
 
 #[test]
-fn credential_reads_everyday_vault_secret_first_and_falls_back_to_legacy_env() {
+fn credential_requires_everyday_vault_secret_even_with_env_file() {
     use std::os::unix::fs::PermissionsExt;
 
     let root = std::env::temp_dir().join(format!(
@@ -492,25 +492,15 @@ fn credential_reads_everyday_vault_secret_first_and_falls_back_to_legacy_env() {
     // Neither vault nor discord.env present.
     assert!(credential_in(&config_dir, &state_dir).is_err());
 
-    // Legacy discord.env fallback works when vault is absent.
+    // An old file cannot activate the bridge.
     let env_path = config_dir.join("discord.env");
     fs::write(&env_path, "DISCORD_TOKEN=\"legacy-token-123\"\n").unwrap();
     fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(
-        credential_in(&config_dir, &state_dir).unwrap().as_str(),
-        "legacy-token-123"
-    );
-
-    // Initialized vault without the secret still falls back cleanly.
+    assert!(credential_in(&config_dir, &state_dir).is_err());
     let paths = vault_paths(&config_dir, &state_dir);
     let mut rng = control_secrets::system_rng();
     let store = control_secrets::Store::init(paths, &root.join("recovery.key"), None, &mut rng).unwrap();
-    assert_eq!(
-        credential_in(&config_dir, &state_dir).unwrap().as_str(),
-        "legacy-token-123"
-    );
-
-    // Everyday vault secret takes precedence over legacy discord.env.
+    assert!(credential_in(&config_dir, &state_dir).is_err());
     let name = control_secrets::SecretName::try_from(DISCORD_TOKEN_SECRET).unwrap();
     let secret = control_secrets::Secret::read_from(&b"vault-token-456\n"[..]).unwrap();
     store
@@ -535,7 +525,6 @@ fn credential_reads_everyday_vault_secret_first_and_falls_back_to_legacy_env() {
         "vault-token-456"
     );
 
-    // Removing vault secret without legacy file errors cleanly.
     store.remove(&name).unwrap();
     assert!(credential_in(&config_dir, &state_dir).is_err());
 

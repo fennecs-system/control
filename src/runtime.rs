@@ -526,14 +526,10 @@ impl DiscordStatus {
 
 enum DiscordTokenState {
     Vault(control_secrets::Tier),
-    LegacyEnv,
     Missing,
 }
 
-fn discord_token_state() -> (bool, DiscordTokenState, bool) {
-    let legacy_env = crate::config::directory()
-        .ok()
-        .is_some_and(|dir| dir.join("discord.env").exists());
+fn discord_token_state() -> (bool, DiscordTokenState) {
     let entries = crate::secrets_cli::node_paths()
         .ok()
         .and_then(|paths| control_secrets::Store::unlock(paths).ok())
@@ -546,10 +542,9 @@ fn discord_token_state() -> (bool, DiscordTokenState, bool) {
     });
     let state = match vault_tier {
         Some(tier) => DiscordTokenState::Vault(tier),
-        None if legacy_env => DiscordTokenState::LegacyEnv,
         None => DiscordTokenState::Missing,
     };
-    (vault_available, state, legacy_env)
+    (vault_available, state)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -591,7 +586,6 @@ struct DiscordPageView<'a> {
     status: &'a DiscordStatus,
     vault_available: bool,
     token_state: &'a DiscordTokenState,
-    legacy_env: bool,
     policy: Result<identity::Policy, &'static str>,
     forwarding_html: &'a str,
     bindings_html: &'a str,
@@ -622,22 +616,13 @@ impl DiscordPageView<'_> {
                 let secret_name = control_ingress::DISCORD_TOKEN_SECRET;
                 let token_status = match self.token_state {
                     DiscordTokenState::Vault(control_secrets::Tier::Everyday) => {
-                        let override_note = if self.legacy_env {
-                            " <span class='muted'>· overrides discord.env</span>"
-                        } else {
-                            ""
-                        };
                         format!(
-                            "<p class='record-meta'><span class='tag cyan'>vault · everyday</span> <code>{secret_name}</code>{override_note}</p>"
+                            "<p class='record-meta'><span class='tag cyan'>vault · everyday</span> <code>{secret_name}</code></p>"
                         )
                     }
                     DiscordTokenState::Vault(tier) => format!(
                         "<p class='record-meta'><span class='tag'>vault · {tier}</span> <code>{secret_name}</code> · retier to everyday in <a href='/secrets'>Vault</a></p>"
                     ),
-                    DiscordTokenState::LegacyEnv => {
-                        "<p class='record-meta'><span class='tag cyan'>legacy file</span> <code>discord.env</code></p>"
-                            .to_owned()
-                    }
                     DiscordTokenState::Missing => {
                         "<p class='record-meta'><span class='tag'>not stored</span> No bot token configured.</p>"
                             .to_owned()
@@ -736,7 +721,7 @@ pub(crate) fn discord_http(
         _ => None,
     };
     let status = DiscordStatus::load();
-    let (vault_available, token_state, legacy_env) = discord_token_state();
+    let (vault_available, token_state) = discord_token_state();
     let forwarding = crate::channel_settings::forwarding_panel("discord");
     let bindings = crate::channel_settings::bindings_panel("discord");
     let html = DiscordPageView {
@@ -745,7 +730,6 @@ pub(crate) fn discord_http(
         status: &status,
         vault_available,
         token_state: &token_state,
-        legacy_env,
         policy: identity::Policy::load(),
         forwarding_html: &forwarding,
         bindings_html: &bindings,
