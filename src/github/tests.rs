@@ -540,8 +540,7 @@ fn a_publication_reaches_github_only_once_its_intent_is_durable() {
     let config = Configuration {
         repository: "example/project".into(),
         source_root: "/fixture".into(),
-        token_file: Some("/fixture/token".into()),
-        token_secret: None,
+        token_secret: "github-api-token".into(),
         ssh_secret: None,
         base: "main".into(),
         allow_merge: false,
@@ -596,30 +595,19 @@ fn configuration_credential_enforces_single_valid_source_and_rest_reads_vault() 
         .unwrap();
 
     let node_secrets = crate::node_secrets::NodeSecrets::at(Some(paths), Duration::from_secs(60));
-    let both = Configuration {
+    let valid = Configuration {
         repository: "example/project".into(),
         source_root: "/fixture".into(),
-        token_file: Some("/fixture/token".into()),
-        token_secret: Some("github-api-token".into()),
+        token_secret: "github-api-token".into(),
         ssh_secret: None,
         base: "main".into(),
         allow_merge: true,
         allow_dispatch: false,
         repositories: Vec::new(),
     };
-    assert!(both.credential().is_err(), "ambiguous dual credential must fail");
-    let neither = Configuration {
-        token_file: None,
-        token_secret: None,
-        ..both.clone()
-    };
-    assert!(neither.credential().is_err(), "missing credential must fail");
-
-    let valid = Configuration {
-        token_file: None,
-        token_secret: Some("github-api-token".into()),
-        ..both
-    };
+    let mut file = serde_json::to_value(&valid).unwrap();
+    file["token_file"] = json!("/fixture/token");
+    assert!(serde_json::from_value::<Configuration>(file).is_err());
     let rest = Rest::new(&node_secrets, &valid).expect("vault token builds Rest client");
     assert!(rest.authorization.is_sensitive());
     let _ = std::fs::remove_dir_all(&dir);
@@ -708,7 +696,7 @@ fn multi_repo_configuration_preserves_legacy_json_inherits_credentials_and_resol
     assert!(secondary.allow_dispatch);
     assert_eq!(
         secondary.credential,
-        CredentialSource::Vault(control_secrets::SecretName::try_from("github-api-token").unwrap())
+        control_secrets::SecretName::try_from("github-api-token").unwrap()
     );
     assert_eq!(secondary.ssh_secret.as_deref(), Some("git-ssh-key"));
 
@@ -716,7 +704,7 @@ fn multi_repo_configuration_preserves_legacy_json_inherits_credentials_and_resol
     let custom = cfg.resolve_repository(Some("example/custom-creds")).unwrap();
     assert_eq!(
         custom.credential,
-        CredentialSource::Vault(control_secrets::SecretName::try_from("other-token").unwrap())
+        control_secrets::SecretName::try_from("other-token").unwrap()
     );
     assert_eq!(custom.ssh_secret.as_deref(), Some("other-ssh"));
 

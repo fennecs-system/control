@@ -30,13 +30,6 @@ pub(crate) const DEFAULT_TOKEN_SECRET: &str = "github-api-token";
 pub(crate) const DEFAULT_SSH_SECRET: &str = "git-ssh-key";
 const MAX_REPOSITORIES: usize = 32;
 
-/// How the trusted GitHub adapter obtains its bearer token.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CredentialSource {
-    Vault(control_secrets::SecretName),
-    File(PathBuf),
-}
-
 /// An additional authorized GitHub repository sharing the node's default vault
 /// credentials unless per-repository secret names are specified.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,7 +52,7 @@ pub struct RepositoryBinding {
 pub struct ResolvedRepository {
     pub repository: String,
     pub base: String,
-    pub credential: CredentialSource,
+    pub credential: control_secrets::SecretName,
     pub ssh_secret: Option<String>,
     pub allow_merge: bool,
     pub allow_dispatch: bool,
@@ -71,10 +64,7 @@ pub struct ResolvedRepository {
 pub struct Configuration {
     pub repository: String,
     pub source_root: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_file: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_secret: Option<String>,
+    pub token_secret: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_secret: Option<String>,
     pub base: String,
@@ -87,31 +77,9 @@ pub struct Configuration {
 }
 
 impl Configuration {
-    /// Resolves the single active bearer-token source, rejecting ambiguous or missing configs.
-    pub fn credential(&self) -> io::Result<CredentialSource> {
-        match (&self.token_secret, &self.token_file) {
-            (Some(secret), None) => control_secrets::SecretName::try_from(secret.as_str())
-                .map(CredentialSource::Vault)
-                .map_err(|_| io::Error::other("Invalid GitHub token vault secret name")),
-            (None, Some(path)) => Ok(CredentialSource::File(path.clone())),
-            (Some(_), Some(_)) => Err(io::Error::other(
-                "Configure either token_secret (vault) or token_file, not both",
-            )),
-            (None, None) => Err(io::Error::other(
-                "GitHub binding requires a vault token_secret or private token_file",
-            )),
-        }
-    }
-
-    /// Resolves the bearer-token source for a repository, using its vault override
-    /// when configured and otherwise inheriting the primary binding's credential.
-    pub fn credential_for(&self, token_secret_override: Option<&str>) -> io::Result<CredentialSource> {
-        match token_secret_override.filter(|s| !s.is_empty()) {
-            Some(secret) => control_secrets::SecretName::try_from(secret)
-                .map(CredentialSource::Vault)
-                .map_err(|_| io::Error::other("Invalid GitHub token vault secret name")),
-            None => self.credential(),
-        }
+    fn credential_for(&self, override_name: Option<&str>) -> io::Result<control_secrets::SecretName> {
+        control_secrets::SecretName::try_from(override_name.unwrap_or(&self.token_secret))
+            .map_err(|_| io::Error::other("Invalid GitHub token vault secret name"))
     }
 
     pub fn ssh_key_secret(&self) -> io::Result<Option<control_secrets::SecretName>> {
@@ -132,7 +100,7 @@ impl Configuration {
         all.push(RepositoryBinding {
             repository: self.repository.clone(),
             base: self.base.clone(),
-            token_secret: self.token_secret.clone(),
+            token_secret: Some(self.token_secret.clone()),
             ssh_secret: self.ssh_secret.clone(),
             allow_merge: self.allow_merge,
             allow_dispatch: self.allow_dispatch,
@@ -141,7 +109,12 @@ impl Configuration {
             all.push(RepositoryBinding {
                 repository: binding.repository.clone(),
                 base: binding.base.clone(),
-                token_secret: binding.token_secret.clone().or_else(|| self.token_secret.clone()),
+                token_secret: Some(
+                    binding
+                        .token_secret
+                        .clone()
+                        .unwrap_or_else(|| self.token_secret.clone()),
+                ),
                 ssh_secret: binding.ssh_secret.clone().or_else(|| self.ssh_secret.clone()),
                 allow_merge: binding.allow_merge,
                 allow_dispatch: binding.allow_dispatch,
@@ -158,7 +131,7 @@ impl Configuration {
             Ok(ResolvedRepository {
                 repository: self.repository.clone(),
                 base: self.base.clone(),
-                credential: self.credential()?,
+                credential: self.credential_for(None)?,
                 ssh_secret: self.ssh_secret.clone(),
                 allow_merge: self.allow_merge,
                 allow_dispatch: self.allow_dispatch,
@@ -382,37 +355,12 @@ fn validate_configuration(value: &Configuration) -> io::Result<()> {
         }
     }
     let _ = value.ssh_key_secret()?;
-    match value.credential()? {
-        CredentialSource::Vault(_) => Ok(()),
-        CredentialSource::File(path) => {
-            if !path.is_absolute() {
-                return Err(io::Error::other("GitHub token_file must be an absolute path"));
-            }
-            let credential = path
-                .canonicalize()
-                .map_err(|_| io::Error::other("GitHub credential reference is unavailable"))?;
-            if credential.starts_with(&root)
-                || credential.starts_with(crate::config::state_directory().map_err(io::Error::other)?)
-            {
-                return Err(io::Error::other("GitHub credentials must be outside source and state"));
-            }
-            Ok(())
-        }
-    }
+    value.credential_for(None)?;
+    Ok(())
 }
 
 pub(crate) fn save_configuration(value: &Configuration) -> io::Result<()> {
     validate_configuration(value)?;
-    if let CredentialSource::File(path) = value.credential()? {
-        // Metadata only during setup. Only the API adapter consumes the credential.
-        use std::os::unix::fs::PermissionsExt;
-        let meta = fs::symlink_metadata(&path).map_err(|_| io::Error::other("Credential file is unavailable"))?;
-        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > 4096 {
-            return Err(io::Error::other(
-                "Credential must be a private regular file, at most 4 KiB",
-            ));
-        }
-    }
     crate::config::write_private("github.json", &serde_json::to_vec_pretty(value)?)?;
     refresh_availability();
     Ok(())
@@ -528,22 +476,14 @@ pub fn cli(args: &[String]) -> io::Result<()> {
     }
     if args.first().map(String::as_str) != Some("configure") {
         println!(
-            "control github configure --repository OWNER/REPO (--token-secret NAME | --token-file /private/path) [--ssh-secret NAME] [--base main] [--allow-merge] [--allow-dispatch]\nBinds GitHub tools to the configured improvement source. Merge and workflow dispatch are disabled unless explicitly enabled. Credential contents are never displayed.\n{ADD_REPO_USAGE}\nAuthorize an additional repository sharing the configured vault credentials.\n{REMOVE_REPO_USAGE}\nRemove an additional authorized repository.\n{OPEN_PR_USAGE}\nOpen a pull request (or return an already-open PR) on an authorized repository.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{DISPATCH_USAGE}\nDispatch a GitHub Actions workflow on an authorized repository.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
+            "control github configure --repository OWNER/REPO --token-secret NAME [--ssh-secret NAME] [--base main] [--allow-merge] [--allow-dispatch]\nBinds GitHub tools to the configured improvement source. Merge and workflow dispatch are disabled unless explicitly enabled. Credential contents are never displayed.\n{ADD_REPO_USAGE}\nAuthorize an additional repository sharing the configured vault credentials.\n{REMOVE_REPO_USAGE}\nRemove an additional authorized repository.\n{OPEN_PR_USAGE}\nOpen a pull request (or return an already-open PR) on an authorized repository.\n{MERGE_USAGE}\nSquash-merge (or merge/rebase) an open non-draft PR against the bound base branch.\n{DISPATCH_USAGE}\nDispatch a GitHub Actions workflow on an authorized repository.\n{CHECKOUT_USAGE}\nAuthorize vault-backed checkout for a single repository. In chat, use /open github:OWNER/REPO."
         );
         return Ok(());
     }
     let option = |name: &str| args.windows(2).find(|p| p[0] == name).map(|p| p[1].clone());
-    let token_secret = option("--token-secret");
-    let token_file = option("--token-file").map(PathBuf::from);
-    if token_secret.is_none() && token_file.is_none() {
-        return Err(io::Error::other(
-            "Supply --token-secret NAME (recommended, stored in vault) or --token-file /private/path",
-        ));
-    }
+    let token_secret = option("--token-secret").ok_or_else(|| io::Error::other("Supply --token-secret NAME"))?;
     let repo = option("--repository").ok_or_else(|| io::Error::other("Supply --repository OWNER/REPO"))?;
-    let repositories = configuration()
-        .ok()
-        .flatten()
+    let repositories = configuration()?
         .map(|existing| {
             existing
                 .repositories
@@ -555,7 +495,6 @@ pub fn cli(args: &[String]) -> io::Result<()> {
     let value = Configuration {
         repository: repo,
         source_root: crate::config::source_root()?,
-        token_file,
         token_secret,
         ssh_secret: option("--ssh-secret"),
         base: option("--base").unwrap_or_else(|| "main".into()),
@@ -876,7 +815,7 @@ struct Rest {
 }
 impl Rest {
     fn new(secrets: &crate::node_secrets::NodeSecrets, config: &Configuration) -> io::Result<Self> {
-        Self::for_target(secrets, &config.repository, &config.credential()?)
+        Self::for_target(secrets, &config.repository, &config.credential_for(None)?)
     }
 
     fn for_repository(secrets: &crate::node_secrets::NodeSecrets, target: &ResolvedRepository) -> io::Result<Self> {
@@ -886,7 +825,7 @@ impl Rest {
     fn for_target(
         secrets: &crate::node_secrets::NodeSecrets,
         repository: &str,
-        credential: &CredentialSource,
+        credential: &control_secrets::SecretName,
     ) -> io::Result<Self> {
         let build = |raw: &[u8]| -> io::Result<reqwest::header::HeaderValue> {
             let token = std::str::from_utf8(raw)
@@ -901,13 +840,7 @@ impl Rest {
             authorization.set_sensitive(true);
             Ok(authorization)
         };
-        let authorization = match credential {
-            CredentialSource::Vault(name) => with_vault_secret(secrets, name, |secret| build(secret.expose()))?,
-            CredentialSource::File(path) => {
-                let bytes = zeroize::Zeroizing::new(read_private(path, 4096)?);
-                build(&bytes)?
-            }
-        };
+        let authorization = with_vault_secret(secrets, credential, |secret| build(secret.expose()))?;
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

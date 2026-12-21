@@ -109,7 +109,6 @@ pub struct Page {
     pub repository: String,
     pub base: String,
     pub token_secret: String,
-    pub token_file_legacy: Option<String>,
     pub token_stored: Option<SecretTier>,
     pub ssh_secret: Option<String>,
     pub ssh_stored: Option<SecretTier>,
@@ -199,16 +198,12 @@ impl Page {
             )
         };
 
-        let (token_tag, token_detail) = match (&self.token_file_legacy, self.token_stored) {
-            (Some(path), _) => (
-                "<span class='tag cyan'>legacy file</span>".to_owned(),
-                format!("<code>{}</code>", escape(path)),
-            ),
-            (None, Some(tier)) => (
+        let (token_tag, token_detail) = match self.token_stored {
+            Some(tier) => (
                 format!("<span class='tag cyan'>{}</span>", tier.tag()),
                 format!("Vault entry <code>{}</code>", escape(&self.token_secret)),
             ),
-            (None, None) => (
+            None => (
                 "<span class='tag'>required for PRs · not stored</span>".to_owned(),
                 format!("<code>{}</code> not stored", escape(&self.token_secret)),
             ),
@@ -253,7 +248,7 @@ impl Page {
             } else {
                 "Edit repositories →"
             },
-            if self.token_stored.is_some() || self.token_file_legacy.is_some() {
+            if self.token_stored.is_some() {
                 "Replace API token →"
             } else {
                 "Add API token →"
@@ -269,13 +264,6 @@ impl Page {
     fn render_repository(&self) -> String {
         let merge_checked = if self.allow_merge { " checked" } else { "" };
         let dispatch_checked = if self.allow_dispatch { " checked" } else { "" };
-        let legacy_keep = match &self.token_file_legacy {
-            Some(path) => format!(
-                "<label><input type='checkbox' name='keep_legacy_token_file' value='yes' checked> Keep legacy file (<code>{}</code>)</label>",
-                escape(path)
-            ),
-            None => String::new(),
-        };
         let default_ssh = self.default_ssh_secret;
         let primary_card = format!(
             "<section class='record'><span class='tag'>required for PRs</span><h3>Primary repository</h3>\
@@ -283,7 +271,6 @@ impl Page {
              <label>Repository (OWNER/REPO)<input name='repository' value='{}' placeholder='owner/repo' required maxlength='201'></label>\
              <label>Base branch<input name='base' value='{}' placeholder='main' required maxlength='200'></label>\
              <label>API token vault name (required for PRs)<input name='token_secret' value='{}' required maxlength='64'></label>\
-             {legacy_keep}\
              <label>SSH key vault name (optional · git SSH only)<input name='ssh_secret' value='{}' placeholder='{default_ssh}' maxlength='64'></label>\
              <label><input type='checkbox' name='allow_merge' value='yes'{merge_checked}> Allow PR merges</label>\
              <label><input type='checkbox' name='allow_dispatch' value='yes'{dispatch_checked}> Allow GitHub Actions workflow dispatch</label>\

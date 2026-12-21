@@ -225,7 +225,7 @@ fn write_authority_is_lost_when_a_handoff_or_decision_is_staged() {
     };
     assert!(authorize_write(&state, caller).is_ok());
     let binding: Configuration = serde_json::from_value(
-        json!({"repository":"example/project","source_root":"/source","token_file":"/private/token","base":"main"}),
+        json!({"repository":"example/project","source_root":"/source","token_secret":"github-api-token","base":"main"}),
     )
     .unwrap();
     assert!(!binding.allow_merge, "old bindings must not acquire merge permission");
@@ -632,8 +632,7 @@ fn open_pr_validates_refs_title_body_same_branch_unbound_repos_and_responses() {
     let cfg = Configuration {
         repository: "example/primary".into(),
         source_root: PathBuf::from("/source"),
-        token_file: None,
-        token_secret: Some("github-api-token".into()),
+        token_secret: "github-api-token".into(),
         ssh_secret: None,
         base: "main".into(),
         allow_merge: false,
