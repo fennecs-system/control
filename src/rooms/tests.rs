@@ -129,7 +129,7 @@ fn task_threads_isolate_history_participants_and_inboxes_without_timers() {
 }
 
 #[test]
-fn operator_selected_threads_are_inherited_and_legacy_links_stay_shared() {
+fn operator_selected_threads_are_inherited_and_bare_links_cannot_escape_the_task() {
     let mut state = State::default();
     let (lead, _) = active(&mut state, None);
     let (joiner, _) = active(&mut state, None);
@@ -140,7 +140,9 @@ fn operator_selected_threads_are_inherited_and_legacy_links_stay_shared() {
         format!("general/{lead}")
     );
     state.chats.iter_mut().find(|chat| chat.id == joiner).unwrap().room = Some("engineering".into());
-    assert_eq!(address::for_worker(&state, &child, "general").unwrap(), "general");
+    let room = format!("general/{joiner}");
+    assert_eq!(address::for_worker(&state, &child, "general").unwrap(), room);
+    assert_eq!(address::default_room(&state.chats, &child), Some(room));
     for invalid in [
         "general/",
         "general/../../secret",
