@@ -91,15 +91,12 @@ impl<'de> Deserialize<'de> for CommandText {
         String::deserialize(d)?.try_into().map_err(serde::de::Error::custom)
     }
 }
-/// Missing durable fields mean the original tmpfs layout. Never reinterpret a
-/// running legacy container when the operator upgrades Control.
+/// A retained workspace has a disposable layer and a chat-owned volume.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Storage {
     #[default]
     Memory,
-    /// Legacy disk layout: all writable files belong to the container layer.
-    Disk { limit_mb: Option<NonZeroU32> },
     /// Disposable layer plus a retained, chat-owned /workspace mount.
     Workspace { limit_mb: Option<NonZeroU32> },
 }
@@ -109,7 +106,7 @@ impl Storage {
     }
     fn limit_mb(self) -> Option<NonZeroU32> {
         match self {
-            Self::Disk { limit_mb } | Self::Workspace { limit_mb } => limit_mb,
+            Self::Workspace { limit_mb } => limit_mb,
             Self::Memory => None,
         }
     }
@@ -714,10 +711,7 @@ fn admit_profile_with_capacity(
             || existing.gpu != input.gpu
             || existing.reservation != reservation
             || existing.resource.lease.seconds() != lease.seconds()
-            || match existing.storage {
-                Storage::Disk { limit_mb } | Storage::Workspace { limit_mb } => limit_mb != input.storage_limit_mb,
-                Storage::Memory => input.storage_limit_mb.is_some(),
-            }
+            || existing.storage.limit_mb() != input.storage_limit_mb
         {
             return Err(fail(
                 "Request identity already has a different command, shape, GPU or storage policy",

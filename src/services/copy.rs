@@ -65,7 +65,7 @@ pub(super) fn definition() -> Value {
             "Control-internal or generated names (.git, .env*, auth.json, target, node_modules, .control-*) are ",
             "skipped and reported, never followed. Admitted tool packages at .control-tools/<name> are the one ",
             "Control-internal source you may copy; destinations cannot use .control-* names. Total bytes and entries ",
-            "are bounded by node settings (default 256 MiB and 20000 entries) and by memory-backed or capped legacy ",
+            "are bounded by node settings (default 256 MiB and 20000 entries) and by memory-backed ",
             "workspaces; the tree is checked before anything is written. The copy takes the service exclusively: it ",
             "waits for running commands to finish, and new commands and copies are refused until it completes. The ",
             "outcome returns inline, marked final=true, when the copy finishes within wait_seconds (default 15, max ",
@@ -158,13 +158,12 @@ impl Bounds {
             entries: read("service-copy-max-entries", 1..=1_000_000).unwrap_or(Self::DEFAULT.entries),
         }
     }
-    /// A memory-backed or capped legacy `/workspace` cannot hold more than its
+    /// A memory-backed `/workspace` cannot hold more than its
     /// size. A retained volume has no Control cap; engine disk limits apply.
     pub(super) fn for_service(self, service: &Service) -> Self {
         let cap = match service.storage {
             Storage::Memory => Some(service.profile.service_workspace_mb()),
-            Storage::Disk { limit_mb: Some(limit) } => Some(u64::from(limit.get())),
-            Storage::Disk { limit_mb: None } | Storage::Workspace { .. } => None,
+            Storage::Workspace { .. } => None,
         };
         Self {
             bytes: cap.map_or(self.bytes, |mb| self.bytes.min(mb * MIB)),

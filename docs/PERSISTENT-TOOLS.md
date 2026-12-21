@@ -114,8 +114,7 @@ No image is modified or committed from an agent's writable state.
   are derived by Control, never taken from tool input. There is no Control disk
   cap; the engine's disk applies. Attempt checkpoints do not include these
   files, and a volume is not a backup against disk loss. `status.workspace`
-  is set for a retained volume (its name with `detail: "node"`); absent means an older service with the legacy in-container
-  layout, which is never migrated silently.
+  is set for a retained volume (its name with `detail: "node"`).
 - `/home/agent` and other writable-layer files are lost when the container is
   removed. `/tmp` is a 128 MiB tmpfs counted against the memory limit; use a
   scratch folder in `/workspace` for larger temporary data.
@@ -305,7 +304,7 @@ returned.
   admission, before launch and while streaming, so an oversized source writes
   nothing. Defaults are 256 MiB and 20,000 files plus directories; set
   `service-copy-max-mib` (1–8191) and `service-copy-max-entries` (1–1,000,000)
-  in the node configuration directory. A memory-backed or capped legacy
+  in the node configuration directory. A memory-backed
   `/workspace` lowers the byte bound to its size.
 - **Streaming.** Control writes a ustar/pax archive (directories and regular
   files, executable bits kept) through a 64 KiB buffer into `tar -x`, run as the
