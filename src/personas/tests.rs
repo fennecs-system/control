@@ -405,7 +405,7 @@ fn the_personas_page_lists_built_ins_and_saves_revisions() {
         assert!(html.contains(&format!("href='/personas?id={id}'")), "{id}");
     }
     assert!(html.contains("Compiled prompt") && html.contains("href='/dna?id=swarm'"));
-    assert!(crate::navigation::primary("persona-page").contains("href='/personas' aria-current='page'"));
+    assert!(crate::navigation::sidebar_footer("persona-page").contains("href='/personas' aria-current='page'"));
     let mut fields = HashMap::new();
     for (key, value) in [
         ("id", "scout"),

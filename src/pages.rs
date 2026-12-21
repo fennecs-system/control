@@ -192,7 +192,7 @@ fn shell_with_chrome(
     );
     let sidebar_new_dm = navigation::new_dm_link(view == "session-list");
     let sidebar_dms = dms.render();
-    let sidebar_footer = navigation::sidebar_footer();
+    let sidebar_footer = navigation::sidebar_footer(view);
     let primary = navigation::primary(view);
     let secondary = navigation::secondary(view);
     let layout_class = if chat_navigation {
@@ -219,7 +219,7 @@ fn shell_with_chrome(
             ("page_discussion", header_right),
             ("sidebar_new_dm", &sidebar_new_dm),
             ("sidebar_dms", &sidebar_dms),
-            ("sidebar_footer", sidebar_footer),
+            ("sidebar_footer", &sidebar_footer),
             ("navigation", &primary),
             ("section_navigation", &secondary),
             ("layout_class", layout_class),

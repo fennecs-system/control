@@ -1,8 +1,6 @@
 //! Pure global navigation chrome, Manage sidebar, and Bots/Factory/History tabs.
-const PRIMARY: &[(&str, &str, &str, &str)] = &[
-    ("agents", "/?view=agents", "⬡", "Bots"),
+const OPERATOR: &[(&str, &str, &str, &str)] = &[
     ("knowledge", "/knowledge", "▤", "Knowledge"),
-    ("rooms", "/?view=rooms", "#", "Rooms"),
     ("tools", "/?view=tools", "⊞", "Tools"),
     ("lenses", "/dna", "◈", "DNA"),
     ("personas", "/personas", "◇", "Personas"),
@@ -46,16 +44,23 @@ pub fn new_dm_link(current: bool) -> String {
     )
 }
 
-pub fn sidebar_footer() -> &'static str {
-    "<div class=\"sidebar-bottom\"><div class=\"profile\"><span class=\"avatar\">OP</span><div>Operator</div></div><a class=\"node-link\" href=\"/?view=nodes\"><span class=\"node-indicator\" aria-hidden=\"true\"></span>Local</a></div>"
+pub fn primary(view: &str) -> String {
+    let current = |selected| if selected { " aria-current='page'" } else { "" };
+    format!(
+        "<a href='/?view=agents'{}><span aria-hidden='true'>⬡</span><span>Bots</span></a>\
+         <a href='/bots/factory'{}><span aria-hidden='true'>⊞</span><span>Factory</span></a>\
+         <div class='sidebar-recents'>Recents<a href='/?view=rooms'{}>Rooms ›</a></div>",
+        current(matches!(view, "agents" | "runs" | "history")),
+        current(view == "factory"),
+        current(view == "rooms"),
+    )
 }
 
-pub fn primary(view: &str) -> String {
+pub fn sidebar_footer(view: &str) -> String {
     let current = if managed(view) {
         "manage"
     } else {
         match view {
-            "runs" | "history" | "factory" => "agents",
             "editor" | "knowledge-page" | "knowledge-review" => "knowledge",
             "lens-page" => "lenses",
             "persona-page" => "personas",
@@ -63,7 +68,12 @@ pub fn primary(view: &str) -> String {
             other => other,
         }
     };
-    PRIMARY
+    let open = if OPERATOR.iter().any(|(id, ..)| *id == current) {
+        " open"
+    } else {
+        ""
+    };
+    let links: String = OPERATOR
         .iter()
         .map(|(id, href, icon, label)| {
             let selected = if *id == current {
@@ -77,7 +87,13 @@ pub fn primary(view: &str) -> String {
             };
             format!("<a href='{href}'{selected}><span aria-hidden='true'>{icon}</span><span>{label}</span></a>")
         })
-        .collect()
+        .collect();
+    format!(
+        "<div class=\"sidebar-bottom\"><details{open}>\
+         <summary class=\"profile\"><span class=\"avatar\">OP</span>Operator<span aria-hidden='true'>⚙</span></summary>\
+         <nav class=\"workspace-navigation\" aria-label='Operator'>{links}</nav></details>\
+         <a class=\"node-link\" href=\"/?view=nodes\"><span class=\"node-indicator\" aria-hidden=\"true\"></span>Local</a></div>"
+    )
 }
 
 pub fn secondary(view: &str) -> String {

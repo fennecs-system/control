@@ -56,7 +56,7 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
         assert!(!html.contains("class='section-navigation'"));
         assert!(!html.contains("nav-more"));
     }
-    assert!(super::primary("knowledge-page").contains("href='/knowledge' aria-current='page'"));
+    assert!(super::sidebar_footer("knowledge-page").contains("href='/knowledge' aria-current='page'"));
     let chat = crate::render(&state, "session-list", "none", "");
     let landing = crate::chat::landing(&state, "none", None);
     assert!(!landing.contains("<details class='conversation-toggle"));
@@ -70,11 +70,11 @@ fn manage_routes_preserve_section_navigation_and_global_context() {
 }
 #[test]
 fn navigation_shows_dna_and_moves_dms_to_sidebar_section() {
-    let nav = super::primary("session");
+    let nav = super::sidebar_footer("session");
     assert!(!nav.contains("href='/dms'"));
     assert!(nav.contains("<a href='/dna'><span aria-hidden='true'>◈</span><span>DNA</span></a>"));
     assert!(
-        super::primary("lens-page")
+        super::sidebar_footer("lens-page")
             .contains("<a href='/dna' aria-current='page'><span aria-hidden='true'>◈</span><span>DNA</span></a>")
     );
     assert!(!nav.contains("<span>Lenses</span>") && !nav.contains("<span>Chat</span>"));
@@ -93,20 +93,24 @@ fn navigation_shows_dna_and_moves_dms_to_sidebar_section() {
     assert!(page.contains("<h2>DNA</h2>") && page.contains("＋ New gene"));
 }
 #[test]
+fn sidebar_shows_shortcuts_and_keeps_operator_links_collapsed_in_chat() {
+    let nav = super::primary("session");
+    assert!(nav.contains("href='/?view=agents'") && nav.contains("href='/bots/factory'"));
+    assert!(nav.contains("Recents") && nav.contains("href='/?view=rooms'"));
+    assert_eq!(nav.matches("<a href=").count(), 3);
+    assert!(super::sidebar_footer("session").contains("<details>"));
+    assert!(super::sidebar_footer("tool-page").contains("<details open>"));
+}
+#[test]
 fn sidebar_puts_tools_before_dna_and_has_no_overview() {
-    let nav = super::primary("monitor");
+    let nav = super::sidebar_footer("monitor");
     let at = |label: &str| {
         nav.find(&format!("<span>{label}</span>"))
             .unwrap_or_else(|| panic!("{label} missing"))
     };
-    assert!(
-        at("Rooms") < at("Tools")
-            && at("Tools") < at("DNA")
-            && at("DNA") < at("Personas")
-            && at("Personas") < at("Usage")
-    );
+    assert!(at("Tools") < at("DNA") && at("DNA") < at("Personas") && at("Personas") < at("Usage"));
     assert!(!nav.contains("Overview") && !nav.contains("href='/'"), "{nav}");
-    assert_eq!(nav.matches("<a href=").count(), 8);
+    assert_eq!(nav.matches("<a href=").count(), 6);
 }
 #[test]
 fn landing_is_a_new_dm() {
@@ -225,7 +229,7 @@ fn breadcrumbs_and_integration_subpages_stay_consistent_and_clickable() {
         super::heading("integrations-google-docs"),
         "<a href='/?view=manage'>Manage</a><span class='slash' aria-hidden='true'>/</span><a href='/?view=integrations'>Integrations</a><span class='slash' aria-hidden='true'>/</span><a href='/google'>Google</a><span class='slash' aria-hidden='true'>/</span><span>Documents</span>"
     );
-    assert!(super::primary("factory").contains("href='/?view=agents' aria-current='page'"));
+    assert!(super::primary("factory").contains("href='/bots/factory' aria-current='page'"));
     for view in [
         "integrations-discord",
         "integrations-github",
@@ -233,7 +237,7 @@ fn breadcrumbs_and_integration_subpages_stay_consistent_and_clickable() {
         "integrations-google-docs",
     ] {
         assert!(super::managed(view), "{view}");
-        assert!(super::primary(view).contains("href='/?view=manage' aria-current='location'"));
+        assert!(super::sidebar_footer(view).contains("href='/?view=manage' aria-current='location'"));
         assert!(super::secondary(view).contains("href='/?view=integrations' aria-current='location'>Integrations</a>"));
     }
     let nodes = crate::render(&crate::State::default(), "nodes", "none", "");
