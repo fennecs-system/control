@@ -657,7 +657,7 @@ impl Bridge {
             .send()
             .map_err(|_| "Discord connection failed.")?;
         if !response.status().is_success() {
-            return Err("Discord rejected the bot credential. Check DISCORD_TOKEN locally.");
+            return Err("Discord rejected the bot credential. Check discord-bot-token in Vault.");
         }
         let user: Value = response.json().map_err(|_| "Invalid Discord identity response.")?;
         if user["bot"].as_bool() != Some(true) {
