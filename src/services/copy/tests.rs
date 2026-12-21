@@ -276,10 +276,6 @@ fn bounds_come_from_node_settings_and_workspace_capacity() {
         Bounds::DEFAULT,
         "the volume is not under the layer quota"
     );
-    service.storage = Storage::Disk {
-        limit_mb: std::num::NonZeroU32::new(16),
-    };
-    assert_eq!(Bounds::DEFAULT.for_service(&service).bytes, 16 * MIB);
     service.storage = Storage::Memory;
     assert_eq!(
         Bounds::DEFAULT.for_service(&service).bytes,

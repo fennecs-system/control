@@ -667,10 +667,8 @@ fn card(service: &Service) -> String {
     };
     let mut storage = match service.storage {
         Storage::Memory => "memory storage".to_owned(),
-        Storage::Disk { limit_mb: Some(limit) } | Storage::Workspace { limit_mb: Some(limit) } => {
-            format!("disk layer, {limit} MB")
-        }
-        Storage::Disk { limit_mb: None } | Storage::Workspace { limit_mb: None } => "disk storage".to_owned(),
+        Storage::Workspace { limit_mb: Some(limit) } => format!("disk layer, {limit} MB"),
+        Storage::Workspace { limit_mb: None } => "disk storage".to_owned(),
     };
     if matches!(service.storage, Storage::Workspace { .. }) {
         storage.push_str(" · /workspace retained for this chat");

@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::{
-    Phase, Storage,
+    Phase,
     tests::{admit_fixture, fixture, inspection},
 };
 use serde_json::json;
@@ -103,21 +103,11 @@ fn container_mounts_require_exact_workspace_and_reject_extra_or_missing_mounts()
 }
 
 #[test]
-fn restoring_legacy_disk_records_does_not_adopt_or_require_a_workspace_volume() {
+fn unmounted_disk_records_cannot_be_adopted_as_retained_workspaces() {
     let service = service();
     let mut record = serde_json::to_value(&service).unwrap();
     record["storage"]["kind"] = json!("disk");
-    let mut legacy: Service = serde_json::from_value(record).unwrap();
-    assert_eq!(legacy.storage, Storage::Disk { limit_mb: None });
-    assert!(Workspace::of(&legacy).is_none());
-    assert!(legacy.summary()["workspace"].is_null());
-    legacy.resource.phase = Phase::Creating;
-    assert!(crate::services::verify(&legacy, &inspection(&legacy, &"b".repeat(64))).is_ok());
-    assert!(!valid_mounts(
-        &legacy,
-        &inspection(&service, &"b".repeat(64)).mounts,
-        &crate::services::tmpfs(&legacy)
-    ));
+    assert!(serde_json::from_value::<Service>(record).is_err());
 }
 
 #[test]
