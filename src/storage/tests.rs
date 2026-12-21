@@ -37,13 +37,13 @@ fn reconciled_approval_checkpoint_survives_restart_without_a_duplicate_resume() 
     };
     let candidate = crate::history::persisting(|| serde_json::to_vec(&state)).unwrap();
     let mut first = true;
-    legacy_result(commit_checkpoint(&directory, &candidate, |directory| {
+    commit_checkpoint(&directory, &candidate, |directory| {
         if std::mem::take(&mut first) {
             Err(io::Error::other("lost directory-sync acknowledgement"))
         } else {
             sync_directory(directory)
         }
-    }))
+    })
     .unwrap();
     let mut restored: State = serde_json::from_slice(&read_checkpoint(&directory).unwrap().unwrap()).unwrap();
     assert_eq!(restored.runtime.runs.last().unwrap().id(), id);
@@ -100,13 +100,19 @@ fn reconciliation_confirms_exact_bytes_and_never_acknowledges_different_data() {
 }
 
 #[test]
-fn unreconciled_legacy_save_stops_and_fences_state_in_a_separate_process() {
+fn a_refused_checkpoint_preserves_the_io_error_for_rollback() {
+    let error = rollback_error(CheckpointError::NotReplaced(io::ErrorKind::PermissionDenied.into()));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn unreconciled_checkpoint_stops_and_fences_state_in_a_separate_process() {
     const CHILD: &str = "CONTROL_CHECKPOINT_FENCE_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "storage::tests::unreconciled_legacy_save_stops_and_fences_state_in_a_separate_process",
+                "storage::tests::unreconciled_checkpoint_stops_and_fences_state_in_a_separate_process",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -134,7 +140,7 @@ fn unreconciled_legacy_save_stops_and_fences_state_in_a_separate_process() {
             Err(io::Error::other("persistent sync failure"))
         });
         assert!(matches!(&failure, Err(CheckpointError::Unconfirmed(_))));
-        legacy_result(failure).unwrap();
+        failure.map_err(rollback_error).unwrap();
     }));
     assert!(result.is_err());
     assert!(crate::shutdown::requested());

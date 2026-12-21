@@ -102,7 +102,7 @@ pub fn load() -> io::Result<State> {
     // compacts: replayed logs, older schemas and migrations all end here.
     let adopted = published.is_some_and(|published| adopt(&directory, published));
     if changed || !adopted {
-        save(&mut state)?;
+        checkpoint(&mut state).map_err(rollback_error)?;
     }
     Ok(state)
 }
@@ -273,26 +273,28 @@ fn adopt(directory: &Path, recovered: Recovered) -> bool {
 /// Writes the whole state as a fresh snapshot and starts an empty log, so
 /// `state.json` alone is complete. Used on shutdown: a stopped node can be
 /// read (or rolled back to an older build) from the snapshot by itself.
-pub fn compact(state: &State) -> io::Result<()> {
-    let directory = crate::config::state_directory().map_err(io::Error::other)?;
-    let encoded = encode(state, &archived(&directory)).map_err(io::Error::other)?;
-    legacy_result(persist(&directory, encoded, true))?;
+pub fn compact(state: &State) -> Result<(), CheckpointError> {
+    let directory = checkpoint_directory()?;
+    let encoded = encode(state, &archived(&directory)).map_err(before_publication)?;
+    persist(&directory, encoded, true)?;
     changes().bump();
     crate::live_updates::notify();
     Ok(())
 }
 
-/// Resets the run archive after runs are deleted so removed runs cannot return
-/// from `history/runs/*.jsonl` on restart, compacts `state.json`, and deletes
-/// obsolete archive block files.
-pub fn compact_reset_archive(state: &mut State) -> io::Result<()> {
-    let directory = crate::config::state_directory().map_err(io::Error::other)?;
+/// Only deletion of archived runs requires rewriting the snapshot without
+/// archive references. Retire their files after confirming publication.
+pub fn checkpoint_deletion(state: &mut State, archived_runs: usize) -> Result<(), CheckpointError> {
+    if archived_runs == 0 {
+        return checkpoint(state);
+    }
+    let directory = checkpoint_directory()?;
     for run in state.runtime.runs.edit_where(|run| run.archived()) {
         run.set_archived(false);
     }
     let empty: Part<archive::Archive> = Part::default();
-    let encoded = encode(state, &empty).map_err(io::Error::other)?;
-    legacy_result(persist(&directory, encoded, true))?;
+    let encoded = encode(state, &empty).map_err(before_publication)?;
+    persist(&directory, encoded, true)?;
     archives()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -345,8 +347,9 @@ fn interrupt_active(state: &mut State) -> bool {
     }
     changed
 }
+#[cfg(test)]
 pub fn save(state: &mut State) -> io::Result<()> {
-    legacy_result(checkpoint(state))
+    checkpoint(state).map_err(rollback_error)
 }
 
 /// A save staged under the caller's lock, waited for after releasing it.
@@ -399,7 +402,7 @@ impl Saving {
     }
 }
 
-/// Stages `state` like [`save`] but returns before it is durable, so the
+/// Stages `state` like [`checkpoint`] but returns before it is durable, so the
 /// caller can release its lock first and then [`Saving::wait`]. Others may
 /// see and extend the change before then, so it is never refused once staged:
 /// if storage fails it stays queued until storage recovers. An error here
@@ -422,8 +425,9 @@ fn submit_in(directory: &Path, state: &mut State) -> io::Result<Saving> {
         archive::step(&directory, state, &mut archive)?
     };
     let staged = encode(state, &archive)
-        .map_err(io::Error::other)
-        .and_then(|encoded| legacy_result(stage(&directory, encoded, false, Writer::submit)));
+        .map_err(before_publication)
+        .and_then(|encoded| stage(&directory, encoded, false, Writer::submit))
+        .map_err(rollback_error);
     match staged {
         Ok(ticket) => {
             // Staged records are never refused, so later saves build on
@@ -447,24 +451,26 @@ fn submit_in(directory: &Path, state: &mut State) -> io::Result<Saving> {
     }
 }
 
-fn legacy_result<T>(result: Result<T, CheckpointError>) -> io::Result<T> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(CheckpointError::NotReplaced(error)) => Err(error),
-        Err(CheckpointError::Unconfirmed(error)) => {
-            // Legacy callers roll back on ordinary errors. Unwinding while they
-            // own the state mutex makes it unavailable; shutdown stops workers.
-            // No caller may overwrite the uncertain disk state with a rollback.
+/// An I/O error permits undo. If publication is uncertain, stop dispatch and
+/// poison the held state lock before a caller can overwrite the disk state.
+pub(crate) fn rollback_error(fault: CheckpointError) -> io::Error {
+    match fault {
+        CheckpointError::NotReplaced(error) => error,
+        CheckpointError::Unconfirmed(error) => {
             crate::shutdown::request();
             panic!("Checkpoint outcome is unconfirmed; stopping Control: {error}");
         }
     }
 }
 
-// Whether publication was attempted matters to an effect interpreter deciding
-// whether rollback is safe. `Unconfirmed` requires reconciliation before retry;
-// it does not mean the new state is absent. Legacy `save` callers must stop
-// rather than erase an unconfirmed outcome into a rollback-safe error.
+fn before_publication(error: serde_json::Error) -> CheckpointError {
+    CheckpointError::NotReplaced(io::Error::other(error))
+}
+
+fn checkpoint_directory() -> Result<PathBuf, CheckpointError> {
+    crate::config::state_directory().map_err(|error| CheckpointError::NotReplaced(io::Error::other(error)))
+}
+
 pub use control_journal::writer::Fault as CheckpointError;
 
 /// The state's saved encoding as a tree of parts (`snapshot::Part`): each
@@ -556,8 +562,7 @@ fn settled_in(directory: &Path, runtime: &Tree) -> bool {
 /// (`storage::archive`); the blocks are durable before this save, which
 /// commits them, references them.
 pub fn checkpoint(state: &mut State) -> Result<(), CheckpointError> {
-    let directory =
-        crate::config::state_directory().map_err(|error| CheckpointError::NotReplaced(io::Error::other(error)))?;
+    let directory = checkpoint_directory()?;
     checkpoint_in(&directory, state)?;
     changes().bump();
     crate::live_updates::notify();
@@ -577,7 +582,7 @@ fn checkpoint_in(directory: &Path, state: &mut State) -> Result<(), CheckpointEr
         archive::step(&directory, state, &mut archive).map_err(CheckpointError::NotReplaced)?
     };
     let saved = encode(state, &archive)
-        .map_err(|error| CheckpointError::NotReplaced(io::Error::other(error)))
+        .map_err(before_publication)
         .and_then(|encoded| persist(&directory, encoded, false));
     match saved {
         Ok(()) => {
@@ -628,7 +633,7 @@ fn health_in(directory: &Path) -> Health {
         .map_or(Health::Ready, |current| current.writer.health())
 }
 
-/// A record the writer did not queue, as the legacy phases: unavailable
+/// A record the writer did not queue: unavailable
 /// storage is an ordinary error the caller rolls back; a halted writer is an
 /// unconfirmed checkpoint.
 fn refused(refusal: Submit) -> CheckpointError {
