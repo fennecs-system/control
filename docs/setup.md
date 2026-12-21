@@ -209,9 +209,10 @@ alone grant nothing; unknown or duplicate identities are denied. Keep
 `channel_id` null. The `user` role can run tasks but cannot request source
 improvements or use the website. One person may have several identities.
 
-Store the token as `DISCORD_TOKEN="…"` in `discord.env` in the configuration
-directory, mode 0600. Never put it in source or a service file. Only the
-activated bridge loads it.
+Initialize Vault and store the bot token as `discord-bot-token` at the everyday tier in Discord setup.
+To move an existing `discord.env` token, run `control secrets add discord-bot-token --tier everyday`
+and enter only the value of `DISCORD_TOKEN` at the hidden prompt. The bridge ignores the file.
+Verify the new token with `control discord --check` before retiring the old file.
 
 ```sh
 control --bind-discord LABEL USER_ID

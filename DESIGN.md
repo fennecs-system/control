@@ -52,7 +52,7 @@ Control also needs to be able to improve itself. It should operate a bit like a 
 
 Tools should be available through lenses. A tool could run in a container somewhere while also being presented inside the website—an interactive window in chat, for example. Compile those interactive surfaces with Rust/WASM if possible, rather than implementing them directly in JavaScript or Nix.
 
-Filter these ideas and incorporate the useful parts into the design. I will provide a Discord token in an `.env` file and say when it is ready. Do not expose the token or read that file directly. Keep iterating.
+Filter these ideas and incorporate the useful parts into the design. Use Vault for Discord credentials. Do not expose the token. Keep iterating.
 
 ### Filtered direction
 
@@ -73,7 +73,7 @@ Use Nix to build containers. Do not use bloated distribution bases such as Ubunt
 
 ## Discord credential naming
 
-The Discord token is supplied as `DISCORD_TOKEN` in the local `.env` file. Only the explicitly activated bridge process may load it; development tools must not inspect or print the file.
+The explicitly activated Discord bridge reads the everyday `discord-bot-token` secret from Vault. Development tools must never inspect or print the token.
 
 ## Discord roles and identity
 

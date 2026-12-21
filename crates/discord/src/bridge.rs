@@ -103,28 +103,11 @@ fn vault_paths(config_dir: &Path, state_dir: &Path) -> control_secrets::Paths {
     }
 }
 
-enum VaultLookup {
-    Found(zeroize::Zeroizing<String>),
-    Absent,
-}
-
-fn path_missing(path: &Path) -> bool {
-    matches!(fs::symlink_metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
-}
-
-fn vault_token(paths: &control_secrets::Paths) -> Result<VaultLookup, &'static str> {
-    if path_missing(&paths.vault) && path_missing(&paths.key) && path_missing(&paths.anchor) {
-        return Ok(VaultLookup::Absent);
-    }
+fn credential_in(config_dir: &Path, state_dir: &Path) -> Result<zeroize::Zeroizing<String>, &'static str> {
     let name = control_secrets::SecretName::try_from(DISCORD_TOKEN_SECRET)
         .map_err(|_| "Invalid Discord bot token secret name.")?;
-    let store = match control_secrets::Store::unlock(paths.clone()) {
-        Ok(store) => store,
-        Err(control_secrets::Error::NoVault) if path_missing(&paths.key) && path_missing(&paths.anchor) => {
-            return Ok(VaultLookup::Absent);
-        }
-        Err(_) => return Err("Could not open the secrets vault for discord-bot-token."),
-    };
+    let store = control_secrets::Store::unlock(vault_paths(config_dir, state_dir))
+        .map_err(|_| "Could not open the secrets vault for discord-bot-token.")?;
     let now = control_secrets::UnixSeconds(now());
     match store.with_secret(&name, control_secrets::Unlock::Everyday, now, |secret| {
         let text =
@@ -135,50 +118,13 @@ fn vault_token(paths: &control_secrets::Paths) -> Result<VaultLookup, &'static s
         }
         Ok(zeroize::Zeroizing::new(trimmed.to_owned()))
     }) {
-        Ok((Ok(token), _)) => Ok(VaultLookup::Found(token)),
-        Ok((Err(error), _)) => Err(error),
-        Err(control_secrets::Error::Missing(_)) => Ok(VaultLookup::Absent),
+        Ok((token, _)) => token,
+        Err(control_secrets::Error::Missing(_)) => Err("Store discord-bot-token in the vault before enabling Discord."),
         Err(control_secrets::Error::WrongTier { .. } | control_secrets::Error::Locked) => {
             Err("Vault secret discord-bot-token must use the everyday tier.")
         }
         Err(_) => Err("Could not read discord-bot-token from the secrets vault."),
     }
-}
-
-fn credential_in(config_dir: &Path, state_dir: &Path) -> Result<zeroize::Zeroizing<String>, &'static str> {
-    match vault_token(&vault_paths(config_dir, state_dir))? {
-        VaultLookup::Found(token) => return Ok(token),
-        VaultLookup::Absent => {}
-    }
-    // Only this explicitly activated process consumes the private credential file.
-    // It is never discovered from the checkout or logged.
-    let path = config_dir.join("discord.env");
-    let raw = zeroize::Zeroizing::new(
-        config::read_regular(&path, 16384, true)
-            .map_err(|_| "discord.env must be a private regular file (mode 0600, at most 16 KiB)")?,
-    );
-    let contents = std::str::from_utf8(&raw).map_err(|_| "Could not load Discord configuration from discord.env.")?;
-    for line in contents.lines().map(str::trim) {
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        if let Some((name, value)) = line.split_once('=') {
-            if name.trim() != "DISCORD_TOKEN" {
-                continue;
-            }
-            let value = value.trim();
-            let value = if value.len() >= 2
-                && ((value.starts_with('"') && value.ends_with('"'))
-                    || (value.starts_with('\'') && value.ends_with('\'')))
-            {
-                &value[1..value.len() - 1]
-            } else {
-                value
-            };
-            if !value.is_empty() {
-                return Ok(zeroize::Zeroizing::new(value.to_owned()));
-            }
-        }
-    }
-    Err("Missing DISCORD_TOKEN.")
 }
 
 fn credential() -> Result<zeroize::Zeroizing<String>, &'static str> {
@@ -711,7 +657,7 @@ impl Bridge {
             .send()
             .map_err(|_| "Discord connection failed.")?;
         if !response.status().is_success() {
-            return Err("Discord rejected the bot credential. Check DISCORD_TOKEN locally.");
+            return Err("Discord rejected the bot credential. Check discord-bot-token in Vault.");
         }
         let user: Value = response.json().map_err(|_| "Invalid Discord identity response.")?;
         if user["bot"].as_bool() != Some(true) {
@@ -1436,14 +1382,12 @@ pub fn command(spawner: &control_effect::spawn::Spawner, args: &[String]) {
             eprintln!("{m}");
             std::process::exit(1);
         }
-        println!("Discord policy updated. No .env file was read.");
+        println!("Discord policy updated.");
         return;
     }
     let check = args.iter().any(|s| s == "--check");
     if !check && !args.iter().any(|s| s == "--enable") {
-        println!(
-            "Discord bridge is off. Use --check to verify bot access or --enable to listen for DMs. No .env file was read."
-        );
+        println!("Discord bridge is off. Use --check to verify bot access or --enable to listen for DMs.");
         return;
     }
     if let Err(message) = run(spawner, check) {
