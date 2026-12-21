@@ -23,30 +23,13 @@ impl Message {
             speaker: MessageSpeaker::Control,
         }
     }
-    /// Who speaks for this message. The answering run's kind decides when it
-    /// exists; otherwise the recorded speaker, and finally decision notes stored
-    /// before speakers were recorded, recognised by their exact heading.
+    /// Prefer the answering run when present, otherwise use the recorded speaker.
     pub fn speaker(&self, run: Option<&super::runs::Run>) -> MessageSpeaker {
-        if let Some(run) = run {
-            return run.kind.speaker();
-        }
-        if !self.speaker.is_user() || self.legacy_notice() {
-            MessageSpeaker::Control
-        } else {
-            MessageSpeaker::User
-        }
+        run.map_or(self.speaker, |run| run.kind.speaker())
     }
     /// A Control notice with no run, which presentation shows as one line.
     pub fn is_notice(&self, run: Option<&super::runs::Run>) -> bool {
         run.is_none() && self.speaker(None) == MessageSpeaker::Control
-    }
-    fn legacy_notice(&self) -> bool {
-        self.run_id.is_none()
-            && super::approval_resume::HEADINGS.iter().any(|heading| {
-                self.text
-                    .strip_prefix(heading)
-                    .is_some_and(|rest| rest.starts_with('\n'))
-            })
     }
 }
 /// How long a conversation stays visible in operator surfaces and retention.

@@ -1028,30 +1028,8 @@ pub(crate) fn handle(
         };
         return Some(response);
     }
-    if ["/knowledge/save", "/save"].contains(&path) && method == "POST" {
-        let mut fields = crate::fields(&String::from_utf8_lossy(body));
-        if path == "/save" {
-            let Some(doc) = state.documents.iter().find(|d| d.id == "scratchpad") else {
-                return Some(Response::built(
-                    "400 Bad Request",
-                    "text/html; charset=utf-8",
-                    b"No draft to save.",
-                    "",
-                    control_http::Policy::Page,
-                ));
-            };
-            fields.insert("id".into(), doc.id.clone());
-            fields.insert("title".into(), doc.title.clone());
-            fields.insert(
-                "revision".into(),
-                if doc.revision <= 1 {
-                    doc.revision.to_string()
-                } else {
-                    "legacy-form".into()
-                },
-            );
-            fields.insert("body".into(), fields.get("note").cloned().unwrap_or_default());
-        }
+    if path == "/knowledge/save" && method == "POST" {
+        let fields = crate::fields(&String::from_utf8_lossy(body));
         let response = match save_with(state, &fields, |state| save.save(state)) {
             Ok(id) => {
                 let revision = state.documents.iter().find(|d| d.id == id).unwrap().revision;

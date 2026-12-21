@@ -244,7 +244,7 @@ pub(crate) fn body_limit(target: &str) -> usize {
     } else if path == "/secrets" {
         // URL encoding can expand each value byte to three characters.
         3 * control_secrets::VALUE_LIMIT + 4096
-    } else if ["/knowledge/save", "/save", "/dna/save"].contains(&path) {
+    } else if ["/knowledge/save", "/dna/save"].contains(&path) {
         512 * 1024
     } else if ["/dms", "/mcp"].contains(&path)
         || path
