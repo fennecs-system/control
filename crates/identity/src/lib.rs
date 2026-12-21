@@ -73,9 +73,6 @@ pub struct Principal {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub channel_id: Option<DiscordId>,
-    // Accept the previous setting on import; it no longer controls node access.
-    #[serde(default, rename = "codex_owner_id", skip_serializing)]
-    _legacy_owner_id: Option<DiscordId>,
     pub principals: Vec<Principal>,
 }
 #[derive(Default, Serialize, Deserialize)]

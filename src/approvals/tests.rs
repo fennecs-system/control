@@ -216,35 +216,13 @@ fn a_decision_note_is_not_a_human_turn() {
 }
 
 #[test]
-fn notes_stored_before_speakers_are_recognised_by_their_heading() {
-    use crate::application::approval_resume::HEADINGS;
-    use control_context::agent_policy::MessageSpeaker;
-    let message = |text: &str, run_id: Option<&str>| {
-        serde_json::from_value::<crate::chat::Message>(serde_json::json!({"text":text,"run_id":run_id,"reply":""}))
-            .unwrap()
-    };
-    for heading in HEADINGS {
-        let old = message(&format!("{heading}\nrelay (p-1): approved."), None);
-        assert_eq!(
-            (old.speaker, old.speaker(None)),
-            (MessageSpeaker::User, MessageSpeaker::Control)
-        );
-        assert!(old.is_notice(None));
-        assert!(
-            !message(&format!("{heading}\nx"), Some("r-1")).is_notice(None),
-            "linked messages are not legacy notes"
-        );
-        assert!(
-            !message(&format!("{heading} for the relay?"), None).is_notice(None),
-            "the heading must be a line of its own"
-        );
-    }
-    assert!(!message("Please review the port decisions\nthanks", None).is_notice(None));
+fn decision_text_does_not_grant_a_message_control_attribution() {
+    let text = "Bot decisions\nhelper (c-1): denied";
+    let message: crate::chat::Message = serde_json::from_value(serde_json::json!({"text": text})).unwrap();
+    assert!(!message.is_notice(None));
     let (mut state, chat, _) = requested();
     state.runtime.runs[0].status = RunStatus::Completed;
-    state.chats[0]
-        .messages
-        .push(message("Bot decisions\nhelper (c-1): denied", None));
+    state.chats[0].messages.push(crate::chat::Message::notice(text, None));
     let html = crate::chat::transcript(&state, &chat).unwrap().render();
     assert!(html.contains("aria-label='Control notice'>Control · Bot decisions: helper (c-1): denied</p>"));
 }

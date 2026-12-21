@@ -103,7 +103,7 @@ fn encoded_maximum_chat_messages_fit_their_transport_limits() {
     assert!(request.len() + 1 < control_context::limits::CHAT_REQUEST_BYTES);
     assert_eq!(body_limit("/rooms/general"), 32768);
     assert_eq!(body_limit("/knowledge/save"), 512 * 1024);
-    assert_eq!(body_limit("/save"), 512 * 1024);
+    assert_eq!(body_limit("/save"), 32768);
     assert_eq!(body_limit("/dna/save"), 512 * 1024);
     assert_eq!(body_limit("/lenses/save"), 32768);
     assert_eq!(body_limit("/dm/invalid/path/messages"), 32768);
