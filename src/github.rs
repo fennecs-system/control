@@ -109,7 +109,12 @@ impl Configuration {
             all.push(RepositoryBinding {
                 repository: binding.repository.clone(),
                 base: binding.base.clone(),
-                token_secret: Some(binding.token_secret.clone().unwrap_or_else(|| self.token_secret.clone())),
+                token_secret: Some(
+                    binding
+                        .token_secret
+                        .clone()
+                        .unwrap_or_else(|| self.token_secret.clone()),
+                ),
                 ssh_secret: binding.ssh_secret.clone().or_else(|| self.ssh_secret.clone()),
                 allow_merge: binding.allow_merge,
                 allow_dispatch: binding.allow_dispatch,

@@ -283,47 +283,46 @@ impl GitView {
         let now = UnixSeconds(crate::config::unix_seconds());
         let standing = secrets.standing(now);
         let config = configuration().ok().flatten();
-        let (repository, base, token_secret, ssh_secret, allow_merge, allow_dispatch, repositories) =
-            match config {
-                Some(cfg) => {
-                    let repos: Vec<view::RepoEntry> = cfg
-                        .authorized_repositories()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, entry)| view::RepoEntry {
-                            repository: entry.repository,
-                            base: entry.base,
-                            token_secret: (idx > 0 && entry.token_secret.as_ref() != Some(&cfg.token_secret))
-                                .then_some(entry.token_secret)
-                                .flatten(),
-                            ssh_secret: (idx > 0 && entry.ssh_secret != cfg.ssh_secret)
-                                .then_some(entry.ssh_secret)
-                                .flatten(),
-                            allow_merge: entry.allow_merge,
-                            allow_dispatch: entry.allow_dispatch,
-                            primary: idx == 0,
-                        })
-                        .collect();
-                    (
-                        cfg.repository,
-                        cfg.base,
-                        cfg.token_secret,
-                        cfg.ssh_secret,
-                        cfg.allow_merge,
-                        cfg.allow_dispatch,
-                        repos,
-                    )
-                }
-                None => (
-                    String::new(),
-                    "main".to_owned(),
-                    DEFAULT_TOKEN_SECRET.to_owned(),
-                    None,
-                    false,
-                    false,
-                    Vec::new(),
-                ),
-            };
+        let (repository, base, token_secret, ssh_secret, allow_merge, allow_dispatch, repositories) = match config {
+            Some(cfg) => {
+                let repos: Vec<view::RepoEntry> = cfg
+                    .authorized_repositories()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, entry)| view::RepoEntry {
+                        repository: entry.repository,
+                        base: entry.base,
+                        token_secret: (idx > 0 && entry.token_secret.as_ref() != Some(&cfg.token_secret))
+                            .then_some(entry.token_secret)
+                            .flatten(),
+                        ssh_secret: (idx > 0 && entry.ssh_secret != cfg.ssh_secret)
+                            .then_some(entry.ssh_secret)
+                            .flatten(),
+                        allow_merge: entry.allow_merge,
+                        allow_dispatch: entry.allow_dispatch,
+                        primary: idx == 0,
+                    })
+                    .collect();
+                (
+                    cfg.repository,
+                    cfg.base,
+                    cfg.token_secret,
+                    cfg.ssh_secret,
+                    cfg.allow_merge,
+                    cfg.allow_dispatch,
+                    repos,
+                )
+            }
+            None => (
+                String::new(),
+                "main".to_owned(),
+                DEFAULT_TOKEN_SECRET.to_owned(),
+                None,
+                false,
+                false,
+                Vec::new(),
+            ),
+        };
         let entries = secrets.store().and_then(|store| store.list().ok());
         let vault_available = entries.is_some();
         let find_tier = |target: &str| {
