@@ -74,9 +74,8 @@ supervisor state, polling or deadline.
 The Rooms page lists task threads by their lead's title. Operators can read and
 post in a thread or start **New chat in this thread**. Exact addresses are
 `<channel>/<thread chat ID>`; worker tools cannot choose another task's thread.
-Legacy shared-room attachments stay shared so an upgrade does not move an active
-swarm. To move an old chat, disable its bot/listener, then use `/room general`
-(or another channel) to attach its task thread. New threads do not import prior
+Before upgrading, disable listeners on old shared links and use `/room general`
+(or another channel) to attach the task thread. New threads do not import
 shared history.
 
 ## Tools

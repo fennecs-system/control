@@ -29,9 +29,7 @@ pub(crate) fn for_task(room: &str, chat: &str) -> Result<String, &'static str> {
     })
 }
 
-/// Bare names are aliases inside the task's inherited thread. A model cannot
-/// read or post into another task by supplying its thread ID. Already-linked
-/// legacy shared rooms retain their addressing until the operator moves them.
+/// Bare channels resolve within the same task as explicit worker addresses.
 pub(super) fn for_worker(state: &State, chat: &str, room: &str) -> Result<String, &'static str> {
     let requested = Address::parse(room).ok_or("Unknown room. Call control_room_list.")?;
     worker_scope(&state.chats, chat)?.resolve(requested)
@@ -39,84 +37,66 @@ pub(super) fn for_worker(state: &State, chat: &str, room: &str) -> Result<String
 
 pub(super) struct WorkerScope<'a> {
     thread: &'a str,
-    legacy_shared: bool,
+    channel: Option<&'a str>,
 }
 
 impl WorkerScope<'_> {
-    fn resolve(&self, requested: Address<'_>) -> Result<String, &'static str> {
+    pub(super) fn resolve(&self, requested: Address<'_>) -> Result<String, &'static str> {
         if requested.thread.is_some_and(|thread| thread != self.thread) {
             return Err("Room belongs to another task thread. Use a channel name in your own thread.");
         }
-        Ok(self.listed(requested.channel, requested.thread.is_none()))
+        Ok(self.listed(requested.channel))
     }
 
-    pub(super) fn listed(&self, channel: &str, bare: bool) -> String {
-        if bare && self.legacy_shared {
-            channel.to_owned()
-        } else {
-            format!("{channel}/{}", self.thread)
-        }
+    pub(super) fn listed(&self, channel: &str) -> String {
+        format!("{channel}/{}", self.thread)
+    }
+
+    pub(super) fn default_room(&self) -> String {
+        self.listed(self.channel.unwrap_or("general"))
     }
 }
 
+/// Resolve the nearest task thread or the same-actor root. Bare links cannot
+/// grant access to a shared channel or hide an ancestor's selected thread.
 pub(super) fn worker_scope<'a>(chats: &'a [Part<Session>], chat: &str) -> Result<WorkerScope<'a>, &'static str> {
-    let mut current = chat;
-    let mut inherited = None;
-    for _ in 0..64 {
-        let session = chats
-            .iter()
-            .find(|session| session.id == current)
-            .ok_or("Chat lineage is unavailable.")?;
-        inherited = inherited.or_else(|| session.room.as_deref().and_then(Address::parse));
-        match session.parent_chat.as_deref() {
-            Some(parent) => current = parent,
-            None => {
-                return Ok(WorkerScope {
-                    thread: inherited.and_then(|address| address.thread).unwrap_or(&session.id),
-                    legacy_shared: inherited.is_some_and(|address| address.thread.is_none()),
-                });
-            }
-        }
-    }
-    Err("Chat lineage is too deep or cyclic.")
-}
-
-/// The room a chat coordinates in by default: its own link, else the nearest
-/// ancestor's link within the same actor. Spawned workers thereby join their
-/// lead's room, including one linked after they started; a different actor's
-/// or unrelated task's link is never inherited.
-pub(crate) fn team_room(state: &State, chat: &str) -> Option<String> {
-    team(&state.chats, chat).ok()
-}
-
-/// The room an omitted worker `room` names: the team room, else the task's own
-/// `#general` thread when no chat up to the root (within one actor) is linked,
-/// so read, claim, plan and post agree before anyone attaches.
-pub(crate) fn default_room(chats: &[Part<Session>], chat: &str) -> Option<String> {
-    match team(chats, chat) {
-        Ok(room) => Some(room),
-        Err(root) => root.map(|root| format!("general/{root}")),
-    }
-}
-
-/// The nearest same-actor link, else `Err` with the unlinked root's ID, or
-/// `Err(None)` when the lineage leaves the actor or is unavailable.
-fn team<'a>(chats: &'a [Part<Session>], chat: &str) -> Result<String, Option<&'a str>> {
-    let mut session = chats.iter().find(|session| session.id == chat).ok_or(None)?;
+    let mut session = chats
+        .iter()
+        .find(|session| session.id == chat)
+        .ok_or("Chat lineage is unavailable.")?;
     let actor = &session.actor;
     for _ in 0..64 {
-        if let Some(room) = session.room.as_deref().filter(|room| Address::parse(room).is_some()) {
-            return Ok(room.to_owned());
+        if let Some(Address {
+            channel,
+            thread: Some(thread),
+        }) = session.room.as_deref().and_then(Address::parse)
+        {
+            return Ok(WorkerScope {
+                thread,
+                channel: Some(channel),
+            });
         }
         let Some(parent) = session.parent_chat.as_deref() else {
-            return Err(Some(session.id.as_str()));
+            return Ok(WorkerScope {
+                thread: &session.id,
+                channel: None,
+            });
         };
         session = chats
             .iter()
             .find(|candidate| candidate.id == parent && &candidate.actor == actor)
-            .ok_or(None)?;
+            .ok_or("Chat lineage is unavailable.")?;
     }
-    Err(None)
+    Err("Chat lineage is too deep or cyclic.")
+}
+
+pub(crate) fn team_room(state: &State, chat: &str) -> Option<String> {
+    let scope = worker_scope(&state.chats, chat).ok()?;
+    Some(scope.listed(scope.channel?))
+}
+
+pub(crate) fn default_room(chats: &[Part<Session>], chat: &str) -> Option<String> {
+    Some(worker_scope(chats, chat).ok()?.default_room())
 }
 
 pub(crate) fn names(state: &State) -> Vec<String> {

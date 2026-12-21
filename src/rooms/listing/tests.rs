@@ -46,13 +46,7 @@ fn fixture(chat_count: usize, post_count: usize) -> (State, String) {
 }
 
 fn current(state: &State, chat: &str) -> RoomList {
-    list(
-        &state.chats,
-        &state.collective.posts,
-        chat,
-        address::default_room(&state.chats, chat),
-    )
-    .unwrap()
+    list(&state.chats, &state.collective.posts, chat).unwrap()
 }
 
 #[test]
