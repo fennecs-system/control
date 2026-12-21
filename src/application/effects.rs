@@ -89,6 +89,9 @@ impl Effects {
     }
     /// The effects, now that the save holding them is durable.
     pub(crate) fn release(self, _: &Durable) -> Released {
+        self.into_released()
+    }
+    fn into_released(self) -> Released {
         Released {
             wake: self.wake,
             aborts: self.aborts,
@@ -97,17 +100,13 @@ impl Effects {
             vault_unlocks: self.vault_unlocks,
         }
     }
-    /// For a legacy caller that saves while still holding the state lock:
-    /// its change is durable exactly when that save returned `Ok`, and no
-    /// one saw it before. Converted callers use [`release`](Self::release).
+    /// A synchronous save completes under the state lock.
     pub(crate) fn after_held_save<E>(self, saved: &Result<(), E>) -> Released {
-        let held = saved.is_ok();
-        Released {
-            wake: self.wake && held,
-            aborts: if held { self.aborts } else { Vec::new() },
-            spools: if held { self.spools } else { Vec::new() },
-            deployments: if held { self.deployments } else { Vec::new() },
-            vault_unlocks: if held { self.vault_unlocks } else { Vec::new() },
+        if saved.is_ok() {
+            self.into_released()
+        } else {
+            self.forgo();
+            Self::none().into_released()
         }
     }
     /// Never released: the change was undone, or is not durable yet and
