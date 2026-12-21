@@ -1451,7 +1451,7 @@ fn non_bot_handoff_refuses_claim_waits_and_warns_on_dead_waits_and_continue() {
     let other = crate::chat::create(&mut state);
     state.collective.claims.push(
         crate::rooms::claims::Claim {
-            room: "general".into(),
+            room: format!("general/{chat}"),
             key: "models.js".into(),
             owner: other,
             status: crate::rooms::claims::Status::Working,
