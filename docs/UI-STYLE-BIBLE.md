@@ -75,10 +75,12 @@ Semantic washes:
 
 ### Sidebars & State Persistence
 - **Left workspace sidebar (`.sidebar-toggle`, `238px`):** persisted via `control_sidebar=open|closed` cookie and applied server-side in `pages::shell_with` / `pages::shell_with_dms` / `pages::shell_with_heading` before `{{content}}` interpolation (zero reload flash, zero HTTP byte rewriting). Every row shares one leading-icon axis (`x_icon = 27px`) and one text-start axis (`x_text = 53px`). Switches automatically to the mobile drawer at `max-width: 720px` or `max-height: 580px` (200% browser zoom). Vertical order (matched in the mobile `#workspace-menu` popover):
-  1. **Brand (`.brand`):** `⌘ CONTROL` (no `/ 0.1` version suffix), `73px` height matching `<header>` with a continuous `1px` bottom border.
+  1. **Brand (`.brand`):** the mark alone (`.brand-mark`, one closed mitred path, `24px`, `--purple`), named `Control` by `aria-label`; no wordmark and no version suffix. `73px` height matching `<header>` with a continuous `1px` bottom border.
   2. **`+ New DM` action link (`.sidebar-new-dm`):** fixed directly below the brand (`aria-current='page'` when on `/dms`), outside `[data-sidebar-dms]` so SSE updates never shift or blur it.
+     - **Shortcuts (`.sidebar-keys`):** `Requests` and `Factory`, two equal bordered links directly below `+ New DM` and likewise outside `[data-sidebar-dms]`. With the recent DMs they are the three windows reached most, so they stay one click away on every page.
   3. **Workspace navigation (`<nav class="workspace-navigation">`):** fixed `Bots`, `Knowledge`, `Rooms`, `Tools`, `DNA`, `Personas`, `Usage`, `Manage` tabs (omits a redundant `DMs` tab and never jumps when DM branches expand).
   4. **Hairline divider + Live DMs section (`.sidebar-dms`, `data-sidebar-dms`):** fills remaining vertical space above `OP Operator` with `min-height: 120px` and `overflow-y: auto` (hidden when empty):
+     - **Waiting line (`.sidebar-waiting`):** when any visible DM has a decision pending, one link `N waiting on you` to Permissions → Requests sits above the tree; absent otherwise.
      - Compact live tree of root DMs and their nested subagents (`.sidebar-dm-list`): all needs-attention DMs, all running DMs, and recent idle DMs up to 8 total when idle. Parent DMs with child subagents render as collapsible `<details class='sidebar-dm-branch'>` branches (indented up to 4 levels with a hairline left border, expanded by default when active or when any descendant is running/needs attention, collapsed when idle with a subtle `· N` subagent count and rolled-up live indicators; user-toggled branch state is preserved across live `GET /sidebar/dms` SSE updates).
      - **Live status indicators:** glowing purple pixel dot (`.dm-attention-dot`) for needs-attention DMs/subagents and pixelated retro CSS spinner (`.dm-pixel-spinner`, static dot under `prefers-reduced-motion: reduce`) for running/working DMs/subagents.
      - **`View all DMs` button (`.sidebar-dms-all`):** full-width bordered secondary button at the bottom of `.sidebar-dms` linking to `/bots/history` when more DMs exist.
@@ -123,6 +125,7 @@ Rules:
 - Inactive tab: `--muted` text, `1px solid var(--line)` border, hover `--text` / `--purple`.
 - All three Bots views (`Live`, `Factory`, `History`) render the exact same `<h2>Bots</h2>` + `.bots-toolbar` (`<nav class='tabs'>` + inline filter/controls).
 - Page-local tab variants (such as `.authority-tabs`) are forbidden.
+- The Factory view lists live services (`.factory-services`) between the floor and its signals: command, owning DM, phase and a `Stop` that posts to `/tools/services` (the same transition as `/services stop` and `control_chat_stop_services`) behind the shared confirmation, then returns to the Factory. The section is absent when nothing runs.
 
 ### 5.5 Cards & Sections (`.record`)
 - Surface: `background: var(--panel); border: 1px solid var(--line); padding: 16px 20px; margin: 14px 0;`

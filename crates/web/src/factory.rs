@@ -58,12 +58,27 @@ pub struct Signal {
     pub href: String,
 }
 
+/// What stopping a service costs, asked before any stop form submits.
+pub const STOP_SERVICE_CONFIRM: &str =
+    "Stop this service? Its container and any files outside /workspace are removed. The DM's /workspace is kept.";
+
+/// One live persistent service: what holds capacity and who started it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Service {
+    pub id: String,
+    pub label: String,
+    pub chat: String,
+    pub owner: String,
+    pub phase: &'static str,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Graph {
     pub power: Power,
     pub machines: Vec<Machine>,
     pub belts: Vec<Belt>,
     pub signals: Vec<Signal>,
+    pub services: Vec<Service>,
 }
 
 const NODE_W: f64 = 204.0;
@@ -140,10 +155,43 @@ pub fn render_page(graph: &Graph, search: &str) -> String {
     };
 
     let signals = render_signals(graph);
+    let services = render_services(graph);
 
     format!(
-        "<div class='section-heading'><h2>Bots</h2></div>{}{power_bar}{floor}{signals}",
+        "<div class='section-heading'><h2>Bots</h2></div>{}{power_bar}{floor}{services}{signals}",
         bots_toolbar_tab(BotsTab::Factory, &search_form, zoom),
+    )
+}
+
+/// Live services with the services page's stop, so an unneeded one is one click
+/// from the floor it shows up on.
+fn render_services(graph: &Graph) -> String {
+    if graph.services.is_empty() {
+        return String::new();
+    }
+    let items: String = graph
+        .services
+        .iter()
+        .map(|service| {
+            let owner = if valid_chat_id(&service.chat) {
+                format!(
+                    "<a href='{}'>{}</a>",
+                    escape(&control_url_names::dm(&service.chat)),
+                    escape(&service.owner)
+                )
+            } else {
+                format!("<span>{}</span>", escape(&service.owner))
+            };
+            format!(
+                "<li class='factory-service' data-service='{id}'><code>{}</code>{owner}<span class='muted'>{}</span><form method='post' action='/tools/services' data-confirm=\"{STOP_SERVICE_CONFIRM}\"><input type='hidden' name='id' value='{id}'><input type='hidden' name='return' value='factory'><button>Stop</button></form></li>",
+                escape(&service.label),
+                escape(service.phase),
+                id = escape(&service.id),
+            )
+        })
+        .collect();
+    format!(
+        "<section class='factory-services' aria-label='Services'><div class='factory-services-head'><h3 class='form-title'>Services</h3><a href='/tools/services'>All services ↗</a></div><ul>{items}</ul></section>"
     )
 }
 

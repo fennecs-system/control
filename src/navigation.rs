@@ -3,8 +3,8 @@
 //! the state-backed DM picker and live sidebar DM list projections.
 use control_journal::snapshot::Part;
 pub use control_web::navigation::{
-    DmSubpage, bots_toolbar, dm_heading, dm_subpage_heading, heading, managed, new_dm_link, primary, secondary,
-    sidebar_footer,
+    DmSubpage, bots_toolbar, dm_heading, dm_subpage_heading, heading, key_links, managed, new_dm_link, primary,
+    secondary, sidebar_footer,
 };
 #[cfg(test)]
 use control_web::navigation::{MANAGE, manage_href};
@@ -155,6 +155,15 @@ impl SidebarDms {
             .collect();
         if visible.is_empty() {
             return html;
+        }
+        let waiting = visible
+            .iter()
+            .filter(|&&index| self.candidates[index].raw_attention)
+            .count();
+        if waiting > 0 {
+            html.push_str(&format!(
+                "<a class='sidebar-waiting' href='/?view=authority&amp;section=requests'><span class='dm-attention-dot' aria-hidden='true'></span>{waiting} waiting on you</a>"
+            ));
         }
         let nodes = crate::conversations::forest(
             &visible,

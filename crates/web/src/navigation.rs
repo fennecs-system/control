@@ -46,6 +46,16 @@ pub fn new_dm_link(current: bool) -> String {
     )
 }
 
+/// The two windows reached most after a DM: pending requests and the factory.
+pub fn key_links(view: &str) -> String {
+    let current = |selected| if selected { " aria-current='page'" } else { "" };
+    format!(
+        "<div class='sidebar-keys' role='group' aria-label='Shortcuts'><a href='/?view=authority&amp;section=requests'{}>Requests</a><a href='/bots/factory'{}>Factory</a></div>",
+        current(view == "authority"),
+        current(view == "factory"),
+    )
+}
+
 pub fn sidebar_footer() -> &'static str {
     "<div class=\"sidebar-bottom\"><div class=\"profile\"><span class=\"avatar\">OP</span><div>Operator</div></div><a class=\"node-link\" href=\"/?view=nodes\"><span class=\"node-indicator\" aria-hidden=\"true\"></span>Local</a></div>"
 }
