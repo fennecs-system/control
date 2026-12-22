@@ -28,6 +28,7 @@ struct Mock {
     records: Vec<(String, String)>,
     tool_text: String,
     meters: Vec<Meter>,
+    pressure: Option<ContextPressure>,
     /// Target lengths requested from the compactor, and scripted failures.
     words: Vec<usize>,
     summary_errors: VecDeque<io::Error>,
@@ -83,6 +84,9 @@ impl Effects for Mock {
     }
     fn metered(&mut self, meter: &Meter) {
         self.meters.push(*meter);
+    }
+    fn context_pressure(&mut self, pressure: ContextPressure) {
+        assert!(self.pressure.replace(pressure).is_none(), "one observation per attempt");
     }
     fn observation(&mut self, first: bool) -> Option<String> {
         self.firsts.push(first);
@@ -241,6 +245,11 @@ fn cancellation_and_deadlines_stop_between_steps_and_during_calls() {
     };
     assert_eq!(go(&mut host).err().unwrap().0, Status::Cancelled);
     assert!(host.calls.is_empty());
+    let pressure = host.pressure.unwrap();
+    let request = &host.requests[0];
+    let input =
+        tokens(size(request["messages"].as_array().unwrap())) + tokens(size(request["tools"].as_array().unwrap()));
+    assert_eq!(pressure.peak_estimated_tokens, input);
     // Cancelled after a tool step: no further model request.
     let mut host = mock(vec![
         reply(None, call("control_room_post", r#"{"message":"x"}"#), "tool_calls"),
@@ -370,6 +379,7 @@ fn oversized_mandatory_input_is_refused_before_any_model_call() {
     assert_eq!(failure.0, Status::Blocked);
     assert!(failure.1.contains("does not fit"), "{}", failure.1);
     assert!(host.requests.is_empty());
+    assert!(host.pressure.is_none());
 }
 #[test]
 fn a_turn_that_outgrows_the_context_is_compacted_on_the_local_compactor_and_then_fits() {
@@ -462,6 +472,12 @@ fn context_that_cannot_be_compacted_further_fails_visibly() {
     );
     let last = serde_json::to_string(&host.requests[1]["messages"]).unwrap();
     assert!(last.contains("more bytes of this earlier result"), "{last}");
+    let pressure = host.pressure.unwrap();
+    assert_eq!(pressure.input_budget, small.context_tokens - small.output_tokens);
+    assert!(pressure.peak_estimated_tokens > pressure.input_budget);
+    assert_eq!(pressure.emergency_passes, 1);
+    assert_eq!(pressure.summary_folds, 0);
+    assert_eq!(pressure.elision_passes, 0);
     // A request that leaves no room even then fails visibly.
     let mut host = mock(vec![reply(
         None,
@@ -481,6 +497,8 @@ fn context_that_cannot_be_compacted_further_fails_visibly() {
     .err()
     .unwrap();
     assert!(failure.1.contains("context is exhausted"), "{}", failure.1);
+    assert_eq!(host.pressure.unwrap().emergency_passes, 1);
+    assert_eq!(host.meters.len(), 1, "the second request never reached the provider");
 }
 
 /// A long setup turn: every step runs a long script whose result echoes it,
@@ -537,6 +555,10 @@ fn a_lean_transcript_grows_slowly_and_carries_nothing_twice() {
         12,
     );
     assert_eq!(outcome.unwrap().compactions, 0);
+    let pressure = host.pressure.unwrap();
+    assert_eq!(pressure.elision_passes, 8);
+    assert_eq!(pressure.summary_folds, 0);
+    assert_eq!(pressure.emergency_passes, 0);
     let growth = |used: &[u32]| used.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
     println!(
         "input tokens per request, whole transcript: {full:?}\n  growth per step: {:?}",
@@ -595,6 +617,7 @@ fn a_long_turn_compacts_before_its_context_is_exhausted_and_is_told_once() {
     let outcome = outcome.unwrap();
     assert_eq!(outcome.text, "Setup finished.");
     assert!(outcome.compactions >= 1);
+    assert_eq!(host.pressure.unwrap().summary_folds as usize, outcome.compactions);
     println!("input tokens per request (budget {budget}): {used:?}");
     // Every request stays under the compaction threshold plus one step.
     let peak = *used.iter().max().unwrap();

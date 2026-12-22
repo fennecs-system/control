@@ -6,12 +6,9 @@ use crate::runtime::RunStatus;
 use control_context::agent_policy::{MessageSpeaker, RunKind};
 use control_journal::snapshot::Part;
 
-/// Chat note headings for operator decisions. Notes stored before messages
-/// recorded a speaker are recognised by these exact headings.
+/// Chat note headings for operator decisions.
 pub(crate) const PORT_DECISIONS: &str = "Port decisions";
 pub(crate) const BOT_DECISIONS: &str = "Bot decisions";
-pub(crate) const HEADINGS: [&str; 2] = [PORT_DECISIONS, BOT_DECISIONS];
-/// Newer than speaker records, so never needed for legacy recognition.
 pub(crate) const FOLDER_DECISIONS: &str = "Folder decisions";
 
 #[derive(Debug, PartialEq, Eq)]

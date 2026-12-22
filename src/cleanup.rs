@@ -90,6 +90,12 @@ pub struct DeleteSummary {
     pub chat_ids: Vec<String>,
 }
 
+impl DeleteSummary {
+    fn checkpoint(&self, state: &mut State) -> io::Result<()> {
+        crate::storage::checkpoint_deletion(state, self.deleted_archived_runs).map_err(crate::storage::rollback_error)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PruneReport {
     pub dry_run: bool,
@@ -568,6 +574,17 @@ pub(crate) fn prune_chats(state: &mut State, delete_teams: bool) -> DeleteSummar
     if !delete_teams && removable.is_empty() {
         return DeleteSummary::default();
     }
+    if !delete_teams {
+        let runtime = &mut *state.runtime;
+        for run in runtime.runs.iter() {
+            if let Some(chat) = run.chat_id.as_deref()
+                && removable.contains(chat)
+                && !run.attempts.is_empty()
+            {
+                runtime.retired_usage.record(run, chat);
+            }
+        }
+    }
     let summary = remove_chats(state, &removable, delete_teams);
     crate::rooms::prune_stale_watches(state);
     summary
@@ -918,12 +935,7 @@ fn delete_store_with(
             .write(|state| {
                 let snapshot = state.clone();
                 let summary = delete_chat(state, &input.id, input.include_children)?;
-                let saved = if summary.deleted_archived_runs > 0 {
-                    crate::storage::compact_reset_archive(state)
-                } else {
-                    crate::storage::save(state)
-                };
-                if saved.is_err() {
+                if summary.checkpoint(state).is_err() {
                     *state = snapshot;
                     return Err("Could not save chat deletion to disk.");
                 }
@@ -1016,12 +1028,7 @@ fn prune_store_with(
                     let snapshot = state.clone();
                     let deleted = prune_chats(state, input.delete_finished_chats);
                     crate::rooms::prune_stale_watches(state);
-                    let saved = if deleted.deleted_archived_runs > 0 {
-                        crate::storage::compact_reset_archive(state)
-                    } else {
-                        crate::storage::save(state)
-                    };
-                    if saved.is_err() {
+                    if deleted.checkpoint(state).is_err() {
                         *state = snapshot;
                         return Err("Could not save pruned state to disk.");
                     }
@@ -1100,10 +1107,8 @@ pub fn cli_prune(args: &[String]) -> io::Result<()> {
     let deleted = prune_chats(&mut state, delete_finished);
     if !dry_run {
         let pruned_watches = crate::rooms::prune_stale_watches(&mut state);
-        if deleted.deleted_archived_runs > 0 {
-            crate::storage::compact_reset_archive(&mut state)?;
-        } else if deleted.deleted_chats > 0 || deleted.deleted_runs > 0 || pruned_watches > 0 {
-            crate::storage::save(&mut state)?;
+        if deleted.deleted_chats > 0 || deleted.deleted_runs > 0 || pruned_watches > 0 {
+            deleted.checkpoint(&mut state)?;
         }
     }
     let mut report = prune_disk(&state, dry_run)?;
@@ -1135,11 +1140,7 @@ pub fn cli_chat(args: &[String]) -> io::Result<()> {
             let _lock = crate::storage::lock()?;
             let mut state = crate::storage::load()?;
             let summary = delete_chat(&mut state, id, include_children).map_err(io::Error::other)?;
-            if summary.deleted_archived_runs > 0 {
-                crate::storage::compact_reset_archive(&mut state)?;
-            } else {
-                crate::storage::save(&mut state)?;
-            }
+            summary.checkpoint(&mut state)?;
             let disk = prune_disk(&state, false)?;
             println!(
                 "{}",

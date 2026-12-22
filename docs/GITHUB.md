@@ -8,16 +8,17 @@ stored as a configuration value.
 
 ## Bind a repository
 
-Create a token file outside the checkout and Control state, mode `0600`, holding
-a GitHub credential restricted to the chosen repository (your fork, or the core
-repository if you are one of its developers). Then:
+Store a repository-scoped API token in Vault using the GitHub setup page.
+For a previous file binding, store the credential first and replace the
+`token_file` entry in `github.json` with `"token_secret": "github-api-token"`.
+For a new binding, run the following command.
 
 ```sh
 control github configure --repository OWNER/REPO \
-  --token-file /absolute/private/path/github-token --base main [--allow-merge]
+  --token-secret github-api-token --base main [--allow-merge]
 ```
 
-Only the file path is stored. The source directory is the configured
+Only the vault name is stored. The source directory is the configured
 improvement root. Repeating the command replaces the binding; merge stays
 disabled unless `--allow-merge` is passed each time.
 

@@ -10,8 +10,7 @@ pub(crate) struct Decisions<'a> {
     /// Requester chat and the runs that made the requests.
     pub chat: &'a str,
     pub origins: &'a [&'a str],
-    /// One of `approval_resume::HEADINGS` or `FOLDER_DECISIONS`; also the chat
-    /// note's heading.
+    /// Heading for the decision note.
     pub heading: &'a str,
     pub lines: &'a str,
     /// What the resumed agent should do next.

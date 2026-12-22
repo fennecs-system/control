@@ -129,7 +129,7 @@ fn task_threads_isolate_history_participants_and_inboxes_without_timers() {
 }
 
 #[test]
-fn operator_selected_threads_are_inherited_and_legacy_links_stay_shared() {
+fn operator_selected_threads_are_inherited_and_bare_links_cannot_escape_the_task() {
     let mut state = State::default();
     let (lead, _) = active(&mut state, None);
     let (joiner, _) = active(&mut state, None);
@@ -140,7 +140,9 @@ fn operator_selected_threads_are_inherited_and_legacy_links_stay_shared() {
         format!("general/{lead}")
     );
     state.chats.iter_mut().find(|chat| chat.id == joiner).unwrap().room = Some("engineering".into());
-    assert_eq!(address::for_worker(&state, &child, "general").unwrap(), "general");
+    let room = format!("general/{joiner}");
+    assert_eq!(address::for_worker(&state, &child, "general").unwrap(), room);
+    assert_eq!(address::default_room(&state.chats, &child), Some(room));
     for invalid in [
         "general/",
         "general/../../secret",
@@ -204,7 +206,7 @@ fn room_sidebar_scopes_activity_and_keeps_message_chat_links() {
 fn worker_is_scoped_and_cannot_forge_authority_or_duplicate_posts() {
     let mut state = State::default();
     let id = crate::chat::create(&mut state);
-    state.chats[0].room = Some("research".into());
+    state.chats[0].room = Some(format!("research/{id}"));
     crate::chat::send(&mut state, &id, "Investigate a source", "test").unwrap();
     state.runtime.runs[0].status = RunStatus::Running;
     let run = state.runtime.runs[0].id().as_str().to_owned();
@@ -212,16 +214,15 @@ fn worker_is_scoped_and_cannot_forge_authority_or_duplicate_posts() {
     assert_eq!(worker_rpc(&mut state, &run, &req)["result"]["isError"], false);
     worker_rpc(&mut state, &run, &req);
     assert_eq!(state.collective.posts.len(), 1);
-    assert_eq!(
-        (state.collective.posts[0].room.as_str(), state.chats[0].room.as_deref()),
-        ("engineering", Some("research"))
-    );
+    let room = format!("engineering/{id}");
+    assert_eq!(state.collective.posts[0].room, room);
+    assert_eq!(state.chats[0].room, Some(format!("research/{id}")));
     assert_eq!(
         state.collective.posts[0].run.as_deref(),
         Some(run.as_str()),
         "author comes from the run"
     );
-    assert!(render(&state, "engineering").contains("&lt;shared&gt;"));
+    assert!(render(&state, &room).contains("&lt;shared&gt;"));
     let forbidden =
         json!({"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"control_chat_send"}}});
     let denied = worker_rpc(&mut state, &run, &forbidden);
@@ -552,7 +553,8 @@ fn omitted_room_uses_the_team_room_and_unknown_names_point_to_it() {
     );
     let (_, foreign_run) = active(&mut state, Some(&lead));
     state.chats[0].actor = crate::identity::Actor::Unknown;
-    assert!(room_failure(&mut state, &foreign_run, "control_room_read", json!({})).contains("No room attached"));
+    let error = room_failure(&mut state, &foreign_run, "control_room_read", json!({}));
+    assert!(error.contains("Chat lineage is unavailable"));
 }
 
 #[test]

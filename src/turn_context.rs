@@ -777,6 +777,7 @@ pub(crate) fn input(attempt: &Attempt) -> io::Result<Option<String>> {
 /// under the state lock. [`Trace::read`] reads it from disk after release.
 pub(crate) struct Trace {
     reference: TraceRef,
+    pressure: Option<control_ai::ContextPressure>,
     /// Zero-based.
     attempt: usize,
 }
@@ -807,24 +808,29 @@ impl Trace {
             .and_then(|s| s.parse::<usize>().ok())
             .and_then(|i| i.checked_sub(1))
             .ok_or_else(|| io::Error::other("Choose a valid attempt number"))?;
-        let reference = run
-            .attempts
-            .get(attempt)
-            .and_then(|a| a.context_trace.as_deref())
-            .ok_or_else(|| io::Error::other("This attempt has no captured Control input"))?;
+        let missing = || io::Error::other("This attempt has no captured Control input");
+        let record = run.attempts.get(attempt).ok_or_else(missing)?;
+        let reference = record.context_trace.as_deref().ok_or_else(missing)?;
         Ok(Self {
             reference: reference.clone(),
+            pressure: record.context_pressure.as_deref().copied(),
             attempt,
         })
     }
     /// Reads the trace and renders it.
     pub(crate) fn read(&self) -> io::Result<String> {
         let context = read(&self.reference)?;
+        let pressure = self.pressure.map_or_else(String::new, |p| {
+            format!(
+                "<p class='muted'>Estimated peak before reductions {} / {} input tokens · Summary folds {} · Elision passes {} · Emergency passes {}</p>",
+                p.peak_estimated_tokens, p.input_budget, p.summary_folds, p.elision_passes, p.emergency_passes
+            )
+        });
         let budget =
             serde_json::to_string_pretty(&serde_json::json!({"capacity":context.capacity,"sections":context.sections}))
                 .map_err(io::Error::other)?;
         Ok(format!(
-            "<h2>Control input</h2><p class='muted'>Projection {} · {} UTF-8 bytes · attempt {}</p><details><summary>Capacity and evidence selection</summary><pre>{}</pre></details><pre class='tool-output'>{}</pre>",
+            "<h2>Control input</h2><p class='muted'>Projection {} · {} UTF-8 bytes · attempt {}</p>{pressure}<details><summary>Capacity and evidence selection</summary><pre>{}</pre></details><pre class='tool-output'>{}</pre>",
             context.version,
             context.text.len(),
             self.attempt + 1,

@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub(crate) struct RoomList {
-    attached: Option<String>,
+    attached: String,
     rooms: [RoomCount; NAMES.len()],
 }
 
@@ -34,19 +34,14 @@ pub(crate) fn worker_list(chats: &[Part<Session>], posts: &[Part<Post>], run: &R
     if chat.actor != run.actor {
         return Err("Room actor does not match this chat.");
     }
-    list(chats, posts, &chat.id, address::default_room(chats, &chat.id))
+    list(chats, posts, &chat.id)
 }
 
-pub(super) fn list(
-    chats: &[Part<Session>],
-    posts: &[Part<Post>],
-    chat: &str,
-    attached: Option<String>,
-) -> Result<RoomList, &'static str> {
+pub(super) fn list(chats: &[Part<Session>], posts: &[Part<Post>], chat: &str) -> Result<RoomList, &'static str> {
     let scope = address::worker_scope(chats, chat)?;
     let mut rooms = NAMES.map(|channel| RoomCount {
         channel,
-        room: scope.listed(channel, true),
+        room: scope.listed(channel),
         posts: 0,
         chats: 0,
     });
@@ -60,7 +55,10 @@ pub(super) fn list(
             count.chats += 1;
         }
     }
-    Ok(RoomList { attached, rooms })
+    Ok(RoomList {
+        attached: scope.default_room(),
+        rooms,
+    })
 }
 
 #[cfg(test)]

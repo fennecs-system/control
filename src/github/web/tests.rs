@@ -9,7 +9,6 @@ fn git_view_never_renders_secrets_and_separates_sections_by_tab() {
         repository: "fennecs-system/control".into(),
         base: "main".into(),
         token_secret: DEFAULT_TOKEN_SECRET.into(),
-        token_file_legacy: None,
         token_stored: Some(Tier::Standard),
         ssh_secret: Some(DEFAULT_SSH_SECRET.into()),
         ssh_stored: None,

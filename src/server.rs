@@ -60,7 +60,7 @@ pub(crate) fn serve(spawner: &Spawner, addr: &str, policy: routes::Policy) -> st
         .read(|state| -> std::io::Result<()> {
             // A stopped node leaves a self-contained `state.json` (empty patch log), so
             // older builds and offline readers need nothing else.
-            storage::compact(state)?;
+            storage::compact(state).map_err(storage::rollback_error)?;
             stopped?;
             if service_failed {
                 return Err(std::io::Error::other(

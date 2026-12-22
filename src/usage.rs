@@ -1,3 +1,5 @@
+pub(crate) mod retained;
+
 use crate::identity::Actor;
 use crate::runtime::RunStatus;
 use control_web::usage as view;
@@ -92,6 +94,9 @@ pub struct Attempt {
     pub turn_mailbox: crate::history::Spilled<Option<Box<control_context::turn_mailbox::Mailbox>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_trace: Option<Box<crate::turn_context::TraceRef>>,
+    /// Backend fit checks, absent for old attempts and opaque provider loops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_pressure: Option<Box<control_ai::ContextPressure>>,
     pub github_source: Option<Box<crate::github::Source>>,
     pub command_jobs: Vec<crate::command_jobs::Job>,
     pub review_only: bool,
@@ -354,29 +359,34 @@ impl Page {
         let mut models: BTreeMap<String, Summary> = BTreeMap::new();
         let mut days: BTreeMap<String, Summary> = BTreeMap::new();
         let mut daily: BTreeMap<u64, u64> = BTreeMap::new();
-        let mut legacy = 0usize;
+        let legacy = runtime
+            .runs
+            .iter()
+            .filter(|run| run.attempts.is_empty() && !matches!(run.status, RunStatus::Queued | RunStatus::Running))
+            .count();
         let running = runtime.runs.iter().rev().filter_map(running_of).collect();
-        for run in runtime.runs.iter() {
-            if run.attempts.is_empty() && !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
-                legacy += 1;
+        let mut runs = runtime.runs.len();
+        let mut last_retired = None;
+        retained::visit(runtime, true, |id, _, _, actor, attempt| {
+            if actor.is_none() && last_retired != Some(id) {
+                runs += 1;
+                last_retired = Some(id);
             }
-            for attempt in &run.attempts {
-                overall.add(attempt);
-                people.entry(actor_label(&run.actor)).or_default().add(attempt);
-                models
-                    .entry(format!("{} · {}", attempt.provider, attempt.model))
-                    .or_default()
-                    .add(attempt);
-                days.entry(day_label(attempt.started_unix)).or_default().add(attempt);
-                if let Some(tokens) = attempt.tokens {
-                    *daily.entry(attempt.started_unix / 86400).or_default() +=
-                        tokens.input_tokens + tokens.output_tokens;
-                }
+            let person = actor.map(actor_label).unwrap_or_else(|| "Pruned workers".into());
+            overall.add(attempt);
+            people.entry(person).or_default().add(attempt);
+            models
+                .entry(format!("{} · {}", attempt.provider, attempt.model))
+                .or_default()
+                .add(attempt);
+            days.entry(day_label(attempt.started_unix)).or_default().add(attempt);
+            if let Some(tokens) = attempt.tokens {
+                *daily.entry(attempt.started_unix / 86400).or_default() += tokens.input_tokens + tokens.output_tokens;
             }
-        }
+        });
         Self(view::Page {
             chats: state.chats.len(),
-            runs: runtime.runs.len(),
+            runs,
             genes: state.lens_library.current().len(),
             overall: to_view_summary(&overall),
             people: people.iter().map(|(k, v)| (k.clone(), to_view_summary(v))).collect(),
@@ -407,6 +417,14 @@ impl StatsBucket {
         if attempt.tokens.is_none() && !attempt.running() && attempt.accounting != Accounting::NotLaunched {
             self.unrecorded += 1;
         }
+    }
+
+    fn rank(&self) -> std::cmp::Reverse<(u64, u64)> {
+        let tokens = self.summary.tokens;
+        std::cmp::Reverse((
+            tokens.input_tokens.saturating_add(tokens.output_tokens),
+            self.summary.attempts,
+        ))
     }
 
     fn to_json(&self) -> serde_json::Value {
@@ -485,55 +503,57 @@ pub(crate) fn stats_json_scoped(
     let mut by_provider: BTreeMap<&'static str, StatsBucket> = BTreeMap::new();
     let mut by_model: BTreeMap<(&'static str, String, String), StatsBucket> = BTreeMap::new();
     let mut by_chat: BTreeMap<String, StatsBucket> = BTreeMap::new();
+    let mut by_task: BTreeMap<&str, (u64, StatsBucket)> = BTreeMap::new();
     let mut matched_runs: u64 = 0;
 
-    for run in state.runtime.runs.iter() {
+    let mut last_run = None;
+    retained::visit(&state.runtime, team_chats.is_none(), |id, task, chat, _, attempt| {
         if let Some(allowed) = &team_chats
-            && !run.chat_id.as_deref().is_some_and(|id| allowed.contains(id))
+            && !chat.is_some_and(|id| allowed.contains(id))
         {
-            continue;
+            return;
         }
         if let Some(want_chat) = chat_filter
-            && run.chat_id.as_deref() != Some(want_chat)
+            && chat != Some(want_chat)
         {
-            continue;
+            return;
         }
-        let mut run_matched = false;
-        for attempt in &run.attempts {
-            if let Some(min_ts) = cutoff
-                && attempt.started_unix < min_ts
-            {
-                continue;
-            }
-            let backend_id = attempt.backend.id();
-            if let Some(want_provider) = provider_filter
-                && !backend_id.eq_ignore_ascii_case(want_provider)
-                && !attempt.provider.eq_ignore_ascii_case(want_provider)
-            {
-                continue;
-            }
-            run_matched = true;
-            totals.add(attempt);
-            by_provider.entry(backend_id).or_default().add(attempt);
-            let model_name = attempt
-                .reported_model
-                .as_deref()
-                .filter(|m| !m.is_empty())
-                .unwrap_or(&attempt.model)
-                .to_owned();
-            let account_name = attempt.account.as_str().to_owned();
-            by_model
-                .entry((backend_id, model_name, account_name))
-                .or_default()
-                .add(attempt);
-            if let Some(chat_id) = &run.chat_id {
-                by_chat.entry(chat_id.clone()).or_default().add(attempt);
-            }
+        if let Some(min_ts) = cutoff
+            && attempt.started_unix < min_ts
+        {
+            return;
         }
-        if run_matched {
+        let backend_id = attempt.backend.id();
+        if let Some(want_provider) = provider_filter
+            && !backend_id.eq_ignore_ascii_case(want_provider)
+            && !attempt.provider.eq_ignore_ascii_case(want_provider)
+        {
+            return;
+        }
+        let (runs, usage) = by_task.entry(task).or_default();
+        usage.add(attempt);
+        if last_run != Some(id) {
+            *runs += 1;
+            last_run = Some(id);
             matched_runs += 1;
         }
-    }
+        totals.add(attempt);
+        by_provider.entry(backend_id).or_default().add(attempt);
+        let model_name = attempt
+            .reported_model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .unwrap_or(&attempt.model)
+            .to_owned();
+        let account_name = attempt.account.as_str().to_owned();
+        by_model
+            .entry((backend_id, model_name, account_name))
+            .or_default()
+            .add(attempt);
+        if let Some(chat_id) = chat {
+            by_chat.entry(chat_id.to_owned()).or_default().add(attempt);
+        }
+    });
 
     let providers_out: Vec<serde_json::Value> = by_provider
         .into_iter()
@@ -562,21 +582,8 @@ pub(crate) fn stats_json_scoped(
         .map(|(chat, cs)| (chat.id.as_str(), crate::callsigns::label(chat, cs).into_owned()))
         .collect();
     let mut chat_rows: Vec<(String, StatsBucket)> = by_chat.into_iter().collect();
-    chat_rows.sort_by(|a, b| {
-        let ta =
-            a.1.summary
-                .tokens
-                .input_tokens
-                .saturating_add(a.1.summary.tokens.output_tokens);
-        let tb =
-            b.1.summary
-                .tokens
-                .input_tokens
-                .saturating_add(b.1.summary.tokens.output_tokens);
-        tb.cmp(&ta)
-            .then_with(|| b.1.summary.attempts.cmp(&a.1.summary.attempts))
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    // Stable sorts keep the map's ID order for ties.
+    chat_rows.sort_by_key(|(_, bucket)| bucket.rank());
     let chats_out: Vec<serde_json::Value> = chat_rows
         .into_iter()
         .take(50)
@@ -588,8 +595,25 @@ pub(crate) fn stats_json_scoped(
         })
         .collect();
 
+    let mut tasks: Vec<_> = by_task.into_iter().collect();
+    tasks.sort_by_key(|(_, (_, bucket))| bucket.rank());
+    let tasks_out: Vec<_> = tasks
+        .iter()
+        .take(10)
+        .map(|(task, (runs, bucket))| {
+            let mut row = bucket.to_json();
+            row["task_id"] = serde_json::json!(task);
+            row["runs"] = serde_json::json!(runs);
+            row
+        })
+        .collect();
+
     let mut totals_json = totals.to_json();
+    totals_json["tasks"] = serde_json::json!(tasks.len());
     totals_json["runs"] = serde_json::json!(matched_runs);
+    if scope == UsageScope::Node && state.runtime.retired_usage.truncated() {
+        totals_json["pruned_history_truncated"] = serde_json::json!(true);
+    }
 
     Ok(serde_json::json!({
         "window": window,
@@ -599,6 +623,7 @@ pub(crate) fn stats_json_scoped(
         "by_provider": providers_out,
         "by_model": models_out,
         "by_chat": chats_out,
+        "by_task": tasks_out,
     }))
 }
 

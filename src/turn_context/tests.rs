@@ -260,12 +260,19 @@ fn exact_adapter_input_is_private_checked_and_unavailable_evidence_is_explicit()
             .and_then(|trace| trace.read())
             .is_err()
     );
-    assert!(
-        Trace::of(&state, &chat, &fields)
-            .and_then(|trace| trace.read())
-            .unwrap()
-            .contains("Control input")
-    );
+    let rendered = Trace::of(&state, &chat, &fields).unwrap().read().unwrap();
+    assert!(rendered.contains("Control input"));
+    assert!(!rendered.contains("Estimated peak"));
+    state.runtime.runs[0].attempts[0].context_pressure = Some(Box::new(control_ai::ContextPressure {
+        peak_estimated_tokens: 8000,
+        input_budget: 7000,
+        summary_folds: 3,
+        elision_passes: 2,
+        emergency_passes: 1,
+    }));
+    let rendered = Trace::of(&state, &chat, &fields).unwrap().read().unwrap();
+    assert!(rendered.contains("8000 / 7000 input tokens · Summary folds 3 · Elision passes 2 · Emergency passes 1"));
+    assert_eq!(input(&state.runtime.runs[0].attempts[0]).unwrap().unwrap(), original);
     let mut corrupt = reference.clone();
     corrupt.sha256 = "0".repeat(64);
     assert!(read(&corrupt).is_err());

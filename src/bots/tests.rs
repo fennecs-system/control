@@ -2210,8 +2210,17 @@ fn scheduled_bot_recovers_one_initial_turn_and_honours_its_interval_after_a_wait
     reconcile_at(&mut resumed, 63_000, |_| Ok(())).unwrap();
     assert_eq!(resumed.runtime.runs.len(), 2);
 }
+fn claim_fixture() -> (State, String, String) {
+    let (mut state, chat) = fixture();
+    let peer = crate::chat::create(&mut state);
+    for member in &mut state.chats {
+        member.room = Some(format!("general/{chat}"));
+    }
+    (state, chat, peer)
+}
 fn claim_wood(state: &mut State, owner: &str, args: serde_json::Value) -> u64 {
-    let (value, resolved) = crate::rooms::claims::call(state, owner, "general", &args).unwrap();
+    let room = crate::rooms::resolve(state, owner, "general").unwrap();
+    let (value, resolved) = crate::rooms::claims::call(state, owner, &room, &args).unwrap();
     if let Some(resolved) = resolved {
         claim_resolved_at(state, &resolved, Now(5_000));
     }
@@ -2219,13 +2228,12 @@ fn claim_wood(state: &mut State, owner: &str, args: serde_json::Value) -> u64 {
 }
 #[test]
 fn claim_waits_ignore_progress_and_chatter_and_wake_on_resolution() {
-    let (mut state, chat) = fixture();
-    let peer = crate::chat::create(&mut state);
+    let (mut state, chat, peer) = claim_fixture();
     crate::chat::send(&mut state, &peer, "Gather wood", "test").unwrap();
     command_at(&mut state, &chat, "on", Now(0)).unwrap();
     let revision = claim_wood(&mut state, &peer, json!({"key":"wood","action":"acquire"}));
     let topic = crate::rooms::claims::wait_topic(&state, &chat, "general/wood").unwrap();
-    assert_eq!(topic, format!("claim:general/wood#{revision}"));
+    assert_eq!(topic, format!("claim:general/{chat}/wood#{revision}"));
     waiting_on(&mut state, vec![topic]);
     reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
     assert!(
@@ -2265,13 +2273,12 @@ fn claim_waits_ignore_progress_and_chatter_and_wake_on_resolution() {
 }
 #[test]
 fn urgent_peer_message_releases_a_claim_wait() {
-    let (mut state, chat) = fixture();
-    let peer = crate::chat::create(&mut state);
+    let (mut state, chat, peer) = claim_fixture();
     crate::chat::send(&mut state, &peer, "Gather wood", "test").unwrap();
     command_at(&mut state, &chat, "on", Now(0)).unwrap();
     let revision = claim_wood(&mut state, &peer, json!({"key":"wood","action":"acquire"}));
     let topic = crate::rooms::claims::wait_topic(&state, &chat, "general/wood").unwrap();
-    assert_eq!(topic, format!("claim:general/wood#{revision}"));
+    assert_eq!(topic, format!("claim:general/{chat}/wood#{revision}"));
     waiting_on(&mut state, vec![topic]);
     reconcile_at(&mut state, 1_000, |_| Ok(())).unwrap();
 
@@ -2295,8 +2302,7 @@ fn urgent_peer_message_releases_a_claim_wait() {
 }
 #[test]
 fn a_resolution_before_the_wait_is_admitted_still_wakes() {
-    let (mut state, chat) = fixture();
-    let peer = crate::chat::create(&mut state);
+    let (mut state, chat, peer) = claim_fixture();
     command_at(&mut state, &chat, "on", Now(0)).unwrap();
     let revision = claim_wood(&mut state, &peer, json!({"key":"wood","action":"acquire"}));
     let topic = crate::rooms::claims::wait_topic(&state, &chat, "general/wood").unwrap();
@@ -2317,8 +2323,7 @@ fn a_resolution_before_the_wait_is_admitted_still_wakes() {
 }
 #[test]
 fn an_abandoned_producer_wakes_its_dependents_instead_of_leaving_them_asleep() {
-    let (mut state, chat) = fixture();
-    let peer = crate::chat::create(&mut state);
+    let (mut state, chat, peer) = claim_fixture();
     command_at(&mut state, &chat, "on", Now(0)).unwrap();
     crate::chat::send(&mut state, &peer, "Gather wood", "test").unwrap();
     claim_wood(&mut state, &peer, json!({"key":"wood","action":"acquire"}));
@@ -2351,9 +2356,7 @@ fn an_abandoned_producer_wakes_its_dependents_instead_of_leaving_them_asleep() {
 }
 #[test]
 fn stopping_a_producer_bot_wakes_its_dependents_but_an_idle_one_does_not() {
-    let (mut state, chat) = fixture();
-    let peer = crate::chat::create(&mut state);
-    state.chats.iter_mut().find(|c| c.id == peer).unwrap().room = Some("general".into());
+    let (mut state, chat, peer) = claim_fixture();
     crate::chat::send(&mut state, &peer, "Gather wood", "test").unwrap();
     state
         .runtime

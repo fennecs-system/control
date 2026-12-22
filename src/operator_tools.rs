@@ -802,6 +802,7 @@ pub(crate) fn runs_list(state: &State, arguments: &Value) -> Result<Value, &'sta
         .map(|run| {
             let last = run.attempts.last();
             json!({
+                "task_id": crate::delegation::root(run),
                 "id": run.id().as_str(),
                 "chat_id": run.chat_id,
                 "status": run.status.as_str(),

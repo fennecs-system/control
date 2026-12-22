@@ -19,8 +19,8 @@ fn ids_are_canonical_and_lossless() {
 }
 #[test]
 fn alternate_identities_use_node_tasks_without_architect_authority() {
-    // The old provider-owner setting is accepted but grants no role or access.
-    let p: Policy = serde_json::from_str(r#"{"channel_id":null,"codex_owner_id":"2","principals":[{"label":"operator","user_id":"1","role":"architect"},{"label":"daily account","user_id":"2","role":"user"},{"label":"mobile account","user_id":"3","role":"user"}]}"#).unwrap();
+    assert!(serde_json::from_str::<Policy>(r#"{"codex_owner_id":"2","principals":[]}"#).is_err());
+    let p: Policy = serde_json::from_str(r#"{"channel_id":null,"principals":[{"label":"operator","user_id":"1","role":"architect"},{"label":"daily account","user_id":"2","role":"user"},{"label":"mobile account","user_id":"3","role":"user"}]}"#).unwrap();
     p.validate().unwrap();
     let dms = DmBindings {
         recipients: ["1", "2", "3"]
@@ -43,7 +43,6 @@ fn alternate_identities_use_node_tasks_without_architect_authority() {
         );
     }
     assert!(p.authorize_with_dms(&actor("4"), Action::Task, &dms).is_err());
-    assert!(!serde_json::to_string(&p).unwrap().contains("codex_owner_id"));
 }
 
 #[test]

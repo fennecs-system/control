@@ -146,7 +146,7 @@ pub(crate) fn lineage(run: &runtime::Run) -> Persona {
         bundle: None,
     })
 }
-fn root(run: &runtime::Run) -> &str {
+pub(crate) fn root(run: &runtime::Run) -> &str {
     run.persona
         .as_ref()
         .map_or(run.id().as_str(), |persona| persona.root.as_str())

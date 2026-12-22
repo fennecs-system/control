@@ -49,7 +49,7 @@ fn bot_peer() -> (State, String, String) {
     state.runtime.runs[0].status = RunStatus::Completed;
     let alice_run = activate(&mut state, &alice);
     for chat in &mut state.chats {
-        chat.room = Some("general".into());
+        chat.room = Some(format!("general/{lead}"));
     }
     crate::bots::command(&mut state, &cass, "on").unwrap();
     (state, alice_run, cass)
@@ -372,19 +372,19 @@ fn non_urgent_dm_to_waiting_bot_reports_wait_topics_and_urgent_breaks_through() 
     let (mut state, lead, child, _) = family();
     let lead_run = state.runtime.runs[0].id().as_str().to_owned();
     for chat in &mut state.chats {
-        chat.room = Some("general".into());
+        chat.room = Some(format!("general/{lead}"));
     }
     crate::bots::command(&mut state, &child, "on").unwrap();
     let (claimed, _) = crate::rooms::claims::call(
         &mut state,
         &lead,
-        "general",
+        &format!("general/{lead}"),
         &json!({"key": "castle-gateway", "action": "acquire"}),
     )
     .unwrap();
     let rev = claimed["claim"]["revision"].as_u64().unwrap();
     let claim_topic = crate::rooms::claims::wait_topic(&state, &child, "general/castle-gateway").unwrap();
-    assert_eq!(claim_topic, format!("claim:general/castle-gateway#{rev}"));
+    assert_eq!(claim_topic, format!("claim:general/{lead}/castle-gateway#{rev}"));
 
     park_waiting_on(&mut state, &child, vec![claim_topic.clone()]);
     let t0 = now();
@@ -482,13 +482,13 @@ fn peer_urgent_dm_wakes_waiting_bot_while_respecting_pause_conversation_wait_and
     let (claimed, _) = crate::rooms::claims::call(
         &mut state,
         &lead,
-        "general",
+        &format!("general/{lead}"),
         &json!({"key": "castle-gateway", "action": "acquire"}),
     )
     .unwrap();
     let rev = claimed["claim"]["revision"].as_u64().unwrap();
     let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
-    assert_eq!(claim_topic, format!("claim:general/castle-gateway#{rev}"));
+    assert_eq!(claim_topic, format!("claim:general/{lead}/castle-gateway#{rev}"));
 
     // Even before reconcile installs the wait in the supervisor, an unreconciled
     // published Wait handoff still surfaces structured waiting feedback.
@@ -635,13 +635,13 @@ fn idempotent_retry_preserves_original_wait_feedback_after_recipient_wakes_or_ch
     let (claimed, _) = crate::rooms::claims::call(
         &mut state,
         &lead,
-        "general",
+        &format!("general/{lead}"),
         &json!({"key": "castle-gateway", "action": "acquire"}),
     )
     .unwrap();
     let rev = claimed["claim"]["revision"].as_u64().unwrap();
     let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
-    assert_eq!(claim_topic, format!("claim:general/castle-gateway#{rev}"));
+    assert_eq!(claim_topic, format!("claim:general/{lead}/castle-gateway#{rev}"));
 
     park_waiting_on(&mut state, &cass, vec![claim_topic.clone()]);
     let t0 = now();
@@ -727,13 +727,13 @@ fn unreconciled_wait_ignored_by_reconciler_reports_no_waiting_feedback() {
     let (claimed, _) = crate::rooms::claims::call(
         &mut state,
         &lead,
-        "general",
+        &format!("general/{lead}"),
         &json!({"key": "castle-gateway", "action": "acquire"}),
     )
     .unwrap();
     let rev = claimed["claim"]["revision"].as_u64().unwrap();
     let claim_topic = crate::rooms::claims::wait_topic(&state, &cass, "general/castle-gateway").unwrap();
-    assert_eq!(claim_topic, format!("claim:general/castle-gateway#{rev}"));
+    assert_eq!(claim_topic, format!("claim:general/{lead}/castle-gateway#{rev}"));
 
     park_waiting_on(&mut state, &cass, vec![claim_topic.clone()]);
     state
@@ -775,7 +775,7 @@ fn unreconciled_wait_ignored_by_reconciler_reports_no_waiting_feedback() {
     crate::rooms::claims::call(
         &mut state,
         &lead,
-        "general",
+        &format!("general/{lead}"),
         &json!({"key": "castle-gateway", "action": "acquire"}),
     )
     .unwrap();
@@ -815,7 +815,7 @@ fn unreconciled_wait_overridden_by_active_goal_reports_no_waiting_feedback() {
     crate::rooms::claims::call(
         &mut state,
         &lead,
-        "general",
+        &format!("general/{lead}"),
         &json!({"key": "castle-gateway", "action": "acquire"}),
     )
     .unwrap();

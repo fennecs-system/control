@@ -6,8 +6,8 @@
 //! This module reads only vault metadata (`list()`) to display presence/tier
 //! and delegates merges to `super::operations::operator_merge`.
 use super::{
-    Configuration, CredentialSource, DEFAULT_SSH_SECRET, DEFAULT_TOKEN_SECRET, RepositoryBinding, add_repository,
-    configuration, remove_repository, save_configuration,
+    Configuration, DEFAULT_SSH_SECRET, DEFAULT_TOKEN_SECRET, RepositoryBinding, add_repository, configuration,
+    remove_repository, save_configuration,
 };
 use crate::node_secrets::{NodeSecrets, Standing};
 use crate::pages::shell_with_dms;
@@ -164,25 +164,10 @@ fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
         "" => "main",
         other => other,
     };
-    let existing = configuration().ok().flatten();
-    let use_legacy_file = field("keep_legacy_token_file") == "yes";
-    let (token_file, token_secret) = if use_legacy_file {
-        let file = existing.as_ref().and_then(|c| c.token_file.clone());
-        if file.is_some() {
-            (file, None)
-        } else {
-            let name = match field("token_secret") {
-                "" => DEFAULT_TOKEN_SECRET,
-                other => other,
-            };
-            (None, Some(name.to_owned()))
-        }
-    } else {
-        let name = match field("token_secret") {
-            "" => DEFAULT_TOKEN_SECRET,
-            other => other,
-        };
-        (None, Some(name.to_owned()))
+    let existing = configuration()?;
+    let token_secret = match field("token_secret") {
+        "" => DEFAULT_TOKEN_SECRET,
+        other => other,
     };
     let ssh_secret = match field("ssh_secret") {
         "" => None,
@@ -201,8 +186,7 @@ fn configure_from_form(fields: &HashMap<String, String>) -> io::Result<()> {
     let config = Configuration {
         repository: repository.to_owned(),
         source_root: crate::config::source_root()?,
-        token_file,
-        token_secret,
+        token_secret: token_secret.to_owned(),
         ssh_secret,
         base: base.to_owned(),
         allow_merge,
@@ -285,7 +269,6 @@ pub(crate) struct GitView {
     pub(crate) repository: String,
     pub(crate) base: String,
     pub(crate) token_secret: String,
-    pub(crate) token_file_legacy: Option<String>,
     pub(crate) token_stored: Option<Tier>,
     pub(crate) ssh_secret: Option<String>,
     pub(crate) ssh_stored: Option<Tier>,
@@ -300,56 +283,46 @@ impl GitView {
         let now = UnixSeconds(crate::config::unix_seconds());
         let standing = secrets.standing(now);
         let config = configuration().ok().flatten();
-        let (repository, base, token_secret, token_file_legacy, ssh_secret, allow_merge, allow_dispatch, repositories) =
-            match config {
-                Some(cfg) => {
-                    let (secret, file) = match cfg.credential() {
-                        Ok(CredentialSource::Vault(name)) => (name.as_str().to_owned(), None),
-                        Ok(CredentialSource::File(path)) => {
-                            (DEFAULT_TOKEN_SECRET.to_owned(), Some(path.display().to_string()))
-                        }
-                        Err(_) => (DEFAULT_TOKEN_SECRET.to_owned(), None),
-                    };
-                    let repos: Vec<view::RepoEntry> = cfg
-                        .authorized_repositories()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, entry)| view::RepoEntry {
-                            repository: entry.repository,
-                            base: entry.base,
-                            token_secret: (idx > 0 && entry.token_secret != cfg.token_secret)
-                                .then_some(entry.token_secret)
-                                .flatten(),
-                            ssh_secret: (idx > 0 && entry.ssh_secret != cfg.ssh_secret)
-                                .then_some(entry.ssh_secret)
-                                .flatten(),
-                            allow_merge: entry.allow_merge,
-                            allow_dispatch: entry.allow_dispatch,
-                            primary: idx == 0,
-                        })
-                        .collect();
-                    (
-                        cfg.repository,
-                        cfg.base,
-                        secret,
-                        file,
-                        cfg.ssh_secret,
-                        cfg.allow_merge,
-                        cfg.allow_dispatch,
-                        repos,
-                    )
-                }
-                None => (
-                    String::new(),
-                    "main".to_owned(),
-                    DEFAULT_TOKEN_SECRET.to_owned(),
-                    None,
-                    None,
-                    false,
-                    false,
-                    Vec::new(),
-                ),
-            };
+        let (repository, base, token_secret, ssh_secret, allow_merge, allow_dispatch, repositories) = match config {
+            Some(cfg) => {
+                let repos: Vec<view::RepoEntry> = cfg
+                    .authorized_repositories()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, entry)| view::RepoEntry {
+                        repository: entry.repository,
+                        base: entry.base,
+                        token_secret: (idx > 0 && entry.token_secret.as_ref() != Some(&cfg.token_secret))
+                            .then_some(entry.token_secret)
+                            .flatten(),
+                        ssh_secret: (idx > 0 && entry.ssh_secret != cfg.ssh_secret)
+                            .then_some(entry.ssh_secret)
+                            .flatten(),
+                        allow_merge: entry.allow_merge,
+                        allow_dispatch: entry.allow_dispatch,
+                        primary: idx == 0,
+                    })
+                    .collect();
+                (
+                    cfg.repository,
+                    cfg.base,
+                    cfg.token_secret,
+                    cfg.ssh_secret,
+                    cfg.allow_merge,
+                    cfg.allow_dispatch,
+                    repos,
+                )
+            }
+            None => (
+                String::new(),
+                "main".to_owned(),
+                DEFAULT_TOKEN_SECRET.to_owned(),
+                None,
+                false,
+                false,
+                Vec::new(),
+            ),
+        };
         let entries = secrets.store().and_then(|store| store.list().ok());
         let vault_available = entries.is_some();
         let find_tier = |target: &str| {
@@ -367,7 +340,6 @@ impl GitView {
             repository,
             base,
             token_secret: token_secret.clone(),
-            token_file_legacy,
             token_stored: find_tier(&token_secret),
             ssh_stored: find_tier(ssh_lookup),
             ssh_secret,
@@ -407,7 +379,6 @@ impl GitView {
             repository: self.repository.clone(),
             base: self.base.clone(),
             token_secret: self.token_secret.clone(),
-            token_file_legacy: self.token_file_legacy.clone(),
             token_stored: map_tier(self.token_stored),
             ssh_secret: self.ssh_secret.clone(),
             ssh_stored: map_tier(self.ssh_stored),

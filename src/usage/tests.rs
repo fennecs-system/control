@@ -227,6 +227,28 @@ fn days_and_legacy_attempts_keep_unknown_distinct_from_zero() {
     });
     assert_eq!((sum.attempts, sum.measured), (2, 1));
 }
+#[test]
+fn context_pressure_is_optional_and_independent_of_token_reports() {
+    let mut attempt: Attempt = serde_json::from_str(r#"{"status":"completed"}"#).unwrap();
+    assert!(attempt.context_pressure.is_none());
+    assert!(
+        serde_json::to_value(&attempt)
+            .unwrap()
+            .get("context_pressure")
+            .is_none()
+    );
+    attempt.context_pressure = Some(Box::new(control_ai::ContextPressure {
+        peak_estimated_tokens: 8100,
+        input_budget: 8000,
+        summary_folds: 2,
+        elision_passes: 4,
+        emergency_passes: 1,
+    }));
+    let decoded: Attempt = serde_json::from_value(serde_json::to_value(&attempt).unwrap()).unwrap();
+    assert_eq!(decoded.context_pressure, attempt.context_pressure);
+    assert!(decoded.tokens.is_none());
+}
+
 /// Every ending records its provenance: provider totals, a lower bound from
 /// per-call reports, unknown when the provider reported nothing, and no model
 /// call when the provider never started. Unknown never becomes zero.
@@ -389,9 +411,24 @@ fn stats_json_groups_by_provider_model_account_and_chat_with_time_windows() {
     assert_eq!(all["by_provider"].as_array().unwrap().len(), 2);
     assert_eq!(all["by_model"][0]["model"], "claude-sonnet-4-5");
     assert_eq!(all["by_chat"][0]["chat_id"], codex_chat);
+    assert_eq!(all["totals"]["tasks"], 2);
+    assert_eq!(all["by_task"][0]["attempts"], 2);
+    assert_eq!(all["by_task"][0]["unrecorded"], 1);
+
+    let root = crate::delegation::lineage(&state.runtime.runs[0]);
+    state.runtime.runs[1].persona = Some(root);
+    let grouped = stats_json(&state, &serde_json::json!({}), now).unwrap();
+    assert_eq!(grouped["totals"]["tasks"], 1);
+    let task = &grouped["by_task"][0];
+    assert_eq!(task["task_id"], state.runtime.runs[0].id().as_str());
+    assert_eq!(task["runs"], 2);
+    assert_eq!(task["attempts"], 3);
+    assert_eq!(task["total_tokens"], 6_000);
+    assert_eq!(task["elapsed_ms"], 14_700);
 
     // 24h window excludes the 3-day-old Codex attempt.
     let day = stats_json(&state, &serde_json::json!({"window": "24h"}), now).unwrap();
+    assert_eq!(day["by_task"][0]["attempts"], 2);
     assert_eq!(day["totals"]["attempts"], 2);
     assert_eq!(day["totals"]["input_tokens"], 1_200);
     assert_eq!(day["totals"]["unrecorded"], 1);
@@ -612,6 +649,7 @@ fn stats_json_scoped_isolates_teams_and_grants_node_view_only_to_node_scope() {
 
     let scoped = stats_json_scoped(&state, &serde_json::json!({}), now, UsageScope::Team(&team_a_child)).unwrap();
     assert_eq!(scoped["totals"]["input_tokens"], 1_500);
+    assert_eq!(scoped["by_task"].as_array().unwrap().len(), 2);
     let chats = scoped["by_chat"].as_array().unwrap();
     assert_eq!(chats.len(), 2);
     assert!(chats.iter().all(|c| c["chat_id"] != team_b));
@@ -630,4 +668,32 @@ fn stats_json_scoped_isolates_teams_and_grants_node_view_only_to_node_scope() {
     let node = stats_json_scoped(&state, &serde_json::json!({}), now, UsageScope::Node).unwrap();
     assert_eq!(node["totals"]["input_tokens"], 10_500);
     assert_eq!(node["by_chat"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn independent_tasks_in_one_chat_have_bounded_rankings() {
+    let mut state = crate::State::default();
+    let chat = crate::chat::create(&mut state);
+    for input_tokens in 1..=12 {
+        state
+            .runtime
+            .enqueue("repeat".into(), crate::runtime::RunKind::Task, "test");
+        let run = state.runtime.runs.last_mut().unwrap();
+        run.chat_id = Some(chat.clone());
+        run.attempts.push(Attempt {
+            tokens: Some(Tokens {
+                input_tokens,
+                ..Tokens::default()
+            }),
+            accounting: Accounting::Reported,
+            status: AttemptStatus::Completed,
+            ..Attempt::default()
+        });
+    }
+    let stats = stats_json(&state, &serde_json::json!({"chat": chat}), 0).unwrap();
+    assert_eq!(stats["totals"]["tasks"], 12);
+    let tasks = stats["by_task"].as_array().unwrap();
+    assert_eq!(tasks.len(), 10);
+    assert_eq!(tasks[0]["input_tokens"], 12);
+    assert_eq!(tasks[9]["input_tokens"], 3);
 }
