@@ -5,7 +5,7 @@
 //! floor page (`GET /bots/factory`).
 pub(crate) mod bundle;
 pub(crate) use control_web::factory as svg;
-pub(crate) use control_web::factory::{Belt, Graph, Machine, Power, Signal};
+pub(crate) use control_web::factory::{Belt, Graph, Machine, Power, Service, Signal};
 
 use crate::State;
 use crate::application::{effects::Effects, runs::Tx};
@@ -499,11 +499,30 @@ pub(crate) fn graph_of(state: &State, search: &str, now_ms: u64) -> Graph {
         });
     }
 
+    let services = state
+        .services
+        .iter()
+        .filter(|service| service.live())
+        .map(|service| {
+            let chat = service.resource.owner.chat.as_str();
+            Service {
+                id: service.resource.id.as_str().to_owned(),
+                label: service.label(),
+                chat: chat.to_owned(),
+                owner: chat_labels
+                    .get(chat)
+                    .map_or_else(|| chat.to_owned(), |(name, _, _)| name.clone()),
+                phase: service.phase_name(),
+            }
+        })
+        .collect();
+
     Graph {
         power,
         machines,
         belts: belt_map.into_values().collect(),
         signals,
+        services,
     }
 }
 

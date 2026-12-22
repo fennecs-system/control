@@ -311,6 +311,13 @@ fn sidebar_dms_prioritizes_attention_then_running_then_recent_and_keeps_active_v
         )),
         "The active child subagent carries aria-current='page': {rendered}"
     );
+    let waiting = rendered.find("class='sidebar-waiting'").expect("waiting line");
+    assert!(
+        waiting < rendered.find("class='sidebar-dm-list'").unwrap()
+            && rendered[waiting..].starts_with("class='sidebar-waiting' href='/?view=authority&amp;section=requests'")
+            && rendered.contains(" waiting on you</a>"),
+        "Pending decisions are one link above the recent DMs: {rendered}"
+    );
     // Deduplication: ids[1] has both attention and running, appears exactly once with both indicators.
     assert_eq!(rendered.matches(&format!("href='/dm/{}'", ids[1])).count(), 1);
     let ids1_slice = &rendered[pos(&ids[1])..];
@@ -520,10 +527,24 @@ fn brand_has_no_version_suffix_and_header_has_no_duplicate_new_dm_button() {
     let html = crate::render(&state, "monitor", "none", "");
     assert!(
         html.contains(
-            "<a href=\"/\" class=\"brand\"><span class=\"brand-icon\" aria-hidden=\"true\">⌘</span>CONTROL</a>"
-        )
+            "<a href=\"/\" class=\"brand\" aria-label=\"Control\" title=\"Control\"><svg class=\"brand-mark\""
+        ) && !html.contains("CONTROL</a>"),
+        "The brand is the mark alone, named for assistive technology"
     );
     assert!(!html.contains("/ 0.1"), "Top-left brand must not include / 0.1");
+    assert_eq!(
+        html.matches("<div class='sidebar-keys' role='group' aria-label='Shortcuts'><a href='/?view=authority&amp;section=requests'>Requests</a><a href='/bots/factory'>Factory</a></div>").count(),
+        2,
+        "Requests and Factory sit under New DM in the sidebar and the mobile menu"
+    );
+    assert!(
+        !html.contains("sidebar-waiting"),
+        "Nothing waits on a fresh node, so the waiting line is absent"
+    );
+    assert!(
+        crate::render(&state, "factory", "none", "")
+            .contains("<a href='/bots/factory' aria-current='page'>Factory</a>")
+    );
     assert!(!html.contains("class=\"version\""));
     assert!(
         !html.contains("new-chat-link"),
@@ -718,23 +739,24 @@ fn sidebar_items_share_unified_alignment_and_compact_sizing() {
         "{sidebar}"
     );
 
+    // The 24px mark centres on the 16px icon column the navigation rows use
+    // (pad + 11px), so its left edge sits 4px before it.
     let brand = rule(".sidebar>.brand");
     assert!(
         brand.contains("height:var(--workspace-header-height)")
             && brand.contains("border-bottom:1px solid var(--line)")
-            && brand.contains("padding:0 var(--sidebar-pad-x) 0 calc(var(--sidebar-pad-x) + 11px)")
-            && brand.contains("gap:10px"),
+            && brand.contains("padding:0 var(--sidebar-pad-x) 0 calc(var(--sidebar-pad-x) + 7px)"),
         "{brand}"
     );
-    let brand_icon = rule(".brand-icon");
     assert!(
-        brand_icon.contains("width:16px")
-            && brand_icon.contains("height:16px")
-            && brand_icon.contains("display:inline-flex")
-            && brand_icon.contains("align-items:center")
-            && brand_icon.contains("justify-content:center")
-            && brand_icon.contains("font-size:20px"),
-        "{brand_icon}"
+        !css.contains(".brand-icon")
+            && include_str!("../../assets/index.html").contains("class=\"brand-mark\" width=\"24\""),
+        "The brand is the 24px mark, not a glyph"
+    );
+    let keys = rule(".sidebar-keys a");
+    assert!(
+        keys.contains("min-height:30px") && keys.contains("font-size:12.5px") && keys.contains("border-radius:4px"),
+        "Shortcuts match the New DM row's size: {keys}"
     );
 
     let new_dm = rule(".sidebar-new-dm");

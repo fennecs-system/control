@@ -116,6 +116,14 @@ fn an_opened_dm_lists_its_turns_newest_first_with_links() {
         })),
         ..Default::default()
     });
+    spawn.attempts.push(Attempt {
+        tokens: Some(Tokens {
+            input_tokens: 120,
+            cached_input_tokens: 32,
+            output_tokens: 9,
+        }),
+        ..Default::default()
+    });
     let spawn = spawn.id().as_str().to_owned();
     let html = turns(&state, &filter(&format!("dm={id}"))).unwrap();
     assert_eq!(turn_rows(&html), 4);
@@ -133,11 +141,13 @@ fn an_opened_dm_lists_its_turns_newest_first_with_links() {
         html.contains(&format!("href='/dm/{id}/context?run={spawn}&amp;attempt=1'")),
         "Link to the turn's input"
     );
-    assert_eq!(
-        html.matches(&format!("href='/dm/{id}' title='Open DM'>DM ↗</a>"))
-            .count(),
-        4
-    );
+    assert_eq!(html.matches("<details class='turn-inspect'>").count(), 4);
+    assert!(html.contains(&format!("</summary><div>Turn {spawn} · 2 attempt(s)")));
+    assert!(html.contains("120 input (32 cached) · 9 output tokens (1/2 measured)"));
+    assert!(html.contains("tokens unknown"));
+    for path in ["stats", "memory"] {
+        assert_eq!(html.matches(&format!("href='/dm/{id}/{path}'")).count(), 1);
+    }
     assert_eq!(html.matches("action='/cancel-run'").count(), 1);
     assert_eq!(
         html.matches("action='/retry-run'").count(),
@@ -156,6 +166,7 @@ fn an_opened_dm_lists_its_turns_newest_first_with_links() {
     // The same turns as a page, without the client.
     let single = page(&state, &filter(&format!("dm={id}")));
     assert_eq!(rows(&single), 1);
+    assert!(single.contains(&format!("href='/dm/{id}' title='Open DM'")));
     assert!(
         single.contains("<details class='history-dm' role='listitem' data-dm=") && single.contains("' open><summary>")
     );
@@ -179,6 +190,10 @@ fn filters_show_matching_turns_grouped_under_their_dms() {
     assert_eq!(rows(&failed), 3, "Two DMs and turns outside DMs");
     assert!(!failed.contains(">Bravo<"));
     assert!(failed.contains(">Outside DMs<"));
+    let outside = turns(&state, &filter("dm=-")).unwrap();
+    assert!(outside.contains("class='turn-inspect'"));
+    assert!(!outside.contains("/dm/"));
+    assert_eq!(failed.matches("class='turn-tools'").count(), 2);
     assert_eq!(turn_rows(&failed), 3, "Only failed turns, already listed");
     assert!(!failed.contains("data-turns="));
     assert!(!failed.contains("data-status='completed'"));

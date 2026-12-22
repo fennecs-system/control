@@ -4,6 +4,7 @@
 use super::*;
 use crate::store::Store;
 use control_effect::spawn::{Spawner, Start};
+use control_web::factory::STOP_SERVICE_CONFIRM as STOP_CONFIRM;
 use std::{collections::HashSet, time::Instant};
 
 const RECENT_STOPPED: usize = 5;
@@ -49,10 +50,15 @@ pub(crate) fn http(
     }
     let fields = crate::fields(&String::from_utf8_lossy(body));
     let return_chat = fields.get("return_chat").filter(|id| crate::chat::valid_id(id));
-    let back = return_chat.map_or("/tools/services".to_owned(), |chat| format!("/dm/{chat}"));
+    let from_factory = fields.get("return").is_some_and(|place| place == "factory");
+    let back = match return_chat {
+        Some(chat) => format!("/dm/{chat}"),
+        None if from_factory => "/bots/factory".to_owned(),
+        None => "/tools/services".to_owned(),
+    };
     // Per-card actions return to their card, not the top of the page.
     let place = match (method, return_chat, fields.get("id")) {
-        ("POST", None, Some(id)) => shared.read(|state| nearby(state, id)).unwrap_or_default(),
+        ("POST", None, Some(id)) if !from_factory => shared.read(|state| nearby(state, id)).unwrap_or_default(),
         _ => Vec::new(),
     };
     let result = match method {
@@ -311,8 +317,6 @@ fn clean_up_with(
         )))
     }
 }
-const STOP_CONFIRM: &str =
-    "Stop this service? Its container and any files outside /workspace are removed. The DM's /workspace is kept.";
 const DELETE_CONFIRM: &str = "Delete this DM's retained /workspace? Its files are lost and cannot be recovered.";
 const CLEANUP_CONFIRM: &str =
     "Delete the retained /workspace of every DM with no running service? Their files are lost and cannot be recovered.";

@@ -496,11 +496,10 @@ pub struct Turns {
     turns: Vec<Turn>,
     older: Option<usize>,
 }
-/// One turn row. Its texts are, from `at`: run id, chat id (empty outside
-/// DMs), status, objective (clipped), model (empty when unknown), usage.
+/// One turn row. Its texts are, from `at`: run id, status, objective
+/// (clipped), model (empty when unknown), usage. The DM belongs to the list.
 struct Turn {
     at: usize,
-    chat: bool,
     model: bool,
     started: Option<u64>,
     kind: RunKind,
@@ -515,26 +514,25 @@ struct Turn {
 }
 impl Turn {
     fn of(texts: &mut Texts, run: &Run) -> Self {
-        let chat = run.chat_id.as_deref().filter(|id| crate::chat::valid_id(id));
         let model = run.target.shown_model();
         let at = texts.len();
         texts.push(run.id().as_str());
-        texts.push(chat.unwrap_or_default());
         texts.push(status_label(run));
         texts.push(&clip(&run.objective, 300));
         texts.push(model.as_deref().unwrap_or_default());
         texts.push(&crate::runtime::usage(run));
         Self {
             at,
-            chat: chat.is_some(),
             model: model.is_some(),
             started: started(run),
             kind: run.kind,
             group: status_group(run),
             tokens: tokens(run),
             elapsed: (!run.attempts.is_empty()).then(|| run.attempts.iter().map(|attempt| attempt.elapsed_ms).sum()),
-            context: chat
-                .and_then(|_| run.attempts.iter().rposition(|attempt| attempt.context_trace.is_some()))
+            context: run
+                .attempts
+                .iter()
+                .rposition(|attempt| attempt.context_trace.is_some())
                 .map(|index| index + 1),
             cancellable: run.status.is_active() && run.status != RunStatus::Cancelling,
             resumable: run.status.is_resumable(),
@@ -831,7 +829,7 @@ fn render_row(texts: &Texts, row: &DmRow, filter: &Filter) -> String {
     let (attributes, body) = match &row.body {
         Body::Single(turns) => (" open".to_owned(), render_turns(texts, turns, id, filter)),
         Body::Found(turns, count) => {
-            let mut body = turn_list(texts, turns);
+            let mut body = turn_list(texts, turns, id);
             if *count > turns.len() {
                 let link = filter.href(&[("dm", id)]);
                 let what = if filter.narrows() { "matching turns" } else { "turns" };
@@ -870,7 +868,7 @@ fn render_row(texts: &Texts, row: &DmRow, filter: &Filter) -> String {
 
 /// A page of `dm`'s turns with links to newer and older ones.
 fn render_turns(texts: &Texts, turns: &Turns, dm: &str, filter: &Filter) -> String {
-    let mut html = turn_list(texts, &turns.turns);
+    let mut html = turn_list(texts, &turns.turns, dm);
     let mut links = String::new();
     if filter.before.is_some() {
         links.push_str(&format!(
@@ -906,7 +904,7 @@ pub struct DmTurns {
 }
 impl DmTurns {
     pub fn of(state: &State, filter: Filter) -> Self {
-        let mut texts = Texts::with_capacity(TURNS * 6, TURNS * 200);
+        let mut texts = Texts::with_capacity(TURNS * 5, TURNS * 200);
         let turns = (|| {
             let dm = filter.dm.as_deref().ok_or("Choose a DM.")?;
             if dm != OUTSIDE {
@@ -924,51 +922,56 @@ impl DmTurns {
     }
 }
 
-fn turn_list(texts: &Texts, turns: &[Turn]) -> String {
-    let rows: String = turns.iter().map(|turn| turn_row(texts, turn)).collect();
-    if rows.is_empty() {
-        "<p class='muted tiny turn-none'>No turns.</p>".to_owned()
-    } else {
-        format!("<ol class='history-turns'>{rows}</ol>")
+fn turn_list(texts: &Texts, turns: &[Turn], dm: &str) -> String {
+    let chat = (dm != OUTSIDE).then_some(dm);
+    let mut html = String::new();
+    if let Some(chat) = chat {
+        html = format!(
+            "<div class='turn-tools'><a href='{}'>DM &amp; team usage</a><a href='{}'>Memory</a></div>",
+            escape(&crate::usage::chat_stats_url(chat)),
+            escape(&crate::compaction::memory_url(chat)),
+        );
     }
+    if turns.is_empty() {
+        html.push_str("<p class='muted tiny turn-none'>No turns.</p>");
+    } else {
+        html.push_str("<ol class='history-turns'>");
+        for turn in turns {
+            html.push_str(&turn_row(texts, turn, chat));
+        }
+        html.push_str("</ol>");
+    }
+    html
 }
 
-fn turn_row(texts: &Texts, turn: &Turn) -> String {
+fn turn_row(texts: &Texts, turn: &Turn, chat: Option<&str>) -> String {
     let text = |offset: usize| texts.get(turn.at + offset);
-    let (id, objective) = (text(0), text(3));
+    let id = escape(text(0));
     let when = turn.started.map(when).unwrap_or_else(|| "—".to_owned());
-    let model = if turn.model { text(4) } else { "—" };
+    let model = if turn.model { text(3) } else { "—" };
     let tokens = turn.tokens.map(compact).unwrap_or_else(|| "—".to_owned());
     let duration = turn.elapsed.map(duration).unwrap_or_else(|| "—".to_owned());
-    let mut links = Vec::new();
-    if turn.chat {
-        let chat = text(1);
-        if let Some(attempt) = turn.context {
-            links.push(format!(
-                "<a href='/dm/{}/context?run={}&amp;attempt={attempt}' title='What the model was given'>input</a>",
-                escape(chat),
-                escape(id),
-            ));
-        }
-        links.push(format!("<a href='/dm/{}' title='Open DM'>DM ↗</a>", escape(chat)));
+    let mut links = String::new();
+    if let (Some(chat), Some(attempt)) = (chat, turn.context) {
+        links.push_str(&format!(
+            "<a href='/dm/{}/context?run={id}&amp;attempt={attempt}' title='Model input for attempt {attempt}'>Input</a>",
+            escape(chat),
+        ));
     }
     if turn.cancellable {
-        links.push(format!("<form method='post' action='/cancel-run'><input type='hidden' name='id' value='{}'><button>Cancel</button></form>", escape(id)));
+        links.push_str(&format!("<form method='post' action='/cancel-run'><input type='hidden' name='id' value='{id}'><button>Cancel</button></form>"));
     }
     if turn.resumable {
-        links.push(format!("<form method='post' action='/retry-run'><input type='hidden' name='id' value='{}'><button>Retry</button></form>", escape(id)));
+        links.push_str(&format!("<form method='post' action='/retry-run'><input type='hidden' name='id' value='{id}'><button>Retry</button></form>"));
     }
     format!(
-        "<li class='history-turn' data-status='{}' data-run='{}'><span class='turn-when'>{when}</span><span class='turn-kind'>{}</span><span class='turn-status'>{}</span><span class='turn-what' title='{}'>{}</span><span class='turn-model'>{}</span><span class='turn-tokens' title='{}'>{tokens}</span><span class='turn-time'>{duration}</span><span class='turn-links'>{}</span></li>",
+        "<li class='history-turn' data-status='{}' data-run='{id}'><details class='turn-inspect'><summary><span class='turn-when'>{when}</span><span class='turn-kind'>{}</span><span class='turn-status'>{}</span><span class='turn-what'>{}</span><span class='turn-model'>{}</span><span class='turn-tokens'>{tokens}</span><span class='turn-time'>{duration}</span></summary><div>Turn {id}{}</div></details><div class='turn-links'>{links}</div></li>",
         turn.group,
-        escape(id),
         kind_label(turn.kind),
+        escape(text(1)),
         escape(text(2)),
-        escape(objective),
-        escape(&clip(objective, 90)),
         escape(model),
-        escape(text(5).trim_start_matches(" · ")),
-        links.join(""),
+        escape(text(4)),
     )
 }
 

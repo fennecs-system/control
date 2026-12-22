@@ -190,7 +190,7 @@ fn shell_with_chrome(
         "</head>",
         "<link rel='stylesheet' href='/collective.css'><link rel='stylesheet' href='/runtime.css'><link rel='stylesheet' href='/workspace.css'><link rel='stylesheet' href='/navigation.css'></head>",
     );
-    let sidebar_new_dm = navigation::new_dm_link(view == "session-list");
+    let sidebar_new_dm = navigation::new_dm_link(view == "session-list") + &navigation::key_links(view);
     let sidebar_dms = dms.render();
     let sidebar_footer = navigation::sidebar_footer();
     let primary = navigation::primary(view);

@@ -83,6 +83,7 @@ fn factory_belts_never_cross_over_any_non_endpoint_node() {
             },
         ],
         signals: Vec::new(),
+        services: Vec::new(),
     };
 
     let layout = layout_factory(&graph);
@@ -131,6 +132,7 @@ fn factory_power_bar_links_blueprint_and_graph_and_hides_zero_cooling() {
         machines: vec![machine("c-a", "Alpha", None)],
         belts: Vec::new(),
         signals: Vec::new(),
+        services: Vec::new(),
     };
     let quiet = render_page(&graph, "");
     assert!(quiet.contains("<a href='/bots/factory.json'>factory.json</a>"));
@@ -141,4 +143,45 @@ fn factory_power_bar_links_blueprint_and_graph_and_hides_zero_cooling() {
     graph.power.cooling_accounts = 2;
     let limited = render_page(&graph, "");
     assert!(limited.contains("<a href='/?view=models'>Rate-limited <strong>2</strong></a>"));
+}
+
+#[test]
+fn factory_lists_live_services_with_the_services_page_stop_and_hides_the_section_when_none_run() {
+    let mut graph = Graph {
+        power: Power {
+            slots_in_use: 0,
+            slots_capacity: 4,
+            queued_runs: 0,
+            satisfaction_pct: 100,
+            local_endpoints: 0,
+            cooling_accounts: 0,
+        },
+        machines: vec![machine("c-a", "Alpha", None)],
+        belts: Vec::new(),
+        signals: Vec::new(),
+        services: Vec::new(),
+    };
+    assert!(!render_page(&graph, "").contains("factory-services"));
+
+    graph.services.push(Service {
+        id: "svc-1".into(),
+        label: "<b>game</b> --port 25565".into(),
+        chat: "c-a".into(),
+        owner: "Alpha".into(),
+        phase: "running",
+    });
+    let page = render_page(&graph, "");
+    assert!(
+        page.contains("<code>&lt;b&gt;game&lt;/b&gt; --port 25565</code>"),
+        "{page}"
+    );
+    assert!(page.contains(">Alpha</a>") && page.contains("<span class='muted'>running</span>"));
+    assert!(
+        page.contains("action='/tools/services'")
+            && page.contains("name='id' value='svc-1'")
+            && page.contains("name='return' value='factory'")
+            && page.contains("data-confirm="),
+        "stop posts to the services page's own route and asks first: {page}"
+    );
+    assert!(!page.contains("style="), "no inline styles");
 }
